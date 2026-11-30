@@ -13,6 +13,15 @@ from app.models.knowledge_compliance import Policy, PolicyChunk
 from app.models.users_sites import Site
 from app.api.deps import verify_site_access
 
+import sys
+for _parent_idx in (2, 3):
+    try:
+        _candidate = str(Path(__file__).resolve().parents[_parent_idx])
+        if _candidate not in sys.path:
+            sys.path.insert(0, _candidate)
+    except IndexError:
+        pass
+
 from genai.ingestion.text_extractor import extract_pdf_text
 from genai.ingestion.chunker import create_document_chunks, validate_chunks
 

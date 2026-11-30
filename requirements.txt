@@ -31,6 +31,9 @@ deep-translator>=1.11.0
 requests>=2.31.0
 pytest-cov>=4.1.0
 
+# ── Member (Harsh): GenAI, Document Extraction, PDF & Ingestion ──────────────
+pypdf>=7.1.1
+
 # ── Member 4 (Kashish): Backend API, Database & Agentic Layer ─────────────────
 psycopg2-binary>=2.9.9
 sqlalchemy>=2.0.0

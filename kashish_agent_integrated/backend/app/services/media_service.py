@@ -67,7 +67,12 @@ class MediaService:
         db.refresh(job)
 
         try:
+            from app.workers.celery_app import celery_app
             from app.workers.image_tasks import process_image_batch_task
+
+            active_workers = celery_app.control.inspect(timeout=0.5).ping()
+            if not active_workers:
+                raise RuntimeError("No active Celery workers connected to Redis")
 
             process_image_batch_task.delay(str(job.id), media_ids, user_id)
         except Exception as exc:
@@ -76,7 +81,7 @@ class MediaService:
             from app.workers.image_tasks import process_image_batch_task
 
             logging.getLogger("app.media").warning(
-                f"Celery/Redis dispatch failed ({exc}); running batch job {job.id} in background thread."
+                f"Celery/Redis dispatch unavailable ({exc}); running batch job {job.id} in background thread."
             )
             threading.Thread(
                 target=process_image_batch_task.run,

@@ -1,30 +1,34 @@
-# harsh changes starts
-from functools import lru_cache
+import sys
 from pathlib import Path
+from functools import lru_cache
 from datetime import date
 from uuid import uuid4
 import re
 
+# Ensure project root (kashish_agent_integrated) and backend are in sys.path
+_current = Path(__file__).resolve().parent
+_app_dir = _current.parent
+_backend_dir = _app_dir.parent
+_project_dir = _backend_dir.parent
+_repo_dir = _project_dir.parent
+
+for _p in [str(_backend_dir), str(_project_dir), str(_repo_dir)]:
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 from sqlalchemy.orm import Session
 
 from app.config.settings import get_settings
-settings = get_settings()  # harsh changes
+settings = get_settings()
 from app.models.knowledge_compliance import Policy, PolicyChunk
 from app.models.users_sites import Site
 from app.api.deps import verify_site_access
-
-from genai.ingestion.text_extractor import extract_pdf_text
-from genai.ingestion.chunker import create_document_chunks, validate_chunks
-from genai.embeddings.embedding_services import (
-    load_embedding_model,
-    generate_embeddings,
-    build_embedding_records,
-)
 
 
 @lru_cache(maxsize=1)
 def get_embedding_model():
     """Load the embedding model once and reuse it."""
+    from genai.embeddings.embedding_services import load_embedding_model
     return load_embedding_model()
 
 
@@ -91,6 +95,13 @@ class PolicyIngestionService:
             with saved_path.open("rb") as source:
                 if source.read(5) != b"%PDF-":
                     raise ValueError("The uploaded file is not a valid PDF.")
+
+            from genai.ingestion.text_extractor import extract_pdf_text
+            from genai.ingestion.chunker import create_document_chunks, validate_chunks
+            from genai.embeddings.embedding_services import (
+                generate_embeddings,
+                build_embedding_records,
+            )
 
             # Extract page-level text using the existing project extractor.
             pages = extract_pdf_text(saved_path)

@@ -439,19 +439,6 @@ export async function batchUploadMediaApi(
   return result
 }
 
-export async function getJobStatusApi(jobId: string): Promise<{
-  id: string
-  inspection_id?: string
-  job_type: string
-  status: 'queued' | 'processing' | 'completed' | 'failed'
-  progress: number
-  current_stage?: string
-  result_payload?: any
-  error_message?: string
-}> {
-  return await apiFetch<any>(`/jobs/${jobId}`)
-}
-
 // ==========================================
 // REVIEWS API
 // ==========================================
@@ -664,6 +651,60 @@ export async function getPoliciesApi(q?: string): Promise<any[]> {
   const query = q ? `?q=${encodeURIComponent(q)}` : ''
   const data = await apiFetch<any>(`/policies${query}`)
   return Array.isArray(data) ? data : (data?.items || [])
+}
+
+export async function getPolicyChunksApi(policyId: string): Promise<any[]> {
+  const data = await apiFetch<any>(`/policies/${policyId}/chunks`)
+  return Array.isArray(data) ? data : []
+}
+
+export async function getPolicyDocumentApi(policyId: string): Promise<any> {
+  return await apiFetch<any>(`/policies/${policyId}/document`)
+}
+
+export async function deletePolicyApi(policyId: string): Promise<any> {
+  return await apiFetch<any>(`/policies/${policyId}`, {
+    method: 'DELETE',
+  })
+}
+
+export function getPolicyFileUrl(policyId: string): string {
+  const token = getStoredAccessToken()
+  const tokenParam = token ? `?token=${encodeURIComponent(token)}` : ''
+  return `${API_BASE_URL}/policies/${policyId}/file${tokenParam}`
+}
+
+export async function uploadPolicyApi(payload: {
+  siteId: string
+  title: string
+  version?: string
+  effectiveDate?: string
+  description?: string
+  file: File
+}): Promise<any> {
+  const formData = new FormData()
+  formData.append('site_id', payload.siteId)
+  formData.append('title', payload.title)
+  formData.append('version', payload.version || '1.0')
+  if (payload.effectiveDate) {
+    formData.append('effective_date', payload.effectiveDate)
+  }
+  if (payload.description) {
+    formData.append('description', payload.description)
+  }
+  formData.append('file', payload.file)
+
+  const token = getStoredAccessToken()
+  const res = await fetch(`${API_BASE_URL}/policies/upload`, {
+    method: 'POST',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    body: formData,
+  })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(err.detail || 'Policy document ingestion failed.')
+  }
+  return await res.json()
 }
 
 export async function getRulesApi(): Promise<any[]> {

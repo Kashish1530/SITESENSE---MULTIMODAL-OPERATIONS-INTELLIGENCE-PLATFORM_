@@ -1,11 +1,7 @@
 
-import sys
 import json
 import math
 from pathlib import Path
-
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(PROJECT_ROOT))
 
 from genai.retrieval.pgvector_search import semantic_search
 from genai.retrieval.bm25_search import BM25Search

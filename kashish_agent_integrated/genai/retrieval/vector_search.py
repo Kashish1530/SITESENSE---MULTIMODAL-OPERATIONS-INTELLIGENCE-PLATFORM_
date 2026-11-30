@@ -66,15 +66,6 @@ def semantic_search(query, model, records, vectors, top_k=TOP_K):
     return results
 
 
-class VectorSearch:
-    def __init__(self):
-        self.records, self.texts, self.vectors = load_data()
-        self.model = SentenceTransformer(MODEL_NAME)
-
-    def search(self, query: str, top_k: int = TOP_K):
-        return semantic_search(query, self.model, self.records, self.vectors, top_k=top_k)
-
-
 def main():
 
     print("Loading embedded documents...")

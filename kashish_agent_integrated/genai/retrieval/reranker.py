@@ -16,7 +16,7 @@ class CrossEncoderReranker:
 
     def __init__(
         self,
-        model_name="cross-encoder/ms-marco-MiniLM-L-6-v2",
+        model_name="cross-encoder/ms-marco-MiniLM-L-12-v2",
     ):
 
         print("Loading cross-encoder model...")

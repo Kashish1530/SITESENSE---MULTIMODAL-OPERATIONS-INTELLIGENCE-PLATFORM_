@@ -29,10 +29,7 @@ EXPECTED_DIMENSION = 384
 # --------------------------------------------------
 
 def get_database_connection():
-    """Create a PostgreSQL connection using DATABASE_URL or individual env variables."""
-    db_url = os.getenv("DATABASE_URL")
-    if db_url:
-        return psycopg2.connect(db_url, connect_timeout=15)
+    """Create a PostgreSQL connection using environment variables."""
 
     required_variables = [
         "DB_HOST",
@@ -62,30 +59,6 @@ def get_database_connection():
     )
 
     return connection
-
-
-def ensure_table_exists(connection):
-    """Ensures vector extension and document_chunks table exist."""
-    with connection.cursor() as cursor:
-        cursor.execute("CREATE EXTENSION IF NOT EXISTS vector;")
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS document_chunks (
-                id SERIAL PRIMARY KEY,
-                chunk_id VARCHAR(100) UNIQUE NOT NULL,
-                document_id VARCHAR(50) NOT NULL,
-                document_type VARCHAR(50),
-                source_file VARCHAR(255),
-                page_number INTEGER,
-                chunk_index INTEGER,
-                content TEXT,
-                embedding vector(384)
-            );
-        """)
-        cursor.execute("""
-            CREATE INDEX IF NOT EXISTS idx_document_chunks_document_id ON document_chunks(document_id);
-        """)
-    connection.commit()
-    print("Vector extension and document_chunks table verified.")
 
 
 # --------------------------------------------------
@@ -283,8 +256,6 @@ def main():
         connection = get_database_connection()
 
         print("Database connection successful.")
-
-        ensure_table_exists(connection)
 
         inserted = insert_embeddings(connection, records)
 

@@ -16,15 +16,33 @@ from agentic.tools.registry import registry
 
 
 def get_db_url() -> str:
-    """Reads the DATABASE_URL connection string from .env, backend/.env, or environment."""
+    """Reads the DATABASE_URL connection string from .env, backend/.env, backend settings, or environment."""
+    if os.getenv("DATABASE_URL"):
+        return os.getenv("DATABASE_URL").replace("postgresql+psycopg2", "postgresql")
+
     root_dir = Path(__file__).resolve().parent.parent.parent
     for env_path in (root_dir / ".env", root_dir / "backend" / ".env"):
         if env_path.exists():
             with open(env_path, "r", encoding="utf-8") as f:
                 for line in f:
                     if line.strip().startswith("DATABASE_URL="):
-                        return line.strip().split("DATABASE_URL=", 1)[1].strip('"').strip("'")
-    return os.getenv("DATABASE_URL", "")
+                        val = line.strip().split("DATABASE_URL=", 1)[1].strip('"').strip("'")
+                        if val:
+                            return val.replace("postgresql+psycopg2", "postgresql")
+
+    try:
+        import sys
+        backend_dir = str(root_dir / "backend")
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        from app.config.settings import get_settings
+        db_url = get_settings().DATABASE_URL
+        if db_url:
+            return db_url.replace("postgresql+psycopg2", "postgresql")
+    except Exception:
+        pass
+
+    return ""
 
 
 # Keywords that cannot appear as executable statements

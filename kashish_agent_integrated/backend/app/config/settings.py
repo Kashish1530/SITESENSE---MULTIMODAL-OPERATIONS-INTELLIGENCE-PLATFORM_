@@ -1,7 +1,9 @@
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, List, Optional, Union
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import URL
 import json
 
 
@@ -44,6 +46,14 @@ class Settings(BaseSettings):
         default="sqlite:///./sitesense.db",
         description="Database connection URL (Neon PostgreSQL in production or SQLite in dev)",
     )
+
+    # Existing project database variables. DATABASE_URL takes priority when supplied.
+    DB_HOST: Optional[str] = None
+    DB_NAME: Optional[str] = None
+    DB_USER: Optional[str] = None
+    DB_PASSWORD: Optional[str] = Field(default=None, repr=False, exclude=True)
+    DB_PORT: Optional[int] = None
+
     DB_POOL_SIZE: int = Field(default=10, description="Database connection pool size")
     DB_MAX_OVERFLOW: int = Field(
         default=20, description="Database connection pool max overflow"
@@ -114,7 +124,7 @@ class Settings(BaseSettings):
     YOLO_MODEL_PATH: str = Field(default="./app/weights/best_3.pt", description="YOLO weights file")
 
     model_config = SettingsConfigDict(
-        env_file=(".env", "../.env"),
+        env_file=(".env", "../.env", "backend/.env"),
         env_file_encoding="utf-8",
         case_sensitive=True,
         extra="ignore",
@@ -133,6 +143,37 @@ class Settings(BaseSettings):
             if clean in ("false", "0", "no", "off", "release", "prod", "production"):
                 return False
         return bool(v)
+
+    @model_validator(mode="before")
+    @classmethod
+    def build_database_url_from_existing_env(cls, values):
+        """Use DB_* credentials when DATABASE_URL is not explicitly supplied."""
+        if not isinstance(values, dict):
+            return values
+
+        explicit_url = values.get("DATABASE_URL")
+        if explicit_url:
+            return values
+
+        host = values.get("DB_HOST")
+        database = values.get("DB_NAME")
+        username = values.get("DB_USER")
+        password = values.get("DB_PASSWORD")
+        port = values.get("DB_PORT") or 5432
+
+        if all([host, database, username, password]):
+            url = URL.create(
+                drivername="postgresql+psycopg2",
+                username=username,
+                password=password,
+                host=host,
+                port=int(port),
+                database=database,
+                query={"sslmode": "require"},
+            )
+            values["DATABASE_URL"] = url.render_as_string(hide_password=False)
+
+        return values
 
     @field_validator("DATABASE_URL", mode="before")
     @classmethod

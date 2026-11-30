@@ -11,16 +11,18 @@
                 "SHB-03-P02-C01": 3,
                 "WHP-006-P02-C01": 3,
                 "WHP-006-P02-C02": 3,
-                "SHB-03-P03-C03": 2
+                "SHB-03-P03-C03": 2,
+                "SHB-03-P03-C02": 3,
+                "WHP-006-P03-C02": 3
             },
             "methods": {
                 "Semantic": {
                     "metrics": {
-                        "Recall@5": 0.25,
-                        "Recall@10": 0.5,
+                        "Recall@5": 0.1667,
+                        "Recall@10": 0.3333,
                         "MRR": 0.25,
-                        "nDCG@5": 0.0797,
-                        "nDCG@10": 0.2097
+                        "nDCG@5": 0.0626,
+                        "nDCG@10": 0.1566
                     },
                     "ranked_chunk_ids": [
                         "WHP-014-P05-C02",
@@ -37,21 +39,21 @@
                         "WHP-006-P01-C01",
                         "WHP-011-P05-C02",
                         "SHB-03-P02-C01",
-                        "WHP-005-P04-C02",
+                        "WHP-002-P04-C02",
+                        "WHP-003-P04-C02",
                         "WHP-006-P04-C02",
-                        "WHP-007-P04-C02",
-                        "WHP-001-P04-C02",
-                        "WHP-013-P04-C02",
-                        "WHP-004-P04-C02"
+                        "WHP-008-P04-C02",
+                        "WHP-004-P04-C02",
+                        "WHP-014-P04-C02"
                     ]
                 },
                 "BM25": {
                     "metrics": {
-                        "Recall@5": 0.5,
-                        "Recall@10": 0.5,
+                        "Recall@5": 0.3333,
+                        "Recall@10": 0.3333,
                         "MRR": 0.5,
-                        "nDCG@5": 0.4884,
-                        "nDCG@10": 0.4884
+                        "nDCG@5": 0.3836,
+                        "nDCG@10": 0.3647
                     },
                     "ranked_chunk_ids": [
                         "SHB-03-P01-C01",
@@ -78,11 +80,11 @@
                 },
                 "Hybrid_RRF": {
                     "metrics": {
-                        "Recall@5": 0.5,
-                        "Recall@10": 0.75,
+                        "Recall@5": 0.3333,
+                        "Recall@10": 0.5,
                         "MRR": 0.25,
-                        "nDCG@5": 0.3531,
-                        "nDCG@10": 0.4088
+                        "nDCG@5": 0.2773,
+                        "nDCG@10": 0.3052
                     },
                     "ranked_chunk_ids": [
                         "WHP-014-P05-C02",
@@ -109,31 +111,31 @@
                 },
                 "Hybrid_Reranked": {
                     "metrics": {
-                        "Recall@5": 1.0,
-                        "Recall@10": 1.0,
-                        "MRR": 0.5,
-                        "nDCG@5": 0.746,
-                        "nDCG@10": 0.746
+                        "Recall@5": 0.6667,
+                        "Recall@10": 0.6667,
+                        "MRR": 1.0,
+                        "nDCG@5": 0.779,
+                        "nDCG@10": 0.7406
                     },
                     "ranked_chunk_ids": [
-                        "WHP-011-P04-C01",
                         "SHB-03-P02-C01",
                         "WHP-006-P02-C02",
                         "WHP-006-P02-C01",
+                        "WHP-011-P04-C01",
                         "SHB-03-P03-C03",
-                        "WHP-011-P05-C02",
                         "WHP-014-P05-C02",
+                        "WHP-011-P05-C02",
                         "SHB-03-P01-C01",
-                        "WHP-005-P05-C02",
                         "WHP-006-P01-C01",
+                        "WHP-005-P05-C02",
                         "WHP-018-P02-C02",
                         "WHP-018-P02-C01",
                         "SHB-06-P03-C03",
-                        "SHB-07-P03-C02",
                         "SHB-08-P02-C01",
-                        "SHB-07-P02-C01",
-                        "SHB-06-P03-C02",
                         "WHP-008-P02-C01",
+                        "SHB-07-P03-C02",
+                        "SHB-06-P03-C02",
+                        "SHB-07-P02-C01",
                         "WHP-001-P02-C01",
                         "SHB-10-P03-C01"
                     ]
@@ -145,16 +147,23 @@
             "query": "How should warehouse PPE be selected and maintained?",
             "relevant_chunks": {
                 "WHP-003-P02-C01": 3,
-                "WHP-003-P02-C02": 3
+                "WHP-003-P02-C02": 3,
+                "SHB-02-P02-C01": 3,
+                "WHP-003-P03-C01": 3,
+                "SHB-02-P03-C01": 3,
+                "WHP-003-P04-C01": 2,
+                "SHB-02-P04-C01": 2,
+                "WHP-003-P05-C01": 2,
+                "SHB-02-P05-C01": 2
             },
             "methods": {
                 "Semantic": {
                     "metrics": {
-                        "Recall@5": 0.5,
-                        "Recall@10": 0.5,
-                        "MRR": 0.5,
-                        "nDCG@5": 0.3869,
-                        "nDCG@10": 0.3869
+                        "Recall@5": 0.4444,
+                        "Recall@10": 0.7778,
+                        "MRR": 1.0,
+                        "nDCG@5": 0.675,
+                        "nDCG@10": 0.7463
                     },
                     "ranked_chunk_ids": [
                         "WHP-003-P04-C01",
@@ -181,11 +190,11 @@
                 },
                 "BM25": {
                     "metrics": {
-                        "Recall@5": 1.0,
-                        "Recall@10": 1.0,
+                        "Recall@5": 0.2222,
+                        "Recall@10": 0.5556,
                         "MRR": 1.0,
-                        "nDCG@5": 0.8503,
-                        "nDCG@10": 0.8503
+                        "nDCG@5": 0.4704,
+                        "nDCG@10": 0.5642
                     },
                     "ranked_chunk_ids": [
                         "WHP-003-P02-C01",
@@ -212,11 +221,11 @@
                 },
                 "Hybrid_RRF": {
                     "metrics": {
-                        "Recall@5": 0.5,
-                        "Recall@10": 0.5,
+                        "Recall@5": 0.4444,
+                        "Recall@10": 0.5556,
                         "MRR": 1.0,
-                        "nDCG@5": 0.6131,
-                        "nDCG@10": 0.6131
+                        "nDCG@5": 0.6821,
+                        "nDCG@10": 0.6632
                     },
                     "ranked_chunk_ids": [
                         "WHP-003-P02-C01",
@@ -243,28 +252,28 @@
                 },
                 "Hybrid_Reranked": {
                     "metrics": {
-                        "Recall@5": 0.5,
-                        "Recall@10": 0.5,
+                        "Recall@5": 0.4444,
+                        "Recall@10": 0.7778,
                         "MRR": 1.0,
-                        "nDCG@5": 0.6131,
-                        "nDCG@10": 0.6131
+                        "nDCG@5": 0.672,
+                        "nDCG@10": 0.7401
                     },
                     "ranked_chunk_ids": [
                         "WHP-003-P02-C01",
                         "SHB-02-P02-C01",
                         "SHB-02-P01-C01",
                         "WHP-003-P04-C01",
-                        "SHB-05-P02-C01",
-                        "WHP-007-P04-C01",
                         "SHB-02-P05-C01",
                         "WHP-003-P05-C01",
-                        "SHB-02-P04-C01",
                         "SHB-02-P03-C01",
                         "WHP-002-P02-C01",
+                        "SHB-02-P04-C01",
+                        "WHP-003-P01-C01",
+                        "WHP-007-P04-C01",
+                        "SHB-05-P02-C01",
                         "WHP-003-P02-C02",
                         "SHB-02-P02-C02",
                         "WHP-003-P03-C01",
-                        "WHP-003-P01-C01",
                         "WHP-005-P02-C01",
                         "WHP-016-P02-C01",
                         "WHP-006-P02-C02",
@@ -282,7 +291,12 @@
                 "WHP-009-P02-C02": 3,
                 "WHP-009-P03-C01": 2,
                 "WHP-009-P03-C02": 3,
-                "WHP-009-P03-C03": 2
+                "WHP-009-P03-C03": 2,
+                "SHB-04-P02-C01": 3,
+                "SHB-04-P03-C01": 3,
+                "SHB-04-P03-C02": 3,
+                "SHB-04-P03-C03": 2,
+                "WHP-009-P04-C01": 2
             },
             "methods": {
                 "Semantic": {
@@ -290,8 +304,8 @@
                         "Recall@5": 0.2,
                         "Recall@10": 0.4,
                         "MRR": 0.25,
-                        "nDCG@5": 0.0744,
-                        "nDCG@10": 0.2015
+                        "nDCG@5": 0.1188,
+                        "nDCG@10": 0.2665
                     },
                     "ranked_chunk_ids": [
                         "WHP-008-P05-C02",
@@ -318,11 +332,11 @@
                 },
                 "BM25": {
                     "metrics": {
-                        "Recall@5": 0.2,
-                        "Recall@10": 0.4,
+                        "Recall@5": 0.1,
+                        "Recall@10": 0.2,
                         "MRR": 0.5,
-                        "nDCG@5": 0.2543,
-                        "nDCG@10": 0.3118
+                        "nDCG@5": 0.214,
+                        "nDCG@10": 0.2017
                     },
                     "ranked_chunk_ids": [
                         "WHP-010-P04-C01",
@@ -349,11 +363,11 @@
                 },
                 "Hybrid_RRF": {
                     "metrics": {
-                        "Recall@5": 0.4,
-                        "Recall@10": 0.4,
+                        "Recall@5": 0.2,
+                        "Recall@10": 0.3,
                         "MRR": 0.5,
-                        "nDCG@5": 0.3406,
-                        "nDCG@10": 0.3406
+                        "nDCG@5": 0.2867,
+                        "nDCG@10": 0.2527
                     },
                     "ranked_chunk_ids": [
                         "WHP-008-P05-C02",
@@ -380,18 +394,18 @@
                 },
                 "Hybrid_Reranked": {
                     "metrics": {
-                        "Recall@5": 0.2,
-                        "Recall@10": 0.4,
-                        "MRR": 0.3333,
-                        "nDCG@5": 0.2015,
-                        "nDCG@10": 0.263
+                        "Recall@5": 0.4,
+                        "Recall@10": 0.5,
+                        "MRR": 1.0,
+                        "nDCG@5": 0.675,
+                        "nDCG@10": 0.5587
                     },
                     "ranked_chunk_ids": [
-                        "SHB-04-P02-C01",
                         "WHP-009-P04-C01",
+                        "SHB-04-P02-C01",
                         "WHP-009-P02-C01",
-                        "SHB-04-P05-C01",
                         "SHB-04-P03-C02",
+                        "SHB-04-P05-C01",
                         "WHP-009-P03-C01",
                         "WHP-009-P05-C01",
                         "SHB-04-P01-C01",
@@ -399,12 +413,12 @@
                         "WHP-008-P05-C02",
                         "WHP-002-P03-C02",
                         "WHP-008-P03-C03",
-                        "SHB-07-P03-C03",
                         "WHP-010-P04-C01",
+                        "SHB-07-P03-C03",
                         "SHB-01-P03-C03",
                         "SHB-10-P03-C01",
-                        "SHB-06-P03-C03",
                         "WHP-015-P03-C03",
+                        "SHB-06-P03-C03",
                         "SHB-03-P03-C03",
                         "SHB-06-P01-C01"
                     ]
@@ -419,16 +433,22 @@
                 "WHP-015-P03-C01": 3,
                 "WHP-015-P03-C02": 3,
                 "WHP-015-P03-C03": 2,
-                "WHP-015-P04-C01": 2
+                "WHP-015-P04-C01": 2,
+                "WHP-015-P02-C02": 2,
+                "WHP-015-P05-C02": 2,
+                "WHP-015-P05-C01": 2,
+                "WHP-014-P02-C02": 2,
+                "WHP-014-P03-C02": 3,
+                "SHB-08-P03-C03": 2
             },
             "methods": {
                 "Semantic": {
                     "metrics": {
-                        "Recall@5": 0.0,
-                        "Recall@10": 0.2,
-                        "MRR": 0.125,
-                        "nDCG@5": 0.0,
-                        "nDCG@10": 0.1271
+                        "Recall@5": 0.2727,
+                        "Recall@10": 0.5455,
+                        "MRR": 0.5,
+                        "nDCG@5": 0.2454,
+                        "nDCG@10": 0.4217
                     },
                     "ranked_chunk_ids": [
                         "SHB-06-P03-C03",
@@ -447,19 +467,19 @@
                         "SHB-03-P03-C03",
                         "WHP-008-P03-C04",
                         "WHP-010-P03-C04",
+                        "WHP-009-P03-C04",
                         "WHP-001-P03-C04",
                         "WHP-005-P03-C04",
-                        "WHP-009-P03-C04",
-                        "WHP-004-P03-C04"
+                        "WHP-003-P03-C04"
                     ]
                 },
                 "BM25": {
                     "metrics": {
-                        "Recall@5": 0.4,
-                        "Recall@10": 0.6,
+                        "Recall@5": 0.2727,
+                        "Recall@10": 0.4545,
                         "MRR": 1.0,
-                        "nDCG@5": 0.512,
-                        "nDCG@10": 0.6463
+                        "nDCG@5": 0.5444,
+                        "nDCG@10": 0.5708
                     },
                     "ranked_chunk_ids": [
                         "WHP-015-P02-C01",
@@ -486,11 +506,11 @@
                 },
                 "Hybrid_RRF": {
                     "metrics": {
-                        "Recall@5": 0.2,
-                        "Recall@10": 0.4,
+                        "Recall@5": 0.2727,
+                        "Recall@10": 0.5455,
                         "MRR": 1.0,
-                        "nDCG@5": 0.403,
-                        "nDCG@10": 0.4606
+                        "nDCG@5": 0.5335,
+                        "nDCG@10": 0.5459
                     },
                     "ranked_chunk_ids": [
                         "WHP-015-P02-C01",
@@ -517,31 +537,31 @@
                 },
                 "Hybrid_Reranked": {
                     "metrics": {
-                        "Recall@5": 0.6,
-                        "Recall@10": 0.6,
+                        "Recall@5": 0.3636,
+                        "Recall@10": 0.5455,
                         "MRR": 1.0,
-                        "nDCG@5": 0.6679,
-                        "nDCG@10": 0.6679
+                        "nDCG@5": 0.6845,
+                        "nDCG@10": 0.6214
                     },
                     "ranked_chunk_ids": [
                         "WHP-015-P02-C01",
                         "WHP-015-P04-C01",
                         "SHB-06-P03-C03",
-                        "WHP-015-P02-C02",
                         "WHP-015-P03-C01",
-                        "WHP-014-P05-C02",
-                        "WHP-015-P05-C02",
-                        "WHP-008-P03-C01",
+                        "WHP-015-P02-C02",
                         "WHP-015-P01-C01",
+                        "WHP-014-P05-C02",
+                        "WHP-008-P03-C01",
+                        "WHP-015-P05-C02",
                         "SHB-08-P03-C03",
                         "WHP-016-P02-C01",
                         "SHB-07-P03-C03",
-                        "WHP-014-P03-C02",
+                        "WHP-015-P05-C01",
                         "WHP-014-P02-C02",
                         "SHB-06-P03-C02",
-                        "WHP-015-P05-C01",
-                        "SHB-07-P03-C02",
+                        "WHP-014-P03-C02",
                         "WHP-008-P02-C02",
+                        "SHB-07-P03-C02",
                         "WHP-010-P03-C02",
                         "SHB-10-P03-C01"
                     ]
@@ -557,7 +577,8 @@
                 "WHP-019-P03-C01": 3,
                 "WHP-019-P03-C02": 2,
                 "WHP-019-P03-C03": 2,
-                "WHP-019-P04-C01": 2
+                "WHP-019-P04-C01": 2,
+                "SHB-10-P02-C01": 3
             },
             "methods": {
                 "Semantic": {
@@ -576,28 +597,28 @@
                         "WHP-014-P03-C02",
                         "SHB-01-P03-C03",
                         "WHP-010-P03-C02",
-                        "WHP-006-P03-C04",
                         "WHP-002-P03-C04",
-                        "WHP-004-P03-C04",
-                        "WHP-018-P03-C04",
                         "WHP-003-P03-C04",
+                        "WHP-006-P03-C04",
+                        "WHP-018-P03-C04",
+                        "WHP-004-P03-C04",
                         "WHP-011-P03-C04",
+                        "WHP-005-P03-C04",
                         "WHP-009-P03-C04",
                         "WHP-001-P03-C04",
-                        "WHP-005-P03-C04",
-                        "WHP-010-P03-C04",
                         "WHP-008-P03-C04",
+                        "WHP-010-P03-C04",
                         "WHP-002-P03-C03",
                         "WHP-018-P05-C02"
                     ]
                 },
                 "BM25": {
                     "metrics": {
-                        "Recall@5": 0.0,
-                        "Recall@10": 0.1667,
-                        "MRR": 0.1429,
-                        "nDCG@5": 0.0,
-                        "nDCG@10": 0.1419
+                        "Recall@5": 0.1429,
+                        "Recall@10": 0.2857,
+                        "MRR": 0.2,
+                        "nDCG@5": 0.1559,
+                        "nDCG@10": 0.2594
                     },
                     "ranked_chunk_ids": [
                         "WHP-019-P01-C01",
@@ -625,10 +646,10 @@
                 "Hybrid_RRF": {
                     "metrics": {
                         "Recall@5": 0.0,
-                        "Recall@10": 0.0,
-                        "MRR": 0.0833,
+                        "Recall@10": 0.1429,
+                        "MRR": 0.125,
                         "nDCG@5": 0.0,
-                        "nDCG@10": 0.0
+                        "nDCG@10": 0.1136
                     },
                     "ranked_chunk_ids": [
                         "WHP-002-P02-C02",
@@ -643,11 +664,11 @@
                         "SHB-03-P03-C03",
                         "WHP-010-P03-C02",
                         "WHP-019-P02-C01",
-                        "WHP-006-P03-C04",
-                        "SHB-01-P02-C01",
                         "WHP-002-P03-C04",
+                        "SHB-01-P02-C01",
+                        "WHP-003-P03-C04",
                         "SHB-03-P03-C02",
-                        "WHP-004-P03-C04",
+                        "WHP-006-P03-C04",
                         "WHP-006-P03-C03",
                         "WHP-018-P03-C04",
                         "WHP-016-P02-C02"
@@ -655,15 +676,15 @@
                 },
                 "Hybrid_Reranked": {
                     "metrics": {
-                        "Recall@5": 0.1667,
-                        "Recall@10": 0.1667,
-                        "MRR": 0.3333,
-                        "nDCG@5": 0.2277,
-                        "nDCG@10": 0.2129
+                        "Recall@5": 0.2857,
+                        "Recall@10": 0.2857,
+                        "MRR": 1.0,
+                        "nDCG@5": 0.6045,
+                        "nDCG@10": 0.5402
                     },
                     "ranked_chunk_ids": [
-                        "WHP-002-P02-C02",
                         "SHB-10-P02-C01",
+                        "WHP-002-P02-C02",
                         "WHP-019-P02-C01",
                         "SHB-10-P01-C01",
                         "WHP-019-P01-C01",
@@ -672,14 +693,14 @@
                         "SHB-03-P03-C02",
                         "SHB-01-P02-C01",
                         "WHP-006-P03-C03",
-                        "WHP-002-P03-C04",
                         "WHP-016-P02-C02",
+                        "WHP-002-P03-C04",
                         "SHB-06-P03-C03",
-                        "WHP-018-P03-C04",
-                        "WHP-010-P03-C02",
                         "WHP-018-P05-C02",
-                        "WHP-004-P03-C04",
+                        "WHP-010-P03-C02",
                         "SHB-01-P03-C03",
+                        "WHP-018-P03-C04",
+                        "WHP-003-P03-C04",
                         "WHP-006-P03-C04",
                         "WHP-014-P03-C02"
                     ]
@@ -694,16 +715,19 @@
                 "SHB-05-P03-C01": 2,
                 "SHB-05-P03-C02": 3,
                 "SHB-05-P03-C03": 2,
-                "SHB-05-P04-C01": 1
+                "SHB-05-P04-C01": 1,
+                "WHP-007-P02-C01": 3,
+                "WHP-007-P02-C02": 2,
+                "SHB-09-P02-C01": 1
             },
             "methods": {
                 "Semantic": {
                     "metrics": {
-                        "Recall@5": 0.0,
-                        "Recall@10": 0.2,
-                        "MRR": 0.1667,
-                        "nDCG@5": 0.0,
-                        "nDCG@10": 0.1708
+                        "Recall@5": 0.375,
+                        "Recall@10": 0.5,
+                        "MRR": 1.0,
+                        "nDCG@5": 0.3982,
+                        "nDCG@10": 0.493
                     },
                     "ranked_chunk_ids": [
                         "SHB-09-P02-C01",
@@ -732,7 +756,7 @@
                     "metrics": {
                         "Recall@5": 0.0,
                         "Recall@10": 0.0,
-                        "MRR": 0.0,
+                        "MRR": 0.0769,
                         "nDCG@5": 0.0,
                         "nDCG@10": 0.0
                     },
@@ -761,11 +785,11 @@
                 },
                 "Hybrid_RRF": {
                     "metrics": {
-                        "Recall@5": 0.0,
-                        "Recall@10": 0.0,
-                        "MRR": 0.0833,
-                        "nDCG@5": 0.0,
-                        "nDCG@10": 0.0
+                        "Recall@5": 0.375,
+                        "Recall@10": 0.375,
+                        "MRR": 0.5,
+                        "nDCG@5": 0.3629,
+                        "nDCG@10": 0.3303
                     },
                     "ranked_chunk_ids": [
                         "SHB-05-P01-C01",
@@ -792,29 +816,29 @@
                 },
                 "Hybrid_Reranked": {
                     "metrics": {
-                        "Recall@5": 0.2,
-                        "Recall@10": 0.2,
-                        "MRR": 0.5,
-                        "nDCG@5": 0.3026,
-                        "nDCG@10": 0.3026
+                        "Recall@5": 0.5,
+                        "Recall@10": 0.5,
+                        "MRR": 1.0,
+                        "nDCG@5": 0.6533,
+                        "nDCG@10": 0.5945
                     },
                     "ranked_chunk_ids": [
                         "WHP-007-P02-C02",
                         "SHB-05-P02-C01",
                         "WHP-007-P02-C01",
-                        "WHP-002-P02-C01",
                         "SHB-09-P02-C01",
+                        "WHP-002-P02-C01",
                         "SHB-05-P01-C01",
                         "WHP-002-P04-C01",
-                        "WHP-016-P04-C01",
-                        "WHP-008-P02-C01",
-                        "WHP-012-P02-C01",
-                        "WHP-017-P02-C01",
                         "WHP-010-P04-C01",
+                        "WHP-008-P02-C01",
+                        "WHP-016-P04-C01",
                         "WHP-005-P02-C01",
-                        "WHP-007-P01-C01",
+                        "WHP-017-P02-C01",
                         "WHP-001-P04-C01",
                         "WHP-006-P02-C01",
+                        "WHP-012-P02-C01",
+                        "WHP-007-P01-C01",
                         "WHP-013-P02-C01",
                         "SHB-06-P01-C01",
                         "SHB-09-P01-C01",
@@ -928,33 +952,33 @@
                 },
                 "Hybrid_Reranked": {
                     "metrics": {
-                        "Recall@5": 0.25,
+                        "Recall@5": 0.5,
                         "Recall@10": 0.5,
-                        "MRR": 0.3333,
-                        "nDCG@5": 0.2463,
-                        "nDCG@10": 0.4106
+                        "MRR": 0.5,
+                        "nDCG@5": 0.5572,
+                        "nDCG@10": 0.5572
                     },
                     "ranked_chunk_ids": [
                         "WHP-007-P02-C02",
-                        "WHP-007-P02-C01",
                         "SHB-06-P03-C02",
+                        "SHB-06-P02-C01",
+                        "WHP-007-P02-C01",
+                        "SHB-05-P02-C01",
+                        "SHB-06-P01-C01",
                         "WHP-016-P02-C01",
                         "WHP-002-P02-C01",
-                        "SHB-05-P02-C01",
-                        "SHB-06-P02-C01",
                         "WHP-002-P02-C02",
-                        "SHB-06-P01-C01",
-                        "SHB-03-P03-C03",
+                        "WHP-007-P01-C01",
                         "WHP-016-P03-C01",
+                        "SHB-03-P03-C03",
+                        "WHP-011-P02-C01",
                         "SHB-07-P02-C01",
                         "WHP-010-P04-C01",
                         "WHP-015-P02-C01",
-                        "WHP-011-P02-C01",
-                        "WHP-007-P01-C01",
-                        "WHP-017-P02-C01",
                         "WHP-014-P02-C01",
-                        "SHB-08-P01-C01",
-                        "SHB-02-P01-C01"
+                        "WHP-017-P02-C01",
+                        "SHB-02-P01-C01",
+                        "SHB-08-P01-C01"
                     ]
                 }
             }
@@ -963,16 +987,23 @@
             "query_id": "Q008",
             "query": "How should pedestrian routes be kept clear?",
             "relevant_chunks": {
-                "WHP-004-P02-C01": 3
+                "WHP-004-P02-C01": 3,
+                "WHP-004-P02-C02": 2,
+                "WHP-004-P03-C01": 3,
+                "WHP-004-P03-C02": 2,
+                "WHP-004-P03-C03": 2,
+                "WHP-004-P04-C01": 2,
+                "WHP-016-P03-C01": 2,
+                "WHP-001-P02-C02": 2
             },
             "methods": {
                 "Semantic": {
                     "metrics": {
                         "Recall@5": 0.0,
-                        "Recall@10": 1.0,
-                        "MRR": 0.1,
+                        "Recall@10": 0.375,
+                        "MRR": 0.1429,
                         "nDCG@5": 0.0,
-                        "nDCG@10": 0.2891
+                        "nDCG@10": 0.2791
                     },
                     "ranked_chunk_ids": [
                         "WHP-006-P02-C02",
@@ -999,11 +1030,11 @@
                 },
                 "BM25": {
                     "metrics": {
-                        "Recall@5": 1.0,
-                        "Recall@10": 1.0,
+                        "Recall@5": 0.25,
+                        "Recall@10": 0.5,
                         "MRR": 0.5,
-                        "nDCG@5": 0.6309,
-                        "nDCG@10": 0.6309
+                        "nDCG@5": 0.3629,
+                        "nDCG@10": 0.4724
                     },
                     "ranked_chunk_ids": [
                         "WHP-006-P02-C02",
@@ -1030,11 +1061,11 @@
                 },
                 "Hybrid_RRF": {
                     "metrics": {
-                        "Recall@5": 1.0,
-                        "Recall@10": 1.0,
+                        "Recall@5": 0.125,
+                        "Recall@10": 0.375,
                         "MRR": 0.5,
-                        "nDCG@5": 0.6309,
-                        "nDCG@10": 0.6309
+                        "nDCG@5": 0.2874,
+                        "nDCG@10": 0.4273
                     },
                     "ranked_chunk_ids": [
                         "WHP-006-P02-C02",
@@ -1061,11 +1092,11 @@
                 },
                 "Hybrid_Reranked": {
                     "metrics": {
-                        "Recall@5": 1.0,
-                        "Recall@10": 1.0,
+                        "Recall@5": 0.5,
+                        "Recall@10": 0.625,
                         "MRR": 1.0,
-                        "nDCG@5": 1.0,
-                        "nDCG@10": 1.0
+                        "nDCG@5": 0.8524,
+                        "nDCG@10": 0.7617
                     },
                     "ranked_chunk_ids": [
                         "WHP-004-P02-C01",
@@ -1073,14 +1104,14 @@
                         "WHP-004-P03-C02",
                         "WHP-006-P02-C02",
                         "WHP-004-P03-C01",
-                        "WHP-004-P01-C01",
                         "SHB-03-P02-C02",
                         "SHB-03-P04-C01",
+                        "WHP-004-P01-C01",
                         "WHP-016-P03-C01",
-                        "SHB-03-P02-C01",
-                        "SHB-01-P02-C01",
-                        "SHB-03-P03-C02",
                         "WHP-011-P02-C02",
+                        "SHB-03-P02-C01",
+                        "SHB-03-P03-C02",
+                        "SHB-01-P02-C01",
                         "WHP-006-P03-C02",
                         "WHP-001-P02-C02",
                         "WHP-018-P02-C02",

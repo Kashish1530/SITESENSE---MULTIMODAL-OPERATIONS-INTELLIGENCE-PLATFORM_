@@ -17,8 +17,17 @@ from agentic.compliance_engine import evaluate_inspection_compliance
 load_dotenv()
 conn = psycopg2.connect(os.getenv("DATABASE_URL"))
 cur = conn.cursor()
-cur.execute("SELECT id FROM inspections LIMIT 1;")
+cur.execute("""
+    SELECT i.id 
+    FROM inspections i 
+    JOIN media m ON m.inspection_id = i.id 
+    JOIN detections d ON d.media_id = m.id 
+    LIMIT 1;
+""")
 row = cur.fetchone()
+if not row:
+    cur.execute("SELECT id FROM inspections LIMIT 1;")
+    row = cur.fetchone()
 conn.close()
 
 if not row:
@@ -30,14 +39,17 @@ print(f"Running Automated Compliance Engine on Inspection: {insp_id}...")
 result = evaluate_inspection_compliance(insp_id)
 
 print("\n" + "=" * 80)
-print(f"RESULT: {result['summary']}")
-print(f"Violations Flagged: {result['violations_flagged']}")
-print("=" * 80)
-
-print("\nFindings Created:")
-for f in result["findings"]:
-    status_tag = f"[{f['status'].upper()}]"
-    print(f" {status_tag} {f['rule']}")
+if "summary" in result:
+    print(f"RESULT: {result['summary']}")
+    print(f"Violations Flagged: {result['violations_flagged']}")
+    print("=" * 80)
+    print("\nFindings Created:")
+    for f in result.get("findings", []):
+        status_tag = f"[{f['status'].upper()}]"
+        print(f" {status_tag} {f['rule']}")
+else:
+    print(f"STATUS: {result.get('status')} - {result.get('message')}")
+    print("=" * 80)
     print(f"     Policy Clause: {f['policy_ref']}")
     if f.get("reason"):
         print(f"     Violation Reason: {f['reason']}")

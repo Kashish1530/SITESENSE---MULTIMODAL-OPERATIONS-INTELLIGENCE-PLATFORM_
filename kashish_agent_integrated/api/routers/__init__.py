@@ -1,3 +1,0 @@
-"""
-SITESENSE - API Routers Package
-"""

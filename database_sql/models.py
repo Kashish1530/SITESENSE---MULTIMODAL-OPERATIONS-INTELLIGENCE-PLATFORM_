@@ -6,7 +6,7 @@ SQLAlchemy 2.0 ORM Models for Neon Database / PostgreSQL
 import uuid
 from datetime import datetime, date
 from decimal import Decimal
-from typing import Optional, List, Any
+from typing import Optional, List, Any, Dict
 from sqlalchemy import (
     String,
     Text,

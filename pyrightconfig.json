@@ -1,0 +1,17 @@
+{
+  "include": [
+    "backend",
+    "database_sql",
+    "agentic",
+    "genai"
+  ],
+  "pythonPath": "C:\\Users\\kashish\\AppData\\Local\\Python\\pythoncore-3.14-64\\python.exe",
+  "extraPaths": [
+    ".",
+    "backend",
+    "database_sql",
+    "C:\\Users\\kashish\\AppData\\Local\\Python\\pythoncore-3.14-64\\Lib\\site-packages"
+  ],
+  "reportMissingImports": "none",
+  "reportMissingTypeStubs": false
+}

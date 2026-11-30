@@ -15,16 +15,11 @@ from app.api.deps import verify_site_access
 
 from genai.ingestion.text_extractor import extract_pdf_text
 from genai.ingestion.chunker import create_document_chunks, validate_chunks
-from genai.embeddings.embedding_services import (
-    load_embedding_model,
-    generate_embeddings,
-    build_embedding_records,
-)
-
 
 @lru_cache(maxsize=1)
 def get_embedding_model():
     """Load the embedding model once and reuse it."""
+    from genai.embeddings.embedding_services import load_embedding_model
     return load_embedding_model()
 
 
@@ -114,6 +109,7 @@ class PolicyIngestionService:
 
             validate_chunks(chunks)
 
+            from genai.embeddings.embedding_services import generate_embeddings, build_embedding_records
             model = get_embedding_model()
             vectors = generate_embeddings(model, chunks)
             records = build_embedding_records(chunks, vectors)

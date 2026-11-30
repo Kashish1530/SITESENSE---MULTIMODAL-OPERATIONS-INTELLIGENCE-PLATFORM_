@@ -30,9 +30,7 @@ import type {
 } from '../../inspections/types'
 import {
     batchUploadMediaApi,
-    createInspectionApi,
     generateReportApi,
-    getJobStatusApi,
     getSitesApi,
     getStoredAccessToken,
 } from '../../api/client'
@@ -403,92 +401,47 @@ export default function UploadPage({
 
         const filesToUpload = selectedFiles.map(item => item.file)
         const site = activeSites.find(s => s.id === selectedSiteId) || activeSites[0] || { name: 'Main Facility' }
-        let targetInspectionId = inspections[0]?.id || globalThis.crypto?.randomUUID?.() || 'inspection-id'
-        const isUuidStr = (val: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val)
+        const targetInspectionId = inspections[0]?.id || globalThis.crypto?.randomUUID?.() || 'inspection-id'
 
         try {
-            // Stage 1: Upload to MinIO & Backend (triggers YOLO best_3+best_2 -> Annotated Image -> OCR JSON -> Neon)
+            // Stage 1: Upload to MinIO & Backend
             let uploadCompleted = false
-            let uploadResponse: any = null
+            const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetInspectionId)
 
-            if (getStoredAccessToken()) {
+            if (isUuid && getStoredAccessToken()) {
                 try {
-                    if ((!isUuidStr(targetInspectionId) || !inspections[0]) && isUuidStr(selectedSiteId)) {
-                        const createdInsp = await createInspectionApi(
-                            selectedSiteId,
-                            `${inspectionName} (${selectedZone})`,
-                        )
-                        if (createdInsp?.id) {
-                            targetInspectionId = createdInsp.id
-                        }
-                    }
-
-                    if (isUuidStr(targetInspectionId)) {
-                        setPipelineStage('streaming')
-                        uploadResponse = await batchUploadMediaApi(targetInspectionId, filesToUpload, progress => {
-                            setUploadProgress(Math.min(45, Math.max(10, Math.round(progress * 0.45))))
-                        })
-                        uploadCompleted = true
-                    }
+                    setPipelineStage('streaming')
+                    await batchUploadMediaApi(targetInspectionId, filesToUpload, progress => {
+                        setUploadProgress(Math.min(75, Math.max(10, Math.round(progress * 0.75))))
+                    })
+                    uploadCompleted = true
                 } catch (apiErr) {
                     console.warn('Backend live batch upload failed, continuing with MinIO simulated pipeline:', apiErr)
                 }
             }
 
-            let jobResultPayload: any = null
-            if (uploadCompleted && uploadResponse?.job_id) {
-                setPipelineStage('metadata')
-                setUploadProgress(50)
-
-                // Poll Celery/Redis job status via /api/v1/jobs/{job_id}
-                const maxPolls = 180 // up to ~4.5 minutes for 15-20 image batches
-                for (let attempt = 0; attempt < maxPolls; attempt++) {
-                    await new Promise(r => setTimeout(r, 1500))
-                    const job = await getJobStatusApi(uploadResponse.job_id)
-                    setPipelineStage(job.status === 'queued' ? 'metadata' : 'ai_inference')
-                    setUploadProgress(Math.min(99, 50 + Math.round((job.progress || 0) * 0.49)))
-
-                    if (job.status === 'completed') {
-                        jobResultPayload = job.result_payload || {}
-                        break
-                    }
-                    if (job.status === 'failed') {
-                        throw new Error(job.error_message || 'Background Celery processing failed.')
-                    }
-                }
-            } else if (!uploadCompleted) {
+            if (!uploadCompleted) {
                 // Smooth simulated progress
                 for (let p = 15; p <= 75; p += 15) {
                     await new Promise(r => setTimeout(r, 200))
                     setUploadProgress(p)
                 }
-                setPipelineStage('metadata')
-                setUploadProgress(85)
-                await new Promise(r => setTimeout(r, 400))
-                setPipelineStage('ai_inference')
-                setUploadProgress(95)
-                await new Promise(r => setTimeout(r, 600))
             }
+
+            // Stage 2: Database & Metadata Registration
+            setPipelineStage('metadata')
+            setUploadProgress(85)
+            await new Promise(r => setTimeout(r, 400))
+
+            // Stage 3: AI Inference (PPE & Clear Zones)
+            setPipelineStage('ai_inference')
+            setUploadProgress(95)
+            await new Promise(r => setTimeout(r, 600))
 
             // Stage 4: Done
             setUploadProgress(100)
             setPipelineStage('completed')
             setIsUploading(false)
-
-            const uploadedItems: any[] = uploadResponse?.uploaded || []
-            const totalDetections =
-                jobResultPayload?.total_detections ??
-                uploadedItems.reduce(
-                    (sum, m) => sum + (m?.detection_summary?.total_detections || 0),
-                    0,
-                )
-            const totalOcrReports =
-                jobResultPayload?.total_ocr_reports ??
-                uploadedItems.filter(m => m?.ocr_summary?.report_id).length
-            const totalSnapshots = (jobResultPayload?.items || []).reduce(
-                (sum: number, item: any) => sum + (item?.evidence_snapshots_count || 0),
-                0,
-            )
 
             const newRecord: UploadRecordItem = {
                 id: `up-${Date.now()}`,
@@ -506,9 +459,7 @@ export default function UploadPage({
 
             setRecentUploads(prev => [newRecord, ...prev])
             setSuccessMessage(
-                uploadCompleted
-                    ? `Uploaded ${selectedFiles.length} file(s) to MinIO, processed via Redis/Celery (YOLO best_3 + best_2: ${totalDetections} detections${totalSnapshots > 0 ? `, ${totalSnapshots} evidence snapshots` : ''}), and persisted ${totalOcrReports} OCR JSON report(s) to Neon.`
-                    : `Successfully uploaded ${selectedFiles.length} file(s) to MinIO bucket 'sitesense-media' and logged metadata in PostgreSQL.`
+                `Successfully uploaded ${selectedFiles.length} file(s) to MinIO bucket 'sitesense-media' and logged metadata in PostgreSQL.`
             )
 
             // Reset selected files

@@ -75,8 +75,9 @@ class RoleChecker:
 # Role-specific dependency shortcuts
 require_admin = RoleChecker(["admin"])
 require_manager = RoleChecker(["admin", "manager"])
-require_reviewer = RoleChecker(["admin", "reviewer"])
-require_field = RoleChecker(["admin", "manager", "field", "reviewer"])
+require_policy_uploader = RoleChecker(["admin", "manager", "reviewer", "supervisor"])
+require_reviewer = RoleChecker(["admin", "reviewer", "supervisor"])
+require_field = RoleChecker(["admin", "manager", "field", "reviewer", "supervisor", "employee"])
 
 
 def verify_site_access(site_id: uuid.UUID, user: User, db: Session) -> bool:

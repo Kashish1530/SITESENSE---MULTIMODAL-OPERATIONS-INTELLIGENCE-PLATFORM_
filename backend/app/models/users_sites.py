@@ -44,7 +44,7 @@ class User(Base, TimestampMixin):
         doc="Assigned primary site ID",
     )
     gender: Mapped[Optional[str]] = mapped_column(
-        String(20), default="Unspecified", nullable=True, doc="Gender identity"
+        String(20), default=None, nullable=True, doc="Gender identity"
     )
     phone_number: Mapped[Optional[str]] = mapped_column(
         String(50), nullable=True, doc="Contact telephone number"
@@ -177,16 +177,16 @@ class Site(Base, TimestampMixin):
         doc="Site type (retail, warehouse, construction, service_centre, depot)",
     )
     city: Mapped[Optional[str]] = mapped_column(
-        String(100), default="London", nullable=True, doc="City where site is situated"
+        String(100), default=None, nullable=True, doc="City where site is situated"
     )
     state: Mapped[Optional[str]] = mapped_column(
-        String(100), default="Greater London", nullable=True, doc="State or province"
+        String(100), default=None, nullable=True, doc="State or province"
     )
     country: Mapped[Optional[str]] = mapped_column(
-        String(100), default="United Kingdom", nullable=True, doc="Country location"
+        String(100), default=None, nullable=True, doc="Country location"
     )
     pincode: Mapped[Optional[str]] = mapped_column(
-        String(20), default="E1 6AN", nullable=True, doc="Postal/PIN code"
+        String(20), default=None, nullable=True, doc="Postal/PIN code"
     )
     active: Mapped[bool] = mapped_column(
         "is_active",

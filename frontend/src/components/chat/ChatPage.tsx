@@ -95,10 +95,44 @@ function renderInlineFormatting(text: string) {
         .replace(/^\s*([*\-•])\s+/, '')
         .replace(/\s+\*\s+/g, ' — ')
 
-    const tokens = cleanText.split(/(\*\*[^*]+\*\*|\[[A-Z0-9\s,\-.]+\]|\b\d+(?:\.\d+)?\s*(?:m(?:eters?)?|ft|feet|%|cm)\b)/g)
+    const tokens = cleanText.split(/(\[[^\]]+\]\((?:https?:\/\/[^\s)]+|\/[^\s)]+)\)|\*\*[^*]+\*\*|https?:\/\/[^\s)]+|\[[A-Z0-9\s,\-.]+\]|\b\d+(?:\.\d+)?\s*(?:m(?:eters?)?|ft|feet|%|cm)\b)/g)
 
     return tokens.map((token, idx) => {
         if (!token) return null
+
+        // Markdown link: [label](url)
+        const mdLinkMatch = token.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+|\/[^\s)]+)\)$/)
+        if (mdLinkMatch) {
+            const label = mdLinkMatch[1]
+            const rawUrl = mdLinkMatch[2]
+            const href = rawUrl.startsWith('/') ? `http://localhost:8000${rawUrl}` : rawUrl
+            return (
+                <a
+                    key={idx}
+                    href={href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-semibold text-blue-700 underline decoration-blue-400 underline-offset-2 hover:text-blue-900"
+                >
+                    {label}
+                </a>
+            )
+        }
+
+        // Bare URL: http://... or https://...
+        if (/^https?:\/\/[^\s)]+$/.test(token)) {
+            return (
+                <a
+                    key={idx}
+                    href={token}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-blue-700 underline decoration-blue-400 underline-offset-2 hover:text-blue-900 break-all"
+                >
+                    {token}
+                </a>
+            )
+        }
 
         // Bold text: **content**
         if (token.startsWith('**') && token.endsWith('**') && token.length >= 4) {

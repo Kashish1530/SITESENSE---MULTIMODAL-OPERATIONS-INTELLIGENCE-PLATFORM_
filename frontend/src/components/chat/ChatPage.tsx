@@ -8,20 +8,27 @@ import {
     FileSpreadsheet,
     FileText,
     Film,
+    History,
     LoaderCircle,
     MessageSquare,
     Paperclip,
     Plus,
+    RefreshCw,
     Send,
     ShieldAlert,
     ShieldCheck,
     Sparkles,
+    Trash2,
     User,
     X,
 } from 'lucide-react'
 
 import {
+    API_BASE_URL,
     createChatSessionApi,
+    listChatSessionsApi,
+    getChatMessagesApi,
+    deleteChatSessionApi,
     sendChatMessageApi,
     uploadChatAttachmentApi,
     getStoredAccessToken,
@@ -29,6 +36,8 @@ import {
     loginApi,
     approveTicketApi,
     rejectTicketApi,
+    type ChatMessageDto,
+    type ChatSessionSummary,
 } from '../../api/client'
 import type {
     AttachmentType,
@@ -547,6 +556,130 @@ function FormattedMessage({ content }: { content: string }) {
     )
 }
 
+function mapRawCitations(rawCitations: any[]): ChatCitation[] {
+    const seenKeys = new Set<string>()
+    const mapped: ChatCitation[] = []
+
+    for (const c of rawCitations) {
+        const key = `${c.source_file || ''}-${c.page || ''}-${c.clause || ''}`
+        if (!seenKeys.has(key)) {
+            seenKeys.add(key)
+            mapped.push({
+                id: `cite-${mapped.length}`,
+                title: c.clause || c.title || 'Policy Standard',
+                source: c.source_file
+                    ? `${c.source_file}${c.page ? ` · Page ${c.page}` : ''}`
+                    : 'Warehouse Safety Policy',
+                excerpt: c.excerpt || '',
+            })
+        }
+    }
+
+    return mapped
+}
+
+function resolveChatAttachmentUrl(previewUrl?: string): string {
+    if (!previewUrl) return ''
+    if (
+        previewUrl.startsWith('http://') ||
+        previewUrl.startsWith('https://') ||
+        previewUrl.startsWith('blob:')
+    ) {
+        return previewUrl
+    }
+    const base = API_BASE_URL.replace(/\/api\/v1\/?$/, '')
+    return `${base}${previewUrl.startsWith('/') ? '' : '/'}${previewUrl}`
+}
+
+function formatRelativeSessionTime(iso?: string | null): string {
+    if (!iso) return ''
+    const ts = new Date(iso).getTime()
+    if (Number.isNaN(ts)) return ''
+    const diffMins = Math.floor((Date.now() - ts) / 60000)
+    if (diffMins < 1) return 'Just now'
+    if (diffMins < 60) return `${diffMins}m ago`
+    const diffHours = Math.floor(diffMins / 60)
+    if (diffHours < 24) return `${diffHours}h ago`
+    const diffDays = Math.floor(diffHours / 24)
+    if (diffDays === 1) return 'Yesterday'
+    return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+}
+
+function HistoryAttachmentMedia({
+    attachment,
+}: {
+    attachment: ChatAttachment
+}) {
+    const [mediaUrl, setMediaUrl] = useState<string>(attachment.previewUrl || '')
+
+    useEffect(() => {
+        const raw = attachment.previewUrl || ''
+        if (!raw || raw.startsWith('blob:')) {
+            setMediaUrl(raw)
+            return
+        }
+
+        let active = true
+        let createdBlobUrl = ''
+        const resolved = resolveChatAttachmentUrl(raw)
+        const token = getStoredAccessToken()
+
+        fetch(resolved, {
+            headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        })
+            .then(res => {
+                if (!res.ok) throw new Error(`HTTP ${res.status}`)
+                return res.blob()
+            })
+            .then(blob => {
+                if (!active) return
+                createdBlobUrl = URL.createObjectURL(blob)
+                setMediaUrl(createdBlobUrl)
+            })
+            .catch(() => {
+                if (active) setMediaUrl('')
+            })
+
+        return () => {
+            active = false
+            if (createdBlobUrl) URL.revokeObjectURL(createdBlobUrl)
+        }
+    }, [attachment.previewUrl])
+
+    if (attachment.type === 'video') {
+        return (
+            <div className="relative flex h-28 w-full items-center justify-center bg-slate-900">
+                {mediaUrl ? (
+                    <video
+                        src={mediaUrl}
+                        controls
+                        className="h-full w-full object-cover"
+                    />
+                ) : (
+                    <Film size={28} className="text-slate-400" />
+                )}
+            </div>
+        )
+    }
+
+    if (!mediaUrl) {
+        return (
+            <div className="flex h-28 w-full flex-col items-center justify-center bg-slate-900/50 text-slate-300">
+                <Camera size={22} />
+                <span className="mt-1 text-[10px]">Media attached</span>
+            </div>
+        )
+    }
+
+    return (
+        <img
+            src={mediaUrl}
+            alt={attachment.name}
+            className="h-28 w-full object-cover"
+        />
+    )
+}
+
 function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
     const [messages, setMessages] = useState<ChatMessage[]>([
         {
@@ -567,6 +700,10 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
         useState<ChatCitation | null>(null)
     const [isStreaming, setIsStreaming] = useState(false)
     const [attachmentError, setAttachmentError] = useState('')
+    const [chatSessions, setChatSessions] = useState<ChatSessionSummary[]>([])
+    const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
+    const [isLoadingHistory, setIsLoadingHistory] = useState(false)
+    const [isLoadingSessionMessages, setIsLoadingSessionMessages] = useState(false)
     const [ticketState, setTicketState] = useState<Record<string, { status: 'approved' | 'rejected', loading: boolean, approver?: string, time?: string }>>({})
 
     async function handleApproveTicket(ticketId: string) {
@@ -641,6 +778,113 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
             urls.clear()
         }
     }, [])
+
+    async function refreshChatSessions() {
+        const token = getStoredAccessToken()
+        if (!token) return
+        setIsLoadingHistory(true)
+        try {
+            const res = await listChatSessionsApi(30, 0)
+            setChatSessions(res.items || [])
+        } catch {
+            // Keep existing history if backend is unavailable
+        } finally {
+            setIsLoadingHistory(false)
+        }
+    }
+
+    useEffect(() => {
+        void refreshChatSessions()
+    }, [currentUser?.id])
+
+    function mapBackendMessage(dto: ChatMessageDto): ChatMessage {
+        const mappedCitations = mapRawCitations(dto.citations || [])
+        const isAssistant = dto.role === 'assistant'
+        const rawMeta = Array.isArray(dto.attachment_metadata) ? dto.attachment_metadata : []
+
+        const userAttachments: ChatAttachment[] = !isAssistant
+            ? rawMeta.map((att, idx) => ({
+                id: String(att.id || `${dto.id}-att-${idx}`),
+                name: String(att.name || 'Attachment'),
+                previewUrl: resolveChatAttachmentUrl(String(att.preview_url || '')),
+                type: (att.type as AttachmentType) || 'doc',
+                size: typeof att.size === 'number' ? att.size : undefined,
+                storagePath: att.storage_path ? String(att.storage_path) : undefined,
+            }))
+            : []
+
+        return {
+            id: dto.id,
+            role: isAssistant ? 'assistant' : 'user',
+            content: dto.content || '',
+            createdAt: dto.created_at || new Date().toISOString(),
+            attachments: userAttachments.length > 0 ? userAttachments : undefined,
+            citations: mappedCitations.length > 0 ? mappedCitations : undefined,
+            violationSnapshots: isAssistant ? mapViolationSnapshots(rawMeta) : undefined,
+        }
+    }
+
+    async function selectChatSession(session: ChatSessionSummary) {
+        if (isStreaming || isLoadingSessionMessages) return
+        if (activeSessionId === session.id) return
+
+        setIsLoadingSessionMessages(true)
+        setSelectedCitation(null)
+        setAttachmentError('')
+
+        try {
+            const res = await getChatMessagesApi(session.id, 100, 0)
+            backendSessionId.current = session.id
+            setActiveSessionId(session.id)
+
+            const loadedMessages = (res.items || []).map(mapBackendMessage)
+            if (loadedMessages.length === 0) {
+                setMessages([
+                    {
+                        id: createId(),
+                        role: 'assistant',
+                        content: `Resumed conversation "${session.title}". Ask a follow-up question or attach new media.`,
+                        createdAt: new Date().toISOString(),
+                    },
+                ])
+                setCitations([])
+            } else {
+                setMessages(loadedMessages)
+                const lastWithCitations = [...loadedMessages]
+                    .reverse()
+                    .find(m => m.role === 'assistant' && m.citations && m.citations.length > 0)
+                setCitations(lastWithCitations?.citations || [])
+            }
+
+            setIsLiveConnected(true)
+            setActivity([
+                `Loaded session: ${session.title}`,
+                `${loadedMessages.length} message(s) restored from history`,
+            ])
+        } catch (err) {
+            console.warn('Failed to load chat session messages:', err)
+        } finally {
+            setIsLoadingSessionMessages(false)
+        }
+    }
+
+    async function handleDeleteSession(
+        event: React.MouseEvent<HTMLButtonElement>,
+        sessionId: string,
+    ) {
+        event.stopPropagation()
+        if (isStreaming) return
+
+        try {
+            await deleteChatSessionApi(sessionId)
+            setChatSessions(prev => prev.filter(s => s.id !== sessionId))
+            if (activeSessionId === sessionId) {
+                startNewChat()
+            }
+        } catch (err) {
+            console.warn('Failed to delete chat session:', err)
+        }
+    }
 
     function addFiles(fileList: FileList | null) {
         if (!fileList) return
@@ -778,17 +1022,24 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                             )
                                 ? currentUser.siteId
                                 : undefined
+                        const initialTitle = question
+                            ? (question.length > 45 ? `${question.slice(0, 45)}...` : question)
+                            : (sentAttachments[0]?.name
+                                ? `Media: ${sentAttachments[0].name}`
+                                : 'New Conversation')
                         try {
-                            const session = await createChatSessionApi('Operations Assistant', siteUuid)
+                            const session = await createChatSessionApi(initialTitle, siteUuid)
                             backendSessionId.current = session.id
+                            setActiveSessionId(session.id)
                         } catch (initErr: any) {
                             // If token was expired or rejected, clear credentials and perform auto-reauth
                             if (initErr?.status === 401 || String(initErr?.message || '').toLowerCase().includes('expired')) {
                                 clearStoredSession()
                                 const authRes = await loginApi('admin@sitesense.io', 'SiteSense@2026')
                                 token = authRes.token
-                                const session = await createChatSessionApi('Operations Assistant', siteUuid)
+                                const session = await createChatSessionApi(initialTitle, siteUuid)
                                 backendSessionId.current = session.id
+                                setActiveSessionId(session.id)
                             } else {
                                 throw initErr
                             }
@@ -849,21 +1100,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
 
                     if (result?.assistant_message) {
                         const rawCitations = result.citations || result.assistant_message.citations || []
-                        const seenKeys = new Set<string>()
-                        const mappedCitations: ChatCitation[] = []
-
-                        for (const c of rawCitations) {
-                            const key = `${c.source_file || ''}-${c.page || ''}-${c.clause || ''}`
-                            if (!seenKeys.has(key)) {
-                                seenKeys.add(key)
-                                mappedCitations.push({
-                                    id: `cite-${mappedCitations.length}`,
-                                    title: c.clause || c.title || 'Policy Standard',
-                                    source: c.source_file ? `${c.source_file}${c.page ? ` · Page ${c.page}` : ''}` : 'Warehouse Safety Policy',
-                                    excerpt: c.excerpt || '',
-                                })
-                            }
-                        }
+                        const mappedCitations = mapRawCitations(rawCitations)
 
                         const violationSnapshots = mapViolationSnapshots(
                             result.assistant_message.attachment_metadata,
@@ -889,6 +1126,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                             'ReAct reasoning & citation synthesis complete',
                         ])
                         handledByLiveBackend = true
+                        void refreshChatSessions()
                     }
                 } catch (apiErr) {
                     console.warn('Live chat API call fallback:', apiErr)
@@ -928,6 +1166,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
         if (isStreaming) return
 
         backendSessionId.current = null
+        setActiveSessionId(null)
 
         setMessages([
             {
@@ -950,10 +1189,10 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
     return (
         <div className="space-y-5">
             <div>
-                <p className="text-sm font-medium text-blue-600">
+                <p className="text-sm font-semibold text-emerald-700">
                     SiteSense Workspace
                 </p>
-                <h1 className="mt-1 text-2xl font-bold text-slate-900">
+                <h1 className="mt-1 text-2xl font-extrabold tracking-tight text-slate-900">
                     Intelligence Chat
                 </h1>
                 <p className="mt-2 text-sm text-slate-500">
@@ -980,33 +1219,125 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                 </div>
             )}
 
-            <div className="grid min-h-[650px] grid-cols-1 gap-4 xl:grid-cols-[210px_minmax(0,1fr)_260px]">
+            <div className="grid min-h-[650px] grid-cols-1 gap-4 xl:grid-cols-[245px_minmax(0,1fr)_260px]">
                 {/* Conversation sidebar */}
-                <aside className="rounded-2xl border border-slate-200 bg-white p-4">
+                <aside className="flex flex-col rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs">
                     <button
                         type="button"
                         onClick={startNewChat}
                         disabled={isStreaming}
-                        className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-3 py-3 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:opacity-50"
+                        className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 px-3 py-3 text-sm font-semibold text-white shadow-sm transition hover:from-emerald-700 hover:to-teal-700 disabled:opacity-50"
                     >
                         <Plus size={17} />
                         New conversation
                     </button>
 
-                    <div className="mt-6">
-                        <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                            Workspace
-                        </p>
+                    <div className="mt-5 flex min-h-0 flex-1 flex-col">
+                        <div className="mb-2.5 flex items-center justify-between">
+                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                                <History size={13} />
+                                Chat History
+                            </span>
+                            <button
+                                type="button"
+                                aria-label="Refresh chat history"
+                                title="Refresh chat history"
+                                onClick={() => void refreshChatSessions()}
+                                disabled={isLoadingHistory}
+                                className="rounded-md p-1 text-slate-400 transition hover:bg-slate-100 hover:text-emerald-700 disabled:opacity-50"
+                            >
+                                <RefreshCw size={13} className={isLoadingHistory ? 'animate-spin' : ''} />
+                            </button>
+                        </div>
 
-                        <div className="flex items-center gap-2 rounded-lg bg-blue-50 px-3 py-3 text-sm font-medium text-blue-700">
-                            <MessageSquare size={17} />
-                            Current conversation
+                        {activeSessionId === null && (
+                            <div className="mb-2 flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50/90 px-3 py-2.5 text-xs font-semibold text-emerald-800">
+                                <span className="flex items-center gap-2 truncate">
+                                    <MessageSquare size={15} className="shrink-0 text-emerald-600" />
+                                    <span className="truncate">Current conversation</span>
+                                </span>
+                                <span className="ml-2 shrink-0 rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                                    Active
+                                </span>
+                            </div>
+                        )}
+
+                        <div className="max-h-[340px] space-y-1.5 overflow-y-auto pr-1">
+                            {isLoadingHistory && chatSessions.length === 0 ? (
+                                <div className="space-y-2 py-2">
+                                    <div className="h-9 animate-pulse rounded-xl bg-slate-100" />
+                                    <div className="h-9 animate-pulse rounded-xl bg-slate-100" />
+                                    <div className="h-9 animate-pulse rounded-xl bg-slate-100" />
+                                </div>
+                            ) : chatSessions.length === 0 ? (
+                                <p className="rounded-xl border border-dashed border-slate-200 px-3 py-4 text-center text-xs leading-5 text-slate-400">
+                                    No saved conversations yet. Send a message to save history.
+                                </p>
+                            ) : (
+                                chatSessions.map(session => {
+                                    const isActive = activeSessionId === session.id
+                                    const displayTitle =
+                                        session.title && session.title !== 'Operations Assistant'
+                                            ? session.title
+                                            : 'Operations Inquiry'
+                                    const timeLabel = formatRelativeSessionTime(
+                                        session.updated_at || session.created_at,
+                                    )
+
+                                    return (
+                                        <div
+                                            key={session.id}
+                                            className={`group flex items-center gap-1 rounded-xl border px-2.5 py-2 transition ${
+                                                isActive
+                                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900 shadow-2xs'
+                                                    : 'border-transparent text-slate-600 hover:border-slate-200 hover:bg-slate-50'
+                                            }`}
+                                        >
+                                            <button
+                                                type="button"
+                                                onClick={() => void selectChatSession(session)}
+                                                disabled={isStreaming || isLoadingSessionMessages}
+                                                className="flex min-w-0 flex-1 items-start gap-2 text-left disabled:opacity-60"
+                                                title={displayTitle}
+                                            >
+                                                <MessageSquare
+                                                    size={14}
+                                                    className={`mt-0.5 shrink-0 ${
+                                                        isActive ? 'text-emerald-600' : 'text-slate-400'
+                                                    }`}
+                                                />
+                                                <div className="min-w-0 flex-1">
+                                                    <p className="truncate text-xs font-semibold leading-snug">
+                                                        {displayTitle}
+                                                    </p>
+                                                    {timeLabel && (
+                                                        <p className="mt-0.5 text-[10px] text-slate-400">
+                                                            {timeLabel}
+                                                        </p>
+                                                    )}
+                                                </div>
+                                            </button>
+
+                                            <button
+                                                type="button"
+                                                aria-label={`Delete ${displayTitle}`}
+                                                title="Delete conversation"
+                                                onClick={e => void handleDeleteSession(e, session.id)}
+                                                disabled={isStreaming}
+                                                className="shrink-0 rounded-lg p-1 text-slate-400 opacity-0 transition hover:bg-red-50 hover:text-red-600 group-hover:opacity-100 focus:opacity-100 disabled:opacity-0"
+                                            >
+                                                <Trash2 size={13} />
+                                            </button>
+                                        </div>
+                                    )
+                                })
+                            )}
                         </div>
                     </div>
 
-                    <div className="mt-8 rounded-xl bg-slate-50 p-3">
-                        <div className="flex items-center gap-2 text-sm font-semibold text-slate-700">
-                            <Sparkles size={16} className="text-blue-500" />
+                    <div className="mt-5 rounded-xl border border-emerald-200/70 bg-emerald-50/40 p-3">
+                        <div className="flex items-center gap-2 text-sm font-semibold text-slate-800">
+                            <Sparkles size={16} className="text-emerald-600" />
                             Operations Intelligence
                         </div>
                         <p className="mt-2 text-xs leading-5 text-slate-500">
@@ -1019,7 +1350,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                 <section className="flex min-h-[650px] min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
                     <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
                         <div className="flex items-center gap-3">
-                            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
+                            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
                                 <Bot size={22} />
                             </div>
                             <div>
@@ -1045,6 +1376,12 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                     </div>
 
                     <div className="flex-1 space-y-6 overflow-y-auto p-4 sm:p-6">
+                        {isLoadingSessionMessages && (
+                            <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-800">
+                                <LoaderCircle size={15} className="animate-spin" />
+                                Loading conversation history...
+                            </div>
+                        )}
                         {messages.map(message => (
                             <div
                                 key={message.id}
@@ -1055,7 +1392,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                             >
                                 <div
                                     className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${message.role === 'assistant'
-                                        ? 'bg-blue-50 text-blue-600'
+                                        ? 'bg-emerald-50 text-emerald-700'
                                         : 'bg-slate-100 text-slate-600'
                                         }`}
                                 >
@@ -1067,7 +1404,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                 <div
                                     className={`min-w-0 max-w-[88%] rounded-2xl px-5 py-4 ${message.role === 'assistant'
                                         ? 'bg-white border border-slate-200/90 text-slate-800 shadow-xs'
-                                        : 'bg-blue-600 text-white shadow-xs'
+                                        : 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-xs'
                                         }`}
                                 >
                                     {message.content && (
@@ -1089,14 +1426,8 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                                             key={attachment.id}
                                                             className="overflow-hidden rounded-lg border border-white/30 bg-black/20"
                                                         >
-                                                            {attachment.type === 'video' ? (
-                                                                <div className="relative flex h-28 w-full items-center justify-center bg-slate-900">
-                                                                    <video
-                                                                        src={attachment.previewUrl}
-                                                                        controls
-                                                                        className="h-full w-full object-cover"
-                                                                    />
-                                                                </div>
+                                                            {attachment.type === 'video' || attachment.type === 'image' || !attachment.type ? (
+                                                                <HistoryAttachmentMedia attachment={attachment} />
                                                             ) : attachment.type === 'pdf' ? (
                                                                 <div className="flex h-28 w-full flex-col items-center justify-center bg-red-950/40 p-2 text-center">
                                                                     <FileText size={32} className="text-red-400" />
@@ -1112,11 +1443,12 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                                                     </span>
                                                                 </div>
                                                             ) : (
-                                                                <img
-                                                                    src={attachment.previewUrl}
-                                                                    alt={attachment.name}
-                                                                    className="h-28 w-full object-cover"
-                                                                />
+                                                                <div className="flex h-28 w-full flex-col items-center justify-center bg-slate-800/70 p-2 text-center">
+                                                                    <FileText size={30} className="text-slate-300" />
+                                                                    <span className="mt-1 text-[11px] font-bold uppercase text-slate-200">
+                                                                        Document
+                                                                    </span>
+                                                                </div>
                                                             )}
                                                             <p className="truncate bg-black/40 px-2 py-1 text-xs text-white" title={attachment.name}>
                                                                 {attachment.name}
@@ -1359,7 +1691,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                             placeholder="Ask about an inspection, safety issue or procedure…"
                             rows={3}
                             disabled={isStreaming}
-                            className="w-full resize-none rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-blue-400 focus:ring-2 focus:ring-blue-100 disabled:opacity-60"
+                            className="w-full resize-none rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 disabled:opacity-60"
                         />
 
                         <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
@@ -1397,7 +1729,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                     className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:opacity-50"
                                     title="Attach photos, videos, PDFs, or Excel spreadsheets at a time"
                                 >
-                                    <Paperclip size={16} className="text-blue-600" />
+                                    <Paperclip size={16} className="text-emerald-600" />
                                     Add Media / File (Photo, Video, PDF, Excel)
                                 </button>
 
@@ -1419,7 +1751,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                     isStreaming ||
                                     (!input.trim() && attachments.length === 0)
                                 }
-                                className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                                className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:from-emerald-700 hover:to-teal-700 disabled:cursor-not-allowed disabled:opacity-50"
                             >
                                 <Send size={16} />
                                 Send
@@ -1434,9 +1766,9 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
 
                 {/* Context panel */}
                 <aside className="space-y-4">
-                    <section className="rounded-2xl border border-slate-200 bg-white p-4">
+                    <section className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs">
                         <div className="flex items-center gap-2">
-                            <Sparkles size={17} className="text-blue-600" />
+                            <Sparkles size={17} className="text-emerald-600" />
                             <h3 className="text-sm font-semibold text-slate-800">
                                 Tool activity
                             </h3>

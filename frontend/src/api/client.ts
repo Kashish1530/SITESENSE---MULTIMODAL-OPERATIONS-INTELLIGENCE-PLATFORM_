@@ -487,6 +487,51 @@ export async function submitReviewDecisionApi(
 // CHAT API
 // ==========================================
 
+export interface ChatSessionSummary {
+  id: string
+  user_id?: string
+  site_id?: string | null
+  title: string
+  created_at?: string | null
+  updated_at?: string | null
+}
+
+export interface ChatMessageDto {
+  id: string
+  session_id: string
+  role: 'user' | 'assistant' | 'system' | string
+  content: string
+  attached_media_id?: string | null
+  attachment_metadata?: Array<Record<string, any>> | null
+  citations?: Array<Record<string, any>> | null
+  created_at?: string | null
+}
+
+export async function listChatSessionsApi(
+  limit = 30,
+  offset = 0,
+): Promise<{ items: ChatSessionSummary[]; total: number; limit: number; offset: number }> {
+  return await apiFetch<{ items: ChatSessionSummary[]; total: number; limit: number; offset: number }>(
+    `/chat/sessions?limit=${limit}&offset=${offset}`,
+  )
+}
+
+export async function getChatMessagesApi(
+  sessionId: string,
+  limit = 100,
+  offset = 0,
+): Promise<{ items: ChatMessageDto[]; total: number; limit: number; offset: number }> {
+  return await apiFetch<{ items: ChatMessageDto[]; total: number; limit: number; offset: number }>(
+    `/chat/sessions/${sessionId}/messages?limit=${limit}&offset=${offset}`,
+  )
+}
+
+export async function deleteChatSessionApi(sessionId: string): Promise<void> {
+  await apiFetch<void>(`/chat/sessions/${sessionId}`, {
+    method: 'DELETE',
+  })
+}
+
 export async function createChatSessionApi(
   title?: string,
   siteId?: string,

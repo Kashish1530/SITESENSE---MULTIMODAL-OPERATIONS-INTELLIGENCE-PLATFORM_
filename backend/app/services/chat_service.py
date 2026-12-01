@@ -56,11 +56,28 @@ class ChatService:
     def list_sessions(
         cls, db: Session, user: User, limit: int = 50, offset: int = 0
     ) -> Tuple[List[ChatSessionResponse], int]:
-        """List chat sessions owned by the user."""
+        """List chat sessions owned by the user, ordered most recently updated first."""
         query = db.query(ChatSession).filter(ChatSession.user_id == user.id)
         total = query.count()
-        sessions = query.order_by(ChatSession.created_at.desc()).offset(offset).limit(limit).all()
+        sessions = (
+            query.order_by(ChatSession.updated_at.desc(), ChatSession.created_at.desc())
+            .offset(offset)
+            .limit(limit)
+            .all()
+        )
         return [ChatSessionResponse.model_validate(s) for s in sessions], total
+
+    @classmethod
+    def delete_session(cls, db: Session, session_id: uuid.UUID, user: User) -> None:
+        """Delete a chat session owned by the user (or any session for admins)."""
+        cls.get_session(db, session_id, user)
+        db.query(AgentRun).filter(AgentRun.session_id == session_id).update(
+            {"session_id": None}, synchronize_session=False
+        )
+        db.query(ChatSession).filter(ChatSession.id == session_id).delete(
+            synchronize_session=False
+        )
+        db.commit()
 
     @classmethod
     def get_session(cls, db: Session, session_id: uuid.UUID, user: User) -> ChatSessionResponse:
@@ -853,10 +870,17 @@ class ChatService:
         )
         db.add(agent_run)
 
-        # Update session title if it was default
+        # Update session title if it was default and bump updated_at for history sorting
         db_session = db.query(ChatSession).filter(ChatSession.id == session_id).first()
-        if db_session and db_session.title == "New Conversation":
-            db_session.title = payload.content[:40] + ("..." if len(payload.content) > 40 else "")
+        if db_session:
+            if (db_session.title or "").strip() in ("", "New Conversation", "Operations Assistant"):
+                title_src = (payload.content or "").strip()
+                if not title_src and attachments_meta:
+                    title_src = f"Media: {attachments_meta[0].get('name', 'Attachment')}"
+                if not title_src:
+                    title_src = "Operations Inquiry"
+                db_session.title = title_src[:45] + ("..." if len(title_src) > 45 else "")
+            db_session.updated_at = datetime.now(timezone.utc)
 
         db.commit()
         db.refresh(user_msg)

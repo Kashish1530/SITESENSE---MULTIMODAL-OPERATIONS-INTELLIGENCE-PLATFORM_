@@ -113,9 +113,9 @@ export default function ManagerDashboard({
     ]
 
     const taskStyles: Record<string, string> = {
-        'In Progress': 'bg-blue-50 text-blue-700',
-        Pending: 'bg-amber-50 text-amber-700',
-        Review: 'bg-violet-50 text-violet-700',
+        'In Progress': 'border border-sky-200 bg-sky-100 text-sky-700',
+        Pending: 'border border-amber-200 bg-amber-100 text-amber-800',
+        Review: 'border border-emerald-200 bg-emerald-100 text-emerald-700',
     }
 
     const activityIcons = {
@@ -125,11 +125,11 @@ export default function ManagerDashboard({
     }
 
     return (
-        <div className="space-y-7">
+        <div className="space-y-6 pb-8">
             {/* Welcome */}
             <section className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
                 <div>
-                    <p className="text-sm font-medium text-blue-600">
+                    <p className="text-sm font-semibold text-emerald-700">
                         Wednesday, 18 November 2026
                     </p>
                     <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
@@ -140,15 +140,15 @@ export default function ManagerDashboard({
                     </p>
                 </div>
 
-                <div className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-700">
-                    <Users size={17} className="text-blue-600" />
+                <div className="inline-flex items-center gap-2 rounded-xl border border-slate-200/80 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 shadow-xs">
+                    <Users size={17} className="text-emerald-600" />
                     {employees.length} assigned employees
                 </div>
             </section>
 
-            {/* Demo notice */}
-            <div className="flex items-center gap-2 rounded-lg border border-blue-100 bg-blue-50 px-4 py-3 text-sm text-blue-800">
-                <Activity size={17} className="shrink-0" />
+            {/* Operations notice */}
+            <div className="flex items-center gap-2.5 rounded-2xl border border-emerald-200 bg-gradient-to-r from-emerald-50 to-teal-50/70 px-4 py-3 text-sm text-emerald-900">
+                <Activity size={17} className="shrink-0 text-emerald-600" />
                 <span>
                     Demo workspace — task, inspection and activity figures
                     are illustrative. Team membership uses assigned account data.
@@ -193,7 +193,7 @@ export default function ManagerDashboard({
                     {employees.map((employee, index) => (
                         <div
                             key={employee.id}
-                            className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+                            className="flex items-center gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs transition hover:-translate-y-0.5 hover:shadow-md"
                         >
                             <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-sm font-bold ${employeeColors[index % employeeColors.length]}`}>
                                 {employee.name
@@ -209,7 +209,7 @@ export default function ManagerDashboard({
                                 <p className="mt-1 text-xs text-slate-400">
                                     {employee.employeeId}
                                 </p>
-                                <span className="mt-2 inline-flex rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
+                                <span className="mt-2 inline-flex rounded-full border border-emerald-200 bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
                                     Active
                                 </span>
                             </div>
@@ -217,7 +217,7 @@ export default function ManagerDashboard({
                     ))}
 
                     {employees.length === 0 && (
-                        <div className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-sm text-slate-500 sm:col-span-2 xl:col-span-3">
+                        <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-6 text-sm text-slate-500 sm:col-span-2 xl:col-span-3">
                             No active employees are currently assigned to you.
                         </div>
                     )}
@@ -226,14 +226,14 @@ export default function ManagerDashboard({
 
             {/* Tasks and activity */}
             <section className="grid grid-cols-1 gap-5 xl:grid-cols-3">
-                <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm xl:col-span-2">
-                    <div className="flex items-center gap-2 border-b border-slate-100 px-5 py-4">
-                        <ListTodo size={18} className="text-blue-600" />
+                <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs xl:col-span-2">
+                    <div className="flex items-center gap-2 border-b border-slate-100 px-6 py-4">
+                        <ListTodo size={18} className="text-emerald-600" />
                         <div>
-                            <h2 className="font-semibold text-slate-900">
+                            <h2 className="text-lg font-bold text-slate-900">
                                 Team Tasks
                             </h2>
-                            <p className="mt-1 text-xs text-slate-400">
+                            <p className="mt-0.5 text-xs text-slate-500">
                                 Illustrative assigned task list
                             </p>
                         </div>
@@ -241,33 +241,33 @@ export default function ManagerDashboard({
 
                     <div className="overflow-x-auto">
                         <table className="w-full min-w-[570px] text-left text-sm">
-                            <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-400">
+                            <thead className="border-b border-slate-100 bg-slate-50/70 text-xs font-semibold text-slate-500">
                                 <tr>
-                                    <th className="px-5 py-3 font-semibold">Task</th>
-                                    <th className="px-5 py-3 font-semibold">Assignee</th>
-                                    <th className="px-5 py-3 font-semibold">Due</th>
-                                    <th className="px-5 py-3 font-semibold">Status</th>
+                                    <th className="px-6 py-3">Task</th>
+                                    <th className="px-4 py-3">Assignee</th>
+                                    <th className="px-4 py-3">Due</th>
+                                    <th className="px-6 py-3">Status</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-100">
                                 {tasks.map((task) => (
-                                    <tr key={task.id} className="hover:bg-slate-50">
-                                        <td className="px-5 py-4">
-                                            <p className="font-medium text-slate-800">
+                                    <tr key={task.id} className="transition hover:bg-slate-50/70">
+                                        <td className="px-6 py-3.5">
+                                            <p className="font-semibold text-slate-900">
                                                 {task.title}
                                             </p>
-                                            <p className="mt-1 text-xs text-slate-400">
+                                            <p className="mt-0.5 text-xs text-slate-400">
                                                 {task.id}
                                             </p>
                                         </td>
-                                        <td className="px-5 py-4 text-slate-500">
+                                        <td className="px-4 py-3.5 text-slate-600">
                                             {task.assignee}
                                         </td>
-                                        <td className="px-5 py-4 text-slate-500">
+                                        <td className="px-4 py-3.5 text-slate-500">
                                             {task.due}
                                         </td>
-                                        <td className="px-5 py-4">
-                                            <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${taskStyles[task.status]}`}>
+                                        <td className="px-6 py-3.5">
+                                            <span className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold ${taskStyles[task.status]}`}>
                                                 {task.status}
                                             </span>
                                         </td>
@@ -279,12 +279,12 @@ export default function ManagerDashboard({
                 </div>
 
                 {/* Activity */}
-                <div className="rounded-xl border border-slate-200 bg-white shadow-sm">
-                    <div className="border-b border-slate-100 px-5 py-4">
-                        <h2 className="font-semibold text-slate-900">
+                <div className="rounded-2xl border border-slate-200/80 bg-white shadow-xs">
+                    <div className="border-b border-slate-100 px-6 py-4">
+                        <h2 className="text-lg font-bold text-slate-900">
                             Team Activity
                         </h2>
-                        <p className="mt-1 text-xs text-slate-400">
+                        <p className="mt-0.5 text-xs text-slate-500">
                             Recent team updates
                         </p>
                     </div>

@@ -26,20 +26,24 @@ function MetricCard({
     value,
     subtitle,
     icon: Icon,
+    iconClass = 'border-emerald-100 bg-emerald-50 text-emerald-600',
 }: {
     title: string
     value: string | number
     subtitle: string
     icon: typeof ClipboardList
+    iconClass?: string
 }) {
     return (
-        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="flex items-center justify-between">
-                <p className="text-sm font-medium text-slate-500">{title}</p>
-                <Icon className="h-5 w-5 text-slate-400" />
+        <div className="flex items-start gap-4 rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs transition hover:-translate-y-0.5 hover:shadow-md">
+            <div className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border ${iconClass}`}>
+                <Icon className="h-6 w-6" />
             </div>
-            <p className="mt-3 text-3xl font-semibold text-slate-900">{value}</p>
-            <p className="mt-1 text-xs text-slate-500">{subtitle}</p>
+            <div className="min-w-0 flex-1">
+                <p className="text-3xl font-extrabold leading-none tracking-tight text-slate-900">{value}</p>
+                <p className="mt-1.5 text-sm font-semibold text-slate-700">{title}</p>
+                <p className="mt-1 text-xs text-slate-500">{subtitle}</p>
+            </div>
         </div>
     )
 }
@@ -149,10 +153,10 @@ export default function Overview({ inspections }: OverviewProps) {
     }
 
     return (
-        <div className="space-y-6">
+        <div className="space-y-6 pb-8">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                 <div>
-                    <h1 className="text-2xl font-semibold text-slate-900">
+                    <h1 className="text-2xl font-bold tracking-tight text-slate-900">
                         Management Dashboard
                     </h1>
                     <p className="mt-1 text-sm text-slate-500">
@@ -161,25 +165,25 @@ export default function Overview({ inspections }: OverviewProps) {
                 </div>
             </div>
 
-            <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="font-semibold text-slate-900">Dashboard filters</h2>
+                    <h2 className="text-base font-bold text-slate-900">Dashboard filters</h2>
                     <button
                         type="button"
                         onClick={clearFilters}
-                        className="text-sm font-medium text-blue-700 hover:text-blue-900"
+                        className="text-sm font-semibold text-emerald-700 hover:text-emerald-900"
                     >
                         Clear filters
                     </button>
                 </div>
 
                 <div className="grid gap-4 sm:grid-cols-3">
-                    <label className="text-sm text-slate-600">
+                    <label className="text-xs font-semibold text-slate-600">
                         Site
                         <select
                             value={siteId}
                             onChange={event => setSiteId(event.target.value)}
-                            className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
+                            className="mt-1.5 block w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-medium text-slate-800 outline-none focus:border-emerald-500"
                         >
                             <option value="all">All sites</option>
                             {availableSites.map(site => (
@@ -190,25 +194,25 @@ export default function Overview({ inspections }: OverviewProps) {
                         </select>
                     </label>
 
-                    <label className="text-sm text-slate-600">
+                    <label className="text-xs font-semibold text-slate-600">
                         From date
                         <input
                             type="date"
                             value={startDate}
                             max={endDate || undefined}
                             onChange={event => setStartDate(event.target.value)}
-                            className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900"
+                            className="mt-1.5 block w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-800 outline-none focus:border-emerald-500"
                         />
                     </label>
 
-                    <label className="text-sm text-slate-600">
+                    <label className="text-xs font-semibold text-slate-600">
                         To date
                         <input
                             type="date"
                             value={endDate}
                             min={startDate || undefined}
                             onChange={event => setEndDate(event.target.value)}
-                            className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900"
+                            className="mt-1.5 block w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-800 outline-none focus:border-emerald-500"
                         />
                     </label>
                 </div>
@@ -220,42 +224,48 @@ export default function Overview({ inspections }: OverviewProps) {
                     value={metrics.total}
                     subtitle="Records matching selected filters"
                     icon={ClipboardList}
+                    iconClass="border-blue-100 bg-blue-50 text-blue-600"
                 />
                 <MetricCard
                     title="Pass rate"
                     value={`${metrics.passRate}%`}
                     subtitle={`${metrics.passed} passed inspections`}
                     icon={CheckCircle2}
+                    iconClass="border-emerald-100 bg-emerald-50 text-emerald-600"
                 />
                 <MetricCard
                     title="Failure rate"
                     value={`${metrics.failureRate}%`}
                     subtitle={`${metrics.failed} failed inspections`}
                     icon={AlertTriangle}
+                    iconClass="border-rose-100 bg-rose-50 text-rose-600"
                 />
                 <MetricCard
                     title="Pending reviews"
                     value={metrics.pendingReviews}
                     subtitle="Pending or under review"
                     icon={Clock3}
+                    iconClass="border-amber-100 bg-amber-50 text-amber-600"
                 />
                 <MetricCard
                     title="Overdue inspections"
                     value={metrics.overdue}
                     subtitle="Active inspections past due date"
                     icon={ShieldAlert}
+                    iconClass="border-orange-100 bg-orange-50 text-orange-600"
                 />
                 <MetricCard
                     title="Completed inspections"
                     value={metrics.completed}
                     subtitle="Completed records in selected period"
                     icon={TrendingUp}
+                    iconClass="border-sky-100 bg-sky-50 text-sky-600"
                 />
             </section>
 
             <section className="grid gap-6 xl:grid-cols-2">
-                <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-                    <h2 className="font-semibold text-slate-900">
+                <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs">
+                    <h2 className="text-lg font-bold text-slate-900">
                         Inspection trend
                     </h2>
                     <p className="mt-1 text-xs text-slate-500">
@@ -279,7 +289,7 @@ export default function Overview({ inspections }: OverviewProps) {
                                     <div className="space-y-2">
                                         <div className="h-2 overflow-hidden rounded-full bg-slate-100">
                                             <div
-                                                className="h-full rounded-full bg-blue-500"
+                                                className="h-full rounded-full bg-sky-500"
                                                 style={{ width: `${(item.created / maxTrend) * 100}%` }}
                                             />
                                         </div>
@@ -293,15 +303,15 @@ export default function Overview({ inspections }: OverviewProps) {
                                 </div>
                             ))}
                             <div className="flex gap-5 pt-1 text-xs text-slate-500">
-                                <span> <span className="mr-1 inline-block h-2 w-2 rounded-full bg-blue-500" /> Created</span>
+                                <span> <span className="mr-1 inline-block h-2 w-2 rounded-full bg-sky-500" /> Created</span>
                                 <span> <span className="mr-1 inline-block h-2 w-2 rounded-full bg-emerald-500" /> Completed</span>
                             </div>
                         </div>
                     )}
                 </div>
 
-                <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-                    <h2 className="font-semibold text-slate-900">
+                <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs">
+                    <h2 className="text-lg font-bold text-slate-900">
                         Most frequently failing rules
                     </h2>
                     <p className="mt-1 text-xs text-slate-500">
@@ -335,9 +345,9 @@ export default function Overview({ inspections }: OverviewProps) {
                 </div>
             </section>
 
-            <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <section className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs">
                 <div className="mb-4">
-                    <h2 className="font-semibold text-slate-900">Site risk ranking</h2>
+                    <h2 className="text-lg font-bold text-slate-900">Site risk ranking</h2>
                     <p className="mt-1 text-xs text-slate-500">
                         Higher scores indicate more operational risk
                     </p>
@@ -386,9 +396,9 @@ export default function Overview({ inspections }: OverviewProps) {
                 </p>
             </section>
 
-            <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-                <div className="border-b border-slate-100 p-5">
-                    <h2 className="font-semibold text-slate-900">Items pending review</h2>
+            <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
+                <div className="border-b border-slate-100 px-6 py-4">
+                    <h2 className="text-lg font-bold text-slate-900">Items pending review</h2>
                     <p className="mt-1 text-xs text-slate-500">
                         {pendingReviews.length} item(s) in the selected filters
                     </p>
@@ -401,33 +411,33 @@ export default function Overview({ inspections }: OverviewProps) {
                 ) : (
                     <div className="overflow-x-auto">
                         <table className="w-full text-left text-sm">
-                            <thead className="bg-slate-50 text-xs uppercase text-slate-500">
+                            <thead className="border-b border-slate-100 bg-slate-50/70 text-xs font-semibold text-slate-500">
                                 <tr>
-                                    <th className="px-5 py-3 font-medium">Inspection</th>
-                                    <th className="px-5 py-3 font-medium">Site</th>
-                                    <th className="px-5 py-3 font-medium">Submitted</th>
-                                    <th className="px-5 py-3 font-medium">Review status</th>
+                                    <th className="px-6 py-3">Inspection</th>
+                                    <th className="px-4 py-3">Site</th>
+                                    <th className="px-4 py-3">Submitted</th>
+                                    <th className="px-6 py-3">Review status</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-100">
                                 {pendingReviews.map(inspection => {
                                     const status = getReviewStatus(inspection)
                                     return (
-                                        <tr key={inspection.id}>
-                                            <td className="px-5 py-3 font-medium text-slate-800">
+                                        <tr key={inspection.id} className="transition hover:bg-slate-50/70">
+                                            <td className="px-6 py-3.5 font-semibold text-slate-900">
                                                 {inspection.title}
                                                 <span className="mt-1 block text-xs font-normal text-slate-400">
                                                     {inspection.id}
                                                 </span>
                                             </td>
-                                            <td className="px-5 py-3 text-slate-600">
+                                            <td className="px-4 py-3.5 text-slate-700">
                                                 {getSiteName(inspection.siteId)}
                                             </td>
-                                            <td className="px-5 py-3 text-slate-600">
+                                            <td className="px-4 py-3.5 text-slate-500">
                                                 {formatDate(inspection.submittedAt ?? inspection.createdAt)}
                                             </td>
-                                            <td className="px-5 py-3">
-                                                <span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800">
+                                            <td className="px-6 py-3.5">
+                                                <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-800">
                                                     {status}
                                                 </span>
                                             </td>

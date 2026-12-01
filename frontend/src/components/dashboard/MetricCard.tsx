@@ -17,10 +17,10 @@ export default function MetricCard({
     description,
 }: MetricCardProps) {
     const trendStyles = {
-        up: 'bg-emerald-50 text-emerald-700',
-        down: 'bg-red-50 text-red-700',
-        warning: 'bg-amber-50 text-amber-700',
-        neutral: 'bg-slate-100 text-slate-600',
+        up: 'bg-emerald-50 text-emerald-700 border border-emerald-200',
+        down: 'bg-red-50 text-red-700 border border-red-200',
+        warning: 'bg-amber-50 text-amber-700 border border-amber-200',
+        neutral: 'bg-slate-100 text-slate-600 border border-slate-200',
     }
 
     const TrendIcon =
@@ -36,21 +36,21 @@ export default function MetricCard({
         trendStyles[trend as keyof typeof trendStyles] ?? trendStyles.neutral
 
     return (
-        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition-shadow hover:shadow-md">
-            <p className="text-sm font-medium text-slate-500">{title}</p>
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs transition hover:-translate-y-0.5 hover:shadow-md">
+            <p className="text-sm font-medium text-slate-600">{title}</p>
 
             <div className="mt-3 flex items-end justify-between gap-2">
-                <h3 className="text-3xl font-bold tracking-tight text-slate-900">
+                <h3 className="text-3xl font-extrabold leading-none tracking-tight text-slate-900">
                     {value}
                 </h3>
 
-                <span className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs font-semibold ${style}`}>
+                <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${style}`}>
                     <TrendIcon size={13} />
                     {change}
                 </span>
             </div>
 
-            <p className="mt-3 text-xs text-slate-400">{description}</p>
+            <p className="mt-3 text-xs text-slate-500">{description}</p>
         </div>
     )
 }

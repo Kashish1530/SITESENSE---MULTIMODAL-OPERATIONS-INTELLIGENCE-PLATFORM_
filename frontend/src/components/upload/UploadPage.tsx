@@ -30,7 +30,6 @@ import type {
 } from '../../inspections/types'
 import {
     batchUploadMediaApi,
-    createInspectionApi,
     generateReportApi,
     getInspectionsApi,
     getReportDownloadUrl,
@@ -433,34 +432,23 @@ export default function UploadPage({
         setPipelineStage('streaming')
 
         const filesToUpload = selectedFiles.map(item => item.file)
-        const site = activeSites.find(s => s.id === selectedSiteId) || activeSites[0] || { id: selectedSiteId, name: 'Main Facility' }
-        const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-        const fallbackUuidInspection = inspections.find(i => uuidRegex.test(i.id))?.id
-        let targetInspectionId = fallbackUuidInspection || inspections[0]?.id || globalThis.crypto?.randomUUID?.() || 'inspection-id'
+        const site = activeSites.find(s => s.id === selectedSiteId) || activeSites[0] || { name: 'Main Facility' }
+        const targetInspectionId = inspections[0]?.id || globalThis.crypto?.randomUUID?.() || 'inspection-id'
 
         try {
             // Stage 1: Upload to MinIO & Backend
             let uploadCompleted = false
-            const token = getStoredAccessToken()
+            const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetInspectionId)
 
-            if (token) {
+            if (isUuid && getStoredAccessToken()) {
                 try {
-                    if (uuidRegex.test(selectedSiteId)) {
-                        const created = await createInspectionApi(selectedSiteId, inspectionName)
-                        if (created?.id) {
-                            targetInspectionId = created.id
-                        }
-                    }
-
-                    if (uuidRegex.test(targetInspectionId)) {
-                        setPipelineStage('streaming')
-                        await batchUploadMediaApi(targetInspectionId, filesToUpload, progress => {
-                            setUploadProgress(Math.min(75, Math.max(10, Math.round(progress * 0.75))))
-                        })
-                        uploadCompleted = true
-                    }
+                    setPipelineStage('streaming')
+                    await batchUploadMediaApi(targetInspectionId, filesToUpload, progress => {
+                        setUploadProgress(Math.min(75, Math.max(10, Math.round(progress * 0.75))))
+                    })
+                    uploadCompleted = true
                 } catch (apiErr) {
-                    console.warn('Backend live batch upload failed, continuing with local fallback:', apiErr)
+                    console.warn('Backend live batch upload failed, continuing with MinIO simulated pipeline:', apiErr)
                 }
             }
 
@@ -967,11 +955,10 @@ export default function UploadPage({
                                 setIsDragOver(false)
                                 handleAddFiles(e.dataTransfer.files)
                             }}
-                            className={`mt-4 flex flex-col items-center justify-center rounded-xl border-2 border-dashed p-8 text-center transition ${
-                                isDragOver
-                                    ? 'border-blue-500 bg-blue-50/50'
-                                    : 'border-slate-300 bg-slate-50/50 hover:bg-slate-50'
-                            }`}
+                            className={`mt-4 flex flex-col items-center justify-center rounded-xl border-2 border-dashed p-8 text-center transition ${isDragOver
+                                ? 'border-blue-500 bg-blue-50/50'
+                                : 'border-slate-300 bg-slate-50/50 hover:bg-slate-50'
+                                }`}
                         >
                             <div className="flex h-12 w-12 items-center justify-center rounded-full bg-blue-100 text-blue-600">
                                 <FileUp size={24} />
@@ -1028,11 +1015,10 @@ export default function UploadPage({
                                     {selectedFiles.map(item => (
                                         <div
                                             key={item.id}
-                                            className={`flex items-center justify-between rounded-xl border p-2.5 transition ${
-                                                item.isValid
-                                                    ? 'border-slate-200 bg-white'
-                                                    : 'border-red-200 bg-red-50/50'
-                                            }`}
+                                            className={`flex items-center justify-between rounded-xl border p-2.5 transition ${item.isValid
+                                                ? 'border-slate-200 bg-white'
+                                                : 'border-red-200 bg-red-50/50'
+                                                }`}
                                         >
                                             <div className="flex items-center gap-3 min-w-0">
                                                 {/* Thumbnail / Icon */}
@@ -1288,15 +1274,14 @@ export default function UploadPage({
                                         </td>
                                         <td className="py-3">
                                             <span
-                                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                                                    item.status === 'Completed'
-                                                        ? 'bg-emerald-50 text-emerald-700'
-                                                        : item.status === 'Processing'
+                                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${item.status === 'Completed'
+                                                    ? 'bg-emerald-50 text-emerald-700'
+                                                    : item.status === 'Processing'
                                                         ? 'bg-blue-50 text-blue-700'
                                                         : item.status === 'In Review'
-                                                        ? 'bg-amber-50 text-amber-700'
-                                                        : 'bg-red-50 text-red-700'
-                                                }`}
+                                                            ? 'bg-amber-50 text-amber-700'
+                                                            : 'bg-red-50 text-red-700'
+                                                    }`}
                                             >
                                                 {item.status === 'Completed' && <CheckCircle2 size={11} />}
                                                 {item.status === 'Processing' && <Loader2 size={11} className="animate-spin" />}
@@ -1407,11 +1392,10 @@ export default function UploadPage({
                             <button
                                 type="button"
                                 onClick={() => setReportFormat('pdf')}
-                                className={`flex flex-col items-center justify-center rounded-lg border py-2 text-xs font-semibold transition ${
-                                    reportFormat === 'pdf'
-                                        ? 'border-blue-600 bg-blue-50 text-blue-700 shadow-xs'
-                                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                                }`}
+                                className={`flex flex-col items-center justify-center rounded-lg border py-2 text-xs font-semibold transition ${reportFormat === 'pdf'
+                                    ? 'border-blue-600 bg-blue-50 text-blue-700 shadow-xs'
+                                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                                    }`}
                             >
                                 <FileText size={16} className="text-red-500" />
                                 <span className="mt-1">PDF (.pdf)</span>
@@ -1420,11 +1404,10 @@ export default function UploadPage({
                             <button
                                 type="button"
                                 onClick={() => setReportFormat('excel')}
-                                className={`flex flex-col items-center justify-center rounded-lg border py-2 text-xs font-semibold transition ${
-                                    reportFormat === 'excel'
-                                        ? 'border-emerald-600 bg-emerald-50 text-emerald-700 shadow-xs'
-                                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                                }`}
+                                className={`flex flex-col items-center justify-center rounded-lg border py-2 text-xs font-semibold transition ${reportFormat === 'excel'
+                                    ? 'border-emerald-600 bg-emerald-50 text-emerald-700 shadow-xs'
+                                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                                    }`}
                             >
                                 <FileSpreadsheet size={16} className="text-emerald-600" />
                                 <span className="mt-1">Excel (.xlsx)</span>
@@ -1433,11 +1416,10 @@ export default function UploadPage({
                             <button
                                 type="button"
                                 onClick={() => setReportFormat('json')}
-                                className={`flex flex-col items-center justify-center rounded-lg border py-2 text-xs font-semibold transition ${
-                                    reportFormat === 'json'
-                                        ? 'border-indigo-600 bg-indigo-50 text-indigo-700 shadow-xs'
-                                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                                }`}
+                                className={`flex flex-col items-center justify-center rounded-lg border py-2 text-xs font-semibold transition ${reportFormat === 'json'
+                                    ? 'border-indigo-600 bg-indigo-50 text-indigo-700 shadow-xs'
+                                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                                    }`}
                             >
                                 <CodeIcon size={16} className="text-indigo-600" />
                                 <span className="mt-1">JSON (.json)</span>

@@ -21,6 +21,7 @@ class ChatSessionResponse(BaseModel):
     user_id: uuid.UUID
     site_id: Optional[uuid.UUID] = None
     title: str
+    message_count: int = 0
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 

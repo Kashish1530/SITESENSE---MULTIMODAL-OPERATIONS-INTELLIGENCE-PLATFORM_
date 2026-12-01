@@ -19,12 +19,16 @@ afterEach(() => {
 })
 
 describe('ChatPage Chat History sidebar', () => {
-    it('renders Chat History below New conversation button', () => {
+    it('renders Chat History below New conversation button and omits removed chrome blocks', () => {
         render(<ChatPage currentUser={admin} />)
 
         expect(screen.getByRole('button', { name: /new conversation/i })).toBeInTheDocument()
         expect(screen.getByText(/chat history/i)).toBeInTheDocument()
         expect(screen.getByText(/current conversation/i)).toBeInTheDocument()
+        expect(screen.queryByText(/tool activity/i)).not.toBeInTheDocument()
+        expect(screen.queryByText(/source citations/i)).not.toBeInTheDocument()
+        expect(screen.queryByText(/operations intelligence/i)).not.toBeInTheDocument()
+        expect(screen.queryByText(/live agent connected/i)).not.toBeInTheDocument()
     })
 
     it('loads saved chat sessions, switches history, deletes a session, and starts new chat', async () => {

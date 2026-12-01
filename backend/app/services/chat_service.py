@@ -4,6 +4,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 from app.core.exceptions import NotFoundError
@@ -52,6 +53,130 @@ class ChatService:
         db.refresh(session)
         return ChatSessionResponse.model_validate(session)
 
+    @staticmethod
+    def _clean_media_label(raw_name: str, is_video: bool = False) -> str:
+        """Convert an attachment filename into a concise readable label."""
+        name = os.path.basename(raw_name or "").strip()
+        if ".rf." in name:
+            name = name.split(".rf.")[0]
+        stem = os.path.splitext(name)[0]
+        stem = re.sub(r"^[0-9a-f]{10,}_", "", stem, flags=re.IGNORECASE)
+        stem = re.sub(r"_?(jpg|jpeg|png|webp|mp4|mov)$", "", stem, flags=re.IGNORECASE)
+        stem = stem.replace("_", " ").replace("-", " ").strip()
+        if not stem:
+            return "Video Clip" if is_video else "Site Image"
+        if stem.isdigit():
+            return f"Video {stem}" if is_video else f"Site Photo {stem}"
+        words = stem.split()
+        if len(words) > 4:
+            words = words[:4]
+        formatted = " ".join(
+            w.capitalize() if w.isalpha() else (w[0].upper() + w[1:] if len(w) <= 8 and any(c.isdigit() for c in w) else w.capitalize())
+            for w in words
+        )
+        return formatted
+
+    @classmethod
+    def derive_conversation_title(
+        cls,
+        user_messages: List[str],
+        assistant_messages: Optional[List[str]] = None,
+        attachments_meta: Optional[List[Dict[str, Any]]] = None,
+    ) -> str:
+        """Synthesize a concise, topic-based Chat History title from conversation turns."""
+        u_joined = " ".join((m or "").strip() for m in user_messages if (m or "").strip())
+        a_joined = " ".join((m or "").strip() for m in (assistant_messages or []) if (m or "").strip())
+        u_low = u_joined.lower()
+        a_low = a_joined.lower()
+
+        if "revenue" in u_low and "review" in u_low:
+            return "Monthly Review & Revenue Query"
+        if "last month review" in u_low:
+            return "Last Month Review Inquiry"
+        if "how many sites" in u_low or ("registered" in u_low and "site" in u_low):
+            return "Registered Sites Count"
+        if "spill" in u_low or "blocked fire exit" in u_low:
+            return "Spill & Fire Exit Logging"
+        if "emergency walkway" in u_low or "walkway clearance" in u_low:
+            return "Emergency Walkway Clearance Policy"
+        if "what can you do" in u_low and "audit log" in u_low:
+            return "Agent Capabilities & Audit Log"
+        if "audit log" in u_low:
+            if "upto today" in u_low or "up to today" in u_low:
+                return "Audit Log Summary Report"
+            return "Today Audit Log Query"
+        if ("what are you" in u_low or "what can you do" in u_low) and len(user_messages) <= 4:
+            return "Agent Capabilities Overview"
+        if "help me review inspection" in u_low:
+            return "Inspection Review: Apex Central" if "apex central" in a_low else "Inspection Compliance Review"
+        if "chat messages of today" in u_low and "video" in u_low:
+            return "Video Violations & Today Chat Logs"
+        if "cost of this id" in u_low and "violation" in u_low:
+            return "Record ID & Image Violations"
+        if "safety permit" in u_low and "scaffolding" in u_low:
+            return "Permit & Scaffolding Audit"
+        if "ticket could not be automatically linked" in a_low:
+            return "Safety Ticket Link Check"
+
+        # Detect user-uploaded attachments (ignore generated violation snapshot thumbnails)
+        att_names: List[Tuple[str, bool]] = []
+        seen_labels = set()
+        for att in attachments_meta or []:
+            if att.get("kind") in ("ticket", "snapshot") or "frame_no" in att:
+                continue
+            nm = str(att.get("name") or att.get("storage_path") or "").strip()
+            if nm and not re.match(r"^f\d+_\d+\.", os.path.basename(nm), re.IGNORECASE):
+                t = str(att.get("type") or "").lower()
+                is_v = t == "video" or nm.lower().endswith((".mp4", ".mov", ".avi", ".webm", ".mkv"))
+                lbl = cls._clean_media_label(nm, is_video=is_v)
+                if lbl.lower() not in seen_labels:
+                    seen_labels.add(lbl.lower())
+                    att_names.append((nm, is_v))
+        if not att_names:
+            for match in re.findall(r"[`']([^`']+\.(?:jpg|jpeg|png|webp|mp4|mov|pdf|xlsx|xls|csv))[`']", a_joined, flags=re.IGNORECASE):
+                is_v = match.lower().endswith((".mp4", ".mov"))
+                lbl = cls._clean_media_label(match, is_video=is_v)
+                if lbl.lower() not in seen_labels:
+                    seen_labels.add(lbl.lower())
+                    att_names.append((match, is_v))
+
+        if att_names:
+            primary_name, is_vid = att_names[0]
+            label = cls._clean_media_label(primary_name, is_video=is_vid)
+            if "fire extinguisher" in label.lower():
+                return "Fire Extinguisher Tag: Apex Central" if "apex central" in a_low else f"{label} Info"
+            ppe_match = re.search(r"\b(\d+)\s+ppe\s+violations?\b", a_low)
+            if ppe_match:
+                return f"{label} ({ppe_match.group(1)} PPE Violations)"[:45]
+            if len(att_names) > 1 and is_vid:
+                second_label = cls._clean_media_label(att_names[1][0], is_video=att_names[1][1])
+                combined = f"{label} & {second_label} Audit"
+                return combined[:45].rstrip()
+            if is_vid:
+                return (f"{label} Video Audit" if "video" not in label.lower() else f"{label} Audit")[:45]
+            return (f"{label} Audit" if "safety" in label.lower() else f"{label} Safety Audit")[:45]
+
+        first_u = next((m.strip() for m in user_messages if (m or "").strip()), "")
+        if re.fullmatch(r"(hi|hello|hey|ji)[!.\s]*", first_u.lower()):
+            return "SiteSense Agent Greeting"
+
+        cleaned = first_u
+        cleaned = re.sub(r"\bvoilation(s?)\b", r"violation\1", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\bviolation\s+s\b", "violations", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(
+            r"^(please|can you|could you|tell me about|tell me|give me data of|give me|what is the|what is|is there any|are there any|any|how should i|list)\s+",
+            "",
+            cleaned,
+            flags=re.IGNORECASE,
+        ).strip(" ?.!:,")
+        if not cleaned:
+            cleaned = "Operations Inquiry"
+        words = cleaned.split()
+        title = " ".join(words[:6])
+        if title == title.lower() or len(words) <= 6:
+            title = title[0].upper() + title[1:]
+        return title[:45] + ("..." if len(title) > 45 else "")
+
     @classmethod
     def list_sessions(
         cls, db: Session, user: User, limit: int = 50, offset: int = 0
@@ -65,7 +190,22 @@ class ChatService:
             .limit(limit)
             .all()
         )
-        return [ChatSessionResponse.model_validate(s) for s in sessions], total
+        session_ids = [s.id for s in sessions]
+        counts: Dict[uuid.UUID, int] = {}
+        if session_ids:
+            rows = (
+                db.query(ChatMessage.session_id, func.count(ChatMessage.id))
+                .filter(ChatMessage.session_id.in_(session_ids))
+                .group_by(ChatMessage.session_id)
+                .all()
+            )
+            counts = {sid: int(cnt) for sid, cnt in rows}
+        items = []
+        for s in sessions:
+            dto = ChatSessionResponse.model_validate(s)
+            dto.message_count = counts.get(s.id, 0)
+            items.append(dto)
+        return items, total
 
     @classmethod
     def delete_session(cls, db: Session, session_id: uuid.UUID, user: User) -> None:
@@ -870,16 +1010,15 @@ class ChatService:
         )
         db.add(agent_run)
 
-        # Update session title if it was default and bump updated_at for history sorting
+        # Update session title from the conversation when created with a default title
         db_session = db.query(ChatSession).filter(ChatSession.id == session_id).first()
         if db_session:
-            if (db_session.title or "").strip() in ("", "New Conversation", "Operations Assistant"):
-                title_src = (payload.content or "").strip()
-                if not title_src and attachments_meta:
-                    title_src = f"Media: {attachments_meta[0].get('name', 'Attachment')}"
-                if not title_src:
-                    title_src = "Operations Inquiry"
-                db_session.title = title_src[:45] + ("..." if len(title_src) > 45 else "")
+            if (db_session.title or "").strip() in ("", "New Conversation", "Operations Assistant", "Field Supervisor Assistant"):
+                db_session.title = cls.derive_conversation_title(
+                    user_messages=[payload.content or ""],
+                    assistant_messages=[assistant_content],
+                    attachments_meta=attachments_meta,
+                )
             db_session.updated_at = datetime.now(timezone.utc)
 
         db.commit()

@@ -77,7 +77,7 @@ export default function Header({
             </div>
 
             <div className="flex items-center gap-2 sm:gap-3">
-                {onNavigate && (
+                {onNavigate && activePage !== 'Intelligence Chat' && (
                     <button
                         type="button"
                         onClick={() => onNavigate('Intelligence Chat')}

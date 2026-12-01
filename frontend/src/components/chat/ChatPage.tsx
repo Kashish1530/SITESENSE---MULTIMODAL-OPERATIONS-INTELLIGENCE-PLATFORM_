@@ -17,7 +17,6 @@ import {
     Send,
     ShieldAlert,
     ShieldCheck,
-    Sparkles,
     Trash2,
     User,
     X,
@@ -694,8 +693,6 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
     const [isLiveConnected, setIsLiveConnected] = useState(true)
     const [input, setInput] = useState('')
     const [attachments, setAttachments] = useState<ChatAttachment[]>([])
-    const [activity, setActivity] = useState<string[]>([])
-    const [citations, setCitations] = useState<ChatCitation[]>([])
     const [selectedCitation, setSelectedCitation] =
         useState<ChatCitation | null>(null)
     const [isStreaming, setIsStreaming] = useState(false)
@@ -784,8 +781,11 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
         if (!token) return
         setIsLoadingHistory(true)
         try {
-            const res = await listChatSessionsApi(30, 0)
-            setChatSessions(res.items || [])
+            const res = await listChatSessionsApi(50, 0)
+            const nonEmpty = (res.items || []).filter(
+                s => s.message_count === undefined || s.message_count > 0 || s.id === backendSessionId.current,
+            )
+            setChatSessions(nonEmpty)
         } catch {
             // Keep existing history if backend is unavailable
         } finally {
@@ -847,20 +847,11 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                         createdAt: new Date().toISOString(),
                     },
                 ])
-                setCitations([])
             } else {
                 setMessages(loadedMessages)
-                const lastWithCitations = [...loadedMessages]
-                    .reverse()
-                    .find(m => m.role === 'assistant' && m.citations && m.citations.length > 0)
-                setCitations(lastWithCitations?.citations || [])
             }
 
             setIsLiveConnected(true)
-            setActivity([
-                `Loaded session: ${session.title}`,
-                `${loadedMessages.length} message(s) restored from history`,
-            ])
         } catch (err) {
             console.warn('Failed to load chat session messages:', err)
         } finally {
@@ -992,8 +983,6 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
         setInput('')
         setAttachments([])
         setAttachmentError('')
-        setActivity([])
-        setCitations([])
         setSelectedCitation(null)
         setIsStreaming(true)
 
@@ -1014,7 +1003,6 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
             if (token) {
                 try {
                     if (!backendSessionId.current) {
-                        setActivity(['Initializing intelligence session...'])
                         const siteUuid =
                             currentUser?.siteId &&
                             /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
@@ -1022,13 +1010,8 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                             )
                                 ? currentUser.siteId
                                 : undefined
-                        const initialTitle = question
-                            ? (question.length > 45 ? `${question.slice(0, 45)}...` : question)
-                            : (sentAttachments[0]?.name
-                                ? `Media: ${sentAttachments[0].name}`
-                                : 'New Conversation')
                         try {
-                            const session = await createChatSessionApi(initialTitle, siteUuid)
+                            const session = await createChatSessionApi('New Conversation', siteUuid)
                             backendSessionId.current = session.id
                             setActiveSessionId(session.id)
                         } catch (initErr: any) {
@@ -1037,7 +1020,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                 clearStoredSession()
                                 const authRes = await loginApi('admin@sitesense.io', 'SiteSense@2026')
                                 token = authRes.token
-                                const session = await createChatSessionApi(initialTitle, siteUuid)
+                                const session = await createChatSessionApi('New Conversation', siteUuid)
                                 backendSessionId.current = session.id
                                 setActiveSessionId(session.id)
                             } else {
@@ -1045,11 +1028,6 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                             }
                         }
                     }
-
-                    setActivity([
-                        'Dispatching query to multimodal intelligence engine...',
-                        'Evaluating operational rules & grounding policies...',
-                    ])
 
                     const uploadedAttachmentMetadata: Array<{
                         id?: string
@@ -1106,7 +1084,6 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                             result.assistant_message.attachment_metadata,
                         )
 
-                        setCitations(mappedCitations)
                         setMessages(previous =>
                             previous.map(message =>
                                 message.id === assistantId
@@ -1120,11 +1097,6 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                             ),
                         )
                         setIsLiveConnected(true)
-                        setActivity([
-                            `Query routed to: ${result.route || 'policy'}`,
-                            `Grounded against ${mappedCitations.length} policy clause(s)`,
-                            'ReAct reasoning & citation synthesis complete',
-                        ])
                         handledByLiveBackend = true
                         void refreshChatSessions()
                     }
@@ -1178,8 +1150,6 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
             },
         ])
 
-        setActivity([])
-        setCitations([])
         setSelectedCitation(null)
         setInput('')
         setAttachments([])
@@ -1187,41 +1157,10 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
     }
 
     return (
-        <div className="space-y-5">
-            <div>
-                <p className="text-sm font-semibold text-emerald-700">
-                    SiteSense Workspace
-                </p>
-                <h1 className="mt-1 text-2xl font-extrabold tracking-tight text-slate-900">
-                    Intelligence Chat
-                </h1>
-                <p className="mt-2 text-sm text-slate-500">
-                    Ask questions and explore inspection evidence with the
-                    Intelligence Assistant.
-                </p>
-            </div>
-
-            {isLiveConnected ? (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900 flex items-center justify-between">
-                    <div>
-                        <strong>Live Agent Connected:</strong> Powered by SiteSense ReAct Engine & Hybrid Retrieval (pgvector Dense + BM25 + Cross-Encoder).
-                    </div>
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
-                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-600 animate-pulse"></span>
-                        Active
-                    </span>
-                </div>
-            ) : (
-                <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-                    <strong>Preview mode:</strong> Responses, tool activity and
-                    citations are simulated. Images stay in your browser and are
-                    not uploaded or analysed by an AI service.
-                </div>
-            )}
-
-            <div className="grid min-h-[650px] grid-cols-1 gap-4 xl:grid-cols-[245px_minmax(0,1fr)_260px]">
+        <div>
+            <div className="grid h-[calc(100vh-132px)] min-h-[620px] grid-cols-1 gap-4 xl:grid-cols-[265px_minmax(0,1fr)]">
                 {/* Conversation sidebar */}
-                <aside className="flex flex-col rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs">
+                <aside className="flex min-h-0 flex-col rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs">
                     <button
                         type="button"
                         onClick={startNewChat}
@@ -1262,7 +1201,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                             </div>
                         )}
 
-                        <div className="max-h-[340px] space-y-1.5 overflow-y-auto pr-1">
+                        <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-1">
                             {isLoadingHistory && chatSessions.length === 0 ? (
                                 <div className="space-y-2 py-2">
                                     <div className="h-9 animate-pulse rounded-xl bg-slate-100" />
@@ -1276,10 +1215,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                             ) : (
                                 chatSessions.map(session => {
                                     const isActive = activeSessionId === session.id
-                                    const displayTitle =
-                                        session.title && session.title !== 'Operations Assistant'
-                                            ? session.title
-                                            : 'Operations Inquiry'
+                                    const displayTitle = session.title || 'SiteSense Conversation'
                                     const timeLabel = formatRelativeSessionTime(
                                         session.updated_at || session.created_at,
                                     )
@@ -1334,20 +1270,10 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                             )}
                         </div>
                     </div>
-
-                    <div className="mt-5 rounded-xl border border-emerald-200/70 bg-emerald-50/40 p-3">
-                        <div className="flex items-center gap-2 text-sm font-semibold text-slate-800">
-                            <Sparkles size={16} className="text-emerald-600" />
-                            Operations Intelligence
-                        </div>
-                        <p className="mt-2 text-xs leading-5 text-slate-500">
-                            Live grounded policy reasoning with verified citations & computer vision evidence.
-                        </p>
-                    </div>
                 </aside>
 
                 {/* Main chat */}
-                <section className="flex min-h-[650px] min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+                <section className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
                     <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
                         <div className="flex items-center gap-3">
                             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
@@ -1763,132 +1689,53 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                         </p>
                     </div>
                 </section>
+            </div>
 
-                {/* Context panel */}
-                <aside className="space-y-4">
-                    <section className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs">
-                        <div className="flex items-center gap-2">
-                            <Sparkles size={17} className="text-emerald-600" />
-                            <h3 className="text-sm font-semibold text-slate-800">
-                                Tool activity
-                            </h3>
-                        </div>
-
-                        {activity.length === 0 ? (
-                            <p className="mt-4 text-xs leading-5 text-slate-400">
-                                Tool activity will appear here when you send a
-                                message.
-                            </p>
-                        ) : (
-                            <div className="mt-4 space-y-3">
-                                {activity.map((item, index) => (
-                                    <div
-                                        key={`${item}-${index}`}
-                                        className="flex gap-2 text-xs leading-5 text-slate-600"
-                                    >
-                                        <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-green-500" />
-                                        {item}
-                                    </div>
-                                ))}
-                            </div>
-                        )}
-                    </section>
-
-                    <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-                        <div className="flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                                <FileText size={17} className="text-blue-600" />
-                                <h3 className="text-sm font-semibold text-slate-900">
-                                    Source Citations
+            {selectedCitation && (
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Citation details"
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+                    onClick={() => setSelectedCitation(null)}
+                >
+                    <section
+                        className="w-full max-w-lg rounded-2xl border border-emerald-200 bg-white p-5 shadow-xl"
+                        onClick={e => e.stopPropagation()}
+                    >
+                        <div className="flex items-start justify-between gap-2">
+                            <div>
+                                <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+                                    Verified Policy Clause
+                                </span>
+                                <h3 className="mt-2 text-base font-bold text-slate-900">
+                                    {selectedCitation.title}
                                 </h3>
                             </div>
-                            {citations.length > 0 && (
-                                <span className="rounded-full bg-blue-100 text-blue-800 px-2.5 py-0.5 text-[11px] font-bold">
-                                    {citations.length}
-                                </span>
-                            )}
+                            <button
+                                type="button"
+                                aria-label="Close citation details"
+                                onClick={() => setSelectedCitation(null)}
+                                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+                            >
+                                <X size={18} />
+                            </button>
                         </div>
 
-                        {citations.length === 0 ? (
-                            <p className="mt-4 text-xs leading-5 text-slate-400">
-                                Grounded policy references will appear here after a query is processed.
+                        <p className="mt-2 text-xs font-semibold text-emerald-700">
+                            {selectedCitation.source}
+                        </p>
+                        <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs leading-relaxed text-slate-800">
+                            <p className="italic">
+                                "{selectedCitation.excerpt}"
                             </p>
-                        ) : (
-                            <div className="mt-4 space-y-3">
-                                {citations.map(citation => {
-                                    const info = parseCitationInfo(citation.title, citation.source, citation.excerpt)
-                                    const isSelected = selectedCitation?.id === citation.id
-                                    return (
-                                        <div
-                                            key={citation.id}
-                                            onClick={() => setSelectedCitation(citation)}
-                                            className={`w-full rounded-xl border p-3.5 text-left transition cursor-pointer shadow-xs ${
-                                                isSelected
-                                                    ? 'border-blue-500 bg-blue-50/80 ring-2 ring-blue-100'
-                                                    : 'border-slate-200 bg-white hover:border-blue-300 hover:bg-slate-50/90'
-                                            }`}
-                                        >
-                                            <div className="flex items-center justify-between gap-1.5 mb-1.5">
-                                                <span className="rounded-md bg-blue-100 text-blue-900 text-[10px] font-bold px-2 py-0.5 uppercase tracking-wide">
-                                                    {info.code}
-                                                </span>
-                                                <span className="text-[11px] font-semibold text-slate-500">
-                                                    {info.pageStr}
-                                                </span>
-                                            </div>
-                                            <h4 className="text-xs font-bold text-slate-900 leading-snug">
-                                                {info.cleanTitle}
-                                            </h4>
-                                            {info.excerpt && (
-                                                <div className="mt-2 text-[11px] leading-relaxed text-slate-600 bg-slate-50 rounded-lg p-2.5 border border-slate-100">
-                                                    <p className="line-clamp-3 italic text-slate-700">
-                                                        "{info.excerpt}"
-                                                    </p>
-                                                </div>
-                                            )}
-                                        </div>
-                                    )
-                                })}
-                            </div>
-                        )}
+                        </div>
+                        <p className="mt-2.5 text-right text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+                            Neon DB Knowledge Base Grounded
+                        </p>
                     </section>
-
-                    {selectedCitation && (
-                        <section className="rounded-2xl border border-blue-300 bg-blue-50/70 p-4 shadow-sm">
-                            <div className="flex items-start justify-between gap-2">
-                                <div>
-                                    <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 bg-emerald-100 border border-emerald-200 px-2 py-0.5 rounded-full">
-                                        Verified Policy Clause
-                                    </span>
-                                    <h3 className="mt-2 text-sm font-bold text-blue-950">
-                                        {selectedCitation.title}
-                                    </h3>
-                                </div>
-                                <button
-                                    type="button"
-                                    aria-label="Close citation details"
-                                    onClick={() => setSelectedCitation(null)}
-                                    className="rounded-lg p-1 text-slate-500 hover:bg-blue-100 hover:text-slate-700 cursor-pointer"
-                                >
-                                    <X size={16} />
-                                </button>
-                            </div>
-
-                            <p className="mt-2 text-xs font-semibold text-blue-800">
-                                {selectedCitation.source}
-                            </p>
-                            <div className="mt-3 text-xs leading-relaxed text-slate-800 bg-white p-3 rounded-xl border border-blue-200/80 shadow-xs">
-                                <p className="italic">
-                                    "{selectedCitation.excerpt}"
-                                </p>
-                            </div>
-                            <p className="mt-2.5 text-[10px] font-bold uppercase tracking-wider text-blue-700 text-right">
-                                Neon DB Knowledge Base Grounded
-                            </p>
-                        </section>
-                    )}
-                </aside>
-            </div>
+                </div>
+            )}
         </div>
     )
 }

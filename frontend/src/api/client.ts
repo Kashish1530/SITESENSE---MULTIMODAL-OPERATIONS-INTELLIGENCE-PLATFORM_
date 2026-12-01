@@ -492,6 +492,7 @@ export interface ChatSessionSummary {
   user_id?: string
   site_id?: string | null
   title: string
+  message_count?: number
   created_at?: string | null
   updated_at?: string | null
 }

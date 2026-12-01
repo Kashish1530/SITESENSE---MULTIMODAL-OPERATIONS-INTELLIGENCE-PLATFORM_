@@ -85,7 +85,7 @@ export default function AppLayout({
                 <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
                     <div className="mx-auto w-full max-w-[1600px] space-y-5">
                         {/* Operational Telemetry Header */}
-                        {!isFieldSupervisor && (
+                        {!isFieldSupervisor && activePage !== 'Intelligence Chat' && (
                             <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200/80 bg-white/90 px-4 py-2.5 shadow-xs backdrop-blur-md">
                                 <div className="flex items-center gap-2.5">
                                     <span className="relative flex h-2.5 w-2.5">

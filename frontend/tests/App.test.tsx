@@ -44,6 +44,7 @@ vi.mock('../src/components/layout/AppLayout', () => ({
             <button onClick={() => onNavigate('Upload')}>Upload</button>
             <button onClick={() => onNavigate('Review Queue')}>Review Queue</button>
             <button onClick={() => onNavigate('My Tasks')}>My Tasks</button>
+            <button onClick={() => onNavigate('Intelligence Chat')}>Intelligence Chat</button>
             <button onClick={onLogout}>Logout</button>
 
             {isPreviewMode && (
@@ -438,5 +439,15 @@ describe('App integration', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Upload' }))
 
         expect(screen.getByTestId('active-page')).toHaveTextContent('Upload')
+    })
+
+    it('allows a field supervisor (employee role) to open Intelligence Chat', () => {
+        sessionStorage.setItem('sitesense_demo_session', employee.id)
+
+        render(<App />)
+
+        fireEvent.click(screen.getByRole('button', { name: 'Intelligence Chat' }))
+
+        expect(screen.getByTestId('active-page')).toHaveTextContent('Intelligence Chat')
     })
 })

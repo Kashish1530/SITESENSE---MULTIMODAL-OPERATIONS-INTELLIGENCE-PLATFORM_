@@ -72,6 +72,10 @@ describe('Sidebar', () => {
         ).toBeInTheDocument()
 
         expect(
+            screen.getByRole('button', { name: 'Intelligence Chat' }),
+        ).toBeInTheDocument()
+
+        expect(
             screen.queryByRole('button', { name: 'Team' }),
         ).not.toBeInTheDocument()
 

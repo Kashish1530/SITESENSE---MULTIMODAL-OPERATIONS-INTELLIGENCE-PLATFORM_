@@ -16,7 +16,7 @@ from app.schemas.chat import (
 )
 from app.schemas.common import PaginatedResponse
 from app.services.chat_service import ChatService
-from app.services.storage_service import StorageService
+from app.services.storage_service import storage_service
 
 router = APIRouter()
 
@@ -117,8 +117,7 @@ def upload_chat_attachment(
     current_user: User = Depends(get_current_user),
 ) -> ChatAttachmentUploadResponse:
     """Stream chat attachment to disk and MinIO bucket 'sitesense-media'."""
-    storage = StorageService()
-    res = storage.save_chat_attachment(file=file, session_id=session_id)
+    res = storage_service.save_chat_attachment(file=file, session_id=session_id)
     return ChatAttachmentUploadResponse(
         id=str(res["id"]),
         name=res["filename"],
@@ -141,16 +140,9 @@ def download_chat_attachment(
     current_user: User = Depends(get_current_user),
 ) -> FileResponse:
     """Stream chat attachment."""
-    storage = StorageService()
-    safe_path = storage.resolve_safe_path(path)
-    if not safe_path.exists():
-        if storage.minio_client:
-            try:
-                minio_key = f"chat/{path.replace('chat/', '')}" if not path.startswith("chat/") else path
-                storage.minio_client.fget_object(storage.minio_bucket, minio_key, str(safe_path))
-            except Exception:
-                raise NotFoundError(message="Chat attachment not found.")
-        else:
-            raise NotFoundError(message="Chat attachment not found.")
-    _, mime_type = storage.validate_file_metadata(safe_path.name)
+    try:
+        safe_path = storage_service.get_absolute_path(path)
+    except Exception:
+        raise NotFoundError(message="Chat attachment not found.")
+    _, mime_type = storage_service.validate_file_metadata(safe_path.name)
     return FileResponse(path=str(safe_path), media_type=mime_type, filename=safe_path.name)

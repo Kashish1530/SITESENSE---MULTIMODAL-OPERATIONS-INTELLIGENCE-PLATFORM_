@@ -30,6 +30,7 @@ import type {
 } from '../../inspections/types'
 import {
     batchUploadMediaApi,
+    createInspectionApi,
     generateReportApi,
     getInspectionsApi,
     getReportDownloadUrl,
@@ -432,23 +433,34 @@ export default function UploadPage({
         setPipelineStage('streaming')
 
         const filesToUpload = selectedFiles.map(item => item.file)
-        const site = activeSites.find(s => s.id === selectedSiteId) || activeSites[0] || { name: 'Main Facility' }
-        const targetInspectionId = inspections[0]?.id || globalThis.crypto?.randomUUID?.() || 'inspection-id'
+        const site = activeSites.find(s => s.id === selectedSiteId) || activeSites[0] || { id: selectedSiteId, name: 'Main Facility' }
+        const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+        const fallbackUuidInspection = inspections.find(i => uuidRegex.test(i.id))?.id
+        let targetInspectionId = fallbackUuidInspection || inspections[0]?.id || globalThis.crypto?.randomUUID?.() || 'inspection-id'
 
         try {
             // Stage 1: Upload to MinIO & Backend
             let uploadCompleted = false
-            const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetInspectionId)
+            const token = getStoredAccessToken()
 
-            if (isUuid && getStoredAccessToken()) {
+            if (token) {
                 try {
-                    setPipelineStage('streaming')
-                    await batchUploadMediaApi(targetInspectionId, filesToUpload, progress => {
-                        setUploadProgress(Math.min(75, Math.max(10, Math.round(progress * 0.75))))
-                    })
-                    uploadCompleted = true
+                    if (uuidRegex.test(selectedSiteId)) {
+                        const created = await createInspectionApi(selectedSiteId, inspectionName)
+                        if (created?.id) {
+                            targetInspectionId = created.id
+                        }
+                    }
+
+                    if (uuidRegex.test(targetInspectionId)) {
+                        setPipelineStage('streaming')
+                        await batchUploadMediaApi(targetInspectionId, filesToUpload, progress => {
+                            setUploadProgress(Math.min(75, Math.max(10, Math.round(progress * 0.75))))
+                        })
+                        uploadCompleted = true
+                    }
                 } catch (apiErr) {
-                    console.warn('Backend live batch upload failed, continuing with MinIO simulated pipeline:', apiErr)
+                    console.warn('Backend live batch upload failed, continuing with local fallback:', apiErr)
                 }
             }
 

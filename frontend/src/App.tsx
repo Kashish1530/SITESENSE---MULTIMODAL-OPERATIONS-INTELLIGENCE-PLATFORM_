@@ -17,6 +17,7 @@ import ChatPage from './components/chat/ChatPage'
 import SitesZonesPage from './components/zones/SitesZonesPage'
 import Login from './components/auth/Login'
 import AppLoadingScreen from './components/common/AppLoadingScreen'
+import HelpSupportPage from './components/common/HelpSupportPage'
 import { useOrganizationUsers } from './hooks/useOrganizationUsers'
 import type { DemoUser } from './data/users'
 import { getRoleConfig } from './data/roles'
@@ -744,8 +745,16 @@ function AppContent() {
         />
       )
     }
+    if (activePage === 'Help & Support') {
+      return (
+        <HelpSupportPage
+          currentUser={user}
+          onNavigate={handleNavigate}
+        />
+      )
+    }
     if (activePage === 'Intelligence Chat') {
-      return <ChatPage />
+      return <ChatPage currentUser={user} />
     }
 
     if (
@@ -778,6 +787,9 @@ function AppContent() {
               currentUser={user}
               inspections={inspections}
               onNavigate={handleNavigate}
+              onCreateInspection={record =>
+                setInspections(prev => [record, ...prev])
+              }
             />
           )
       }

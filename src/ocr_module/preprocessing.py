@@ -139,7 +139,7 @@ def _resize(img: np.ndarray, max_dim: int, min_dim: int) -> np.ndarray:
     if scale != 1.0:
         new_w = max(1, int(round(w * scale)))
         new_h = max(1, int(round(h * scale)))
-        interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
+        interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_CUBIC
         img = cv2.resize(img, (new_w, new_h), interpolation=interp)
         logger.debug("Resized (%d,%d) -> (%d,%d) scale=%.3f", h, w, new_h, new_w, scale)
 

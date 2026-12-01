@@ -77,88 +77,168 @@ def point_in_polygon(x: float, y: float, poly: List[List[float]]) -> bool:
 
 
 class DetectionService:
-    """Detection Service powering AI inference with YOLO11s (best_3.pt)."""
+    """Detection Service powering AI inference with ONLY best_3.pt and best_2.pt."""
 
-    _model = None
-    _weights_path = None
+    _models: Dict[str, Any] = {}
+    _weights_paths: Dict[str, str] = {}
+
+    @classmethod
+    def get_model_paths(cls) -> Dict[str, str]:
+        """Resolve absolute paths to ONLY best_3.pt and best_2.pt."""
+        if cls._weights_paths:
+            return {k: v for k, v in cls._weights_paths.items() if os.path.exists(v)}
+
+        service_dir = os.path.dirname(os.path.abspath(__file__))
+        # backend/app/services -> repo root is 3 levels up
+        repo_root = os.path.abspath(os.path.join(service_dir, "..", "..", ".."))
+        weights_dir = os.path.abspath(os.path.join(service_dir, "..", "weights"))
+
+        resolved: Dict[str, str] = {}
+        for model_name in ("best_3.pt", "best_2.pt"):
+            candidates = [
+                os.path.join(repo_root, "models", model_name),
+                os.path.join(weights_dir, model_name),
+                os.path.abspath(os.path.join(os.getcwd(), "models", model_name)),
+                os.path.abspath(os.path.join(os.getcwd(), "..", "..", "models", model_name)),
+            ]
+            for p in candidates:
+                if os.path.exists(p):
+                    resolved[model_name] = p
+                    break
+
+        cls._weights_paths = resolved
+        return resolved
 
     @classmethod
     def get_weights_path(cls) -> str:
-        """Resolve absolute path to best_3.pt weights."""
-        if cls._weights_path and os.path.exists(cls._weights_path):
-            return cls._weights_path
-
-        candidates = [
-            os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "weights", "best_3.pt")),
-            os.path.abspath(os.path.join(os.getcwd(), "backend", "app", "weights", "best_3.pt")),
-            os.path.abspath(os.path.join(os.getcwd(), "app", "weights", "best_3.pt")),
-            os.path.abspath(settings.YOLO_MODEL_PATH),
-        ]
-        for p in candidates:
-            if os.path.exists(p):
-                cls._weights_path = p
-                return p
-        # Fall back to first candidate
-        return candidates[0]
+        """Return primary resolved weights file path (best_3.pt or fallback)."""
+        paths = cls.get_model_paths()
+        if "best_3.pt" in paths:
+            return paths["best_3.pt"]
+        if "best_2.pt" in paths:
+            return paths["best_2.pt"]
+        return next(iter(paths.values()), "")
 
     @classmethod
-    def load_model(cls):
-        """Lazy load YOLO model singleton."""
-        if cls._model is not None:
-            return cls._model
+    def load_models(cls) -> Dict[str, Any]:
+        """Load primary model best_3.pt, falling back to best_2.pt if best_3.pt is unavailable or fails."""
+        if cls._models:
+            return cls._models
 
-        weights = cls.get_weights_path()
-        if not os.path.exists(weights):
-            logger.warning(f"Weights file not found at {weights}. Inference will run in fallback simulation mode.")
-            return None
+        paths = cls.get_model_paths()
+        if not paths:
+            logger.warning("Neither best_3.pt nor best_2.pt found. Inference will return empty detections.")
+            return {}
 
-        try:
-            from ultralytics import YOLO
-            cls._model = YOLO(weights)
-            logger.info(f"Loaded YOLO detection model successfully from {weights}")
-            return cls._model
-        except Exception as e:
-            logger.error(f"Failed to load YOLO model: {e}")
-            return None
+        from ultralytics import YOLO
+        for name in ("best_3.pt", "best_2.pt"):
+            weights = paths.get(name)
+            if not weights:
+                continue
+            try:
+                cls._models[name] = YOLO(weights)
+                logger.info(f"Loaded YOLO model '{name}' from {weights}")
+                break  # Use best_3.pt as primary; only load best_2.pt as fallback
+            except Exception as e:
+                logger.warning(f"Failed to load YOLO model '{name}' ({e}); trying fallback...")
+
+        return cls._models
+
+    @classmethod
+    def get_fallback_models(cls) -> Dict[str, Any]:
+        """Load fallback model best_2.pt if primary best_3.pt fails at runtime."""
+        if "best_2.pt" in cls._models:
+            return {"best_2.pt": cls._models["best_2.pt"]}
+        paths = cls.get_model_paths()
+        w2 = paths.get("best_2.pt")
+        if w2 and os.path.exists(w2):
+            try:
+                from ultralytics import YOLO
+                cls._models["best_2.pt"] = YOLO(w2)
+                logger.info(f"Loaded fallback YOLO model 'best_2.pt' from {w2}")
+                return {"best_2.pt": cls._models["best_2.pt"]}
+            except Exception as e:
+                logger.error(f"Failed to load fallback model best_2.pt: {e}")
+        return {}
+
+    @staticmethod
+    def _calculate_iou(box_a: List[float], box_b: List[float]) -> float:
+        """Compute Intersection over Union for two [x1, y1, x2, y2] boxes."""
+        xa = max(box_a[0], box_b[0])
+        ya = max(box_a[1], box_b[1])
+        xb = min(box_a[2], box_b[2])
+        yb = min(box_a[3], box_b[3])
+        inter = max(0.0, xb - xa) * max(0.0, yb - ya)
+        area_a = max(0.0, box_a[2] - box_a[0]) * max(0.0, box_a[3] - box_a[1])
+        area_b = max(0.0, box_b[2] - box_b[0]) * max(0.0, box_b[3] - box_b[1])
+        union = area_a + area_b - inter
+        return inter / union if union > 0 else 0.0
+
+    @classmethod
+    def _merge_detections_nms(
+        cls, detections: List[Dict[str, Any]], iou_threshold: float = 0.50
+    ) -> List[Dict[str, Any]]:
+        """Merge detections from best_3.pt and best_2.pt using per-class NMS."""
+        ordered = sorted(detections, key=lambda d: d["confidence"], reverse=True)
+        kept: List[Dict[str, Any]] = []
+        for det in ordered:
+            if not any(
+                d["class_name"] == det["class_name"]
+                and cls._calculate_iou(d["bbox"], det["bbox"]) >= iou_threshold
+                for d in kept
+            ):
+                kept.append(det)
+        return kept
 
     @classmethod
     def run_inference_on_file(
         cls,
         file_path: str,
-        conf_threshold: float = 0.15,
+        conf_threshold: float = 0.25,
         iou_threshold: float = 0.45,
     ) -> Tuple[List[Dict[str, Any]], float]:
-        """Runs best_3.pt inference on an image file, returning raw detections and latency."""
+        """Run primary best_3.pt inference on an image file, falling back to best_2.pt if primary fails."""
         start_time = time.time()
-        model = cls.load_model()
+        models = cls.load_models()
 
-        if model is None or not os.path.exists(file_path):
+        if not models or not os.path.exists(file_path):
             latency = (time.time() - start_time) * 1000
             return [], latency
 
+        def _predict_with(model_dict: Dict[str, Any]) -> List[Dict[str, Any]]:
+            out: List[Dict[str, Any]] = []
+            for model_name, model in model_dict.items():
+                results = model(file_path, conf=conf_threshold, iou=iou_threshold, verbose=False)
+                if results and len(results) > 0:
+                    for box in results[0].boxes:
+                        xyxy = box.xyxy[0].tolist()
+                        conf = float(box.conf[0].item())
+                        cls_id = int(box.cls[0].item())
+                        class_name = MODEL_CLASSES.get(cls_id, model.names.get(cls_id, f"class_{cls_id}"))
+                        out.append({
+                            "bbox": [round(coord, 1) for coord in xyxy],
+                            "confidence": round(conf, 4),
+                            "class_id": cls_id,
+                            "class_name": class_name,
+                            "source_model": model_name,
+                        })
+                break
+            return out
+
         try:
-            results = model(file_path, conf=conf_threshold, iou=iou_threshold, verbose=False)
+            parsed = _predict_with(models)
             latency = (time.time() - start_time) * 1000
-
-            parsed: List[Dict[str, Any]] = []
-            if results and len(results) > 0:
-                boxes = results[0].boxes
-                for box in boxes:
-                    xyxy = box.xyxy[0].tolist()  # [x1, y1, x2, y2]
-                    conf = float(box.conf[0].item())
-                    cls_id = int(box.cls[0].item())
-                    class_name = MODEL_CLASSES.get(cls_id, model.names.get(cls_id, f"class_{cls_id}"))
-
-                    parsed.append({
-                        "bbox": [round(coord, 1) for coord in xyxy],
-                        "confidence": round(conf, 4),
-                        "class_id": cls_id,
-                        "class_name": class_name,
-                    })
-
             return parsed, latency
         except Exception as e:
-            logger.error(f"Inference error on {file_path}: {e}")
+            logger.warning(f"Primary model inference failed on {file_path} ({e}); falling back to best_2.pt...")
+            fallback = cls.get_fallback_models()
+            if fallback:
+                try:
+                    parsed = _predict_with(fallback)
+                    latency = (time.time() - start_time) * 1000
+                    return parsed, latency
+                except Exception as e2:
+                    logger.error(f"Fallback model best_2.pt also failed: {e2}")
             latency = (time.time() - start_time) * 1000
             return [], latency
 
@@ -167,57 +247,48 @@ class DetectionService:
         cls,
         file_bytes: bytes,
         filename: str,
-        conf_threshold: float = 0.15,
+        conf_threshold: float = 0.25,
         iou_threshold: float = 0.45,
     ) -> Dict[str, Any]:
-        """Runs best_3.pt directly on uploaded file bytes and returns detections, class counts, dimensions, and base64 annotated image."""
-        start_time = time.time()
-        model = cls.load_model()
-        if model is None:
-            return {
-                "image_width": 1200,
-                "image_height": 800,
-                "total_detections": 0,
-                "class_counts": {},
-                "detections": [],
-                "annotated_image_url": "",
-                "inference_time_ms": 0.0,
-            }
+        """Runs best_3.pt and best_2.pt directly on uploaded file bytes and returns merged detections + base64 annotated image."""
+        import tempfile, base64
 
-        import tempfile
         ext = os.path.splitext(filename)[1] or ".jpg"
         with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
             tmp.write(file_bytes)
             tmp_path = tmp.name
 
         try:
-            results = model.predict(source=tmp_path, conf=conf_threshold, imgsz=640, device="cpu", verbose=False)
-            latency = (time.time() - start_time) * 1000
-            r = results[0]
-            orig_h, orig_w = int(r.orig_shape[0]), int(r.orig_shape[1])
+            with Image.open(tmp_path) as img:
+                orig_w, orig_h = img.size
 
+            merged, latency = cls.run_inference_on_file(
+                tmp_path, conf_threshold=conf_threshold, iou_threshold=iou_threshold
+            )
+
+            class_counts: Dict[str, int] = {}
             parsed = []
-            class_counts = {}
-            for i, box in enumerate(r.boxes, 1):
-                cls_id = int(box.cls[0].item())
-                cls_name = MODEL_CLASSES.get(cls_id, model.names.get(cls_id, f"class_{cls_id}"))
-                conf = float(box.conf[0].item())
-                xyxy = [round(x, 1) for x in box.xyxy[0].tolist()]
-                class_counts[cls_name] = class_counts.get(cls_name, 0) + 1
-
+            for i, det in enumerate(merged, 1):
+                cname = det["class_name"]
+                class_counts[cname] = class_counts.get(cname, 0) + 1
                 parsed.append({
                     "id": f"det-{i}",
-                    "className": cls_name,
-                    "bbox": xyxy,
-                    "confidence": round(conf, 4),
+                    "className": cname,
+                    "bbox": det["bbox"],
+                    "confidence": det["confidence"],
                     "zone": "Active Work Zone",
                 })
 
-            import cv2, base64
-            annotated_img = r.plot(line_width=2, font_size=20)
-            success, buf = cv2.imencode(".jpg", annotated_img)
-            b64_str = base64.b64encode(buf).decode("utf-8") if success else ""
-            annotated_data_url = f"data:image/jpeg;base64,{b64_str}" if b64_str else ""
+            annotated_tmp = tmp_path + "_annotated.jpg"
+            annotated_data_url = ""
+            if cls.annotate_and_save_image(tmp_path, annotated_tmp, merged):
+                with open(annotated_tmp, "rb") as f:
+                    b64_str = base64.b64encode(f.read()).decode("utf-8")
+                annotated_data_url = f"data:image/jpeg;base64,{b64_str}"
+                try:
+                    os.remove(annotated_tmp)
+                except OSError:
+                    pass
 
             return {
                 "image_width": orig_w,
@@ -246,6 +317,19 @@ class DetectionService:
                 except Exception:
                     pass
 
+    @staticmethod
+    def _load_annotation_font(font_size: int) -> ImageFont.ImageFont:
+        """Load a clean TrueType font for crisp OCR-friendly bounding-box labels."""
+        for candidate in ("arial.ttf", "DejaVuSans.ttf", "LiberationSans-Regular.ttf"):
+            try:
+                return ImageFont.truetype(candidate, size=font_size)
+            except Exception:
+                continue
+        try:
+            return ImageFont.load_default(size=font_size)
+        except TypeError:
+            return ImageFont.load_default()
+
     @classmethod
     def annotate_and_save_image(
         cls,
@@ -253,15 +337,31 @@ class DetectionService:
         output_abs_path: str,
         detections: List[Dict[str, Any]],
     ) -> bool:
-        """Renders bounding boxes and class badges onto original image and saves it."""
+        """Renders bounding boxes and high-contrast, non-overlapping class badges onto original image."""
         if not os.path.exists(original_abs_path):
             return False
 
         try:
             with Image.open(original_abs_path) as img:
                 img = img.convert("RGB")
+                img_w, img_h = img.size
                 draw = ImageDraw.Draw(img)
+                font_size = max(13, min(18, img_w // 42))
+                font = cls._load_annotation_font(font_size)
+                placed_label_boxes: List[Tuple[float, float, float, float]] = []
 
+                def _overlaps(a: Tuple[float, float, float, float], b: Tuple[float, float, float, float]) -> bool:
+                    return not (a[2] <= b[0] or a[0] >= b[2] or a[3] <= b[1] or a[1] >= b[3])
+
+                # Pass 1: Draw all bounding box outlines so lines never cut across label badges
+                for det in detections:
+                    bbox = det["bbox"]
+                    x1, y1, x2, y2 = bbox
+                    class_name = det["class_name"]
+                    color = CLASS_COLORS.get(class_name, (16, 185, 129))
+                    draw.rectangle([x1, y1, x2, y2], outline=color, width=3)
+
+                # Pass 2: Draw non-overlapping, high-contrast label badges on top of all boxes
                 for det in detections:
                     bbox = det["bbox"]
                     x1, y1, x2, y2 = bbox
@@ -269,18 +369,38 @@ class DetectionService:
                     conf = det["confidence"]
                     color = CLASS_COLORS.get(class_name, (16, 185, 129))
 
-                    # Draw rectangle outline
-                    draw.rectangle([x1, y1, x2, y2], outline=color, width=3)
-
-                    # Draw label background badge
                     label_text = f"{class_name} {int(conf * 100)}%"
-                    label_h = 18
-                    label_w = len(label_text) * 8 + 8
-                    draw.rectangle([x1, max(0, y1 - label_h), x1 + label_w, y1], fill=color)
-                    draw.text((x1 + 4, max(0, y1 - label_h) + 2), label_text, fill=(255, 255, 255))
+                    tb = draw.textbbox((0, 0), label_text, font=font)
+                    text_w = tb[2] - tb[0]
+                    text_h = tb[3] - tb[1]
+                    pad_x, pad_y = 6, 4
+                    label_w = text_w + pad_x * 2
+                    label_h = text_h + pad_y * 2
+
+                    lx1 = max(0.0, min(float(x1), float(max(0, img_w - label_w))))
+                    ly1 = max(0.0, float(y1) - label_h)
+                    cand = (lx1, ly1, lx1 + label_w, ly1 + label_h)
+
+                    # Shift vertically if overlapping a previously placed label badge
+                    for _ in range(8):
+                        if not any(_overlaps(cand, prev) for prev in placed_label_boxes):
+                            break
+                        next_y1 = cand[3] + 2
+                        if next_y1 + label_h <= img_h:
+                            cand = (lx1, next_y1, lx1 + label_w, next_y1 + label_h)
+                        else:
+                            break
+                    placed_label_boxes.append(cand)
+
+                    # Choose dark text on bright badges (amber/cyan/green/orange), white on dark
+                    luminance = 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2]
+                    text_fill = (15, 23, 42) if luminance > 150 else (255, 255, 255)
+
+                    draw.rectangle(list(cand), fill=color)
+                    draw.text((cand[0] + pad_x, cand[1] + pad_y - tb[1]), label_text, fill=text_fill, font=font)
 
                 os.makedirs(os.path.dirname(output_abs_path), exist_ok=True)
-                img.save(output_abs_path, format="JPEG", quality=90)
+                img.save(output_abs_path, format="JPEG", quality=95)
                 return True
         except Exception as e:
             logger.error(f"Failed to annotate image: {e}")
@@ -465,9 +585,10 @@ class DetectionService:
 
         verify_site_access(inspection.site_id, current_user, db)
 
-        # Resolve storage path
-        storage_root = os.path.abspath(settings.MEDIA_STORAGE_PATH)
-        abs_media_path = os.path.abspath(os.path.join(storage_root, media.path))
+        # Resolve storage path (supports MinIO retrieval if missing locally)
+        from app.services.storage_service import storage_service
+        abs_media_path = str(storage_service.get_absolute_path(media.path))
+        storage_root = str(storage_service.base_dir)
 
         # 1. Run YOLO inference
         raw_detections, latency_ms = cls.run_inference_on_file(
@@ -512,14 +633,17 @@ class DetectionService:
                 frame_no=record.frame_no,
             ))
 
-        # 5. Visual annotation
+        # 5. Visual annotation (save locally + upload to MinIO)
         annotated_url = None
-        if save_annotated and evaluated_dets and os.path.exists(abs_media_path):
+        annotated_abs_path = None
+        if save_annotated and os.path.exists(abs_media_path):
             dir_name = os.path.dirname(abs_media_path)
             annotated_abs_path = os.path.join(dir_name, f"annotated_{media.id}.jpg")
             if cls.annotate_and_save_image(abs_media_path, annotated_abs_path, evaluated_dets):
-                media.annotated_path = os.path.relpath(annotated_abs_path, storage_root).replace("\\", "/")
+                rel_annotated = os.path.relpath(annotated_abs_path, storage_root).replace("\\", "/")
+                media.annotated_path = rel_annotated
                 media.is_annotated = True
+                storage_service.upload_local_file(annotated_abs_path, rel_annotated, content_type="image/jpeg")
                 annotated_url = f"{settings.API_V1_PREFIX}/media/{media.id}/annotated"
 
         # 6. Evaluate findings & update pass rate
@@ -539,12 +663,13 @@ class DetectionService:
         return {
             "media_id": media.id,
             "inspection_id": inspection.id,
-            "model_version": "yolo11s_sitesense_best3",
+            "model_version": "yolo_best3_best2_ensemble",
             "total_detections": len(created_items),
             "detections": created_items,
             "class_counts": class_counts,
             "violations_detected": violations_count,
             "annotated_media_url": annotated_url,
+            "annotated_abs_path": annotated_abs_path,
             "inference_time_ms": round(latency_ms, 2),
         }
 

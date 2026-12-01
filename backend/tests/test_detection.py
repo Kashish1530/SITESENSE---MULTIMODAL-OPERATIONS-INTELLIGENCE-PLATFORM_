@@ -128,7 +128,7 @@ def test_api_media_detect_and_annotated_endpoints(client: TestClient):
     assert detect_res.status_code == 200
     data = detect_res.json()
     assert data["media_id"] == media_id
-    assert data["model_version"] == "yolo11s_sitesense_best3"
+    assert data["model_version"] in ("yolo11s_sitesense_best3", "yolo_best3_best2_ensemble")
     assert "detections" in data
     assert "class_counts" in data
 

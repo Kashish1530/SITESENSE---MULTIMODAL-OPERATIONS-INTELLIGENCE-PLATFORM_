@@ -47,6 +47,7 @@ class JobService:
             status="queued",
             progress=0,
             current_stage="queued_for_worker",
+            result_payload={"stage": "queued_for_worker"},
         )
         db.add(job)
         db.commit()

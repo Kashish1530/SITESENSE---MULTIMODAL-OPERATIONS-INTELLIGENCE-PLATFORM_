@@ -15,19 +15,37 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from pgvector.sqlalchemy import Vector
-from app.models.base import Base, TimestampMixin, UUIDMixin
+from app.models.base import Base, UUIDMixin
 
 if TYPE_CHECKING:
     from app.models.inspections_media import Inspection, Media
-    from app.models.users_sites import User
+    from app.models.users_sites import Site, User
     from app.models.agent_review import Ticket
 
 
-class Policy(Base, UUIDMixin):
-    """Company policies, compliance handbooks, and regulatory documents."""
+class Policy(Base):
+    """Company policies aligned strictly with Neon policies schema."""
 
     __tablename__ = "policies"
 
+    serial_no: Mapped[Optional[int]] = mapped_column(
+        Integer, nullable=True, doc="Sequential display serial number"
+    )
+    id: Mapped[uuid.UUID] = mapped_column(
+        "policy_id",
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        nullable=False,
+        doc="Primary UUID identifier (policy_id)",
+    )
+    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sites.site_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        doc="Owning site; NULL means unassigned/global policy",
+    )
     title: Mapped[str] = mapped_column(
         String(255), index=True, nullable=False, doc="Policy document title"
     )
@@ -37,16 +55,14 @@ class Policy(Base, UUIDMixin):
     source_file: Mapped[str] = mapped_column(
         Text, nullable=False, doc="Original document filename or path"
     )
-    # harsh changes starts
-    effective_date: Mapped[Optional[date]] = mapped_column(
-        Date, nullable=True, doc="Date the policy became effective"
-    )
-    # harsh changes end
     file_path: Mapped[Optional[str]] = mapped_column(
         String(1024), nullable=True, doc="Storage path to external policy document"
     )
     description: Mapped[Optional[str]] = mapped_column(
         Text, nullable=True
+    )
+    effective_date: Mapped[Optional[date]] = mapped_column(
+        Date, nullable=True, doc="Date the policy became effective"
     )
     status: Mapped[str] = mapped_column(
         String(50), default="active", server_default="active", nullable=False
@@ -57,14 +73,24 @@ class Policy(Base, UUIDMixin):
         nullable=False,
         doc="Record creation timestamp in UTC",
     )
-
-    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("sites.id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
-        doc="Owning site; NULL means legacy/unassigned policy",
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=datetime.utcnow,
+        onupdate=datetime.utcnow,
+        nullable=False,
+        doc="Record last update timestamp in UTC",
     )
+
+    def __init__(self, **kwargs: Any) -> None:
+        if "policy_id" in kwargs and "id" not in kwargs:
+            kwargs["id"] = kwargs.pop("policy_id")
+        else:
+            kwargs.pop("policy_id", None)
+        super().__init__(**kwargs)
+
+    @property
+    def policy_id(self) -> uuid.UUID:
+        return self.id
 
     # Relationships
     site: Mapped[Optional["Site"]] = relationship("Site")
@@ -76,19 +102,33 @@ class Policy(Base, UUIDMixin):
     )
 
 
-class PolicyChunk(Base, UUIDMixin):
-    """Chunked passages from policy documents with metadata for hybrid retrieval."""
+class PolicyChunk(Base):
+    """Chunked passages aligned strictly with Neon policy_chunks schema."""
 
     __tablename__ = "policy_chunks"
 
+    serial_no: Mapped[Optional[int]] = mapped_column(
+        Integer, nullable=True, doc="Sequential display serial number"
+    )
+    id: Mapped[uuid.UUID] = mapped_column(
+        "policy_chunk_id",
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        nullable=False,
+        doc="Primary UUID identifier (policy_chunk_id)",
+    )
     policy_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("policies.id", ondelete="CASCADE"),
+        ForeignKey("policies.policy_id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
     chunk_index: Mapped[int] = mapped_column(
         Integer, nullable=False, doc="Zero-indexed chunk sequence order"
+    )
+    retrieval_score: Mapped[Optional[float]] = mapped_column(
+        Float, default=1.0, nullable=True, doc="Baseline retrieval relevance score"
     )
     content: Mapped[str] = mapped_column(
         Text, nullable=False, doc="Extracted chunk text passage"
@@ -100,19 +140,45 @@ class PolicyChunk(Base, UUIDMixin):
         String(255), nullable=True, doc="Section heading hierarchy"
     )
     embedding: Mapped[Optional[List[float]]] = mapped_column(
+        "embeddings",
         Vector(384),
         nullable=True,
         doc="Normalized 384-dimensional sentence-transformer embedding",
     )
     embedding_id: Mapped[Optional[str]] = mapped_column(
-        String(255), nullable=True, index=True, doc="Vector store reference ID in Chroma/pgvector"
-    )
-    metadata_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(
-        JSON, nullable=True, doc="Chunk metadata: token count, keywords, headers"
+        String(255), nullable=True, index=True, doc="Vector store reference ID"
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow, nullable=False
     )
+
+    def __init__(self, **kwargs: Any) -> None:
+        if "policy_chunk_id" in kwargs and "id" not in kwargs:
+            kwargs["id"] = kwargs.pop("policy_chunk_id")
+        else:
+            kwargs.pop("policy_chunk_id", None)
+        if "embeddings" in kwargs and "embedding" not in kwargs:
+            kwargs["embedding"] = kwargs.pop("embeddings")
+        self._transient_metadata = kwargs.pop("metadata_json", None)
+        super().__init__(**kwargs)
+
+    @property
+    def policy_chunk_id(self) -> uuid.UUID:
+        return self.id
+
+    @property
+    def metadata_json(self) -> Optional[Dict[str, Any]]:
+        if getattr(self, "_transient_metadata", None) is not None:
+            return self._transient_metadata
+        return {
+            "page_number": self.page_number,
+            "section_heading": self.section_heading,
+            "retrieval_score": self.retrieval_score,
+        }
+
+    @metadata_json.setter
+    def metadata_json(self, value: Optional[Dict[str, Any]]) -> None:
+        self._transient_metadata = value
 
     # Relationships
     policy: Mapped["Policy"] = relationship("Policy", back_populates="chunks")
@@ -123,9 +189,12 @@ class Extraction(Base, UUIDMixin):
 
     __tablename__ = "extractions"
 
+    serial_no: Mapped[Optional[int]] = mapped_column(
+        Integer, nullable=True, doc="Sequential display serial number"
+    )
     media_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("media.id", ondelete="CASCADE"),
+        ForeignKey("media.media_id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
@@ -149,7 +218,7 @@ class Extraction(Base, UUIDMixin):
     )
     reviewed_by: Mapped[Optional[uuid.UUID]] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("users.id", ondelete="SET NULL"),
+        ForeignKey("users.user_id", ondelete="SET NULL"),
         nullable=True,
         doc="Reviewer user ID if manually verified or corrected",
     )
@@ -178,13 +247,30 @@ class Extraction(Base, UUIDMixin):
     reviewer: Mapped[Optional["User"]] = relationship("User", foreign_keys=[reviewed_by])
 
 
-class Rule(Base, UUIDMixin):
-    """Machine-readable compliance rules evaluated against detections and extractions."""
+class Rule(Base):
+    """Machine-readable compliance rules aligned strictly with Neon rules schema."""
 
     __tablename__ = "rules"
 
+    serial_no: Mapped[Optional[int]] = mapped_column(
+        Integer, nullable=True, doc="Sequential display serial number"
+    )
+    id: Mapped[uuid.UUID] = mapped_column(
+        "rules_id",
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        nullable=False,
+        doc="Primary UUID identifier (rules_id)",
+    )
+    policy_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("policies.policy_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     name: Mapped[str] = mapped_column(
-        String(255), unique=True, nullable=False, doc="Rule identifier name"
+        "rule_name", String(255), unique=True, nullable=False, doc="Rule identifier name"
     )
     description: Mapped[str] = mapped_column(
         Text, nullable=False, doc="Human-readable rule explanation"
@@ -204,12 +290,6 @@ class Rule(Base, UUIDMixin):
         nullable=False,
         doc="Authoritative policy clause reference",
     )
-    policy_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("policies.id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
-    )
     severity: Mapped[str] = mapped_column(
         String(50), default="high", server_default="high", nullable=False
     )
@@ -221,6 +301,29 @@ class Rule(Base, UUIDMixin):
         default=datetime.utcnow,
         nullable=False,
     )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=datetime.utcnow,
+        onupdate=datetime.utcnow,
+        nullable=False,
+    )
+
+    def __init__(self, **kwargs: Any) -> None:
+        if "rules_id" in kwargs and "id" not in kwargs:
+            kwargs["id"] = kwargs.pop("rules_id")
+        else:
+            kwargs.pop("rules_id", None)
+        if "rule_name" in kwargs and "name" not in kwargs:
+            kwargs["name"] = kwargs.pop("rule_name")
+        super().__init__(**kwargs)
+
+    @property
+    def rules_id(self) -> uuid.UUID:
+        return self.id
+
+    @property
+    def rule_name(self) -> str:
+        return self.name
 
     # Relationships
     policy: Mapped[Optional["Policy"]] = relationship("Policy", back_populates="rules")
@@ -229,22 +332,42 @@ class Rule(Base, UUIDMixin):
     )
 
 
-class Finding(Base, UUIDMixin):
-    """The result of evaluating a rule against detections or extractions."""
+class Finding(Base):
+    """Compliance evaluation findings aligned strictly with Neon findings schema."""
 
     __tablename__ = "findings"
 
+    serial_no: Mapped[Optional[int]] = mapped_column(
+        Integer, nullable=True, doc="Sequential display serial number"
+    )
+    id: Mapped[uuid.UUID] = mapped_column(
+        "findings_id",
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        nullable=False,
+        doc="Primary UUID identifier (findings_id)",
+    )
     inspection_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("inspections.id", ondelete="CASCADE"),
+        ForeignKey("inspections.inspection_id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
     rule_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("rules.id", ondelete="RESTRICT"),
+        ForeignKey("rules.rules_id", ondelete="RESTRICT"),
         nullable=False,
         index=True,
+    )
+    title: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True, doc="Finding headline summary"
+    )
+    reasoning: Mapped[Optional[str]] = mapped_column(
+        "description", Text, nullable=True, doc="Explanation for the pass/fail determination"
+    )
+    severity: Mapped[str] = mapped_column(
+        String(50), default="medium", server_default="medium", nullable=False
     )
     status: Mapped[str] = mapped_column(
         String(50),
@@ -252,22 +375,51 @@ class Finding(Base, UUIDMixin):
         index=True,
         doc="Compliance outcome: pass | fail | review",
     )
+    media_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("media.media_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     evidence_ids: Mapped[List[str]] = mapped_column(
+        "evidence_reference",
         JSON,
         nullable=False,
-        doc="List of UUID strings pointing to detection, media, or extraction evidence (JSONB)",
-    )
-    reasoning: Mapped[Optional[str]] = mapped_column(
-        Text, nullable=True, doc="Explanation for the pass/fail determination"
-    )
-    severity: Mapped[str] = mapped_column(
-        String(50), default="medium", server_default="medium", nullable=False
+        doc="List of UUID strings pointing to detection, media, or extraction evidence",
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=datetime.utcnow,
         nullable=False,
     )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=datetime.utcnow,
+        onupdate=datetime.utcnow,
+        nullable=False,
+    )
+
+    def __init__(self, **kwargs: Any) -> None:
+        if "findings_id" in kwargs and "id" not in kwargs:
+            kwargs["id"] = kwargs.pop("findings_id")
+        else:
+            kwargs.pop("findings_id", None)
+        if "description" in kwargs and "reasoning" not in kwargs:
+            kwargs["reasoning"] = kwargs.pop("description")
+        if "evidence_reference" in kwargs and "evidence_ids" not in kwargs:
+            kwargs["evidence_ids"] = kwargs.pop("evidence_reference")
+        if "title" not in kwargs:
+            sev = str(kwargs.get("severity") or "medium").title()
+            kwargs["title"] = f"Safety Compliance Finding ({sev})"
+        super().__init__(**kwargs)
+
+    @property
+    def findings_id(self) -> uuid.UUID:
+        return self.id
+
+    @property
+    def description(self) -> Optional[str]:
+        return self.reasoning
 
     # Relationships
     inspection: Mapped["Inspection"] = relationship("Inspection", back_populates="findings")

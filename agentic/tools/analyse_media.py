@@ -46,28 +46,28 @@ def analyse_media(site_id: Optional[str] = None, inspection_id: Optional[str] = 
                 query = """
                     SELECT 
                         s.name AS site_name,
-                        i.id AS inspection_id,
+                        i.inspection_id AS inspection_id,
                         i.status AS inspection_status,
-                        m.id AS media_id,
-                        m.type AS media_type,
-                        m.path AS media_path,
+                        m.media_id AS media_id,
+                        m.media_type AS media_type,
+                        m.file_path AS media_path,
                         d.id AS detection_id,
                         d.class_name,
-                        d.bbox,
+                        d.bounding_box AS bbox,
                         d.confidence,
                         d.zone
                     FROM detections d
-                    JOIN media m ON d.media_id = m.id
-                    JOIN inspections i ON m.inspection_id = i.id
-                    JOIN sites s ON i.site_id = s.id
+                    JOIN media m ON d.media_id = m.media_id
+                    JOIN inspections i ON m.inspection_id = i.inspection_id
+                    JOIN sites s ON i.site_id = s.site_id
                     WHERE 1=1
                 """
                 params = []
                 if site_id:
-                    query += " AND (s.id::text = %s OR s.name ILIKE %s)"
+                    query += " AND (s.site_id::text = %s OR s.name ILIKE %s)"
                     params.extend([site_id, f"%{site_id}%"])
                 if inspection_id:
-                    query += " AND i.id::text = %s"
+                    query += " AND i.inspection_id::text = %s"
                     params.append(inspection_id)
                 if class_name:
                     query += " AND d.class_name ILIKE %s"

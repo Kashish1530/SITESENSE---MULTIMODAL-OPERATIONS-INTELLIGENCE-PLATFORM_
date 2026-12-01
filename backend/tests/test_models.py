@@ -61,7 +61,7 @@ def test_all_24_tables_registered_and_created():
         # Group D
         "policies", "policy_chunks", "extractions", "rules", "findings",
         # Group E
-        "chat_sessions", "chat_messages", "agent_runs", "agent_tool_calls", "reviews", "tickets",
+        "chat_sessions", "chat_messages", "agent_runs", "agent_tool_calls", "reviews", "ticket",
         # Group F
         "reports", "notifications", "audit_logs"
     }

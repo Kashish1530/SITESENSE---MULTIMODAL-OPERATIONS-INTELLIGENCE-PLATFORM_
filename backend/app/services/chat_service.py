@@ -234,12 +234,68 @@ class ChatService:
     def get_messages(
         cls, db: Session, session_id: uuid.UUID, user: User, limit: int = 50, offset: int = 0
     ) -> Tuple[List[ChatMessageResponse], int]:
-        """Get message history for a conversation thread."""
+        """Get message history for a conversation thread (expanding turn rows into user/assistant turns)."""
+        from app.models.inspections_media import Media
+
         cls.get_session(db, session_id, user)
-        query = db.query(ChatMessage).filter(ChatMessage.session_id == session_id)
-        total = query.count()
-        messages = query.order_by(ChatMessage.created_at.asc()).offset(offset).limit(limit).all()
-        return [ChatMessageResponse.model_validate(m) for m in messages], total
+        rows = (
+            db.query(ChatMessage)
+            .filter(ChatMessage.session_id == session_id)
+            .order_by(ChatMessage.created_at.asc())
+            .all()
+        )
+        media_ids = [r.attached_media_id for r in rows if r.attached_media_id]
+        media_map = (
+            {m.id: m for m in db.query(Media).filter(Media.id.in_(media_ids)).all()}
+            if media_ids
+            else {}
+        )
+
+        expanded: List[ChatMessageResponse] = []
+        for m in rows:
+            u_text = (m.user_message or "").strip()
+            a_text = (m.assistant_response or m.final_agent_reply or "").strip()
+            att_meta = None
+            if m.attached_media_id and m.attached_media_id in media_map:
+                med = media_map[m.attached_media_id]
+                att_meta = [
+                    {
+                        "id": str(med.id),
+                        "name": med.filename or "Attachment",
+                        "type": med.type,
+                        "size": med.file_size_bytes,
+                        "storage_path": med.path,
+                    }
+                ]
+            if u_text:
+                expanded.append(
+                    ChatMessageResponse(
+                        id=m.id,
+                        session_id=m.session_id,
+                        role="user",
+                        content=u_text,
+                        attached_media_id=m.attached_media_id,
+                        attachment_metadata=att_meta,
+                        citations=None,
+                        created_at=m.created_at,
+                    )
+                )
+            if a_text:
+                expanded.append(
+                    ChatMessageResponse(
+                        id=uuid.uuid5(m.id, "assistant") if u_text else m.id,
+                        session_id=m.session_id,
+                        role="assistant",
+                        content=a_text,
+                        attached_media_id=m.attached_media_id,
+                        attachment_metadata=None,
+                        citations=m.citations,
+                        created_at=m.created_at,
+                    )
+                )
+
+        total = len(expanded)
+        return expanded[offset : offset + limit], total
 
     @classmethod
     def _get_or_create_chat_inspection(
@@ -383,20 +439,25 @@ class ChatService:
         """Send a user message, perform grounded query processing, and save assistant reply."""
         session_obj = cls.get_session(db, session_id, user)
 
-        # 1. Store user message with attachment metadata
+        # 1. Prepare turn record with user prompt & attachment metadata
         attachments_meta: List[Dict[str, Any]] = []
         if payload.attachments:
             attachments_meta.extend([a.model_dump() for a in payload.attachments])
 
-        user_msg = ChatMessage(
+        user_prompt_text = payload.content or (
+            "Review attachments" if attachments_meta or payload.attached_media_id else ""
+        )
+        turn_id = uuid.uuid4()
+        resolved_media_uuid: Optional[uuid.UUID] = payload.attached_media_id
+        user_msg_resp = ChatMessageResponse(
+            id=turn_id,
             session_id=session_id,
             role="user",
-            content=payload.content or ("Review attachments" if attachments_meta or payload.attached_media_id else ""),
+            content=user_prompt_text,
             attached_media_id=payload.attached_media_id,
             attachment_metadata=attachments_meta if attachments_meta else None,
+            created_at=datetime.now(timezone.utc),
         )
-        db.add(user_msg)
-        db.flush()
 
         # 2. Determine route and generate assistant reply
         has_attachment = (
@@ -983,57 +1044,105 @@ class ChatService:
                 enriched_citations.append(c_copy)
         citations = enriched_citations
 
-        # 3. Store assistant message with citations, proposed ticket, and top 3 violation snapshots
+        # 3. Store unified conversation turn with citations, analytics, and tool calls
         assistant_attachments: List[Dict[str, Any]] = []
         if proposed_ticket:
             assistant_attachments.append({"kind": "ticket", **proposed_ticket})
         if has_attachment and violation_snapshots_meta:
             assistant_attachments.extend(violation_snapshots_meta[:3])
 
-        assistant_msg = ChatMessage(
-            session_id=session_id,
-            role="assistant",
-            content=assistant_content,
-            citations=citations,
-            attachment_metadata=assistant_attachments if assistant_attachments else None,
+        if resolved_media_uuid is None:
+            for att in attachments_meta:
+                if att.get("media_id"):
+                    try:
+                        resolved_media_uuid = uuid.UUID(str(att["media_id"]))
+                        break
+                    except Exception:
+                        pass
+
+        combined_low = f"{user_prompt_text} {assistant_content}".lower()
+        rag_used = bool(citations) or route in ("policy", "multimodal", "rag")
+        risk = "high" if any(k in combined_low for k in ("fail", "violation", "critical")) else (
+            "medium" if any(k in combined_low for k in ("warning", "ticket", "spill", "fire exit")) else "low"
         )
-        db.add(assistant_msg)
+        safety_action = (
+            "Immediate supervisor verification and corrective action required."
+            if risk == "high"
+            else ("Log incident and review compliance checklist." if risk == "medium" else "Continue standard operational monitoring.")
+        )
+        intent_label = (
+            "vision_inspection" if has_attachment else (
+                "database_query" if route == "database" else (
+                    "ticket_remediation" if proposed_ticket else ("policy_query" if rag_used else "general_assistant")
+                )
+            )
+        )
+        conf_score = 0.94 if rag_used else 0.91
+        prior_count = db.query(ChatMessage).filter(ChatMessage.session_id == session_id).count()
+        mem_used = prior_count > 0
+        db_session = db.query(ChatSession).filter(ChatSession.id == session_id).first()
+        eff_site_id = db_session.site_id if db_session else None
 
-        # 4. Record agent run audit with live telemetry
+        turn_msg = ChatMessage(
+            id=turn_id,
+            session_id=session_id,
+            user_id=user.id,
+            site_id=eff_site_id,
+            user_message=user_prompt_text,
+            assistant_response=assistant_content,
+            final_agent_reply=assistant_content,
+            memory_used=mem_used,
+            rag_used=rag_used,
+            confidence_score=conf_score,
+            intent_label=intent_label,
+            risk_level=risk,
+            safety_action=safety_action,
+            attached_media_id=resolved_media_uuid,
+            citations=citations,
+        )
+        db.add(turn_msg)
+
+        # 4. Record agent run audit + child tool calls
         tools_called_audit = []
-        tokens_val = 0
-        cost_val = 0.0
         latency_val = 0.0
-
         if agent_result:
             if agent_result.get("tools_called"):
                 tools_called_audit = [
-                    {"name": t.get("tool", "tool"), "arguments": t.get("arguments", {})}
+                    {"name": t.get("tool", "tool"), "arguments": t.get("arguments", {}), "result": t.get("result")}
                     for t in agent_result.get("tools_called", [])
                 ]
-            tokens_val = agent_result.get("tokens", tokens_val)
-            cost_val = agent_result.get("cost", cost_val)
-            latency_val = round(agent_result.get("latency", 0.084) * 1000, 1)
+            latency_val = round(float(agent_result.get("latency", 0.084)), 3)
 
+        started_dt = datetime.now(timezone.utc)
+        completed_dt = datetime.fromtimestamp(started_dt.timestamp() + max(latency_val, 0.01), tz=timezone.utc)
         agent_run = AgentRun(
             user_id=user.id,
             session_id=session_id,
-            question=payload.content,
-            route=route,
-            tools_called=tools_called_audit,
-            tokens=tokens_val,
-            cost=cost_val,
-            latency=latency_val,
-            status="success",
+            status="completed",
+            question=user_prompt_text,
+            output=assistant_content,
+            created_at=started_dt,
+            completed_at=completed_dt,
         )
         db.add(agent_run)
+        db.flush()
+
+        for tc in tools_called_audit:
+            db.add(
+                AgentToolCall(
+                    agent_run_id=agent_run.id,
+                    tool_name=str(tc.get("name") or "agent_tool")[:100],
+                    tool_args=tc.get("arguments") or {},
+                    tool_result=tc.get("result") if isinstance(tc.get("result"), dict) else {"summary": str(tc.get("result") or "Executed")},
+                    status="success",
+                )
+            )
 
         # Update session title from the conversation when created with a default title
-        db_session = db.query(ChatSession).filter(ChatSession.id == session_id).first()
         if db_session:
             if (db_session.title or "").strip() in ("", "New Conversation", "Operations Assistant", "Field Supervisor Assistant"):
                 db_session.title = cls.derive_conversation_title(
-                    user_messages=[payload.content or ""],
+                    user_messages=[user_prompt_text],
                     assistant_messages=[assistant_content],
                     attachments_meta=attachments_meta,
                 )
@@ -1041,59 +1150,10 @@ class ChatService:
 
         db.flush()
 
-        # Keep extended Neon PostgreSQL columns and chat_analysis synchronized
+        # Sync chat_analysis summary when running on PostgreSQL
         if db.bind is not None and db.bind.dialect.name == "postgresql":
             try:
                 import json as _json
-                combined_low = f"{payload.content or ''} {assistant_content}".lower()
-                rag_used = bool(citations) or route in ("policy", "multimodal", "rag")
-                risk = "high" if any(k in combined_low for k in ("fail", "violation", "critical")) else (
-                    "medium" if any(k in combined_low for k in ("warning", "ticket", "spill", "fire exit")) else "low"
-                )
-                safety_action = (
-                    "Immediate supervisor verification and corrective action required."
-                    if risk == "high"
-                    else ("Log incident and review compliance checklist." if risk == "medium" else "Continue standard operational monitoring.")
-                )
-                intent_label = (
-                    "vision_inspection" if has_attachment else (
-                        "database_query" if route == "database" else (
-                            "ticket_remediation" if proposed_ticket else ("policy_query" if rag_used else "general_assistant")
-                        )
-                    )
-                )
-                conf_score = 0.94 if rag_used else 0.91
-                prior_count = db.query(ChatMessage).filter(ChatMessage.session_id == session_id).count()
-                mem_used = prior_count > 2
-                eff_site_id = db_session.site_id if db_session else None
-
-                db.execute(
-                    text("""
-                        UPDATE chat_messages
-                        SET user_id = :uid, site_id = :sid, user_message = :umsg, assistant_response = :aresp,
-                            final_agent_reply = :aresp, memory_used = :mem, rag_used = :rag,
-                            confidence_score = :conf, intent_label = :intent, risk_level = :risk, safety_action = :sact
-                        WHERE id IN (:umid, :amid)
-                    """),
-                    {
-                        "uid": user.id,
-                        "sid": eff_site_id,
-                        "umsg": user_msg.content,
-                        "aresp": assistant_content,
-                        "mem": mem_used,
-                        "rag": rag_used,
-                        "conf": conf_score,
-                        "intent": intent_label,
-                        "risk": risk,
-                        "sact": safety_action,
-                        "umid": user_msg.id,
-                        "amid": assistant_msg.id,
-                    },
-                )
-                db.execute(
-                    text("UPDATE agent_runs SET output = :out, completed_at = CURRENT_TIMESTAMP WHERE id = :rid"),
-                    {"out": assistant_content, "rid": agent_run.id},
-                )
                 existing_ca = db.execute(
                     text("SELECT analysis_id FROM chat_analysis WHERE session_id = :sid LIMIT 1"),
                     {"sid": session_id},
@@ -1122,16 +1182,25 @@ class ChatService:
                         {"sid": session_id, "uid": user.id, "sum": summary_text, "risk": risk, "sact": safety_action, "fups": followups_json},
                     )
             except Exception as sync_err:
-                logger.warning(f"PostgreSQL extended chat telemetry sync skipped: {sync_err}")
+                logger.warning(f"PostgreSQL chat_analysis sync skipped: {sync_err}")
 
         db.commit()
-        db.refresh(user_msg)
-        db.refresh(assistant_msg)
+        db.refresh(turn_msg)
 
+        assistant_msg_resp = ChatMessageResponse(
+            id=uuid.uuid5(turn_msg.id, "assistant"),
+            session_id=session_id,
+            role="assistant",
+            content=assistant_content,
+            attached_media_id=resolved_media_uuid,
+            attachment_metadata=assistant_attachments if assistant_attachments else None,
+            citations=citations,
+            created_at=turn_msg.created_at,
+        )
         return ChatQueryResponse(
             session_id=session_id,
-            user_message=ChatMessageResponse.model_validate(user_msg),
-            assistant_message=ChatMessageResponse.model_validate(assistant_msg),
+            user_message=user_msg_resp,
+            assistant_message=assistant_msg_resp,
             route=route,
             citations=citations,
         )

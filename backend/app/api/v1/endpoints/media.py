@@ -231,12 +231,18 @@ def get_media_ocr(
 
     meta = media.metadata_json if isinstance(media.metadata_json, dict) else {}
     report_id = meta.get("ocr_report_id")
-    if not report_id:
-        raise NotFoundError(message=f"No OCR report found for media {media_id}.")
-
-    report = db.query(SiteTextReport).filter(SiteTextReport.report_id == uuid.UUID(str(report_id))).first()
+    report = None
+    if report_id:
+        report = db.query(SiteTextReport).filter(SiteTextReport.report_id == uuid.UUID(str(report_id))).first()
     if not report:
-        raise NotFoundError(message=f"OCR report {report_id} not found.")
+        q = db.query(SiteTextReport).filter(SiteTextReport.inspection_id == str(media.inspection_id))
+        if media.filename:
+            by_name = q.filter(SiteTextReport.media_name.ilike(f"%{media.filename}%")).order_by(SiteTextReport.timestamp.desc()).first()
+            report = by_name or q.order_by(SiteTextReport.timestamp.desc()).first()
+        else:
+            report = q.order_by(SiteTextReport.timestamp.desc()).first()
+    if not report:
+        raise NotFoundError(message=f"No OCR report found for media {media_id}.")
 
     ctx = db.query(SiteTextGenAIContext).filter(SiteTextGenAIContext.report_id == report.report_id).first()
     ocr_json = (ctx.metadata_ or {}).get("ocr_json") if ctx else None

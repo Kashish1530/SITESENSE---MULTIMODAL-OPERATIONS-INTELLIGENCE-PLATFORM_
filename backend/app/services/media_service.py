@@ -124,8 +124,8 @@ class MediaService:
             filename=saved_file["filename"],
             mime_type=saved_file["mime_type"],
             file_size_bytes=saved_file["file_size_bytes"],
+            uploaded_by=current_user.id,
             metadata_json=saved_file["metadata"],
-            is_annotated=False,
         )
         db.add(media)
         db.commit()

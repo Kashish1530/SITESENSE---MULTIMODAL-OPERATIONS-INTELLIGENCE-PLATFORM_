@@ -38,9 +38,9 @@ def review_extractions(media_id: str = None, low_confidence_only: bool = False) 
         cur = conn.cursor(cursor_factory=RealDictCursor)
 
         query = """
-            SELECT e.id, e.media_id, e.field_name, e.value, e.confidence, e.reviewed_by, m.path AS source_doc
+            SELECT e.id, e.media_id, e.field_name, e.value, e.confidence, e.reviewed_by, m.file_path AS source_doc
             FROM extractions e
-            JOIN media m ON e.media_id = m.id
+            JOIN media m ON e.media_id = m.media_id
             WHERE 1=1
         """
         params = []

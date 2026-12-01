@@ -4,7 +4,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
-from sqlalchemy import func
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 from app.core.exceptions import NotFoundError
@@ -965,6 +965,24 @@ class ChatService:
         if user_pdf_citations:
             citations = user_pdf_citations[:3]
 
+        # Enrich every citation item with structured file_type for JSON storage
+        enriched_citations: List[Dict[str, Any]] = []
+        for cite in citations or []:
+            if isinstance(cite, dict):
+                c_copy = dict(cite)
+                if "file_type" not in c_copy:
+                    src_low = f"{c_copy.get('source_file', '')} {c_copy.get('clause', '')} {c_copy.get('title', '')}".lower()
+                    if src_low.startswith("shb-") or "handbook" in src_low:
+                        c_copy["file_type"] = "safety_handbook"
+                    elif src_low.startswith("whp-") or "policy" in src_low or "sop" in src_low or "ohs" in src_low:
+                        c_copy["file_type"] = "company_policy"
+                    elif any(ext in src_low for ext in (".jpg", ".jpeg", ".png", ".mp4", ".mov", "frame", "snapshot")):
+                        c_copy["file_type"] = "inspection_evidence"
+                    else:
+                        c_copy["file_type"] = "notes"
+                enriched_citations.append(c_copy)
+        citations = enriched_citations
+
         # 3. Store assistant message with citations, proposed ticket, and top 3 violation snapshots
         assistant_attachments: List[Dict[str, Any]] = []
         if proposed_ticket:
@@ -1020,6 +1038,91 @@ class ChatService:
                     attachments_meta=attachments_meta,
                 )
             db_session.updated_at = datetime.now(timezone.utc)
+
+        db.flush()
+
+        # Keep extended Neon PostgreSQL columns and chat_analysis synchronized
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            try:
+                import json as _json
+                combined_low = f"{payload.content or ''} {assistant_content}".lower()
+                rag_used = bool(citations) or route in ("policy", "multimodal", "rag")
+                risk = "high" if any(k in combined_low for k in ("fail", "violation", "critical")) else (
+                    "medium" if any(k in combined_low for k in ("warning", "ticket", "spill", "fire exit")) else "low"
+                )
+                safety_action = (
+                    "Immediate supervisor verification and corrective action required."
+                    if risk == "high"
+                    else ("Log incident and review compliance checklist." if risk == "medium" else "Continue standard operational monitoring.")
+                )
+                intent_label = (
+                    "vision_inspection" if has_attachment else (
+                        "database_query" if route == "database" else (
+                            "ticket_remediation" if proposed_ticket else ("policy_query" if rag_used else "general_assistant")
+                        )
+                    )
+                )
+                conf_score = 0.94 if rag_used else 0.91
+                prior_count = db.query(ChatMessage).filter(ChatMessage.session_id == session_id).count()
+                mem_used = prior_count > 2
+                eff_site_id = db_session.site_id if db_session else None
+
+                db.execute(
+                    text("""
+                        UPDATE chat_messages
+                        SET user_id = :uid, site_id = :sid, user_message = :umsg, assistant_response = :aresp,
+                            final_agent_reply = :aresp, memory_used = :mem, rag_used = :rag,
+                            confidence_score = :conf, intent_label = :intent, risk_level = :risk, safety_action = :sact
+                        WHERE id IN (:umid, :amid)
+                    """),
+                    {
+                        "uid": user.id,
+                        "sid": eff_site_id,
+                        "umsg": user_msg.content,
+                        "aresp": assistant_content,
+                        "mem": mem_used,
+                        "rag": rag_used,
+                        "conf": conf_score,
+                        "intent": intent_label,
+                        "risk": risk,
+                        "sact": safety_action,
+                        "umid": user_msg.id,
+                        "amid": assistant_msg.id,
+                    },
+                )
+                db.execute(
+                    text("UPDATE agent_runs SET output = :out, completed_at = CURRENT_TIMESTAMP WHERE id = :rid"),
+                    {"out": assistant_content, "rid": agent_run.id},
+                )
+                existing_ca = db.execute(
+                    text("SELECT analysis_id FROM chat_analysis WHERE session_id = :sid LIMIT 1"),
+                    {"sid": session_id},
+                ).first()
+                summary_text = f"{(db_session.title if db_session else 'Session')}: {assistant_content.replace(chr(10), ' ').strip()[:220]}"
+                followups_json = _json.dumps({
+                    "intent": intent_label,
+                    "actions": ["Review cited safety clauses", safety_action],
+                })
+                if existing_ca:
+                    db.execute(
+                        text("""
+                            UPDATE chat_analysis
+                            SET summary = :sum, risk_level = :risk, safety_action = :sact,
+                                recommanded_followups = CAST(:fups AS jsonb), updated_at = CURRENT_TIMESTAMP
+                            WHERE session_id = :sid
+                        """),
+                        {"sum": summary_text, "risk": risk, "sact": safety_action, "fups": followups_json, "sid": session_id},
+                    )
+                else:
+                    db.execute(
+                        text("""
+                            INSERT INTO chat_analysis (session_id, user_id, summary, risk_level, safety_action, recommanded_followups)
+                            VALUES (:sid, :uid, :sum, :risk, :sact, CAST(:fups AS jsonb))
+                        """),
+                        {"sid": session_id, "uid": user.id, "sum": summary_text, "risk": risk, "sact": safety_action, "fups": followups_json},
+                    )
+            except Exception as sync_err:
+                logger.warning(f"PostgreSQL extended chat telemetry sync skipped: {sync_err}")
 
         db.commit()
         db.refresh(user_msg)

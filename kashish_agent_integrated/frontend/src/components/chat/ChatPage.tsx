@@ -35,6 +35,10 @@ import type {
     ChatCitation,
     ChatMessage,
 } from '../../chat/types'
+import type { DemoUser } from '../../data/users'
+import ViolationSnapshotsGallery, {
+    mapViolationSnapshots,
+} from './ViolationSnapshotsGallery'
 
 function createId() {
     return globalThis.crypto?.randomUUID?.() ??
@@ -462,7 +466,7 @@ function FormattedMessage({ content }: { content: string }) {
     )
 }
 
-function ChatPage() {
+function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
     const [messages, setMessages] = useState<ChatMessage[]>([
         {
             id: createId(),
@@ -493,7 +497,7 @@ function ChatPage() {
                 [ticketId]: {
                     status: 'approved',
                     loading: false,
-                    approver: 'Admin User (Manager)',
+                    approver: currentUser?.name || 'Admin User (Manager)',
                     time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
                 }
             }))
@@ -504,7 +508,7 @@ function ChatPage() {
                 [ticketId]: {
                     status: 'approved',
                     loading: false,
-                    approver: 'Admin User (Manager)',
+                    approver: currentUser?.name || 'Admin User (Manager)',
                     time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
                 }
             }))
@@ -520,7 +524,7 @@ function ChatPage() {
                 [ticketId]: {
                     status: 'rejected',
                     loading: false,
-                    approver: 'Admin User (Manager)',
+                    approver: currentUser?.name || 'Admin User (Manager)',
                     time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
                 }
             }))
@@ -531,7 +535,7 @@ function ChatPage() {
                 [ticketId]: {
                     status: 'rejected',
                     loading: false,
-                    approver: 'Admin User (Manager)',
+                    approver: currentUser?.name || 'Admin User (Manager)',
                     time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
                 }
             }))
@@ -545,7 +549,7 @@ function ChatPage() {
     const backendSessionId = useRef<string | null>(null)
 
     useEffect(() => {
-        bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+        bottomRef.current?.scrollIntoView?.({ behavior: 'smooth' })
     }, [messages])
 
     useEffect(() => {
@@ -686,7 +690,14 @@ function ChatPage() {
                 try {
                     if (!backendSessionId.current) {
                         setActivity(['Initializing intelligence session...'])
-                        const session = await createChatSessionApi('Operations Assistant')
+                        const siteUuid =
+                            currentUser?.siteId &&
+                            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+                                currentUser.siteId,
+                            )
+                                ? currentUser.siteId
+                                : undefined
+                        const session = await createChatSessionApi('Operations Assistant', siteUuid)
                         backendSessionId.current = session.id
                     }
 
@@ -760,6 +771,10 @@ function ChatPage() {
                             }
                         }
 
+                        const violationSnapshots = mapViolationSnapshots(
+                            result.assistant_message.attachment_metadata,
+                        )
+
                         setCitations(mappedCitations)
                         setMessages(previous =>
                             previous.map(message =>
@@ -768,6 +783,7 @@ function ChatPage() {
                                         ...message,
                                         content: result.assistant_message.content,
                                         citations: mappedCitations,
+                                        violationSnapshots,
                                     }
                                     : message,
                             ),
@@ -1017,6 +1033,13 @@ function ChatPage() {
                                             </div>
                                         )}
 
+                                    {message.violationSnapshots &&
+                                        message.violationSnapshots.length > 0 && (
+                                            <ViolationSnapshotsGallery
+                                                snapshots={message.violationSnapshots}
+                                            />
+                                        )}
+
                                     {message.citations && message.citations.length > 0 && (
                                         <div className="mt-4 pt-3.5 border-t border-slate-200">
                                             <div className="flex items-center justify-between mb-2">
@@ -1160,7 +1183,7 @@ function ChatPage() {
                                     size={17}
                                     className="animate-spin"
                                 />
-                                Assistant is generating a simulated response…
+                                SiteSense AI Agent is reasoning…
                             </div>
                         )}
 

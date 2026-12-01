@@ -71,8 +71,8 @@ STRIP_WHITESPACE = True
 class PreprocessConfig:
     """Toggle individual preprocessing steps."""
     max_dimension: int     = 2048
-    min_dimension: int     = 64
-    denoise: bool          = True
+    min_dimension: int     = 960
+    denoise: bool          = False
     enhance_contrast: bool = True
     sharpen: bool          = True
     to_grayscale: bool     = False

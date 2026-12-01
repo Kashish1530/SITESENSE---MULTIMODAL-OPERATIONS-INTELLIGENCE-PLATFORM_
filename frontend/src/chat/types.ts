@@ -12,6 +12,19 @@ export type ChatAttachment = {
     storagePath?: string
 }
 
+export type ViolationSnapshot = {
+    id: string
+    name: string
+    previewUrl: string
+    storagePath: string
+    frameNo?: number
+    timestampSec?: number
+    severity?: string
+    zoneName?: string
+    alertType?: string
+    className?: string
+}
+
 export type ChatCitation = {
     id: string
     title: string
@@ -26,6 +39,7 @@ export type ChatMessage = {
     createdAt: string
     attachments?: ChatAttachment[]
     citations?: ChatCitation[]
+    violationSnapshots?: ViolationSnapshot[]
 }
 
 export type MockChatEvent =

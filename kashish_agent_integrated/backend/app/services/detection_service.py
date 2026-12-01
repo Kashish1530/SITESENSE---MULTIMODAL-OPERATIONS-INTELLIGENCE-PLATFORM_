@@ -307,6 +307,19 @@ class DetectionService:
                 except Exception:
                     pass
 
+    @staticmethod
+    def _load_annotation_font(font_size: int) -> ImageFont.ImageFont:
+        """Load a clean TrueType font for crisp OCR-friendly bounding-box labels."""
+        for candidate in ("arial.ttf", "DejaVuSans.ttf", "LiberationSans-Regular.ttf"):
+            try:
+                return ImageFont.truetype(candidate, size=font_size)
+            except Exception:
+                continue
+        try:
+            return ImageFont.load_default(size=font_size)
+        except TypeError:
+            return ImageFont.load_default()
+
     @classmethod
     def annotate_and_save_image(
         cls,
@@ -314,15 +327,31 @@ class DetectionService:
         output_abs_path: str,
         detections: List[Dict[str, Any]],
     ) -> bool:
-        """Renders bounding boxes and class badges onto original image and saves it."""
+        """Renders bounding boxes and high-contrast, non-overlapping class badges onto original image."""
         if not os.path.exists(original_abs_path):
             return False
 
         try:
             with Image.open(original_abs_path) as img:
                 img = img.convert("RGB")
+                img_w, img_h = img.size
                 draw = ImageDraw.Draw(img)
+                font_size = max(13, min(18, img_w // 42))
+                font = cls._load_annotation_font(font_size)
+                placed_label_boxes: List[Tuple[float, float, float, float]] = []
 
+                def _overlaps(a: Tuple[float, float, float, float], b: Tuple[float, float, float, float]) -> bool:
+                    return not (a[2] <= b[0] or a[0] >= b[2] or a[3] <= b[1] or a[1] >= b[3])
+
+                # Pass 1: Draw all bounding box outlines so lines never cut across label badges
+                for det in detections:
+                    bbox = det["bbox"]
+                    x1, y1, x2, y2 = bbox
+                    class_name = det["class_name"]
+                    color = CLASS_COLORS.get(class_name, (16, 185, 129))
+                    draw.rectangle([x1, y1, x2, y2], outline=color, width=3)
+
+                # Pass 2: Draw non-overlapping, high-contrast label badges on top of all boxes
                 for det in detections:
                     bbox = det["bbox"]
                     x1, y1, x2, y2 = bbox
@@ -330,18 +359,38 @@ class DetectionService:
                     conf = det["confidence"]
                     color = CLASS_COLORS.get(class_name, (16, 185, 129))
 
-                    # Draw rectangle outline
-                    draw.rectangle([x1, y1, x2, y2], outline=color, width=3)
-
-                    # Draw label background badge
                     label_text = f"{class_name} {int(conf * 100)}%"
-                    label_h = 18
-                    label_w = len(label_text) * 8 + 8
-                    draw.rectangle([x1, max(0, y1 - label_h), x1 + label_w, y1], fill=color)
-                    draw.text((x1 + 4, max(0, y1 - label_h) + 2), label_text, fill=(255, 255, 255))
+                    tb = draw.textbbox((0, 0), label_text, font=font)
+                    text_w = tb[2] - tb[0]
+                    text_h = tb[3] - tb[1]
+                    pad_x, pad_y = 6, 4
+                    label_w = text_w + pad_x * 2
+                    label_h = text_h + pad_y * 2
+
+                    lx1 = max(0.0, min(float(x1), float(max(0, img_w - label_w))))
+                    ly1 = max(0.0, float(y1) - label_h)
+                    cand = (lx1, ly1, lx1 + label_w, ly1 + label_h)
+
+                    # Shift vertically if overlapping a previously placed label badge
+                    for _ in range(8):
+                        if not any(_overlaps(cand, prev) for prev in placed_label_boxes):
+                            break
+                        next_y1 = cand[3] + 2
+                        if next_y1 + label_h <= img_h:
+                            cand = (lx1, next_y1, lx1 + label_w, next_y1 + label_h)
+                        else:
+                            break
+                    placed_label_boxes.append(cand)
+
+                    # Choose dark text on bright badges (amber/cyan/green/orange), white on dark
+                    luminance = 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2]
+                    text_fill = (15, 23, 42) if luminance > 150 else (255, 255, 255)
+
+                    draw.rectangle(list(cand), fill=color)
+                    draw.text((cand[0] + pad_x, cand[1] + pad_y - tb[1]), label_text, fill=text_fill, font=font)
 
                 os.makedirs(os.path.dirname(output_abs_path), exist_ok=True)
-                img.save(output_abs_path, format="JPEG", quality=90)
+                img.save(output_abs_path, format="JPEG", quality=95)
                 return True
         except Exception as e:
             logger.error(f"Failed to annotate image: {e}")

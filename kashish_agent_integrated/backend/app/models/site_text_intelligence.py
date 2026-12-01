@@ -32,6 +32,8 @@ ENTITY_TYPE_VALUES = (
     "capacity_rating",
     "inspection_date",
     "expiry_date",
+    "Safety_PPE",
+    "machinery",
     "safety_signage",
     "certification",
     "barcode_data",

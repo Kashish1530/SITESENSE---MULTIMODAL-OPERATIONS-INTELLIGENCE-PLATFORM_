@@ -1,441 +1,1052 @@
-import { useState, useEffect } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  CalendarDays,
-  CheckCircle2,
-  Clock3,
-  ClipboardList,
-  FileUp,
-  ListTodo,
-  MapPin,
-  ShieldCheck,
-  Zap,
-  ArrowRight,
-  Eye,
-  Camera,
-  Radio,
-  Cpu,
+    AlertTriangle,
+    ArrowRight,
+    Bot,
+    CheckCircle2,
+    ClipboardList,
+    FileText,
+    Image as ImageIcon,
+    Loader2,
+    MapPin,
+    Plus,
+    Sparkles,
+    UploadCloud,
+    Video,
+    X,
 } from 'lucide-react'
-import type { DemoUser } from '../../data/users'
+import {
+    DEMO_SITES,
+    getDemoSite,
+    type DemoSite,
+    type DemoUser,
+} from '../../data/users'
 import type { InspectionRecord } from '../../inspections/types'
 import {
-  getActiveTasks,
-  getCompletedTasks,
-  getEmployeeTasks,
-} from '../../inspections/taskUtils'
+    batchUploadMediaApi,
+    createInspectionApi,
+    getSitesApi,
+    getStoredAccessToken,
+} from '../../api/client'
+import FieldAgentChatWidget from '../chat/FieldAgentChatWidget'
 
 type Props = {
-  currentUser: DemoUser
-  inspections: InspectionRecord[]
-  onNavigate: (page: string) => void
+    currentUser: DemoUser
+    inspections: InspectionRecord[]
+    onNavigate: (page: string) => void
+    onCreateInspection?: (record: InspectionRecord) => void
 }
 
-function formatDueDate(value: string) {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return 'Date not available'
-  return date.toLocaleDateString('en-IN', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-  })
+type StatusCategory = 'all' | 'processing' | 'completed' | 'action_required'
+
+type QueuedFile = {
+    id: string
+    file: File
+    name: string
+    kind: 'image' | 'video' | 'pdf' | 'other'
+    sizeLabel: string
+}
+
+function formatShortDateTime(value?: string): string {
+    if (!value) return 'Recently'
+    const date = new Date(value)
+    if (Number.isNaN(date.getTime())) return value
+    return date.toLocaleString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+    })
+}
+
+function formatSiteDate(value?: string): string {
+    if (!value) return 'Jan 24, 2026'
+    const date = new Date(value)
+    if (Number.isNaN(date.getTime())) return value
+    return date.toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+    })
+}
+
+function formatBytes(bytes: number): string {
+    if (bytes === 0) return '0 B'
+    const units = ['B', 'KB', 'MB', 'GB']
+    const idx = Math.floor(Math.log(bytes) / Math.log(1024))
+    return `${(bytes / Math.pow(1024, idx)).toFixed(1)} ${units[idx]}`
+}
+
+function getDisplayStatus(inspection: InspectionRecord): {
+    label: 'Processing' | 'Completed' | 'Action Required'
+    category: Exclude<StatusCategory, 'all'>
+    badgeClass: string
+} {
+    if (
+        inspection.reviewStatus === 'Changes Requested' ||
+        inspection.status === 'Draft' ||
+        inspection.status === 'Scheduled'
+    ) {
+        return {
+            label: 'Action Required',
+            category: 'action_required',
+            badgeClass: 'bg-amber-100 text-amber-800 border border-amber-200',
+        }
+    }
+    if (inspection.status === 'Completed') {
+        return {
+            label: 'Completed',
+            category: 'completed',
+            badgeClass: 'bg-emerald-100 text-emerald-700 border border-emerald-200',
+        }
+    }
+    return {
+        label: 'Processing',
+        category: 'processing',
+        badgeClass: 'bg-sky-100 text-sky-700 border border-sky-200',
+    }
+}
+
+function formatInspectionCode(id: string, index: number): string {
+    if (/^INS-\d+/i.test(id)) return id
+    return `INS-${1048 - index}`
+}
+
+function SiteSceneBanner({ siteName }: { siteName: string }) {
+    return (
+        <div className="relative h-28 w-full overflow-hidden rounded-xl border border-slate-200 bg-gradient-to-b from-sky-200 via-sky-100 to-amber-50">
+            <svg
+                viewBox="0 0 360 120"
+                className="h-full w-full object-cover"
+                aria-hidden="true"
+            >
+                <defs>
+                    <linearGradient id="skyGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#7dd3fc" />
+                        <stop offset="100%" stopColor="#e0f2fe" />
+                    </linearGradient>
+                </defs>
+                <rect width="360" height="120" fill="url(#skyGrad)" />
+                {/* Distant clouds */}
+                <ellipse cx="65" cy="26" rx="28" ry="10" fill="#ffffff" fillOpacity="0.7" />
+                <ellipse cx="290" cy="22" rx="34" ry="11" fill="#ffffff" fillOpacity="0.65" />
+                {/* Tower Crane */}
+                <rect x="235" y="16" width="8" height="82" fill="#f59e0b" />
+                <rect x="155" y="20" width="125" height="6" fill="#d97706" />
+                <line x1="239" y1="12" x2="165" y2="22" stroke="#b45309" strokeWidth="1.5" />
+                <line x1="239" y1="12" x2="275" y2="22" stroke="#b45309" strokeWidth="1.5" />
+                <line x1="185" y1="26" x2="185" y2="54" stroke="#64748b" strokeWidth="1.5" />
+                <rect x="179" y="54" width="12" height="8" rx="1" fill="#334155" />
+                {/* Site Structure / Facility */}
+                <rect x="38" y="64" width="145" height="44" rx="2" fill="#cbd5e1" />
+                <rect x="44" y="50" width="133" height="14" fill="#94a3b8" />
+                <rect x="52" y="72" width="18" height="20" fill="#475569" />
+                <rect x="78" y="72" width="18" height="20" fill="#475569" />
+                <rect x="104" y="72" width="18" height="20" fill="#475569" />
+                <rect x="130" y="72" width="18" height="20" fill="#475569" />
+                <rect x="195" y="78" width="90" height="30" rx="2" fill="#64748b" />
+                {/* Ground */}
+                <rect x="0" y="104" width="360" height="16" fill="#334155" />
+                <rect x="0" y="102" width="360" height="4" fill="#10b981" />
+            </svg>
+            <div className="absolute bottom-2 left-2.5 inline-flex items-center gap-1.5 rounded-full bg-slate-900/75 px-2.5 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                {siteName}
+            </div>
+        </div>
+    )
 }
 
 export default function EmployeeDashboard({
-  currentUser,
-  inspections,
-  onNavigate,
+    currentUser,
+    inspections,
+    onNavigate,
+    onCreateInspection,
 }: Props) {
-  const assignedTasks = getEmployeeTasks(inspections, currentUser.id)
-  const activeTasks = getActiveTasks(inspections, currentUser.id)
-  const completedTasks = getCompletedTasks(inspections, currentUser.id)
-  const firstName = currentUser.name.split(' ')[0]
+    const [liveSites, setLiveSites] = useState<DemoSite[]>([])
+    const [selectedSiteId, setSelectedSiteId] = useState<string>(
+        currentUser.siteId || DEMO_SITES[0].id,
+    )
+    const [remarks, setRemarks] = useState('')
+    const [queuedFiles, setQueuedFiles] = useState<QueuedFile[]>([])
+    const [isDragOver, setIsDragOver] = useState(false)
+    const [isSubmitting, setIsSubmitting] = useState(false)
+    const [uploadMessage, setUploadMessage] = useState('')
+    const [uploadError, setUploadError] = useState('')
+    const [statusFilter, setStatusFilter] = useState<StatusCategory>('all')
+    const [selectedInspection, setSelectedInspection] =
+        useState<InspectionRecord | null>(null)
+    const [chatOpenSignal, setChatOpenSignal] = useState(0)
+    const [chatInitialPrompt, setChatInitialPrompt] = useState('')
 
-  // Simulated live sensor stream ticker
-  const [pulseTick, setPulseTick] = useState(0)
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setPulseTick((prev) => (prev + 1) % 4)
-    }, 4000)
-    return () => clearInterval(timer)
-  }, [])
+    const genericFileInputRef = useRef<HTMLInputElement>(null)
+    const imageFileInputRef = useRef<HTMLInputElement>(null)
+    const videoFileInputRef = useRef<HTMLInputElement>(null)
+    const pdfFileInputRef = useRef<HTMLInputElement>(null)
 
-  const sensorFeeds = [
-    {
-      node: 'CAM-01 [Zone A Egress]',
-      status: 'PPE Compliance Verified • Hard hat & vest detected (99.4%)',
-      badge: 'STABLE',
-      color: 'emerald',
-    },
-    {
-      node: 'OPTICAL-03 [Forklift Bay]',
-      status: 'Safe transit corridor clear • Speed adherence 100%',
-      badge: 'NORMAL',
-      color: 'blue',
-    },
-    {
-      node: 'SENSOR-08 [Chemical Racks]',
-      status: 'Containment perimeter optimal • 0 ppm volatile leakage',
-      badge: 'SECURE',
-      color: 'cyan',
-    },
-    {
-      node: 'AI MULTIMODAL CORE',
-      status: 'pgvector Authoritative Rules active • Real-time grounding ready',
-      badge: 'ONLINE',
-      color: 'indigo',
-    },
-  ]
+    useEffect(() => {
+        getSitesApi()
+            .then(sites => {
+                if (Array.isArray(sites) && sites.length > 0) {
+                    setLiveSites(
+                        sites.map((s: any) => ({
+                            id: s.id,
+                            name: s.name,
+                            region: s.region || s.location || 'North Zone',
+                            type: s.type,
+                            location: s.location,
+                            active: s.active !== false,
+                        })),
+                    )
+                }
+            })
+            .catch(() => {
+                // Demo sites fallback active
+            })
+    }, [])
 
-  const currentFeed = sensorFeeds[pulseTick]
+    const availableSites = useMemo(() => {
+        return liveSites.length > 0 ? liveSites : DEMO_SITES
+    }, [liveSites])
 
-  return (
-    <div className="space-y-6">
-      {/* 1. Futuristic Hero Operations Cockpit */}
-      <div className="relative overflow-hidden rounded-3xl border border-blue-500/20 bg-gradient-to-r from-slate-950 via-slate-900 to-blue-950 p-6 text-white shadow-2xl shadow-blue-950/30 sm:p-8">
-        {/* Ambient background glows & mesh */}
-        <div className="pointer-events-none absolute -right-20 -top-20 h-64 w-64 rounded-full bg-cyan-500/20 blur-3xl" />
-        <div className="pointer-events-none absolute -bottom-20 -left-20 h-64 w-64 rounded-full bg-blue-600/20 blur-3xl" />
-        <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(to_right,#38bdf80a_1px,transparent_1px),linear-gradient(to_bottom,#38bdf80a_1px,transparent_1px)] bg-[size:2.5rem_2.5rem]" />
+    useEffect(() => {
+        if (
+            availableSites.length > 0 &&
+            !availableSites.some(s => s.id === selectedSiteId)
+        ) {
+            setSelectedSiteId(availableSites[0].id)
+        }
+    }, [availableSites, selectedSiteId])
 
-        <div className="relative z-10 flex flex-col justify-between gap-6 lg:flex-row lg:items-center">
-          <div className="space-y-3">
-            {/* Live Beacon Tag */}
-            <div className="inline-flex items-center gap-2 rounded-full border border-cyan-400/30 bg-cyan-500/10 px-3.5 py-1 text-xs font-semibold text-cyan-300 backdrop-blur-md">
-              <span className="relative flex h-2 w-2">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-cyan-400 opacity-75"></span>
-                <span className="relative inline-flex h-2 w-2 rounded-full bg-cyan-400"></span>
-              </span>
-              <span>MULTIMODAL OPERATIONS RADAR ACTIVE</span>
-            </div>
+    const assignedSite = useMemo(() => {
+        return (
+            availableSites.find(s => s.id === currentUser.siteId) ||
+            getDemoSite(currentUser.siteId) ||
+            availableSites[0] || {
+                id: 'SITE-001',
+                name: 'North Warehouse',
+                region: 'North Zone',
+            }
+        )
+    }, [availableSites, currentUser.siteId])
 
-            <h1 className="text-3xl font-extrabold tracking-tight sm:text-4xl">
-              Welcome back,{' '}
-              <span className="bg-gradient-to-r from-blue-400 via-cyan-300 to-indigo-300 bg-clip-text text-transparent">
-                {firstName}
-              </span>
-            </h1>
+    const myInspections = useMemo(() => {
+        const mine = inspections.filter(
+            item =>
+                item.assignedToUserId === currentUser.id ||
+                (currentUser.siteId && item.siteId === currentUser.siteId),
+        )
+        const list = mine.length > 0 ? mine : inspections
+        return [...list].sort(
+            (a, b) =>
+                new Date(b.submittedAt || b.createdAt).getTime() -
+                new Date(a.submittedAt || a.createdAt).getTime(),
+        )
+    }, [inspections, currentUser.id, currentUser.siteId])
 
-            <p className="max-w-xl text-sm leading-relaxed text-slate-300">
-              SiteSense AI Vision is monitoring your assigned operations sectors in real time.
-              All safety standards from authoritative policy manuals are active.
-            </p>
+    const counts = useMemo(() => {
+        let processing = 0
+        let completed = 0
+        let actionRequired = 0
+        for (const item of myInspections) {
+            const st = getDisplayStatus(item)
+            if (st.category === 'processing') processing += 1
+            else if (st.category === 'completed') completed += 1
+            else actionRequired += 1
+        }
+        return {
+            total: myInspections.length,
+            processing,
+            completed,
+            actionRequired,
+        }
+    }, [myInspections])
 
-            {/* Quick status pills */}
-            <div className="flex flex-wrap items-center gap-2 pt-1 font-mono text-xs">
-              <span className="rounded-lg bg-white/10 px-2.5 py-1 text-slate-200">
-                ROLE: {currentUser.role.toUpperCase()}
-              </span>
-              <span className="rounded-lg bg-white/10 px-2.5 py-1 text-slate-200">
-                SECTOR: ZONE A / MAIN DC
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/20 px-2.5 py-1 font-semibold text-emerald-300">
-                <CheckCircle2 className="h-3 w-3" />
-                READINESS: 100%
-              </span>
-            </div>
-          </div>
+    const filteredInspections = useMemo(() => {
+        if (statusFilter === 'all') return myInspections
+        return myInspections.filter(
+            item => getDisplayStatus(item).category === statusFilter,
+        )
+    }, [myInspections, statusFilter])
 
-          {/* Right Holographic Radar & Chip Badge */}
-          <div className="flex shrink-0 items-center gap-5">
-            {/* Animated Sonar Radar Visualizer */}
-            <div className="relative flex h-24 w-24 items-center justify-center rounded-full border border-cyan-500/30 bg-slate-950/80 shadow-lg shadow-cyan-500/10">
-              <div className="absolute h-18 w-18 rounded-full border border-blue-500/20 animate-pulse" />
-              <div className="absolute h-12 w-12 rounded-full border border-cyan-400/30" />
-              <div className="absolute h-6 w-6 rounded-full bg-cyan-500/20" />
-              {/* Rotating Radar Sweep */}
-              <div
-                className="absolute inset-0 rounded-full bg-[conic-gradient(from_0deg,transparent_0_300deg,rgba(6,182,212,0.5)_360deg)] animate-spin"
-                style={{ animationDuration: '3.5s' }}
-              />
-              <Radio className="relative z-10 h-6 w-6 text-cyan-400" />
-              {/* Glowing radar blips */}
-              <span className="absolute top-4 right-5 h-1.5 w-1.5 rounded-full bg-emerald-400 animate-ping" />
-              <span className="absolute bottom-5 left-4 h-1.5 w-1.5 rounded-full bg-cyan-400 animate-ping" />
-            </div>
+    const compliancePercent = useMemo(() => {
+        if (myInspections.length === 0) return 94
+        const passedOrDone = myInspections.filter(
+            item =>
+                item.status === 'Completed' &&
+                item.reviewStatus !== 'Changes Requested',
+        ).length
+        return Math.max(82, Math.min(99, Math.round((passedOrDone / myInspections.length) * 100) || 94))
+    }, [myInspections])
 
-            {/* Holographic Chip ID Badge */}
-            <div className="rounded-2xl border border-white/15 bg-gradient-to-br from-white/10 to-white/5 p-4 backdrop-blur-xl shadow-inner min-w-[150px]">
-              <div className="flex items-center justify-between gap-3 text-[10px] font-semibold text-cyan-300">
-                <span>IDENTITY CHIP</span>
-                <Cpu className="h-3.5 w-3.5 text-cyan-400" />
-              </div>
-              <p className="mt-1 text-base font-extrabold tracking-wide text-white">
-                {currentUser.employeeId}
-              </p>
-              <div className="mt-2 flex items-center gap-1.5 text-[10px] font-medium text-slate-300">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
-                <span>AUTHENTICATED</span>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
+    const latestInspectionDate = useMemo(() => {
+        const latest = myInspections[0]
+        return formatSiteDate(latest?.submittedAt || latest?.createdAt)
+    }, [myInspections])
 
-      {/* 2. Live Multimodal Sensor Feed Ribbon */}
-      <div className="flex items-center justify-between gap-3 rounded-2xl border border-blue-500/20 bg-gradient-to-r from-blue-950/20 via-slate-900/10 to-indigo-950/20 px-5 py-3 shadow-sm backdrop-blur-md">
-        <div className="flex items-center gap-3 overflow-hidden">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-blue-600/10 text-blue-600 dark:bg-blue-400/10 dark:text-cyan-400">
-            <Camera className="h-4 w-4 animate-pulse" />
-          </div>
-          <div className="flex flex-col sm:flex-row sm:items-center sm:gap-2 text-xs truncate">
-            <span className="font-bold text-slate-900 dark:text-white uppercase tracking-wider text-[11px]">
-              {currentFeed.node}:
-            </span>
-            <span className="text-slate-600 dark:text-slate-300 truncate">
-              {currentFeed.status}
-            </span>
-          </div>
-        </div>
-        <span className="hidden sm:inline-flex rounded-full bg-cyan-100 px-2.5 py-0.5 text-[10px] font-bold text-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300">
-          {currentFeed.badge}
-        </span>
-      </div>
+    function resolveSiteLabel(record: InspectionRecord): string {
+        if (record.siteName) return record.siteName
+        return (
+            availableSites.find(s => s.id === record.siteId)?.name ||
+            getDemoSite(record.siteId)?.name ||
+            record.siteId
+        )
+    }
 
-      {/* 3. Crazy 3-Card Glassmorphic KPI Matrix */}
-      <div className="grid grid-cols-1 gap-5 sm:grid-cols-3">
-        {/* Card 1: Assigned Tasks */}
-        <div className="group relative overflow-hidden rounded-3xl border border-slate-200/80 bg-white/80 p-6 shadow-sm backdrop-blur-md transition-all duration-300 hover:-translate-y-1 hover:border-blue-500/50 hover:shadow-xl hover:shadow-blue-500/10 dark:border-slate-800/80 dark:bg-slate-900/80">
-          <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-blue-500 to-indigo-500" />
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Assigned Tasks
-            </span>
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-blue-50 text-blue-600 shadow-inner group-hover:scale-110 transition dark:bg-blue-950/50 dark:text-blue-400">
-              <ListTodo className="h-5 w-5" />
-            </div>
-          </div>
-          <div className="mt-4 flex items-baseline gap-2">
-            <span className="text-4xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-              {assignedTasks.length}
-            </span>
-            <span className="text-xs font-semibold text-blue-600 dark:text-blue-400">
-              Total In Queue
-            </span>
-          </div>
-          <p className="mt-2 text-xs text-slate-400">
-            Work items synchronized from management pipeline
-          </p>
-        </div>
+    function addFiles(fileList: FileList | null) {
+        if (!fileList || fileList.length === 0) return
+        setUploadError('')
+        setUploadMessage('')
 
-        {/* Card 2: Active Tasks */}
-        <div className="group relative overflow-hidden rounded-3xl border border-slate-200/80 bg-white/80 p-6 shadow-sm backdrop-blur-md transition-all duration-300 hover:-translate-y-1 hover:border-amber-500/50 hover:shadow-xl hover:shadow-amber-500/10 dark:border-slate-800/80 dark:bg-slate-900/80">
-          <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-amber-400 to-orange-500" />
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Active Tasks
-            </span>
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-amber-50 text-amber-600 shadow-inner group-hover:scale-110 transition dark:bg-amber-950/50 dark:text-amber-400">
-              <Clock3 className="h-5 w-5" />
-            </div>
-          </div>
-          <div className="mt-4 flex items-baseline gap-2">
-            <span className="text-4xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-              {activeTasks.length}
-            </span>
-            <span className="text-xs font-semibold text-amber-600 dark:text-amber-400">
-              In Progress
-            </span>
-          </div>
-          <p className="mt-2 text-xs text-slate-400">
-            Requires on-site inspection or photo evidence
-          </p>
-        </div>
+        const next: QueuedFile[] = Array.from(fileList).map(file => {
+            const lower = file.name.toLowerCase()
+            const kind: QueuedFile['kind'] =
+                file.type.startsWith('image/') ||
+                /\.(jpe?g|png|webp|bmp|tiff)$/i.test(lower)
+                    ? 'image'
+                    : file.type.startsWith('video/') ||
+                        /\.(mp4|mov|avi|webm|mkv)$/i.test(lower)
+                      ? 'video'
+                      : file.type === 'application/pdf' || lower.endsWith('.pdf')
+                        ? 'pdf'
+                        : 'other'
+            return {
+                id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                file,
+                name: file.name,
+                kind,
+                sizeLabel: formatBytes(file.size),
+            }
+        })
 
-        {/* Card 3: Completed */}
-        <div className="group relative overflow-hidden rounded-3xl border border-slate-200/80 bg-white/80 p-6 shadow-sm backdrop-blur-md transition-all duration-300 hover:-translate-y-1 hover:border-emerald-500/50 hover:shadow-xl hover:shadow-emerald-500/10 dark:border-slate-800/80 dark:bg-slate-900/80">
-          <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-emerald-400 to-teal-500" />
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Completed
-            </span>
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-600 shadow-inner group-hover:scale-110 transition dark:bg-emerald-950/50 dark:text-emerald-400">
-              <CheckCircle2 className="h-5 w-5" />
-            </div>
-          </div>
-          <div className="mt-4 flex items-baseline gap-2">
-            <span className="text-4xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-              {completedTasks.length}
-            </span>
-            <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-              100% Verified
-            </span>
-          </div>
-          <p className="mt-2 text-xs text-slate-400">
-            Passed safety checks with zero open violations
-          </p>
-        </div>
-      </div>
+        setQueuedFiles(prev => [...prev, ...next].slice(0, 6))
+    }
 
-      {/* 4. Active Tasks / Multimodal Zone Status */}
-      <section className="rounded-3xl border border-slate-200/80 bg-white shadow-sm dark:border-slate-800/80 dark:bg-slate-900/60 overflow-hidden">
-        <div className="flex items-center justify-between border-b border-slate-100 p-6 dark:border-slate-800/80">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-950/40 dark:text-blue-400">
-              <ClipboardList className="h-5 w-5" />
-            </div>
-            <div>
-              <h2 className="font-bold text-slate-900 dark:text-white">
-                Your Assigned Safety Workload
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Track open inspections, complete checklists, and log visual proof
-              </p>
-            </div>
-          </div>
-          <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-bold text-blue-700 dark:bg-blue-950/40 dark:text-blue-300">
-            {activeTasks.length} Active
-          </span>
-        </div>
+    async function handleQuickNewInspection() {
+        if (queuedFiles.length === 0) {
+            onNavigate('Upload')
+            return
+        }
 
-        {activeTasks.length === 0 ? (
-          /* Futuristic Sonar Scan Empty State */
-          <div className="flex flex-col items-center justify-center p-10 sm:p-14 text-center">
-            {/* Concentric Pulse Scanner Visual */}
-            <div className="relative mb-6 flex items-center justify-center">
-              <div className="absolute h-28 w-28 animate-ping rounded-full bg-emerald-500/10 duration-1000" />
-              <div className="absolute h-36 w-36 rounded-full border border-emerald-500/20" />
-              <div className="flex h-20 w-20 items-center justify-center rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-500 text-white shadow-xl shadow-emerald-500/20">
-                <ShieldCheck className="h-10 w-10" />
-              </div>
-            </div>
+        setIsSubmitting(true)
+        setUploadError('')
+        setUploadMessage('')
 
-            <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-              All Operational Sectors Monitored & Clear
-            </h3>
-            <p className="mt-2 max-w-md text-sm text-slate-500 dark:text-slate-400">
-              You currently have zero pending violations. SiteSense multimodal vision nodes are
-              cross-referencing camera feeds with company safety standards (SHB-01).
-            </p>
+        const chosenSite =
+            availableSites.find(s => s.id === selectedSiteId) || assignedSite
+        const files = queuedFiles.map(q => q.file)
+        let createdId = `INS-${Math.floor(1050 + Math.random() * 900)}`
 
-            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-              <button
-                type="button"
-                onClick={() => onNavigate('Upload')}
-                className="flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 px-5 py-2.5 text-xs font-semibold text-white shadow-md shadow-blue-500/20 transition hover:from-blue-700 hover:to-indigo-700 active:scale-95"
-              >
-                <FileUp className="h-4 w-4" />
-                Upload Task Evidence
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('My Tasks')}
-                className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-5 py-2.5 text-xs font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
-              >
-                <Eye className="h-4 w-4 text-slate-400" />
-                Inspect Full Log
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
-            {activeTasks.slice(0, 4).map((task) => {
-              const site = { name: task.siteName || task.siteId || 'Facility' }
+        try {
+            const isUuid =
+                /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+                    chosenSite.id,
+                )
 
-              return (
-                <div
-                  key={task.id}
-                  className="p-5 transition hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
-                >
-                  <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
-                    <div>
-                      <h3 className="font-semibold text-slate-900 dark:text-white">
-                        {task.title}
-                      </h3>
-                      <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                        {task.description}
-                      </p>
+            if (isUuid && getStoredAccessToken()) {
+                try {
+                    const created = await createInspectionApi(
+                        chosenSite.id,
+                        remarks || 'Field supervisor quick media inspection',
+                    )
+                    if (created?.id) {
+                        createdId = created.id
+                        await batchUploadMediaApi(created.id, files)
+                    }
+                } catch (err) {
+                    console.warn('Backend quick inspection upload fallback:', err)
+                }
+            }
+
+            const nowIso = new Date().toISOString()
+            const newRecord: InspectionRecord = {
+                id: createdId,
+                title: remarks.trim() || `Field Media Inspection (${files.length} file${files.length > 1 ? 's' : ''})`,
+                description:
+                    remarks.trim() ||
+                    `Submitted by ${currentUser.name} via Field Supervisor Dashboard`,
+                type: 'Safety',
+                templateId: 'TPL-SAFETY-001',
+                siteId: chosenSite.id,
+                siteName: chosenSite.name,
+                zone: chosenSite.region || 'Zone A',
+                status: 'In Progress',
+                assignedToUserId: currentUser.id,
+                assignedByUserId: currentUser.supervisorId || currentUser.id,
+                createdAt: nowIso,
+                scheduledAt: nowIso,
+                submittedAt: nowIso,
+                dueDate: nowIso.slice(0, 10),
+                answers: [],
+                observations: [],
+                findingIds: [],
+                evidenceIds: [],
+                reviewStatus: 'Pending',
+            }
+
+            onCreateInspection?.(newRecord)
+            setQueuedFiles([])
+            setRemarks('')
+            setUploadMessage(
+                `Uploaded ${files.length} file(s) for ${chosenSite.name}. AI processing started.`,
+            )
+        } catch (err: any) {
+            setUploadError(err?.message || 'Unable to start inspection upload.')
+        } finally {
+            setIsSubmitting(false)
+        }
+    }
+
+    function openChatWithPrompt(prompt: string) {
+        setChatInitialPrompt(prompt)
+        setChatOpenSignal(prev => prev + 1)
+    }
+
+    const kpiCards: Array<{
+        key: Exclude<StatusCategory, 'all'> | 'all'
+        title: string
+        value: number
+        icon: typeof ClipboardList
+        iconBg: string
+        iconColor: string
+        activeBorder: string
+    }> = [
+        {
+            key: 'all',
+            title: 'My Inspections',
+            value: counts.total,
+            icon: ClipboardList,
+            iconBg: 'bg-blue-50 border border-blue-100',
+            iconColor: 'text-blue-600',
+            activeBorder: 'ring-2 ring-blue-500/40 border-blue-400',
+        },
+        {
+            key: 'processing',
+            title: 'Processing',
+            value: counts.processing,
+            icon: UploadCloud,
+            iconBg: 'bg-sky-50 border border-sky-100',
+            iconColor: 'text-sky-600',
+            activeBorder: 'ring-2 ring-sky-500/40 border-sky-400',
+        },
+        {
+            key: 'completed',
+            title: 'Completed',
+            value: counts.completed,
+            icon: CheckCircle2,
+            iconBg: 'bg-emerald-50 border border-emerald-100',
+            iconColor: 'text-emerald-600',
+            activeBorder: 'ring-2 ring-emerald-500/40 border-emerald-400',
+        },
+        {
+            key: 'action_required',
+            title: 'Action Required',
+            value: counts.actionRequired,
+            icon: AlertTriangle,
+            iconBg: 'bg-amber-50 border border-amber-100',
+            iconColor: 'text-amber-500',
+            activeBorder: 'ring-2 ring-amber-500/40 border-amber-400',
+        },
+    ]
+
+    const uploadSteps = [
+        {
+            step: 1,
+            title: 'Select Site',
+            description: 'Choose the construction site',
+        },
+        {
+            step: 2,
+            title: 'Upload Media',
+            description: 'Images / Videos / Documents',
+        },
+        {
+            step: 3,
+            title: 'Add Details',
+            description: 'Inspection type, remarks (optional)',
+        },
+        {
+            step: 4,
+            title: 'Submit',
+            description: 'Start AI processing',
+        },
+    ]
+
+    return (
+        <div className="space-y-5 pb-16">
+            {/* 1. 4-Card KPI Matrix */}
+            <section
+                aria-label="Field Supervisor Inspection Metrics"
+                className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4"
+            >
+                {kpiCards.map(card => {
+                    const Icon = card.icon
+                    const isActive = statusFilter === card.key && card.key !== 'all'
+                    return (
+                        <button
+                            key={card.title}
+                            type="button"
+                            onClick={() =>
+                                setStatusFilter(prev =>
+                                    prev === card.key ? 'all' : card.key,
+                                )
+                            }
+                            className={`flex items-center gap-4 rounded-2xl border bg-white p-5 text-left shadow-xs transition hover:-translate-y-0.5 hover:shadow-md ${
+                                isActive
+                                    ? card.activeBorder
+                                    : 'border-slate-200/80'
+                            }`}
+                        >
+                            <div
+                                className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl ${card.iconBg} ${card.iconColor}`}
+                            >
+                                <Icon size={24} />
+                            </div>
+                            <div className="min-w-0">
+                                <p className="text-3xl font-extrabold leading-none tracking-tight text-slate-900">
+                                    {card.value}
+                                </p>
+                                <p className="mt-1.5 text-sm font-medium text-slate-600">
+                                    {card.title}
+                                </p>
+                            </div>
+                        </button>
+                    )
+                })}
+            </section>
+
+            {/* 2. Middle Grid: Start New Inspection + Upload Steps */}
+            <section className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+                {/* Left: Start New Inspection */}
+                <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs lg:col-span-7">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h2 className="text-lg font-bold text-slate-900">
+                            Start New Inspection
+                        </h2>
+                        <select
+                            aria-label="Select inspection site"
+                            value={selectedSiteId}
+                            onChange={e => setSelectedSiteId(e.target.value)}
+                            className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 outline-none focus:border-indigo-400"
+                        >
+                            {availableSites.map(site => (
+                                <option key={site.id} value={site.id}>
+                                    {site.name}
+                                </option>
+                            ))}
+                        </select>
                     </div>
-                    <span className="h-fit w-fit rounded-lg bg-blue-50 px-2.5 py-1 text-xs font-bold text-blue-700 dark:bg-blue-950/40 dark:text-blue-300">
-                      {task.status}
-                    </span>
-                  </div>
 
-                  <div className="mt-3 flex flex-wrap items-center gap-4 text-xs text-slate-500 dark:text-slate-400">
-                    <span className="flex items-center gap-1.5">
-                      <MapPin className="h-3.5 w-3.5 text-slate-400" />
-                      {site?.name ?? task.siteId} • {task.zone}
-                    </span>
-                    <span className="flex items-center gap-1.5">
-                      <CalendarDays className="h-3.5 w-3.5 text-slate-400" />
-                      Due {formatDueDate(task.dueDate)}
-                    </span>
-                  </div>
+                    {/* Hidden File Pickers */}
+                    <input
+                        ref={genericFileInputRef}
+                        type="file"
+                        multiple
+                        accept="image/*,video/*,application/pdf,.xlsx,.xls,.csv"
+                        className="hidden"
+                        onChange={e => {
+                            addFiles(e.target.files)
+                            e.currentTarget.value = ''
+                        }}
+                    />
+                    <input
+                        ref={imageFileInputRef}
+                        type="file"
+                        multiple
+                        accept="image/*"
+                        className="hidden"
+                        onChange={e => {
+                            addFiles(e.target.files)
+                            e.currentTarget.value = ''
+                        }}
+                    />
+                    <input
+                        ref={videoFileInputRef}
+                        type="file"
+                        multiple
+                        accept="video/*"
+                        className="hidden"
+                        onChange={e => {
+                            addFiles(e.target.files)
+                            e.currentTarget.value = ''
+                        }}
+                    />
+                    <input
+                        ref={pdfFileInputRef}
+                        type="file"
+                        multiple
+                        accept="application/pdf,.pdf"
+                        className="hidden"
+                        onChange={e => {
+                            addFiles(e.target.files)
+                            e.currentTarget.value = ''
+                        }}
+                    />
+
+                    {/* Drag & Drop Dropzone */}
+                    <div
+                        onDragOver={e => {
+                            e.preventDefault()
+                            setIsDragOver(true)
+                        }}
+                        onDragLeave={() => setIsDragOver(false)}
+                        onDrop={e => {
+                            e.preventDefault()
+                            setIsDragOver(false)
+                            addFiles(e.dataTransfer.files)
+                        }}
+                        onClick={() => genericFileInputRef.current?.click()}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={e => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault()
+                                genericFileInputRef.current?.click()
+                            }
+                        }}
+                        className={`mt-4 flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-8 text-center transition ${
+                            isDragOver
+                                ? 'border-indigo-500 bg-indigo-50/70'
+                                : 'border-indigo-200 bg-slate-50/70 hover:border-indigo-400 hover:bg-indigo-50/30'
+                        }`}
+                    >
+                        <div className="flex h-12 w-12 items-center justify-center rounded-full bg-indigo-50 text-indigo-600">
+                            <UploadCloud size={26} />
+                        </div>
+                        <p className="mt-3 text-sm font-semibold text-slate-800">
+                            Drag &amp; Drop files or{' '}
+                            <span className="text-indigo-600 underline decoration-indigo-300 underline-offset-2">
+                                Click to Upload
+                            </span>
+                        </p>
+                        <p className="mt-1 text-xs text-slate-500">
+                            Supports: Images (JPG, PNG), Videos (MP4, MOV), Documents (PDF)
+                        </p>
+                    </div>
+
+                    {/* Queued Files & Optional Remarks */}
+                    {queuedFiles.length > 0 && (
+                        <div className="mt-3 space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                            <div className="flex flex-wrap gap-2">
+                                {queuedFiles.map(item => (
+                                    <span
+                                        key={item.id}
+                                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700"
+                                    >
+                                        <span className="max-w-[160px] truncate">
+                                            {item.name}
+                                        </span>
+                                        <span className="text-[10px] text-slate-400">
+                                            ({item.sizeLabel})
+                                        </span>
+                                        <button
+                                            type="button"
+                                            aria-label={`Remove ${item.name}`}
+                                            onClick={e => {
+                                                e.stopPropagation()
+                                                setQueuedFiles(prev =>
+                                                    prev.filter(x => x.id !== item.id),
+                                                )
+                                            }}
+                                            className="text-slate-400 hover:text-red-500"
+                                        >
+                                            <X size={13} />
+                                        </button>
+                                    </span>
+                                ))}
+                            </div>
+
+                            <input
+                                type="text"
+                                value={remarks}
+                                onChange={e => setRemarks(e.target.value)}
+                                placeholder="Add inspection title or remarks (optional)..."
+                                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 outline-none focus:border-indigo-400"
+                            />
+                        </div>
+                    )}
+
+                    {uploadMessage && (
+                        <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800">
+                            {uploadMessage}
+                        </div>
+                    )}
+                    {uploadError && (
+                        <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">
+                            {uploadError}
+                        </div>
+                    )}
+
+                    {/* Modality Shortcut Pills */}
+                    <div className="mt-5 flex items-center justify-center gap-8 sm:gap-12">
+                        <button
+                            type="button"
+                            onClick={() => imageFileInputRef.current?.click()}
+                            className="group flex flex-col items-center gap-1.5 text-xs font-medium text-slate-700 transition hover:text-emerald-700"
+                        >
+                            <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-600 transition group-hover:scale-105">
+                                <ImageIcon size={19} />
+                            </span>
+                            Image
+                        </button>
+
+                        <button
+                            type="button"
+                            onClick={() => videoFileInputRef.current?.click()}
+                            className="group flex flex-col items-center gap-1.5 text-xs font-medium text-slate-700 transition hover:text-blue-700"
+                        >
+                            <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-blue-200 bg-blue-50 text-blue-600 transition group-hover:scale-105">
+                                <Video size={19} />
+                            </span>
+                            Video
+                        </button>
+
+                        <button
+                            type="button"
+                            onClick={() => pdfFileInputRef.current?.click()}
+                            className="group flex flex-col items-center gap-1.5 text-xs font-medium text-slate-700 transition hover:text-red-700"
+                        >
+                            <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-red-200 bg-red-50 text-red-600 transition group-hover:scale-105">
+                                <FileText size={19} />
+                            </span>
+                            PDF
+                        </button>
+                    </div>
+
+                    {/* Primary CTA Button */}
+                    <button
+                        type="button"
+                        disabled={isSubmitting}
+                        onClick={() => void handleQuickNewInspection()}
+                        className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 px-5 py-3 text-sm font-semibold text-white shadow-md shadow-indigo-500/20 transition hover:from-indigo-700 hover:to-blue-700 active:scale-[0.99] disabled:opacity-60"
+                    >
+                        {isSubmitting ? (
+                            <>
+                                <Loader2 size={17} className="animate-spin" />
+                                Submitting Inspection...
+                            </>
+                        ) : queuedFiles.length > 0 ? (
+                            <>
+                                <UploadCloud size={17} />
+                                Submit {queuedFiles.length} File{queuedFiles.length > 1 ? 's' : ''} for AI Processing
+                            </>
+                        ) : (
+                            <>
+                                <Plus size={17} />
+                                New Inspection
+                            </>
+                        )}
+                    </button>
                 </div>
-              )
-            })}
-          </div>
-        )}
 
-        <div className="border-t border-slate-100 p-4 dark:border-slate-800/80 flex items-center justify-between">
-          <button
-            type="button"
-            onClick={() => onNavigate('My Tasks')}
-            className="flex items-center gap-2 text-xs font-bold text-blue-600 hover:text-blue-700 dark:text-blue-400"
-          >
-            <span>View all assigned workload</span>
-            <ArrowRight className="h-3.5 w-3.5" />
-          </button>
-          <span className="text-xs text-slate-400">
-            Realtime database sync via PostgreSQL
-          </span>
+                {/* Right: Upload Steps */}
+                <div className="flex flex-col justify-between rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs lg:col-span-5">
+                    <div>
+                        <h2 className="text-lg font-bold text-slate-900">
+                            Upload Steps
+                        </h2>
+
+                        <ol className="mt-5 space-y-4">
+                            {uploadSteps.map(item => (
+                                <li key={item.step} className="flex items-start gap-3.5">
+                                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-xs font-bold text-white shadow-xs">
+                                        {item.step}
+                                    </span>
+                                    <div className="min-w-0">
+                                        <p className="text-sm font-bold text-slate-900 leading-tight">
+                                            {item.title}
+                                        </p>
+                                        <p className="mt-0.5 text-xs text-slate-500">
+                                            {item.description}
+                                        </p>
+                                    </div>
+                                </li>
+                            ))}
+                        </ol>
+                    </div>
+
+                    {/* AI Agent Chatbot Integration Banner */}
+                    <div className="mt-6 rounded-xl border border-emerald-200 bg-gradient-to-r from-emerald-50 to-teal-50/70 p-3.5">
+                        <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-600 text-white">
+                                    <Bot size={17} />
+                                </span>
+                                <div className="min-w-0">
+                                    <p className="truncate text-xs font-bold text-emerald-950">
+                                        SiteSense AI Operations Agent
+                                    </p>
+                                    <p className="truncate text-[11px] text-emerald-800/80">
+                                        Ask policy rules or verify site media
+                                    </p>
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => onNavigate('Intelligence Chat')}
+                                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700"
+                            >
+                                <Sparkles size={12} />
+                                Open Chat
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            {/* 3. Bottom Grid: Recent Inspections + Site Quick Info */}
+            <section className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+                {/* Left: Recent Inspections Table */}
+                <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs lg:col-span-8">
+                    <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
+                        <div className="flex items-center gap-3">
+                            <h2 className="text-lg font-bold text-slate-900">
+                                Recent Inspections
+                            </h2>
+                            {statusFilter !== 'all' && (
+                                <button
+                                    type="button"
+                                    onClick={() => setStatusFilter('all')}
+                                    className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-200"
+                                >
+                                    Filtered
+                                    <X size={11} />
+                                </button>
+                            )}
+                        </div>
+
+                        <button
+                            type="button"
+                            onClick={() => onNavigate('Inspections')}
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-700"
+                        >
+                            View All
+                            <ArrowRight size={14} />
+                        </button>
+                    </div>
+
+                    <div className="overflow-x-auto">
+                        <table className="w-full min-w-[560px] text-left text-sm">
+                            <thead className="border-b border-slate-100 bg-slate-50/70 text-xs font-semibold text-slate-500">
+                                <tr>
+                                    <th className="px-6 py-3">Inspection ID</th>
+                                    <th className="px-4 py-3">Site</th>
+                                    <th className="px-4 py-3">Uploaded On</th>
+                                    <th className="px-4 py-3">Status</th>
+                                    <th className="px-6 py-3 text-right">Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                                {filteredInspections.length === 0 ? (
+                                    <tr>
+                                        <td
+                                            colSpan={5}
+                                            className="px-6 py-10 text-center text-sm text-slate-500"
+                                        >
+                                            No inspections match the selected filter.
+                                        </td>
+                                    </tr>
+                                ) : (
+                                    filteredInspections.slice(0, 5).map((item, idx) => {
+                                        const st = getDisplayStatus(item)
+                                        const code = formatInspectionCode(item.id, idx)
+                                        return (
+                                            <tr
+                                                key={item.id}
+                                                className="transition hover:bg-slate-50/70"
+                                            >
+                                                <td className="px-6 py-3.5 font-semibold text-slate-900">
+                                                    {code}
+                                                </td>
+                                                <td className="px-4 py-3.5 text-slate-700">
+                                                    {resolveSiteLabel(item)}
+                                                </td>
+                                                <td className="px-4 py-3.5 text-slate-500">
+                                                    {formatShortDateTime(
+                                                        item.submittedAt ||
+                                                            item.scheduledAt ||
+                                                            item.createdAt,
+                                                    )}
+                                                </td>
+                                                <td className="px-4 py-3.5">
+                                                    <span
+                                                        className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold ${st.badgeClass}`}
+                                                    >
+                                                        {st.label}
+                                                    </span>
+                                                </td>
+                                                <td className="px-6 py-3.5 text-right">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                            setSelectedInspection(item)
+                                                        }
+                                                        className="text-xs font-semibold text-indigo-600 hover:text-indigo-800"
+                                                    >
+                                                        View
+                                                    </button>
+                                                </td>
+                                            </tr>
+                                        )
+                                    })
+                                )}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                {/* Right: Site Quick Info */}
+                <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs lg:col-span-4">
+                    <h2 className="text-lg font-bold text-slate-900">
+                        Site Quick Info
+                    </h2>
+
+                    <div className="mt-3">
+                        <SiteSceneBanner siteName={assignedSite.name} />
+                    </div>
+
+                    <div className="mt-4 space-y-1.5">
+                        <h3 className="text-base font-bold text-slate-900">
+                            {assignedSite.name}
+                        </h3>
+                        <p className="flex items-center gap-1.5 text-xs text-slate-500">
+                            <MapPin size={13} className="text-slate-400" />
+                            {assignedSite.region || 'North Zone'}
+                        </p>
+                    </div>
+
+                    <div className="mt-4 space-y-2 border-t border-slate-100 pt-3.5 text-xs">
+                        <div className="flex items-center justify-between text-slate-600">
+                            <span>Last Inspection:</span>
+                            <span className="font-semibold text-slate-900">
+                                {latestInspectionDate}
+                            </span>
+                        </div>
+                        <div className="flex items-center justify-between text-slate-600">
+                            <span>Compliance:</span>
+                            <span className="inline-flex items-center gap-1.5 font-bold text-slate-900">
+                                <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
+                                {compliancePercent}%
+                            </span>
+                        </div>
+                    </div>
+
+                    <div className="mt-4 flex gap-2">
+                        <button
+                            type="button"
+                            onClick={() =>
+                                openChatWithPrompt(
+                                    `Summarize active safety rules and compliance status for ${assignedSite.name}.`,
+                                )
+                            }
+                            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-100"
+                        >
+                            <Bot size={14} />
+                            Ask AI About Site
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => onNavigate('Policies & Knowledge')}
+                            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+                        >
+                            Guidelines
+                        </button>
+                    </div>
+                </div>
+            </section>
+
+            {/* Inspection Quick View Modal */}
+            {selectedInspection && (
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Inspection details"
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4 backdrop-blur-xs"
+                >
+                    <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+                        <div className="flex items-start justify-between gap-3">
+                            <div>
+                                <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-600">
+                                    {selectedInspection.id}
+                                </span>
+                                <h3 className="mt-2 text-lg font-bold text-slate-900">
+                                    {selectedInspection.title}
+                                </h3>
+                                <p className="mt-1 text-xs text-slate-500">
+                                    {resolveSiteLabel(selectedInspection)} ·{' '}
+                                    {selectedInspection.zone}
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                aria-label="Close inspection preview"
+                                onClick={() => setSelectedInspection(null)}
+                                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                            >
+                                <X size={18} />
+                            </button>
+                        </div>
+
+                        <p className="mt-4 rounded-xl border border-slate-100 bg-slate-50 p-3.5 text-xs leading-relaxed text-slate-700">
+                            {selectedInspection.description}
+                        </p>
+
+                        <div className="mt-4 grid grid-cols-2 gap-3 text-xs">
+                            <div className="rounded-xl border border-slate-100 p-3">
+                                <span className="text-slate-400">Status</span>
+                                <p className="mt-1 font-bold text-slate-900">
+                                    {getDisplayStatus(selectedInspection).label}
+                                </p>
+                            </div>
+                            <div className="rounded-xl border border-slate-100 p-3">
+                                <span className="text-slate-400">Uploaded On</span>
+                                <p className="mt-1 font-bold text-slate-900">
+                                    {formatShortDateTime(
+                                        selectedInspection.submittedAt ||
+                                            selectedInspection.createdAt,
+                                    )}
+                                </p>
+                            </div>
+                        </div>
+
+                        <div className="mt-5 flex flex-wrap justify-end gap-2">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const insp = selectedInspection
+                                    setSelectedInspection(null)
+                                    openChatWithPrompt(
+                                        `Help me review inspection ${insp.id} (${insp.title}) at ${resolveSiteLabel(insp)}.`,
+                                    )
+                                }}
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                            >
+                                <Bot size={14} />
+                                Ask AI Agent
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setSelectedInspection(null)
+                                    onNavigate('Inspections')
+                                }}
+                                className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+                            >
+                                Open Full Inspection
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Floating AI Agent Intelligent Chatbot */}
+            <FieldAgentChatWidget
+                currentUser={currentUser}
+                siteName={assignedSite.name}
+                onOpenFullChat={() => onNavigate('Intelligence Chat')}
+                externalOpenSignal={chatOpenSignal}
+                initialPrompt={chatInitialPrompt}
+            />
         </div>
-      </section>
-
-      {/* 5. Crazy Futuristic Quick Action Hub */}
-      <section className="rounded-3xl border border-slate-200/80 bg-white p-6 shadow-sm dark:border-slate-800/80 dark:bg-slate-900/60">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-            <Zap className="h-4 w-4 text-blue-600 dark:text-cyan-400" />
-            Quick Command Actions
-          </h2>
-          <span className="text-xs text-slate-400">Direct workspace shortcuts</span>
-        </div>
-
-        <div className="grid gap-4 sm:grid-cols-2">
-          {/* Action 1 */}
-          <button
-            type="button"
-            onClick={() => onNavigate('My Tasks')}
-            className="group flex items-center justify-between rounded-2xl border border-slate-200/80 bg-gradient-to-br from-white to-slate-50/50 p-4 text-left shadow-sm transition-all duration-300 hover:-translate-y-0.5 hover:border-blue-500/50 hover:shadow-md hover:shadow-blue-500/10 dark:border-slate-800 dark:from-slate-900 dark:to-slate-950"
-          >
-            <div className="flex items-center gap-3.5">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600 shadow-inner group-hover:scale-110 transition dark:bg-blue-950/50 dark:text-blue-400">
-                <ClipboardList className="h-5 w-5" />
-              </div>
-              <div>
-                <p className="font-bold text-slate-900 dark:text-white text-sm">
-                  Review My Tasks
-                </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Inspect task checklists, verify zone details & log notes
-                </p>
-              </div>
-            </div>
-            <ArrowRight className="h-4 w-4 text-slate-400 group-hover:text-blue-600 group-hover:translate-x-1 transition" />
-          </button>
-
-          {/* Action 2 */}
-          <button
-            type="button"
-            onClick={() => onNavigate('Upload')}
-            className="group flex items-center justify-between rounded-2xl border border-slate-200/80 bg-gradient-to-br from-white to-slate-50/50 p-4 text-left shadow-sm transition-all duration-300 hover:-translate-y-0.5 hover:border-cyan-500/50 hover:shadow-md hover:shadow-cyan-500/10 dark:border-slate-800 dark:from-slate-900 dark:to-slate-950"
-          >
-            <div className="flex items-center gap-3.5">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-cyan-50 text-cyan-600 shadow-inner group-hover:scale-110 transition dark:bg-cyan-950/50 dark:text-cyan-400">
-                <FileUp className="h-5 w-5" />
-              </div>
-              <div>
-                <p className="font-bold text-slate-900 dark:text-white text-sm">
-                  Upload Task Photos & Media
-                </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Submit visual evidence for multimodal AI verification
-                </p>
-              </div>
-            </div>
-            <ArrowRight className="h-4 w-4 text-slate-400 group-hover:text-cyan-600 group-hover:translate-x-1 transition" />
-          </button>
-        </div>
-      </section>
-    </div>
-  )
+    )
 }

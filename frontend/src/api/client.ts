@@ -519,6 +519,7 @@ export async function sendChatMessageApi(
     role: string
     content: string
     citations?: any[]
+    attachment_metadata?: any[]
   }
   route?: string
   citations: any[]

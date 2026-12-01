@@ -3,8 +3,8 @@ import logging
 import os
 from pathlib import Path
 import re
-import shutil
-from typing import Any, Dict, Optional, Set, Tuple
+import time
+from typing import Any, Callable, Dict, Optional, Tuple, TypeVar
 import uuid
 from fastapi import UploadFile
 from PIL import Image
@@ -13,6 +13,8 @@ from app.core.exceptions import BadRequestError, InternalServerError
 
 logger = logging.getLogger("app.storage")
 settings = get_settings()
+
+T = TypeVar("T")
 
 # Allowed extensions and classification
 ALLOWED_EXTENSIONS: Dict[str, str] = {
@@ -64,24 +66,63 @@ class StorageService:
         self.base_dir = Path(base_dir or settings.MEDIA_STORAGE_PATH).resolve()
         self.base_dir.mkdir(parents=True, exist_ok=True)
         self.max_size_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
+        self.minio_bucket = settings.MINIO_BUCKET_NAME
+        self._last_minio_attempt_ts: float = 0.0
+        self._minio_retry_cooldown_s: float = 5.0
 
-        # MinIO S3 Object Storage Client
+        # MinIO S3 Object Storage Client (lazy-reconnectable so startup ordering never disables MinIO permanently)
         self.minio_client = None
-        if getattr(settings, "STORAGE_BACKEND", "local").lower() == "minio":
-            try:
-                from minio import Minio
-                self.minio_client = Minio(
-                    endpoint=settings.MINIO_ENDPOINT,
-                    access_key=settings.MINIO_ACCESS_KEY,
-                    secret_key=settings.MINIO_SECRET_KEY,
-                    secure=settings.MINIO_SECURE,
-                )
-                if not self.minio_client.bucket_exists(settings.MINIO_BUCKET_NAME):
-                    self.minio_client.make_bucket(settings.MINIO_BUCKET_NAME)
-                logger.info(f"Connected to MinIO at {settings.MINIO_ENDPOINT}, bucket: '{settings.MINIO_BUCKET_NAME}'")
-            except Exception as e:
-                logger.warning(f"Could not connect to MinIO ({e}). Fallback to local storage.")
-                self.minio_client = None
+        self._get_minio_client(force=True)
+
+    def _get_minio_client(self, force: bool = False):
+        """Return an active MinIO client, lazily connecting/reconnecting when STORAGE_BACKEND='minio'."""
+        if getattr(settings, "STORAGE_BACKEND", "local").lower() != "minio":
+            return None
+
+        if self.minio_client is not None and not force:
+            return self.minio_client
+
+        now = time.monotonic()
+        if not force and (now - self._last_minio_attempt_ts) < self._minio_retry_cooldown_s:
+            return None
+
+        self._last_minio_attempt_ts = now
+        try:
+            from minio import Minio
+
+            client = Minio(
+                endpoint=settings.MINIO_ENDPOINT,
+                access_key=settings.MINIO_ACCESS_KEY,
+                secret_key=settings.MINIO_SECRET_KEY,
+                secure=settings.MINIO_SECURE,
+            )
+            if not client.bucket_exists(self.minio_bucket):
+                client.make_bucket(self.minio_bucket)
+            self.minio_client = client
+            logger.info(
+                f"Connected to MinIO at {settings.MINIO_ENDPOINT}, bucket: '{self.minio_bucket}'"
+            )
+            return self.minio_client
+        except Exception as e:
+            logger.warning(
+                f"Could not connect to MinIO ({e}). Falling back to local storage for now; will retry."
+            )
+            self.minio_client = None
+            return None
+
+    def _run_minio_op(self, op: Callable[[Any], T]) -> T:
+        """Execute a MinIO client operation, reconnecting once if a stale client fails."""
+        client = self._get_minio_client()
+        if client is None:
+            raise ConnectionError("MinIO client is unavailable.")
+        try:
+            return op(client)
+        except Exception:
+            self.minio_client = None
+            client = self._get_minio_client(force=True)
+            if client is None:
+                raise
+            return op(client)
 
     def sanitize_filename(self, filename: str) -> str:
         """Sanitize filename to prevent directory traversal or filesystem corruption."""
@@ -89,6 +130,14 @@ class StorageService:
         # Strip path traversal attempts and special characters
         name = re.sub(r"[^\w\.-]", "_", name)
         return name or "file"
+
+    @staticmethod
+    def _to_minio_key(relative_path: str) -> str:
+        """Map a relative storage path to its MinIO object key, preserving chat/ vs inspections/ prefixes."""
+        clean_key = relative_path.replace("\\", "/").lstrip("/")
+        if clean_key.startswith(("inspections/", "chat/")):
+            return clean_key
+        return f"inspections/{clean_key}"
 
     def get_extension(self, filename: str) -> str:
         """Extract lowercase file extension."""
@@ -197,18 +246,21 @@ class StorageService:
 
         # Stream binary object into MinIO
         minio_object_key = f"inspections/{inspection_id}/{unique_filename}"
-        if self.minio_client:
+        if getattr(settings, "STORAGE_BACKEND", "local").lower() == "minio":
             try:
-                with open(target_path, "rb") as f_data:
-                    self.minio_client.put_object(
-                        bucket_name=settings.MINIO_BUCKET_NAME,
-                        object_name=minio_object_key,
-                        data=f_data,
-                        length=total_size,
-                        content_type=mime_type,
-                    )
+                def _put(client: Any) -> None:
+                    with open(target_path, "rb") as f_data:
+                        client.put_object(
+                            bucket_name=self.minio_bucket,
+                            object_name=minio_object_key,
+                            data=f_data,
+                            length=total_size,
+                            content_type=mime_type,
+                        )
+
+                self._run_minio_op(_put)
                 metadata["storage_backend"] = "minio"
-                metadata["minio_bucket"] = settings.MINIO_BUCKET_NAME
+                metadata["minio_bucket"] = self.minio_bucket
                 metadata["minio_object_key"] = minio_object_key
             except Exception as e:
                 logger.warning(f"Failed to stream to MinIO: {e}")
@@ -236,11 +288,10 @@ class StorageService:
         except Exception:
             pass
 
-        if self.minio_client:
+        if getattr(settings, "STORAGE_BACKEND", "local").lower() == "minio":
             try:
-                clean_key = relative_path.replace("\\", "/").lstrip("/")
-                object_key = clean_key if clean_key.startswith("inspections/") else f"inspections/{clean_key}"
-                self.minio_client.remove_object(settings.MINIO_BUCKET_NAME, object_key)
+                object_key = self._to_minio_key(relative_path)
+                self._run_minio_op(lambda client: client.remove_object(self.minio_bucket, object_key))
                 deleted = True
             except Exception:
                 pass
@@ -256,11 +307,10 @@ class StorageService:
         except Exception:
             pass
 
-        if self.minio_client:
+        if getattr(settings, "STORAGE_BACKEND", "local").lower() == "minio":
             try:
-                clean_key = relative_path.replace("\\", "/").lstrip("/")
-                object_key = clean_key if clean_key.startswith("inspections/") else f"inspections/{clean_key}"
-                self.minio_client.stat_object(settings.MINIO_BUCKET_NAME, object_key)
+                object_key = self._to_minio_key(relative_path)
+                self._run_minio_op(lambda client: client.stat_object(self.minio_bucket, object_key))
                 return True
             except Exception:
                 pass
@@ -272,12 +322,13 @@ class StorageService:
         target = self.resolve_safe_path(relative_path)
         if not target.exists() or not target.is_file():
             # Check MinIO and retrieve if present
-            if self.minio_client:
+            if getattr(settings, "STORAGE_BACKEND", "local").lower() == "minio":
                 try:
-                    clean_key = relative_path.replace("\\", "/").lstrip("/")
-                    object_key = clean_key if clean_key.startswith("inspections/") else f"inspections/{clean_key}"
+                    object_key = self._to_minio_key(relative_path)
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    self.minio_client.fget_object(settings.MINIO_BUCKET_NAME, object_key, str(target))
+                    self._run_minio_op(
+                        lambda client: client.fget_object(self.minio_bucket, object_key, str(target))
+                    )
                     if target.exists() and target.is_file():
                         return target
                 except Exception as e:
@@ -289,16 +340,48 @@ class StorageService:
             )
         return target
 
+    def _ensure_minio_bucket(self) -> None:
+        """Create MinIO bucket if it does not exist yet."""
+        client = self._get_minio_client()
+        if client and not client.bucket_exists(self.minio_bucket):
+            client.make_bucket(self.minio_bucket)
+
+    def upload_local_file(
+        self,
+        local_path: Path | str,
+        relative_path: str,
+        content_type: str = "image/jpeg",
+    ) -> Optional[str]:
+        """Upload an existing local file (e.g. annotated image or OCR JSON) to MinIO if configured."""
+        if getattr(settings, "STORAGE_BACKEND", "local").lower() != "minio":
+            return None
+        try:
+            object_key = self._to_minio_key(relative_path)
+            self._run_minio_op(
+                lambda client: client.fput_object(
+                    bucket_name=self.minio_bucket,
+                    object_name=object_key,
+                    file_path=str(local_path),
+                    content_type=content_type,
+                )
+            )
+            return object_key
+        except Exception as e:
+            logger.warning(f"Failed to upload '{relative_path}' to MinIO: {e}")
+            return None
+
     def get_presigned_url(self, relative_path: str, expiry_hours: int = 1) -> Optional[str]:
         """Generate direct presigned URL from MinIO."""
-        if not self.minio_client:
+        if getattr(settings, "STORAGE_BACKEND", "local").lower() != "minio":
             return None
         try:
             from datetime import timedelta
-            clean_key = relative_path.replace("\\", "/").lstrip("/")
-            object_key = clean_key if clean_key.startswith("inspections/") else f"inspections/{clean_key}"
-            return self.minio_client.presigned_get_object(
-                settings.MINIO_BUCKET_NAME, object_key, expires=timedelta(hours=expiry_hours)
+
+            object_key = self._to_minio_key(relative_path)
+            return self._run_minio_op(
+                lambda client: client.presigned_get_object(
+                    self.minio_bucket, object_key, expires=timedelta(hours=expiry_hours)
+                )
             )
         except Exception as e:
             logger.warning(f"Could not generate presigned URL: {e}")
@@ -359,13 +442,15 @@ class StorageService:
             )
 
         minio_key = f"chat/{sess_folder}/{unique_filename}"
-        if self.minio_client:
+        if getattr(settings, "STORAGE_BACKEND", "local").lower() == "minio":
             try:
-                self.minio_client.fput_object(
-                    bucket_name=settings.MINIO_BUCKET_NAME,
-                    object_name=minio_key,
-                    file_path=str(target_path),
-                    content_type=mime_type,
+                self._run_minio_op(
+                    lambda client: client.fput_object(
+                        bucket_name=self.minio_bucket,
+                        object_name=minio_key,
+                        file_path=str(target_path),
+                        content_type=mime_type,
+                    )
                 )
             except Exception as exc:
                 logger.warning(f"Failed to sync chat attachment '{minio_key}' to MinIO: {exc}")

@@ -211,8 +211,16 @@ class VideoService:
         video_dir = os.path.dirname(abs_video_path)
         annotated_video_name = f"annotated_{media.id}.mp4"
         annotated_video_abs = os.path.join(video_dir, annotated_video_name)
-        evidence_dir = os.path.join(video_dir, f"evidence_{media.id}")
+        evidence_dir = os.path.join(video_dir, f"ev_{str(media.id)[:8]}")
         os.makedirs(evidence_dir, exist_ok=True)
+
+        def _write_snapshot(path: str, img_arr: np.ndarray) -> bool:
+            ok, buf = cv2.imencode(".jpg", img_arr, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+            if not ok:
+                return False
+            with open(path, "wb") as f_out:
+                f_out.write(buf.tobytes())
+            return True
 
         fourcc = cv2.VideoWriter_fourcc(*"mp4v")
         writer = cv2.VideoWriter(annotated_video_abs, fourcc, fps, (width, height))
@@ -346,6 +354,49 @@ class VideoService:
                                 "alert_type": f"{trk_obj['class_name']}_detected",
                             })
 
+                    # Also flag PPE violations (person missing safety_helmet or safety_vest)
+                    persons_in_frame = [t for t in tracked if t["class_name"] == "person"]
+                    helmets_in_frame = [t for t in tracked if t["class_name"] == "safety_helmet"]
+                    vests_in_frame = [t for t in tracked if t["class_name"] == "safety_vest"]
+                    for p in persons_in_frame:
+                        px1, py1, px2, py2 = p["bbox"]
+                        pw = max(1, px2 - px1)
+                        ph = max(1, py2 - py1)
+                        head_top, head_bottom = py1 - 0.1 * ph, py1 + 0.35 * ph
+                        has_h = any(
+                            hx1 < px2 and hx2 > px1 and hy2 >= head_top and hy1 <= head_bottom
+                            for h in helmets_in_frame
+                            for hx1, hy1, hx2, hy2 in [h["bbox"]]
+                        )
+                        torso_top, torso_bottom = py1 + 0.15 * ph, py1 + 0.70 * ph
+                        has_v = any(
+                            vx1 < px2 and vx2 > px1 and vy2 >= torso_top and vy1 <= torso_bottom
+                            for v in vests_in_frame
+                            for vx1, vy1, vx2, vy2 in [v["bbox"]]
+                        )
+                        if not has_h:
+                            combined_alerts.append({
+                                "zone_id": "ppe_helmet",
+                                "zone_name": "PPE Compliance (Missing Helmet)",
+                                "track_id": p["track_id"],
+                                "class_id": p["class_id"],
+                                "class_name": "person",
+                                "severity": "HIGH",
+                                "dwell_time_seconds": 0.0,
+                                "alert_type": "ppe_missing_helmet",
+                            })
+                        if not has_v:
+                            combined_alerts.append({
+                                "zone_id": "ppe_vest",
+                                "zone_name": "PPE Compliance (Missing Vest)",
+                                "track_id": p["track_id"],
+                                "class_id": p["class_id"],
+                                "class_name": "person",
+                                "severity": "HIGH",
+                                "dwell_time_seconds": 0.0,
+                                "alert_type": "ppe_missing_vest",
+                            })
+
                     last_violations = combined_alerts
                     line_crossings_count += len(crossings)
 
@@ -360,9 +411,9 @@ class VideoService:
 
                 # Save a fallback keyframe snapshot (first frame with detections or frame 0)
                 if fallback_frame_path is None and (last_tracked or frame_idx == 0):
-                    fb_path = os.path.join(evidence_dir, f"snapshot_{media.id}_f{frame_idx}.jpg")
-                    cv2.imwrite(fb_path, annotated_frame)
-                    fallback_frame_path = fb_path
+                    fb_path = os.path.join(evidence_dir, f"snap_f{frame_idx}.jpg")
+                    if _write_snapshot(fb_path, annotated_frame):
+                        fallback_frame_path = fb_path
 
                 # Capture at most ONE evidence snapshot per unique frame with new alerts
                 for viol in last_violations:
@@ -372,17 +423,18 @@ class VideoService:
                         violations_list.append(viol)
                         if frame_idx not in captured_snapshot_frames:
                             captured_snapshot_frames.add(frame_idx)
-                            snap_name = f"evidence_{media.id}_f{frame_idx}_{len(evidence_snapshots) + 1}.jpg"
+                            snap_name = f"f{frame_idx}_{len(evidence_snapshots) + 1}.jpg"
                             snap_abs = os.path.join(evidence_dir, snap_name)
-                            cv2.imwrite(snap_abs, annotated_frame)
-                            rel_snap = os.path.relpath(snap_abs, storage_root).replace("\\", "/")
-                            storage_service.upload_local_file(snap_abs, rel_snap, content_type="image/jpeg")
-                            evidence_snapshots.append({
-                                "path": snap_abs,
-                                "relative_path": rel_snap,
-                                "frame_no": frame_idx,
-                                "alert": viol,
-                            })
+                            if _write_snapshot(snap_abs, annotated_frame):
+                                rel_snap = os.path.relpath(snap_abs, storage_root).replace("\\", "/")
+                                storage_service.upload_local_file(snap_abs, rel_snap, content_type="image/jpeg")
+                                evidence_snapshots.append({
+                                    "path": snap_abs,
+                                    "relative_path": rel_snap,
+                                    "frame_no": frame_idx,
+                                    "timestamp_sec": round(timestamp, 1),
+                                    "alert": viol,
+                                })
 
                 writer.write(annotated_frame)
                 frame_idx += 1
@@ -401,6 +453,7 @@ class VideoService:
                 "path": fallback_frame_path,
                 "relative_path": rel_fb,
                 "frame_no": 0,
+                "timestamp_sec": 0.0,
                 "alert": {"zone_name": "Keyframe Evidence", "severity": "INFO"},
             })
 
@@ -478,6 +531,28 @@ class VideoService:
         db.commit()
         db.refresh(media)
 
+        severity_rank = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "INFO": 4}
+        violation_snapshots = [
+            s for s in evidence_snapshots
+            if str((s.get("alert") or {}).get("severity", "INFO")).upper() != "INFO"
+        ]
+        violation_snapshots_sorted = sorted(
+            violation_snapshots,
+            key=lambda s: (
+                severity_rank.get(str((s.get("alert") or {}).get("severity", "HIGH")).upper(), 3),
+                s.get("frame_no", 0),
+            ),
+        )
+        top_violation_snapshots = [
+            {
+                "relative_path": s["relative_path"],
+                "frame_no": s.get("frame_no", 0),
+                "timestamp_sec": s.get("timestamp_sec", 0.0),
+                "alert": s.get("alert", {}),
+            }
+            for s in violation_snapshots_sorted[:3]
+        ]
+
         elapsed_ms = round((time.time() - t0) * 1000.0, 2)
         return {
             "media_id": str(media.id),
@@ -492,6 +567,7 @@ class VideoService:
             "violations_detected": len(violations_list),
             "evidence_snapshots_count": len(evidence_snapshots),
             "evidence_snapshots": [s["relative_path"] for s in evidence_snapshots],
+            "top_violation_snapshots": top_violation_snapshots,
             "ocr_reports_count": len(ocr_reports),
             "ocr_reports": ocr_reports,
             "processing_time_ms": elapsed_ms,

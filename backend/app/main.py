@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import AsyncGenerator
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -149,6 +150,22 @@ The backend serves as the **central integration and orchestration layer** connec
 
     # Mount API v1 router
     app.include_router(api_router, prefix=settings.API_V1_PREFIX)
+
+    # Serve agent-generated PDF reports at /reports/{filename} as well
+    @app.get("/reports/{filename}", include_in_schema=False)
+    def serve_agent_report(filename: str):
+        from fastapi.responses import FileResponse
+        from app.core.exceptions import NotFoundError
+        safe_name = Path(filename).name
+        for base in [
+            Path(__file__).resolve().parent.parent.parent / "storage" / "reports",
+            Path(__file__).resolve().parent.parent / "storage" / "reports",
+        ]:
+            target = base / safe_name
+            if target.is_file():
+                media_type = "application/pdf" if target.suffix.lower() == ".pdf" else "application/octet-stream"
+                return FileResponse(path=str(target), filename=safe_name, media_type=media_type)
+        raise NotFoundError(message=f"Report '{safe_name}' not found.")
 
     # Home API page — Default opening page
     @app.get("/", response_class=PlainTextResponse, include_in_schema=False)

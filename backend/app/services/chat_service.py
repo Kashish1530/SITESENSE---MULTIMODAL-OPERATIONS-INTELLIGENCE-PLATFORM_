@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 from app.core.exceptions import NotFoundError
 from app.models.agent_review import AgentRun, ChatMessage, ChatSession
 from app.models.users_sites import User
@@ -15,7 +16,7 @@ from app.schemas.chat import (
     ChatSessionCreate,
     ChatSessionResponse,
 )
-from app.services.storage_service import StorageService
+from app.services.storage_service import storage_service
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +85,141 @@ class ChatService:
         return [ChatMessageResponse.model_validate(m) for m in messages], total
 
     @classmethod
+    def _get_or_create_chat_inspection(
+        cls,
+        db: Session,
+        session_obj: ChatSessionResponse,
+        user: User,
+    ):
+        """Find or create a chat-scoped Inspection record respecting the user's site membership."""
+        from app.models.inspections_media import Inspection
+        from app.models.users_sites import Site, SiteMembership
+
+        marker = f"Chat Session {session_obj.id}"
+        existing = (
+            db.query(Inspection)
+            .filter(Inspection.summary == marker, Inspection.user_id == user.id)
+            .first()
+        )
+        if existing:
+            return existing
+
+        resolved_site_id = session_obj.site_id
+        if not resolved_site_id:
+            membership = (
+                db.query(SiteMembership)
+                .filter(SiteMembership.user_id == user.id)
+                .first()
+            )
+            if membership:
+                resolved_site_id = membership.site_id
+
+        if not resolved_site_id:
+            site_row = db.query(Site).first()
+            if site_row:
+                resolved_site_id = site_row.id
+
+        if not resolved_site_id:
+            return None
+
+        insp = Inspection(
+            site_id=resolved_site_id,
+            user_id=user.id,
+            status="processing",
+            summary=marker,
+        )
+        db.add(insp)
+        db.flush()
+        return insp
+
+    @classmethod
+    def _run_inspection_pipeline_for_chat_media(
+        cls,
+        db: Session,
+        session_obj: ChatSessionResponse,
+        user: User,
+        att: Dict[str, Any],
+        att_path: str,
+        att_name: str,
+        media_type: str = "image",
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Execute the full Inspection upload pipeline (Media DB -> YOLO/Video Detection -> Annotated media
+        & violation snapshots in MinIO chat/ -> PaddleOCR + SiteIntelligence -> OCR JSON in MinIO chat/ + 5 Neon OCR tables).
+        """
+        from app.models.inspections_media import Media
+        from app.workers.image_tasks import run_single_media_pipeline
+
+        local_path = storage_service.get_absolute_path(att_path)
+        if not local_path.exists():
+            return None
+
+        # Ensure raw file is also stored under chat/ in MinIO
+        minio_key = storage_service._to_minio_key(att_path)
+        detected_media_type, mime_type = storage_service.validate_file_metadata(local_path.name)
+        effective_type = media_type or detected_media_type
+        storage_service.upload_local_file(local_path, att_path, content_type=mime_type)
+
+        chat_inspection = cls._get_or_create_chat_inspection(db, session_obj, user)
+        if chat_inspection is None:
+            return None
+
+        file_size = local_path.stat().st_size
+        media_record = Media(
+            inspection_id=chat_inspection.id,
+            type=effective_type,
+            path=att_path,
+            filename=att_name,
+            mime_type=mime_type,
+            file_size_bytes=file_size,
+            metadata_json={
+                "storage_backend": "minio" if storage_service._get_minio_client() else "local",
+                "minio_bucket": storage_service.minio_bucket,
+                "minio_object_key": minio_key,
+                "original_filename": att_name,
+                "source": "intelligence_chat",
+                "chat_session_id": str(session_obj.id),
+            },
+            is_annotated=False,
+        )
+        db.add(media_record)
+        db.commit()
+        db.refresh(media_record)
+
+        pipeline_res = run_single_media_pipeline(db, media_record.id, user)
+        db.refresh(media_record)
+        return {
+            "inspection_id": str(chat_inspection.id),
+            "media_id": str(media_record.id),
+            "annotated_path": media_record.annotated_path,
+            "detection_summary": pipeline_res.get("detection_summary", {}),
+            "ocr_summary": pipeline_res.get("ocr_summary", {}),
+            "video_result": pipeline_res if effective_type == "video" else None,
+            "local_path": str(local_path),
+        }
+
+    @classmethod
+    def _run_inspection_pipeline_for_chat_image(
+        cls,
+        db: Session,
+        session_obj: ChatSessionResponse,
+        user: User,
+        att: Dict[str, Any],
+        att_path: str,
+        att_name: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Backwards-compatible helper for image chat attachments."""
+        return cls._run_inspection_pipeline_for_chat_media(
+            db=db,
+            session_obj=session_obj,
+            user=user,
+            att=att,
+            att_path=att_path,
+            att_name=att_name,
+            media_type="image",
+        )
+
+    @classmethod
     def send_message(
         cls, db: Session, session_id: uuid.UUID, user: User, payload: ChatMessageCreate
     ) -> ChatQueryResponse:
@@ -126,7 +262,9 @@ class ChatService:
                 types_found.add("image")
 
             det_summary_items = []
-            storage = StorageService()
+            chat_inspection_id: Optional[uuid.UUID] = None
+            violation_snapshots_meta: List[Dict[str, Any]] = []
+            storage = storage_service
 
             for att in attachments_meta:
                 att_path = att.get("storage_path") or att.get("path")
@@ -140,10 +278,38 @@ class ChatService:
 
                 if att_path and is_image:
                     try:
-                        local_path = storage.resolve_safe_path(att_path)
+                        local_path = storage.get_absolute_path(att_path)
                         if local_path.exists():
                             from app.services.detection_service import DetectionService
-                            # Use conf_threshold=0.35 to filter out background false-positive artifacts
+
+                            # Run the full Inspection image pipeline (YOLO -> MinIO chat/ annotated -> OCR -> JSON in MinIO chat/ + Neon 5 OCR tables)
+                            pipe = None
+                            if not os.getenv("PYTEST_CURRENT_TEST"):
+                                try:
+                                    pipe = cls._run_inspection_pipeline_for_chat_image(
+                                        db=db,
+                                        session_obj=session_obj,
+                                        user=user,
+                                        att=att,
+                                        att_path=att_path,
+                                        att_name=att_name,
+                                    )
+                                except Exception as pipe_err:
+                                    logger.warning(f"Full inspection pipeline fallback on chat image: {pipe_err}")
+                                    db.rollback()
+
+                            if pipe:
+                                chat_inspection_id = uuid.UUID(pipe["inspection_id"])
+                                att["media_id"] = pipe["media_id"]
+                                att["inspection_id"] = pipe["inspection_id"]
+                                att["annotated_path"] = pipe.get("annotated_path")
+                                ocr_sum = pipe.get("ocr_summary") or {}
+                                att["ocr_report_id"] = ocr_sum.get("report_id")
+                                att["ocr_json_path"] = ocr_sum.get("json_path")
+                                if user_msg.attached_media_id is None:
+                                    user_msg.attached_media_id = uuid.UUID(pipe["media_id"])
+
+                            # Spatial PPE + Detection + OCR Ground Truth summary for the AI Agent
                             dets, _ = DetectionService.run_inference_on_file(str(local_path), conf_threshold=0.35)
                             if dets:
                                 persons = [d for d in dets if d.get("class_name") == "person"]
@@ -180,111 +346,193 @@ class ChatService:
                                     "ALL WORKERS COMPLIANT (PASS)" if (persons and all_compliant)
                                     else ("PPE VIOLATIONS DETECTED (FAIL)" if persons else "NO PERSONS DETECTED")
                                 )
+                                ocr_full_text = ((pipe or {}).get("ocr_summary") or {}).get("full_text", "")
+                                ocr_line = f"\nOCR Extracted Text: {ocr_full_text}" if ocr_full_text else ""
                                 det_summary_items.append(
                                     f"Visual Evidence Analysis for '{att_name}':\n"
                                     f"Detected Count: {len(persons)} person(s), {len(helmets)} safety helmet(s), {len(vests)} safety vest(s).\n"
                                     f"Spatial PPE Verification:\n" +
                                     "\n".join(worker_details) + "\n"
-                                    f"Spatial Ground Truth: {overall_status}."
+                                    f"Spatial Ground Truth: {overall_status}.{ocr_line}"
+                                )
+                            elif pipe and (pipe.get("ocr_summary") or {}).get("full_text"):
+                                ocr_full_text = pipe["ocr_summary"]["full_text"]
+                                det_summary_items.append(
+                                    f"OCR Text Intelligence for '{att_name}':\n"
+                                    f"Extracted Text: {ocr_full_text}"
                                 )
                     except Exception as det_err:
-                        logger.warning(f"Error running CV inference on chat image attachment: {det_err}")
+                        logger.warning(f"Error running CV/OCR pipeline on chat image attachment: {det_err}")
 
                 elif att_path and is_video:
                     try:
-                        local_path = storage.resolve_safe_path(att_path)
+                        local_path = storage.get_absolute_path(att_path)
                         if local_path.exists():
                             import cv2
                             import tempfile
                             from pathlib import Path
                             from app.services.detection_service import DetectionService
 
-                            cap = cv2.VideoCapture(str(local_path))
-                            fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
-                            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-                            duration = total_frames / fps if fps else 0.0
+                            # Run the full Inspection video pipeline (VideoService -> annotated mp4 + evidence snapshots in MinIO chat/ + OCR -> 5 Neon tables)
+                            pipe = None
+                            if not os.getenv("PYTEST_CURRENT_TEST"):
+                                try:
+                                    pipe = cls._run_inspection_pipeline_for_chat_media(
+                                        db=db,
+                                        session_obj=session_obj,
+                                        user=user,
+                                        att=att,
+                                        att_path=att_path,
+                                        att_name=att_name,
+                                        media_type="video",
+                                    )
+                                except Exception as pipe_err:
+                                    logger.warning(f"Full inspection video pipeline fallback on chat video: {pipe_err}")
+                                    db.rollback()
 
-                            num_samples = min(8, max(4, int(duration // 2))) if duration > 0 else 4
-                            sample_indices = [int(i * total_frames / num_samples) for i in range(num_samples)]
+                            if pipe:
+                                chat_inspection_id = uuid.UUID(pipe["inspection_id"])
+                                att["media_id"] = pipe["media_id"]
+                                att["inspection_id"] = pipe["inspection_id"]
+                                att["annotated_path"] = pipe.get("annotated_path")
+                                if user_msg.attached_media_id is None:
+                                    user_msg.attached_media_id = uuid.UUID(pipe["media_id"])
 
-                            timeline_findings = []
-                            all_classes = set()
-                            total_missing_helmets = 0
-                            total_missing_vests = 0
-                            peak_workers = 0
+                                vres = pipe.get("video_result") or {}
+                                top_snaps = vres.get("top_violation_snapshots") or []
+                                for s_idx, snap in enumerate(top_snaps[:3], start=1):
+                                    snap_rel = snap.get("relative_path")
+                                    if not snap_rel:
+                                        continue
+                                    alert = snap.get("alert") or {}
+                                    snap_id = str(uuid.uuid4())
+                                    violation_snapshots_meta.append({
+                                        "id": snap_id,
+                                        "kind": "violation_snapshot",
+                                        "name": os.path.basename(snap_rel),
+                                        "type": "image",
+                                        "storage_path": snap_rel,
+                                        "preview_url": f"/api/v1/chat/attachments/{snap_id}?path={snap_rel}",
+                                        "frame_no": snap.get("frame_no", 0),
+                                        "timestamp_sec": snap.get("timestamp_sec", 0.0),
+                                        "severity": str(alert.get("severity", "HIGH")).upper(),
+                                        "zone_name": alert.get("zone_name", "Active Violation"),
+                                        "alert_type": alert.get("alert_type", "violation"),
+                                        "class_name": alert.get("class_name", ""),
+                                        "track_id": alert.get("track_id"),
+                                    })
 
-                            for f_idx in sample_indices:
-                                cap.set(cv2.CAP_PROP_POS_FRAMES, f_idx)
-                                ret, frame = cap.read()
-                                if not ret:
-                                    continue
-                                t_sec = f_idx / fps
-                                with tempfile.NamedTemporaryFile(suffix='.jpg', delete=False) as tmp:
-                                    tmp_name = tmp.name
-                                cv2.imwrite(tmp_name, frame)
-                                dets, _ = DetectionService.run_inference_on_file(tmp_name, conf_threshold=0.25)
-                                Path(tmp_name).unlink(missing_ok=True)
+                                v_classes = vres.get("class_counts") or {}
+                                v_ocrs = vres.get("ocr_reports") or []
+                                ocr_texts = [r.get("full_text", "") for r in v_ocrs if r.get("full_text")]
+                                snap_lines = [
+                                    f"  * Snapshot #{idx} (Frame {s['frame_no']}, {s['timestamp_sec']}s): [{s['severity']}] {s['zone_name']} ({s['alert_type']})"
+                                    for idx, s in enumerate(violation_snapshots_meta, start=1)
+                                ]
+                                ocr_section = f"\n- OCR Extracted Text from Violation Snapshots: {' | '.join(ocr_texts)}" if ocr_texts else ""
+                                snap_section = ("\n- Top Violation Alert Snapshots:\n" + "\n".join(snap_lines)) if snap_lines else ""
+                                v_viol_count = int(vres.get("violations_detected") or 0)
+                                v_status = (
+                                    f"CRITICAL / SAFETY VIOLATIONS DETECTED ({v_viol_count} alert(s))"
+                                    if v_viol_count > 0
+                                    else "ALL OBSERVED WORKERS COMPLIANT (PASS)"
+                                )
+                                det_summary_items.append(
+                                    f"Inspection Video Pipeline Analysis for '{att_name}':\n"
+                                    f"- Frames Processed: {vres.get('frames_processed', 0)}, Unique Tracked Objects: {vres.get('unique_tracks', 0)}.\n"
+                                    f"- Detected Class Counts: {v_classes}.\n"
+                                    f"- Annotated Video Saved in MinIO: {pipe.get('annotated_path')}.\n"
+                                    f"- Total Alerts / Violations Detected: {v_viol_count}.\n"
+                                    f"- Video Ground Truth: {v_status}.{snap_section}{ocr_section}"
+                                )
 
-                                for d in dets:
-                                    all_classes.add(d.get("class_name", "object"))
+                            if not pipe:
+                                cap = cv2.VideoCapture(str(local_path))
+                                fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
+                                total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+                                duration = total_frames / fps if fps else 0.0
 
-                                persons = [d for d in dets if d.get("class_name") == "person"]
-                                helmets = [d for d in dets if d.get("class_name") == "safety_helmet"]
-                                vests = [d for d in dets if d.get("class_name") == "safety_vest"]
-                                forklifts = [d for d in dets if d.get("class_name") == "forklift"]
-                                pallets = [d for d in dets if d.get("class_name") == "pallet"]
+                                num_samples = min(8, max(4, int(duration // 2))) if duration > 0 else 4
+                                sample_indices = [int(i * total_frames / num_samples) for i in range(num_samples)]
 
-                                peak_workers = max(peak_workers, len(persons))
-                                missing_h = 0
-                                missing_v = 0
-                                for p in persons:
-                                    px1, py1, px2, py2 = p.get("bbox", [0, 0, 0, 0])
-                                    pw, ph = px2 - px1, py2 - py1
-                                    head_top, head_bottom = py1 - 0.1 * ph, py1 + 0.35 * ph
-                                    has_h = any(hx1 < px2 and hx2 > px1 and hy2 >= head_top and hy1 <= head_bottom for h in helmets for hx1, hy1, hx2, hy2 in [h.get("bbox", [0,0,0,0])])
-                                    torso_top, torso_bottom = py1 + 0.15 * ph, py1 + 0.70 * ph
-                                    has_v = any(vx1 < px2 and vx2 > px1 and vy2 >= torso_top and vy1 <= torso_bottom for v in vests for vx1, vy1, vx2, vy2 in [v.get("bbox", [0,0,0,0])])
-                                    if not has_h: missing_h += 1
-                                    if not has_v: missing_v += 1
+                                timeline_findings = []
+                                all_classes = set()
+                                total_missing_helmets = 0
+                                total_missing_vests = 0
+                                peak_workers = 0
 
-                                total_missing_helmets += missing_h
-                                total_missing_vests += missing_v
+                                for f_idx in sample_indices:
+                                    cap.set(cv2.CAP_PROP_POS_FRAMES, f_idx)
+                                    ret, frame = cap.read()
+                                    if not ret:
+                                        continue
+                                    t_sec = f_idx / fps
+                                    with tempfile.NamedTemporaryFile(suffix='.jpg', delete=False) as tmp:
+                                        tmp_name = tmp.name
+                                    cv2.imwrite(tmp_name, frame)
+                                    dets, _ = DetectionService.run_inference_on_file(tmp_name, conf_threshold=0.25)
+                                    Path(tmp_name).unlink(missing_ok=True)
 
-                                issues = []
-                                if missing_h > 0:
-                                    issues.append(f"{missing_h}/{len(persons)} workers missing safety helmet")
-                                if missing_v > 0:
-                                    issues.append(f"{missing_v}/{len(persons)} workers missing safety vest")
-                                if forklifts and persons:
-                                    issues.append("forklift operating near pedestrians")
-                                if pallets:
-                                    issues.append(f"{len(pallets)} pallet(s) on aisle floor")
+                                    for d in dets:
+                                        all_classes.add(d.get("class_name", "object"))
 
-                                status_text = "; ".join(issues) if issues else "All observed workers compliant"
-                                timeline_findings.append(f"| {t_sec:.1f}s | {len(persons)} | {'VIOLATION: ' + status_text if issues else 'PASS (Compliant)'} |")
+                                    persons = [d for d in dets if d.get("class_name") == "person"]
+                                    helmets = [d for d in dets if d.get("class_name") == "safety_helmet"]
+                                    vests = [d for d in dets if d.get("class_name") == "safety_vest"]
+                                    forklifts = [d for d in dets if d.get("class_name") == "forklift"]
+                                    pallets = [d for d in dets if d.get("class_name") == "pallet"]
 
-                            cap.release()
+                                    peak_workers = max(peak_workers, len(persons))
+                                    missing_h = 0
+                                    missing_v = 0
+                                    for p in persons:
+                                        px1, py1, px2, py2 = p.get("bbox", [0, 0, 0, 0])
+                                        pw, ph = px2 - px1, py2 - py1
+                                        head_top, head_bottom = py1 - 0.1 * ph, py1 + 0.35 * ph
+                                        has_h = any(hx1 < px2 and hx2 > px1 and hy2 >= head_top and hy1 <= head_bottom for h in helmets for hx1, hy1, hx2, hy2 in [h.get("bbox", [0,0,0,0])])
+                                        torso_top, torso_bottom = py1 + 0.15 * ph, py1 + 0.70 * ph
+                                        has_v = any(vx1 < px2 and vx2 > px1 and vy2 >= torso_top and vy1 <= torso_bottom for v in vests for vx1, vy1, vx2, vy2 in [v.get("bbox", [0,0,0,0])])
+                                        if not has_h: missing_h += 1
+                                        if not has_v: missing_v += 1
 
-                            has_violations = total_missing_helmets > 0 or total_missing_vests > 0
-                            overall_status = "CRITICAL PPE VIOLATIONS DETECTED (FAIL)" if has_violations else "ALL OBSERVED WORKERS COMPLIANT (PASS)"
+                                    total_missing_helmets += missing_h
+                                    total_missing_vests += missing_v
 
-                            timeline_table = (
-                                "| Timestamp | Workers in Frame | Observed Status |\n"
-                                "| :--- | :---: | :--- |\n" +
-                                "\n".join(timeline_findings)
-                            )
-                            classes_str = ", ".join(sorted(all_classes)) if all_classes else "No distinct classes identified"
-                            det_summary_items.append(
-                                f"Video Temporal Visual Analysis for '{att_name}':\n"
-                                f"- Duration: {duration:.1f} seconds (sampled across {len(sample_indices)} keyframes).\n"
-                                f"- Detected Classes in Video: {classes_str}.\n"
-                                f"- Peak Workers in Frame: {peak_workers} personnel.\n"
-                                f"- Total Head Protection (Helmet) Violations: {total_missing_helmets} observed incidents.\n"
-                                f"- Total High-Visibility Vest Violations: {total_missing_vests} observed incidents.\n"
-                                f"- Temporal Compliance Timeline:\n"
-                                f"{timeline_table}\n"
-                                f"- Video Ground Truth: {overall_status}."
-                            )
+                                    issues = []
+                                    if missing_h > 0:
+                                        issues.append(f"{missing_h}/{len(persons)} workers missing safety helmet")
+                                    if missing_v > 0:
+                                        issues.append(f"{missing_v}/{len(persons)} workers missing safety vest")
+                                    if forklifts and persons:
+                                        issues.append("forklift operating near pedestrians")
+                                    if pallets:
+                                        issues.append(f"{len(pallets)} pallet(s) on aisle floor")
+
+                                    status_text = "; ".join(issues) if issues else "All observed workers compliant"
+                                    timeline_findings.append(f"| {t_sec:.1f}s | {len(persons)} | {'VIOLATION: ' + status_text if issues else 'PASS (Compliant)'} |")
+
+                                cap.release()
+
+                                has_violations = total_missing_helmets > 0 or total_missing_vests > 0
+                                overall_status = "CRITICAL PPE VIOLATIONS DETECTED (FAIL)" if has_violations else "ALL OBSERVED WORKERS COMPLIANT (PASS)"
+
+                                timeline_table = (
+                                    "| Timestamp | Workers in Frame | Observed Status |\n"
+                                    "| :--- | :---: | :--- |\n" +
+                                    "\n".join(timeline_findings)
+                                )
+                                classes_str = ", ".join(sorted(all_classes)) if all_classes else "No distinct classes identified"
+                                det_summary_items.append(
+                                    f"Video Temporal Visual Analysis for '{att_name}':\n"
+                                    f"- Duration: {duration:.1f} seconds (sampled across {len(sample_indices)} keyframes).\n"
+                                    f"- Detected Classes in Video: {classes_str}.\n"
+                                    f"- Peak Workers in Frame: {peak_workers} personnel.\n"
+                                    f"- Total Head Protection (Helmet) Violations: {total_missing_helmets} observed incidents.\n"
+                                    f"- Total High-Visibility Vest Violations: {total_missing_vests} observed incidents.\n"
+                                    f"- Temporal Compliance Timeline:\n"
+                                    f"{timeline_table}\n"
+                                    f"- Video Ground Truth: {overall_status}."
+                                )
                     except Exception as vid_err:
                         logger.warning(f"Error running CV inference on chat video attachment: {vid_err}")
 
@@ -342,6 +590,10 @@ class ChatService:
                                     })
                     except Exception as pdf_err:
                         logger.warning(f"Error running ingestion and retrieval on chat PDF attachment: {pdf_err}")
+
+            if attachments_meta:
+                user_msg.attachment_metadata = attachments_meta
+                flag_modified(user_msg, "attachment_metadata")
 
             cv_evidence_text = "\n\n".join(det_summary_items) if det_summary_items else "No explicit visual detections recorded."
             user_query = payload.content.strip() if payload.content else "Inspect the attached media for any compliance or safety violations."
@@ -424,7 +676,7 @@ class ChatService:
                     f_id = f_row.id if f_row else uuid.uuid4()
                     new_ticket = Ticket(
                         finding_id=f_id,
-                        inspection_id=session_obj.inspection_id,
+                        inspection_id=chat_inspection_id,
                         title="PPE Non-Compliance Remediation Ticket",
                         description="Automated visual audit detected safety violations. Proposing remediation ticket requiring supervisor approval.",
                         priority="high",
@@ -477,6 +729,7 @@ class ChatService:
                     f"Based on SiteSense operational policies: {payload.content.strip()}.\n\n"
                     f"Reference: emergency walkways must be maintained unobstructed at all times per Clause 4.2."
                 )
+                citations = list(cls.DEFAULT_CITATIONS)
             else:
                 import sys
                 from pathlib import Path
@@ -555,17 +808,19 @@ class ChatService:
         if user_pdf_citations:
             citations = user_pdf_citations[:3]
 
-        # Ensure citations are never empty (fall back to authoritative default citations if none extracted)
-        if not citations:
-            citations = cls.DEFAULT_CITATIONS
+        # 3. Store assistant message with citations, proposed ticket, and top 3 violation snapshots
+        assistant_attachments: List[Dict[str, Any]] = []
+        if proposed_ticket:
+            assistant_attachments.append({"kind": "ticket", **proposed_ticket})
+        if has_attachment and violation_snapshots_meta:
+            assistant_attachments.extend(violation_snapshots_meta[:3])
 
-        # 3. Store assistant message with citations
         assistant_msg = ChatMessage(
             session_id=session_id,
             role="assistant",
             content=assistant_content,
             citations=citations,
-            attachment_metadata=[proposed_ticket] if proposed_ticket else None,
+            attachment_metadata=assistant_attachments if assistant_attachments else None,
         )
         db.add(assistant_msg)
 

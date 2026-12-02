@@ -15,7 +15,8 @@ import fitz # PyMuPDF
 from agentic.tools.registry import registry
 from agentic.tools.query_database import get_db_url
 
-REPORT_OUTPUT_DIR = Path("storage/reports")
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+REPORT_OUTPUT_DIR = _PROJECT_ROOT / "storage" / "reports"
 REPORT_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 
@@ -202,7 +203,7 @@ def generate_report(inspection_id: str, export_pdf: bool = True) -> Dict[str, An
             pdf_path = REPORT_OUTPUT_DIR / pdf_filename
             export_report_to_pdf(report_payload, pdf_path)
             report_payload["pdf_path"] = str(pdf_path)
-            report_payload["download_url"] = f"/reports/{pdf_filename}"
+            report_payload["download_url"] = f"http://localhost:8000/api/v1/reports/files/{pdf_filename}"
 
         return report_payload
 

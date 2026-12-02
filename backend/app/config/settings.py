@@ -112,15 +112,23 @@ class Settings(BaseSettings):
     # Logging
     LOG_LEVEL: str = Field(default="INFO", description="Application logging level")
 
+    # Redis & Celery (Async batch image queue)
+    REDIS_URL: str = Field(default="redis://localhost:6379/0", description="Redis connection URL")
+    CELERY_BROKER_URL: str = Field(default="redis://localhost:6379/0", description="Celery broker URL")
+    CELERY_RESULT_BACKEND: str = Field(default="redis://localhost:6379/1", description="Celery result backend URL")
+
     # Optional AI / Model Provider Keys (Component 7 / M2, M3, M4)
     GEMINI_API_KEY: Optional[str] = Field(default=None, description="Google Gemini API key")
     OPENAI_API_KEY: Optional[str] = Field(default=None, description="OpenAI API key")
     VECTOR_STORE_DIR: str = Field(default="./vector_store", description="Vector database path")
     YOLO_MODEL_PATH: str = Field(default="./app/weights/best_3.pt", description="YOLO weights file")
 
-    # Resolve the project-root .env regardless of the current working directory.
+    # Resolve backend/.env and project-root .env regardless of the current working directory.
     model_config = SettingsConfigDict(
-        env_file=Path(__file__).resolve().parents[3] / ".env",
+        env_file=(
+            Path(__file__).resolve().parents[2] / ".env",
+            Path(__file__).resolve().parents[3] / ".env",
+        ),
         env_file_encoding="utf-8",
         case_sensitive=True,
         extra="ignore",

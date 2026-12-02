@@ -21,3 +21,5 @@ Pillow>=10.0.0
 ultralytics>=8.0.0
 minio>=7.0.0
 pgvector
+celery>=5.4.0
+redis>=5.0.0

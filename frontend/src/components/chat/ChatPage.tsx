@@ -25,6 +25,7 @@ import {
     sendChatMessageApi,
     uploadChatAttachmentApi,
     getStoredAccessToken,
+    clearStoredSession,
     loginApi,
     approveTicketApi,
     rejectTicketApi,
@@ -98,10 +99,44 @@ function renderInlineFormatting(text: string) {
         .replace(/^\s*([*\-•])\s+/, '')
         .replace(/\s+\*\s+/g, ' — ')
 
-    const tokens = cleanText.split(/(\*\*[^*]+\*\*|\[[A-Z0-9\s,\-.]+\]|\b\d+(?:\.\d+)?\s*(?:m(?:eters?)?|ft|feet|%|cm)\b)/g)
+    const tokens = cleanText.split(/(\[[^\]]+\]\((?:https?:\/\/[^\s)]+|\/[^\s)]+)\)|\*\*[^*]+\*\*|https?:\/\/[^\s)]+|\[[A-Z0-9\s,\-.]+\]|\b\d+(?:\.\d+)?\s*(?:m(?:eters?)?|ft|feet|%|cm)\b)/g)
 
     return tokens.map((token, idx) => {
         if (!token) return null
+
+        // Markdown link: [label](url)
+        const mdLinkMatch = token.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+|\/[^\s)]+)\)$/)
+        if (mdLinkMatch) {
+            const label = mdLinkMatch[1]
+            const rawUrl = mdLinkMatch[2]
+            const href = rawUrl.startsWith('/') ? `http://localhost:8000${rawUrl}` : rawUrl
+            return (
+                <a
+                    key={idx}
+                    href={href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-semibold text-blue-700 underline decoration-blue-400 underline-offset-2 hover:text-blue-900"
+                >
+                    {label}
+                </a>
+            )
+        }
+
+        // Bare URL: http://... or https://...
+        if (/^https?:\/\/[^\s)]+$/.test(token)) {
+            return (
+                <a
+                    key={idx}
+                    href={token}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-blue-700 underline decoration-blue-400 underline-offset-2 hover:text-blue-900 break-all"
+                >
+                    {token}
+                </a>
+            )
+        }
 
         // Bold text: **content**
         if (token.startsWith('**') && token.endsWith('**') && token.length >= 4) {
@@ -170,21 +205,41 @@ function FormattedMessage({ content }: { content: string }) {
         text = text.replace(re, (_, match) => `\n\n### ${match.trim()}\n\n* `)
     }
 
-    // 2. Ensure markdown table rows on a single line (separated by | |) are split into proper newlines
+    // 2. Safely separate prefix text before a table on the same line (only if line doesn't start with pipe)
+    text = text.split('\n').map(line => {
+        const trimmedLine = line.trim()
+        if (!trimmedLine.startsWith('|') && trimmedLine.includes('|') && trimmedLine.endsWith('|')) {
+            const idx = trimmedLine.indexOf('|')
+            return trimmedLine.slice(0, idx).trim() + '\n\n' + trimmedLine.slice(idx).trim()
+        }
+        return line
+    }).join('\n')
+
+    // 3. Ensure markdown table rows on a single line (separated by | |) are split into proper newlines
     text = text.replace(/\|\s*\|\s*/g, '|\n|')
 
-    // 3. Ensure inline bullet dashes (e.g. "observation. - **ITEM**") are split onto clean new lines
-    text = text.replace(/\s+-\s+\*\*([^*]+)\*\*/g, '\n\n* **$1**')
+    // 4. Safely isolate table blocks with empty lines before and after so they form standalone paragraphs
+    const rawLines = text.split('\n')
+    const isolatedLines: string[] = []
+    let inTable = false
+    for (const line of rawLines) {
+        const st = line.trim()
+        const isTblLine = st.startsWith('|') && st.endsWith('|')
+        if (isTblLine && !inTable) {
+            isolatedLines.push('')
+            inTable = true
+        } else if (!isTblLine && inTable && st) {
+            isolatedLines.push('')
+            inTable = false
+        }
+        isolatedLines.push(line)
+    }
+    text = isolatedLines.join('\n')
+
+    // 5. Ensure inline bullet dashes (e.g. "observation. - **ITEM**") are split onto clean new lines
+    text = text.replace(/([.!?])\s+-\s+\*\*([^*]+)\*\*/g, '$1\n\n* **$2**')
     text = text.replace(/([.!?])\s+-\s+/g, '$1\n\n* ')
     text = text.replace(/(KEY OBSERVATIONS|OBSERVATIONS|SUMMARY|FINDINGS):\s*-\s*/gi, '### $1\n\n* ')
-
-    // 4. Ensure bullet points (* or • or -) start on clean new lines
-    text = text.replace(/\s+([*\-•])\s+/g, '\n\n* ')
-
-    // 5. Ensure table blocks are separated from surrounding prose
-    text = text.replace(/(\|[^\n]+\|)\s*(###|\*\*)/g, '$1\n\n$2')
-    text = text.replace(/(###[^\n]+)\s*(\|)/g, '$1\n\n$2')
-    text = text.replace(/(Schema:[^\n]+)\s*(\|)/gi, '$1\n\n$2')
 
     const rawParagraphs = text.split(/\n\s*\n/)
 
@@ -351,30 +406,37 @@ function FormattedMessage({ content }: { content: string }) {
                 }
 
                 // Case 4: Markdown Table
-                const tableLineIndices = lines.map((l, i) => l.trim().startsWith('|') && l.trim().endsWith('|') ? i : -1).filter(i => i !== -1)
-                const isTable = tableLineIndices.length >= 2
-                if (isTable) {
-                    const tableLines = lines.filter(l => l.trim().startsWith('|') && l.trim().endsWith('|'))
-                    const preTableLines = lines.filter(l => !l.trim().startsWith('|') || !l.trim().endsWith('|')).filter(l => l.trim())
-                    const headerLine = tableLines[0]
-                    const dataLines = tableLines.slice(1).filter(l => !/^[|\s\-:]+$/.test(l))
+                const tableLines = lines.filter(l => l.trim().startsWith('|') && l.trim().endsWith('|'))
+                const hasSeparator = lines.some(l => /^[|\s\-:]+$/.test(l.trim()))
+                const isTable = tableLines.length >= 2 || (tableLines.length >= 1 && hasSeparator)
 
-                    const parseCells = (row: string) => row.split('|').slice(1, -1).map(c => c.trim())
+                if (isTable) {
+                    const nonTableLines = lines.filter(l => !l.trim().startsWith('|') || !l.trim().endsWith('|')).filter(l => l.trim())
+                    const headerLine = tableLines.find(l => !/^[|\s\-:]+$/.test(l.trim())) || tableLines[0]
+                    const headerIdx = tableLines.indexOf(headerLine)
+                    const dataLines = tableLines.slice(headerIdx + 1).filter(l => !/^[|\s\-:]+$/.test(l.trim()))
+
+                    const parseCells = (row: string) => {
+                        let clean = row.trim()
+                        if (clean.startsWith('|')) clean = clean.slice(1)
+                        if (clean.endsWith('|')) clean = clean.slice(0, -1)
+                        return clean.split('|').map(c => c.trim())
+                    }
                     const headers = parseCells(headerLine)
 
                     return (
-                        <div key={pIdx} className="space-y-2 my-2">
-                            {preTableLines.length > 0 && (
-                                <div className="rounded-lg bg-slate-100 border border-slate-200 px-3 py-1.5 font-mono text-xs text-slate-700">
-                                    {preTableLines.join(' ')}
+                        <div key={pIdx} className="space-y-2.5 my-3">
+                            {nonTableLines.length > 0 && (
+                                <div className="text-xs font-semibold text-slate-700 px-1">
+                                    {renderInlineFormatting(nonTableLines.join(' '))}
                                 </div>
                             )}
-                            <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-2xs">
-                                <table className="w-full text-left text-xs sm:text-sm">
-                                    <thead className="bg-slate-100 text-slate-800 uppercase tracking-wider font-semibold text-[11px] border-b border-slate-200">
+                            <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
+                                <table className="w-full text-left text-xs sm:text-sm border-collapse">
+                                    <thead className="bg-slate-100 text-slate-800 uppercase tracking-wider font-bold text-[11px] border-b border-slate-200">
                                         <tr>
                                             {headers.map((h, hIdx) => (
-                                                <th key={hIdx} className="px-3.5 py-2.5">
+                                                <th key={hIdx} className="px-3.5 py-2.5 border-r border-slate-200 last:border-r-0 whitespace-nowrap">
                                                     {h}
                                                 </th>
                                             ))}
@@ -384,24 +446,43 @@ function FormattedMessage({ content }: { content: string }) {
                                         {dataLines.map((row, rIdx) => {
                                             const cells = parseCells(row)
                                             return (
-                                                <tr key={rIdx} className="hover:bg-slate-50/60 transition">
+                                                <tr key={rIdx} className="hover:bg-slate-50/70 transition even:bg-slate-50/30">
                                                     {cells.map((cell, cIdx) => {
-                                                        const isPass = /yes|compliant|pass/i.test(cell)
-                                                        const isFail = /no|violation|fail/i.test(cell)
+                                                        const cleanCell = cell.replace(/\*\*/g, '').trim()
+                                                        const isPass = /^(?:✅\s*)?(?:yes|compliant|pass|worn|detected)\b/i.test(cleanCell) || cleanCell === '✅'
+                                                        const isFail = /^(?:❌\s*)?(?:no|violation|fail|missing|non-compliant)\b/i.test(cleanCell) || /VIOLATION/i.test(cleanCell) || cleanCell === '❌'
+                                                        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanCell)
+                                                        const isAction = /^(?:create_user|update_user|delete_user|login|logout|raise_ticket|generate_report)$/i.test(cleanCell)
+                                                        const isTimestamp = /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}$/.test(cleanCell)
+
                                                         return (
-                                                            <td key={cIdx} className="px-3.5 py-2.5 text-slate-700">
+                                                            <td key={cIdx} className="px-3.5 py-2.5 text-slate-700 border-r border-slate-100 last:border-r-0">
                                                                 {isPass ? (
-                                                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
-                                                                        <CheckCircle2 size={11} className="text-emerald-600" />
-                                                                        {cell.replace(/\*\*/g, '')}
+                                                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-300 shadow-2xs">
+                                                                        <CheckCircle2 size={12} className="text-emerald-600 shrink-0" />
+                                                                        {cleanCell.replace(/[✅✔️]/g, '').trim() || 'Compliant'}
                                                                     </span>
                                                                 ) : isFail ? (
-                                                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-bold bg-rose-100 text-rose-800 border border-rose-300">
-                                                                        <X size={11} className="text-rose-600" />
-                                                                        {cell.replace(/\*\*/g, '')}
+                                                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-rose-50 text-rose-800 border border-rose-300 shadow-2xs">
+                                                                        <X size={12} className="text-rose-600 shrink-0" />
+                                                                        {cleanCell.replace(/[❌✖️]/g, '').trim() || 'Violation'}
+                                                                    </span>
+                                                                ) : isAction ? (
+                                                                    <span className="inline-block px-2 py-0.5 rounded bg-blue-50 text-blue-800 font-mono text-xs border border-blue-200">
+                                                                        {cleanCell}
+                                                                    </span>
+                                                                ) : isUuid ? (
+                                                                    <code className="text-[11px] font-mono bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded" title={cleanCell}>
+                                                                        {cleanCell.slice(0, 8)}...
+                                                                    </code>
+                                                                ) : isTimestamp ? (
+                                                                    <span className="font-mono text-xs text-slate-600 whitespace-nowrap">
+                                                                        {cleanCell}
                                                                     </span>
                                                                 ) : (
-                                                                    renderInlineFormatting(cell)
+                                                                    <span className="font-medium text-slate-800">
+                                                                        {renderInlineFormatting(cell)}
+                                                                    </span>
                                                                 )}
                                                             </td>
                                                         )
@@ -697,8 +778,21 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                             )
                                 ? currentUser.siteId
                                 : undefined
-                        const session = await createChatSessionApi('Operations Assistant', siteUuid)
-                        backendSessionId.current = session.id
+                        try {
+                            const session = await createChatSessionApi('Operations Assistant', siteUuid)
+                            backendSessionId.current = session.id
+                        } catch (initErr: any) {
+                            // If token was expired or rejected, clear credentials and perform auto-reauth
+                            if (initErr?.status === 401 || String(initErr?.message || '').toLowerCase().includes('expired')) {
+                                clearStoredSession()
+                                const authRes = await loginApi('admin@sitesense.io', 'SiteSense@2026')
+                                token = authRes.token
+                                const session = await createChatSessionApi('Operations Assistant', siteUuid)
+                                backendSessionId.current = session.id
+                            } else {
+                                throw initErr
+                            }
+                        }
                     }
 
                     setActivity([

@@ -18,6 +18,7 @@ EMBEDDINGS_FILE = (
     PROJECT_ROOT / "data" / "extracted" / "embeddings.json"
 )
 
+load_dotenv(PROJECT_ROOT / "backend" / ".env")
 load_dotenv(PROJECT_ROOT / ".env")
 
 BATCH_SIZE = 50
@@ -29,7 +30,13 @@ EXPECTED_DIMENSION = 384
 # --------------------------------------------------
 
 def get_database_connection():
-    """Create a PostgreSQL connection using environment variables."""
+    """Create a PostgreSQL connection using DATABASE_URL or individual DB_* variables."""
+    db_url = os.getenv("DATABASE_URL")
+    if db_url and not os.getenv("DB_HOST"):
+        return psycopg2.connect(
+            db_url.replace("postgresql+psycopg2", "postgresql"),
+            connect_timeout=15,
+        )
 
     required_variables = [
         "DB_HOST",
@@ -46,7 +53,7 @@ def get_database_connection():
 
     if missing:
         raise ValueError(
-            f"Missing database environment variables: {missing}"
+            f"Missing database environment variables (set DATABASE_URL or {missing})"
         )
 
     connection = psycopg2.connect(
@@ -55,7 +62,7 @@ def get_database_connection():
         dbname=os.getenv("DB_NAME"),
         user=os.getenv("DB_USER"),
         password=os.getenv("DB_PASSWORD"),
-        connect_timeout=10,
+        connect_timeout=15,
     )
 
     return connection
@@ -126,60 +133,79 @@ def load_embeddings():
 # --------------------------------------------------
 
 def insert_embeddings(connection, records):
-    """Insert embeddings in batches with duplicate protection."""
+    """Insert document rows and chunk embeddings in batches with duplicate protection."""
 
-    query = """
-        INSERT INTO document_chunks (
-            chunk_id,
-            document_id,
-            document_type,
-            source_file,
-            page_number,
-            chunk_index,
-            content,
-            embedding
-        )
+    doc_query = """
+        INSERT INTO document (doc_id, title, source_file, description)
         VALUES %s
-        ON CONFLICT (chunk_id) DO NOTHING;
+        ON CONFLICT (doc_id) DO NOTHING;
+    """
+
+    chunk_query = """
+        INSERT INTO document_chunks (
+            doc_id,
+            doc_index,
+            content,
+            page_number,
+            embeddings,
+            embedding_id
+        )
+        VALUES %s;
     """
 
     inserted_before = get_record_count(connection)
 
     with connection.cursor() as cursor:
+        doc_rows = list({
+            record["document_id"]: (
+                record["document_id"],
+                record.get("source_file") or record["document_id"],
+                record.get("source_file") or record["document_id"],
+                record.get("document_type") or "policy",
+            )
+            for record in records
+        }.values())
+        if doc_rows:
+            execute_values(cursor, doc_query, doc_rows, page_size=BATCH_SIZE)
+            connection.commit()
 
-        for start in range(0, len(records), BATCH_SIZE):
-            batch = records[start:start + BATCH_SIZE]
+        cursor.execute(
+            "SELECT embedding_id FROM document_chunks WHERE embedding_id IS NOT NULL;"
+        )
+        existing_ids = {row[0] for row in cursor.fetchall()}
+        pending = [r for r in records if r["chunk_id"] not in existing_ids]
+
+        for start in range(0, len(pending), BATCH_SIZE):
+            batch = pending[start:start + BATCH_SIZE]
 
             values = [
                 (
-                    record["chunk_id"],
                     record["document_id"],
-                    record["document_type"],
-                    record["source_file"],
-                    record["page_number"],
                     record["chunk_index"],
                     record["text"],
+                    record["page_number"],
                     "[" + ",".join(
                         str(float(value))
                         for value in record["embedding"]
                     ) + "]",
+                    record["chunk_id"],
                 )
                 for record in batch
             ]
 
             execute_values(
                 cursor,
-                query,
+                chunk_query,
                 values,
-                template="(%s, %s, %s, %s, %s, %s, %s, %s::vector)",
+                template="(%s, %s, %s, %s, %s::vector, %s)",
                 page_size=BATCH_SIZE,
             )
 
             connection.commit()
 
             print(
-                f"Processed {min(start + BATCH_SIZE, len(records))}"
-                f"/{len(records)} records."
+                f"Processed {min(start + BATCH_SIZE, len(pending))}"
+                f"/{len(pending)} new records."
             )
 
     inserted_after = get_record_count(connection)
@@ -207,17 +233,18 @@ def verify_database(connection):
         cursor.execute("""
             SELECT
                 COUNT(*),
-                COUNT(DISTINCT chunk_id),
-                COUNT(DISTINCT document_id)
+                COUNT(DISTINCT doc_chunk_id),
+                COUNT(DISTINCT doc_id)
             FROM document_chunks;
         """)
 
         total, unique_chunks, documents = cursor.fetchone()
 
         cursor.execute("""
-            SELECT chunk_id, vector_dims(embedding)
+            SELECT doc_chunk_id::text, vector_dims(embeddings)
             FROM document_chunks
-            ORDER BY id
+            WHERE embeddings IS NOT NULL
+            ORDER BY serial_no
             LIMIT 1;
         """)
 

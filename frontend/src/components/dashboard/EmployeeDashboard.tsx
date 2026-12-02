@@ -10,6 +10,8 @@ import {
     Loader2,
     MapPin,
     Plus,
+
+
     Sparkles,
     UploadCloud,
     Video,
@@ -302,14 +304,14 @@ export default function EmployeeDashboard({
             const lower = file.name.toLowerCase()
             const kind: QueuedFile['kind'] =
                 file.type.startsWith('image/') ||
-                /\.(jpe?g|png|webp|bmp|tiff)$/i.test(lower)
+                    /\.(jpe?g|png|webp|bmp|tiff)$/i.test(lower)
                     ? 'image'
                     : file.type.startsWith('video/') ||
                         /\.(mp4|mov|avi|webm|mkv)$/i.test(lower)
-                      ? 'video'
-                      : file.type === 'application/pdf' || lower.endsWith('.pdf')
-                        ? 'pdf'
-                        : 'other'
+                        ? 'video'
+                        : file.type === 'application/pdf' || lower.endsWith('.pdf')
+                            ? 'pdf'
+                            : 'other'
             return {
                 id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
                 file,
@@ -411,43 +413,43 @@ export default function EmployeeDashboard({
         iconColor: string
         activeBorder: string
     }> = [
-        {
-            key: 'all',
-            title: 'My Inspections',
-            value: counts.total,
-            icon: ClipboardList,
-            iconBg: 'bg-blue-50 border border-blue-100',
-            iconColor: 'text-blue-600',
-            activeBorder: 'ring-2 ring-blue-500/40 border-blue-400',
-        },
-        {
-            key: 'processing',
-            title: 'Processing',
-            value: counts.processing,
-            icon: UploadCloud,
-            iconBg: 'bg-sky-50 border border-sky-100',
-            iconColor: 'text-sky-600',
-            activeBorder: 'ring-2 ring-sky-500/40 border-sky-400',
-        },
-        {
-            key: 'completed',
-            title: 'Completed',
-            value: counts.completed,
-            icon: CheckCircle2,
-            iconBg: 'bg-emerald-50 border border-emerald-100',
-            iconColor: 'text-emerald-600',
-            activeBorder: 'ring-2 ring-emerald-500/40 border-emerald-400',
-        },
-        {
-            key: 'action_required',
-            title: 'Action Required',
-            value: counts.actionRequired,
-            icon: AlertTriangle,
-            iconBg: 'bg-amber-50 border border-amber-100',
-            iconColor: 'text-amber-500',
-            activeBorder: 'ring-2 ring-amber-500/40 border-amber-400',
-        },
-    ]
+            {
+                key: 'all',
+                title: 'My Inspections',
+                value: counts.total,
+                icon: ClipboardList,
+                iconBg: 'bg-blue-50 border border-blue-100',
+                iconColor: 'text-blue-600',
+                activeBorder: 'ring-2 ring-blue-500/40 border-blue-400',
+            },
+            {
+                key: 'processing',
+                title: 'Processing',
+                value: counts.processing,
+                icon: UploadCloud,
+                iconBg: 'bg-sky-50 border border-sky-100',
+                iconColor: 'text-sky-600',
+                activeBorder: 'ring-2 ring-sky-500/40 border-sky-400',
+            },
+            {
+                key: 'completed',
+                title: 'Completed',
+                value: counts.completed,
+                icon: CheckCircle2,
+                iconBg: 'bg-emerald-50 border border-emerald-100',
+                iconColor: 'text-emerald-600',
+                activeBorder: 'ring-2 ring-emerald-500/40 border-emerald-400',
+            },
+            {
+                key: 'action_required',
+                title: 'Action Required',
+                value: counts.actionRequired,
+                icon: AlertTriangle,
+                iconBg: 'bg-amber-50 border border-amber-100',
+                iconColor: 'text-amber-500',
+                activeBorder: 'ring-2 ring-amber-500/40 border-amber-400',
+            },
+        ]
 
     const uploadSteps = [
         {
@@ -491,11 +493,10 @@ export default function EmployeeDashboard({
                                     prev === card.key ? 'all' : card.key,
                                 )
                             }
-                            className={`flex items-center gap-4 rounded-2xl border bg-white p-5 text-left shadow-xs transition hover:-translate-y-0.5 hover:shadow-md ${
-                                isActive
+                            className={`flex items-center gap-4 rounded-2xl border bg-white p-5 text-left shadow-xs transition hover:-translate-y-0.5 hover:shadow-md ${isActive
                                     ? card.activeBorder
                                     : 'border-slate-200/80'
-                            }`}
+                                }`}
                         >
                             <div
                                 className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl ${card.iconBg} ${card.iconColor}`}
@@ -604,11 +605,10 @@ export default function EmployeeDashboard({
                                 genericFileInputRef.current?.click()
                             }
                         }}
-                        className={`mt-4 flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-8 text-center transition ${
-                            isDragOver
+                        className={`mt-4 flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-8 text-center transition ${isDragOver
                                 ? 'border-indigo-500 bg-indigo-50/70'
                                 : 'border-indigo-200 bg-slate-50/70 hover:border-indigo-400 hover:bg-indigo-50/30'
-                        }`}
+                            }`}
                     >
                         <div className="flex h-12 w-12 items-center justify-center rounded-full bg-indigo-50 text-indigo-600">
                             <UploadCloud size={26} />
@@ -864,8 +864,8 @@ export default function EmployeeDashboard({
                                                 <td className="px-4 py-3.5 text-slate-500">
                                                     {formatShortDateTime(
                                                         item.submittedAt ||
-                                                            item.scheduledAt ||
-                                                            item.createdAt,
+                                                        item.scheduledAt ||
+                                                        item.createdAt,
                                                     )}
                                                 </td>
                                                 <td className="px-4 py-3.5">
@@ -1003,7 +1003,7 @@ export default function EmployeeDashboard({
                                 <p className="mt-1 font-bold text-slate-900">
                                     {formatShortDateTime(
                                         selectedInspection.submittedAt ||
-                                            selectedInspection.createdAt,
+                                        selectedInspection.createdAt,
                                     )}
                                 </p>
                             </div>

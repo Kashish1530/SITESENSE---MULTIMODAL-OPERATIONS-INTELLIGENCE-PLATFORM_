@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, Optional
 from sqlalchemy import (
     DateTime,
+    FetchedValue,
     ForeignKey,
     Integer,
     JSON,
@@ -25,7 +26,7 @@ class Report(Base):
     __tablename__ = "reports"
 
     serial_no: Mapped[Optional[int]] = mapped_column(
-        Integer, nullable=True, doc="Sequential display serial number"
+        Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
     )
     id: Mapped[uuid.UUID] = mapped_column(
         "reports_id",
@@ -114,7 +115,7 @@ class Notification(Base):
     __tablename__ = "notifications"
 
     serial_no: Mapped[Optional[int]] = mapped_column(
-        Integer, nullable=True, doc="Sequential display serial number"
+        Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
     )
     id: Mapped[uuid.UUID] = mapped_column(
         "notifications_id",
@@ -188,7 +189,7 @@ class AuditLog(Base):
     __tablename__ = "audit_logs"
 
     serial_no: Mapped[Optional[int]] = mapped_column(
-        Integer, nullable=True, doc="Sequential display serial number"
+        Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
     )
     id: Mapped[uuid.UUID] = mapped_column(
         "audit_logs_id",

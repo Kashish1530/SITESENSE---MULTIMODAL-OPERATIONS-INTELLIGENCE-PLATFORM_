@@ -24,6 +24,7 @@ import {
 
 import {
     API_BASE_URL,
+    ApiException,
     createChatSessionApi,
     listChatSessionsApi,
     getChatMessagesApi,
@@ -1102,6 +1103,21 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                     }
                 } catch (apiErr) {
                     console.warn('Live chat API call fallback:', apiErr)
+                    const fallbackDetail =
+                        apiErr instanceof ApiException && apiErr.status > 0
+                            ? `Backend returned an error (${apiErr.status}): ${apiErr.message}`
+                            : 'Unable to reach the live SiteSense Intelligence backend. Please ensure the backend server and PostgreSQL database are running.'
+                    setMessages(previous =>
+                        previous.map(message =>
+                            message.id === assistantId
+                                ? {
+                                    ...message,
+                                    content: fallbackDetail,
+                                }
+                                : message,
+                        ),
+                    )
+                    handledByLiveBackend = true
                 }
             }
 

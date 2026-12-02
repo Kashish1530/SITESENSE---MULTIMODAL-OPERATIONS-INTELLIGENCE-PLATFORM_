@@ -5,6 +5,7 @@ from sqlalchemy import (
     Boolean,
     Date,
     DateTime,
+    FetchedValue,
     Float,
     ForeignKey,
     Integer,
@@ -29,7 +30,7 @@ class Policy(Base):
     __tablename__ = "policies"
 
     serial_no: Mapped[Optional[int]] = mapped_column(
-        Integer, nullable=True, doc="Sequential display serial number"
+        Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
     )
     id: Mapped[uuid.UUID] = mapped_column(
         "policy_id",
@@ -108,7 +109,7 @@ class PolicyChunk(Base):
     __tablename__ = "policy_chunks"
 
     serial_no: Mapped[Optional[int]] = mapped_column(
-        Integer, nullable=True, doc="Sequential display serial number"
+        Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
     )
     id: Mapped[uuid.UUID] = mapped_column(
         "policy_chunk_id",
@@ -190,7 +191,7 @@ class Extraction(Base, UUIDMixin):
     __tablename__ = "extractions"
 
     serial_no: Mapped[Optional[int]] = mapped_column(
-        Integer, nullable=True, doc="Sequential display serial number"
+        Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
     )
     media_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
@@ -253,7 +254,7 @@ class Rule(Base):
     __tablename__ = "rules"
 
     serial_no: Mapped[Optional[int]] = mapped_column(
-        Integer, nullable=True, doc="Sequential display serial number"
+        Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
     )
     id: Mapped[uuid.UUID] = mapped_column(
         "rules_id",
@@ -338,7 +339,7 @@ class Finding(Base):
     __tablename__ = "findings"
 
     serial_no: Mapped[Optional[int]] = mapped_column(
-        Integer, nullable=True, doc="Sequential display serial number"
+        Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
     )
     id: Mapped[uuid.UUID] = mapped_column(
         "findings_id",

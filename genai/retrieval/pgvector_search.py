@@ -13,6 +13,7 @@ from sentence_transformers import SentenceTransformer
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
+load_dotenv(PROJECT_ROOT / "backend" / ".env")
 load_dotenv(PROJECT_ROOT / ".env")
 
 MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
@@ -26,6 +27,9 @@ model = SentenceTransformer(MODEL_NAME)
 
 
 def get_connection():
+    db_url = os.getenv("DATABASE_URL")
+    if db_url and not os.getenv("DB_HOST"):
+        return psycopg2.connect(db_url, connect_timeout=15)
     return psycopg2.connect(
         host=os.getenv("DB_HOST"),
         port=os.getenv("DB_PORT", "5432"),
@@ -76,7 +80,7 @@ def semantic_search(
         SELECT
             dc.doc_chunk_id::text,
             dc.doc_id,
-            CASE WHEN dc.doc_id ILIKE 'SHB-%' THEN 'handbook' ELSE 'policy' END AS document_type,
+            CASE WHEN dc.doc_id ILIKE 'SHB-%%' THEN 'handbook' ELSE 'policy' END AS document_type,
             COALESCE(d.source_file, dc.doc_id) AS source_file,
             dc.page_number,
             dc.doc_index,
@@ -95,9 +99,9 @@ def semantic_search(
             )
 
         if document_type == "handbook":
-            sql += " WHERE dc.doc_id ILIKE 'SHB-%'"
+            sql += " WHERE dc.doc_id ILIKE 'SHB-%%'"
         else:
-            sql += " WHERE dc.doc_id NOT ILIKE 'SHB-%'"
+            sql += " WHERE dc.doc_id NOT ILIKE 'SHB-%%'"
 
     sql += """
         ORDER BY dc.embeddings <=> %s::vector

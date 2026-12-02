@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from sqlalchemy import (
     DateTime,
+    FetchedValue,
     Float,
     ForeignKey,
     Integer,
@@ -28,7 +29,7 @@ class Inspection(Base):
     __tablename__ = "inspections"
 
     serial_no: Mapped[Optional[int]] = mapped_column(
-        Integer, nullable=True, doc="Sequential display serial number"
+        Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
     )
     id: Mapped[uuid.UUID] = mapped_column(
         "inspection_id",
@@ -124,7 +125,7 @@ class Media(Base):
     __tablename__ = "media"
 
     serial_no: Mapped[Optional[int]] = mapped_column(
-        Integer, nullable=True, doc="Sequential display serial number"
+        Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
     )
     id: Mapped[uuid.UUID] = mapped_column(
         "media_id",
@@ -250,21 +251,7 @@ class Media(Base):
 
     @property
     def metadata_json(self) -> Optional[Dict[str, Any]]:
-        explicit = getattr(self, "_transient_metadata", None)
-        if isinstance(explicit, dict):
-            return explicit
-        if (self.type or "").lower() == "image" and self.path:
-            try:
-                from PIL import Image
-                from app.services.storage_service import storage_service
-
-                abs_p = storage_service.get_absolute_path(self.path)
-                if abs_p.exists():
-                    with Image.open(abs_p) as im:
-                        return {"width": im.width, "height": im.height, "format": im.format}
-            except Exception:
-                pass
-        return {}
+        return getattr(self, "_transient_metadata", None)
 
     @metadata_json.setter
     def metadata_json(self, value: Optional[Dict[str, Any]]) -> None:
@@ -289,7 +276,7 @@ class Job(Base):
     __tablename__ = "jobs"
 
     serial_no: Mapped[Optional[int]] = mapped_column(
-        Integer, nullable=True, doc="Sequential display serial number"
+        Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
     )
     id: Mapped[uuid.UUID] = mapped_column(
         "job_id",
@@ -360,8 +347,6 @@ class Job(Base):
             return self._transient_stage
         if isinstance(self.result_payload, dict) and self.result_payload.get("stage"):
             return str(self.result_payload["stage"])
-        if self.status == "queued":
-            return "queued_for_worker"
         return self.status
 
     @current_stage.setter

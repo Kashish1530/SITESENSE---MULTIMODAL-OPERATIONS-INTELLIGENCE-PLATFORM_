@@ -8,7 +8,7 @@ from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 from app.core.exceptions import NotFoundError
-from app.models.agent_review import AgentRun, ChatMessage, ChatSession
+from app.models.agent_review import AgentRun, AgentToolCall, ChatMessage, ChatSession
 from app.models.users_sites import User
 from app.schemas.chat import (
     ChatMessageCreate,
@@ -524,8 +524,8 @@ class ChatService:
                                 ocr_sum = pipe.get("ocr_summary") or {}
                                 att["ocr_report_id"] = ocr_sum.get("report_id")
                                 att["ocr_json_path"] = ocr_sum.get("json_path")
-                                if user_msg.attached_media_id is None:
-                                    user_msg.attached_media_id = uuid.UUID(pipe["media_id"])
+                                if resolved_media_uuid is None:
+                                    resolved_media_uuid = uuid.UUID(pipe["media_id"])
 
                             # Spatial PPE + Detection + OCR Ground Truth summary for the AI Agent
                             dets, _ = DetectionService.run_inference_on_file(str(local_path), conf_threshold=0.35)
@@ -613,8 +613,8 @@ class ChatService:
                                 att["media_id"] = pipe["media_id"]
                                 att["inspection_id"] = pipe["inspection_id"]
                                 att["annotated_path"] = pipe.get("annotated_path")
-                                if user_msg.attached_media_id is None:
-                                    user_msg.attached_media_id = uuid.UUID(pipe["media_id"])
+                                if resolved_media_uuid is None:
+                                    resolved_media_uuid = uuid.UUID(pipe["media_id"])
 
                                 vres = pipe.get("video_result") or {}
                                 top_snaps = vres.get("top_violation_snapshots") or []
@@ -808,10 +808,6 @@ class ChatService:
                                     })
                     except Exception as pdf_err:
                         logger.warning(f"Error running ingestion and retrieval on chat PDF attachment: {pdf_err}")
-
-            if attachments_meta:
-                user_msg.attachment_metadata = attachments_meta
-                flag_modified(user_msg, "attachment_metadata")
 
             cv_evidence_text = "\n\n".join(det_summary_items) if det_summary_items else "No explicit visual detections recorded."
             user_query = payload.content.strip() if payload.content else "Inspect the attached media for any compliance or safety violations."

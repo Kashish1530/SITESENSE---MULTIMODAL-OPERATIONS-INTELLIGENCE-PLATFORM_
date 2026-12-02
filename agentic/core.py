@@ -10,6 +10,7 @@ import os
 import re
 import json
 import time
+import uuid
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 from dotenv import load_dotenv
@@ -94,32 +95,50 @@ def log_agent_run_to_neon(
     tools_called: List[Dict[str, Any]],
     tokens: int,
     cost: float,
-    latency: float
+    latency: float,
+    session_id: Optional[str] = None,
+    output: Optional[str] = None,
+    status: Optional[str] = None,
 ) -> Optional[str]:
-    """Logs the execution trace, tokens, and latency to the Neon DB 'agent_runs' table."""
+    """Logs the execution trace to the Neon DB 'agent_runs' table."""
     db_url = get_db_url()
-    if not db_url:
+    if not db_url or not user_id:
         return None
+
+    try:
+        parsed_user_id = str(uuid.UUID(str(user_id)))
+    except Exception:
+        return None
+
+    parsed_session_id = None
+    if session_id:
+        try:
+            parsed_session_id = str(uuid.UUID(str(session_id)))
+        except Exception:
+            parsed_session_id = None
+
+    run_id = str(uuid.uuid4())
+    run_status = status or ("blocked" if route == "blocked" else "success")
+    run_output = output or f"Completed via {route} route ({len(tools_called)} tools, {tokens} tokens, {round(latency, 2)}s)"
 
     try:
         with psycopg2.connect(db_url) as conn:
             conn.autocommit = True
             with conn.cursor() as cur:
                 cur.execute("""
-                    INSERT INTO agent_runs (user_id, question, route, tools_called, tokens, cost, latency)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
-                    RETURNING id;
+                    INSERT INTO agent_runs (agent_runs_id, user_id, session_id, status, input, output, started_at, completed_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                    RETURNING agent_runs_id;
                 """, (
-                    user_id,
+                    run_id,
+                    parsed_user_id,
+                    parsed_session_id,
+                    run_status,
                     question,
-                    route,
-                    json.dumps(tools_called),
-                    tokens,
-                    cost,
-                    round(latency, 3)
+                    run_output[:4000],
                 ))
-                run_id = cur.fetchone()[0]
-                return str(run_id)
+                row = cur.fetchone()
+                return str(row[0]) if row else run_id
     except Exception as err:
         print(f"[Audit Log Warning] Could not persist agent run: {err}")
         return None
@@ -293,12 +312,13 @@ class SiteSenseAgent:
         final_answer = ""
 
         # Main reasoning loop
+        active_model = self.model_name
         while iteration < self.max_iterations:
             iteration += 1
 
             response = None
-            models_to_try = [self.model_name]
-            for fb in ["openai/gpt-oss-20b", "qwen/qwen3.8-27b"]:
+            models_to_try = [active_model]
+            for fb in ["openai/gpt-oss-20b", "llama-3.3-70b-versatile", "qwen/qwen3.8-27b", "llama-3.1-8b-instant"]:
                 if fb not in models_to_try:
                     models_to_try.append(fb)
 
@@ -312,15 +332,103 @@ class SiteSenseAgent:
                         tool_choice="auto",
                         temperature=0.1
                     )
+                    active_model = m
                     break
                 except Exception as call_err:
                     last_err = call_err
-                    if "429" in str(call_err) or "rate_limit" in str(call_err).lower():
-                        print(f"  [RateLimit Warning] Model {m} hit rate limit, falling back...", flush=True)
+                    err_lower = str(call_err).lower()
+                    if any(
+                        tok in err_lower
+                        for tok in (
+                            "429",
+                            "rate_limit",
+                            "tool_use_failed",
+                            "tool call validation failed",
+                            "failed_generation",
+                            "model_not_found",
+                            "does not exist",
+                            "decommissioned",
+                        )
+                    ):
+                        print(f"  [Groq Fallback Warning] Model {m} failed ({type(call_err).__name__}), trying fallback...", flush=True)
                         continue
                     raise call_err
 
             if response is None:
+                err_lower = str(last_err).lower() if last_err else ""
+                is_tool_err = any(
+                    tok in err_lower
+                    for tok in ("tool_use_failed", "tool call validation failed", "failed_generation")
+                )
+                if not is_tool_err and last_err:
+                    # Only raise non-tool fatal errors if we also cannot recover below
+                    print(f"  [Groq Recovery Warning] All tool-calling models failed: {last_err}", flush=True)
+
+                # Graceful recovery without tools: ground via search_policies if not yet called, then synthesize plain markdown
+                if not any(t.get("tool") == "search_policies" for t in tool_trace):
+                    try:
+                        pol_res = registry.execute("search_policies", {"query": question})
+                        tool_trace.append({
+                            "step": iteration,
+                            "tool": "search_policies",
+                            "arguments": {"query": question},
+                            "result": pol_res.get("result") or pol_res.get("error"),
+                        })
+                    except Exception as pol_err:
+                        print(f"  [Policy Recovery Warning] {pol_err}", flush=True)
+
+                obs_context = json.dumps([t.get("result") for t in tool_trace if t.get("result")], default=str)[:6000]
+                recovery_messages = list(messages)
+                if obs_context and obs_context != "[]":
+                    recovery_messages.append({
+                        "role": "user",
+                        "content": (
+                            f"Using these retrieved policy and operational observations:\n{obs_context}\n\n"
+                            f"Answer the user's question accurately with citations. Do NOT output any <tool_call> or <function= tags."
+                        ),
+                    })
+                else:
+                    recovery_messages.append({
+                        "role": "user",
+                        "content": "Answer the user's question directly and concisely based on your SiteSense capabilities and policy knowledge. Do NOT output any <tool_call> or <function= tags.",
+                    })
+
+                for m in models_to_try:
+                    try:
+                        rec_resp = client.chat.completions.create(
+                            model=m,
+                            messages=recovery_messages,
+                            temperature=0.1,
+                        )
+                        if hasattr(rec_resp, "usage") and rec_resp.usage:
+                            total_tokens += rec_resp.usage.total_tokens
+                        raw_rec = (rec_resp.choices[0].message.content or "").strip()
+                        raw_rec = re.sub(r'<tool_call>[\s\S]*?</tool_call>', '', raw_rec).strip()
+                        raw_rec = re.sub(r'<function=[\s\S]*?</function>', '', raw_rec).strip()
+                        if raw_rec:
+                            final_answer = raw_rec
+                            break
+                    except Exception:
+                        continue
+
+                if final_answer:
+                    break
+
+                # Deterministic fallback directly from search_policies results
+                for t in tool_trace:
+                    res = t.get("result")
+                    if isinstance(res, dict) and res.get("clauses"):
+                        lines = ["Here are the relevant SiteSense company policies found:\n"]
+                        for c in res["clauses"][:5]:
+                            code = c.get("policy_code") or c.get("code") or "Policy"
+                            title = c.get("title") or c.get("section") or ""
+                            snippet = (c.get("content") or c.get("text") or "").strip()[:350]
+                            lines.append(f"- **{code}** {title}: {snippet}")
+                        final_answer = "\n".join(lines)
+                        break
+
+                if final_answer:
+                    break
                 if last_err:
                     raise last_err
                 raise RuntimeError("All Groq models unavailable.")
@@ -377,7 +485,7 @@ class SiteSenseAgent:
                                 "Format key requirements clearly with bold titles and exact measurements. Do NOT output any XML or <tool_call> tags."
                             )
                             synth_resp = client.chat.completions.create(
-                                model=self.model_name,
+                                model=active_model,
                                 messages=messages + [{"role": "user", "content": synth_prompt}],
                                 temperature=0.1
                             )
@@ -403,7 +511,7 @@ class SiteSenseAgent:
                             "Please provide your final concise answer and citation to the user based on the tool observations above. Do NOT output any <tool_call> tags."
                         )
                         synth_resp = client.chat.completions.create(
-                            model=self.model_name,
+                            model=active_model,
                             messages=messages + [{"role": "user", "content": synth_prompt}],
                             temperature=0.1
                         )
@@ -417,7 +525,7 @@ class SiteSenseAgent:
         if not final_answer and tool_trace:
             try:
                 synth_resp = client.chat.completions.create(
-                    model=self.model_name,
+                    model=active_model,
                     messages=messages + [{"role": "user", "content": "Synthesize a clear summary answer and policy citations from the findings above. Do NOT output any <tool_call> tags."}],
                     temperature=0.1
                 )
@@ -448,7 +556,9 @@ class SiteSenseAgent:
             tools_called=tool_trace,
             tokens=total_tokens,
             cost=cost,
-            latency=elapsed
+            latency=elapsed,
+            session_id=session_id,
+            output=final_answer,
         )
 
         result_payload = {

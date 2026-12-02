@@ -16,6 +16,7 @@ import {
     HardDrive,
     Info,
     Loader2,
+    Maximize2,
     RefreshCw,
     Search,
     Sparkles,
@@ -37,6 +38,9 @@ import {
     getStoredAccessToken,
     loginApi,
 } from '../../api/client'
+import ImageLightboxModal, {
+    type LightboxImage,
+} from '../common/ImageLightboxModal'
 
 function buildMinimalValidPdfBlob(lines: string[]): Blob {
     const escapePdfText = (s: string) =>
@@ -292,6 +296,7 @@ export default function UploadPage({
     // Selected Files State
     // -------------------------------------------------------------------------
     const [selectedFiles, setSelectedFiles] = useState<SelectedFileItem[]>([])
+    const [enlargedImage, setEnlargedImage] = useState<LightboxImage | null>(null)
     const [isDragOver, setIsDragOver] = useState(false)
     const fileInputRef = useRef<HTMLInputElement>(null)
     const cameraInputRef = useRef<HTMLInputElement>(null)
@@ -486,7 +491,7 @@ export default function UploadPage({
                 status: 'Completed',
                 fileCount: selectedFiles.length,
                 fileTypes: Array.from(new Set(selectedFiles.map(f => f.formatBadge))),
-                evidencePreview: selectedFiles[0]?.previewUrl,
+                evidencePreview: selectedFiles.find(f => f.type === 'photo')?.previewUrl,
             }
 
             setRecentUploads(prev => [newRecord, ...prev])
@@ -1024,11 +1029,28 @@ export default function UploadPage({
                                                 {/* Thumbnail / Icon */}
                                                 <div className="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-slate-100">
                                                     {item.type === 'photo' ? (
-                                                        <img
-                                                            src={item.previewUrl}
-                                                            alt={item.name}
-                                                            className="h-full w-full object-cover"
-                                                        />
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                setEnlargedImage({
+                                                                    url: item.previewUrl,
+                                                                    name: item.name,
+                                                                    subtitle: `${item.sizeLabel} • ${item.formatBadge}`,
+                                                                })
+                                                            }
+                                                            aria-label={`Enlarge ${item.name}`}
+                                                            title="Click to enlarge image"
+                                                            className="group relative block h-full w-full cursor-zoom-in overflow-hidden"
+                                                        >
+                                                            <img
+                                                                src={item.previewUrl}
+                                                                alt={item.name}
+                                                                className="h-full w-full object-cover transition duration-200 group-hover:scale-110"
+                                                            />
+                                                            <span className="absolute inset-0 flex items-center justify-center bg-slate-900/40 text-white opacity-0 transition group-hover:opacity-100">
+                                                                <Maximize2 size={12} />
+                                                            </span>
+                                                        </button>
                                                     ) : item.type === 'video' ? (
                                                         <div className="flex h-full w-full items-center justify-center bg-slate-900 text-white">
                                                             <Film size={18} />
@@ -1258,15 +1280,43 @@ export default function UploadPage({
                                             </span>
                                         </td>
                                         <td className="py-3 text-slate-600">
-                                            <span className="inline-flex items-center gap-1 font-semibold text-slate-700">
-                                                {item.fileCount} files
-                                            </span>
-                                            <div className="flex gap-1 mt-0.5">
-                                                {item.fileTypes.map(t => (
-                                                    <span key={t} className="rounded bg-slate-100 px-1 py-0.2 font-mono text-[9px] uppercase text-slate-600">
-                                                        {t}
+                                            <div className="flex items-center gap-2">
+                                                {item.evidencePreview &&
+                                                    item.fileTypes.some(t =>
+                                                        ['PNG', 'JPG', 'JPEG', 'WEBP', 'BMP', 'TIFF', 'PHOTO'].includes(t.toUpperCase()),
+                                                    ) && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                setEnlargedImage({
+                                                                    url: item.evidencePreview!,
+                                                                    name: item.inspectionName,
+                                                                    subtitle: `${item.siteName} • ${item.zoneName}`,
+                                                                })
+                                                            }
+                                                            aria-label={`Enlarge evidence for ${item.inspectionName}`}
+                                                            title="Click to enlarge uploaded image"
+                                                            className="group relative h-9 w-9 shrink-0 cursor-zoom-in overflow-hidden rounded-md border border-slate-200 bg-slate-100"
+                                                        >
+                                                            <img
+                                                                src={item.evidencePreview}
+                                                                alt={item.inspectionName}
+                                                                className="h-full w-full object-cover transition duration-200 group-hover:scale-110"
+                                                            />
+                                                        </button>
+                                                    )}
+                                                <div>
+                                                    <span className="inline-flex items-center gap-1 font-semibold text-slate-700">
+                                                        {item.fileCount} files
                                                     </span>
-                                                ))}
+                                                    <div className="flex gap-1 mt-0.5">
+                                                        {item.fileTypes.map(t => (
+                                                            <span key={t} className="rounded bg-slate-100 px-1 py-0.2 font-mono text-[9px] uppercase text-slate-600">
+                                                                {t}
+                                                            </span>
+                                                        ))}
+                                                    </div>
+                                                </div>
                                             </div>
                                         </td>
                                         <td className="py-3 text-slate-500 font-mono text-[11px]">
@@ -1494,6 +1544,11 @@ export default function UploadPage({
                     </div>
                 </div>
             </section>
+
+            <ImageLightboxModal
+                image={enlargedImage}
+                onClose={() => setEnlargedImage(null)}
+            />
         </div>
     )
 }

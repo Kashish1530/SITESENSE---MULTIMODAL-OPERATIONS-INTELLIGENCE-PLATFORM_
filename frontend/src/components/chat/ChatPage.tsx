@@ -10,6 +10,7 @@ import {
     Film,
     History,
     LoaderCircle,
+    Maximize2,
     MessageSquare,
     Paperclip,
     Plus,
@@ -49,6 +50,9 @@ import type { DemoUser } from '../../data/users'
 import ViolationSnapshotsGallery, {
     mapViolationSnapshots,
 } from './ViolationSnapshotsGallery'
+import ImageLightboxModal, {
+    type LightboxImage,
+} from '../common/ImageLightboxModal'
 
 function createId() {
     return globalThis.crypto?.randomUUID?.() ??
@@ -607,8 +611,10 @@ function formatRelativeSessionTime(iso?: string | null): string {
 
 function HistoryAttachmentMedia({
     attachment,
+    onEnlarge,
 }: {
     attachment: ChatAttachment
+    onEnlarge?: (image: LightboxImage) => void
 }) {
     const [mediaUrl, setMediaUrl] = useState<string>(attachment.previewUrl || '')
 
@@ -672,11 +678,30 @@ function HistoryAttachmentMedia({
     }
 
     return (
-        <img
-            src={mediaUrl}
-            alt={attachment.name}
-            className="h-28 w-full object-cover"
-        />
+        <button
+            type="button"
+            onClick={() =>
+                onEnlarge?.({
+                    url: mediaUrl,
+                    name: attachment.name,
+                    subtitle: attachment.size
+                        ? `${(attachment.size / 1024).toFixed(1)} KB`
+                        : 'Attached image',
+                })
+            }
+            aria-label={`Enlarge ${attachment.name}`}
+            title="Click to enlarge image"
+            className="group relative block h-28 w-full cursor-zoom-in overflow-hidden text-left"
+        >
+            <img
+                src={mediaUrl}
+                alt={attachment.name}
+                className="h-full w-full object-cover transition duration-200 group-hover:scale-105"
+            />
+            <span className="absolute right-1.5 top-1.5 rounded bg-black/60 p-1 text-white opacity-0 transition group-hover:opacity-100">
+                <Maximize2 size={12} />
+            </span>
+        </button>
     )
 }
 
@@ -696,6 +721,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
     const [attachments, setAttachments] = useState<ChatAttachment[]>([])
     const [selectedCitation, setSelectedCitation] =
         useState<ChatCitation | null>(null)
+    const [enlargedImage, setEnlargedImage] = useState<LightboxImage | null>(null)
     const [isStreaming, setIsStreaming] = useState(false)
     const [attachmentError, setAttachmentError] = useState('')
     const [chatSessions, setChatSessions] = useState<ChatSessionSummary[]>([])
@@ -1369,7 +1395,10 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                                             className="overflow-hidden rounded-lg border border-white/30 bg-black/20"
                                                         >
                                                             {attachment.type === 'video' || attachment.type === 'image' || !attachment.type ? (
-                                                                <HistoryAttachmentMedia attachment={attachment} />
+                                                                <HistoryAttachmentMedia
+                                                                    attachment={attachment}
+                                                                    onEnlarge={setEnlargedImage}
+                                                                />
                                                             ) : attachment.type === 'pdf' ? (
                                                                 <div className="flex h-28 w-full flex-col items-center justify-center bg-red-950/40 p-2 text-center">
                                                                     <FileText size={32} className="text-red-400" />
@@ -1591,19 +1620,40 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                                 <p className="w-full truncate text-[9px] text-slate-700">{attachment.name}</p>
                                             </div>
                                         ) : (
-                                            <img
-                                                src={attachment.previewUrl}
-                                                alt={attachment.name}
-                                                className="h-full w-full object-cover"
-                                            />
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    attachment.previewUrl &&
+                                                    setEnlargedImage({
+                                                        url: attachment.previewUrl,
+                                                        name: attachment.name,
+                                                        subtitle: attachment.size
+                                                            ? `${(attachment.size / 1024).toFixed(1)} KB`
+                                                            : 'Image attachment',
+                                                    })
+                                                }
+                                                aria-label={`Enlarge ${attachment.name}`}
+                                                title="Click to enlarge image"
+                                                className="group relative block h-full w-full cursor-zoom-in overflow-hidden"
+                                            >
+                                                <img
+                                                    src={attachment.previewUrl}
+                                                    alt={attachment.name}
+                                                    className="h-full w-full object-cover transition duration-200 group-hover:scale-105"
+                                                />
+                                                <span className="absolute bottom-1 left-1 rounded bg-slate-900/75 p-0.5 text-white opacity-0 transition group-hover:opacity-100">
+                                                    <Maximize2 size={10} />
+                                                </span>
+                                            </button>
                                         )}
                                         <button
                                             type="button"
-                                            onClick={() =>
+                                            onClick={event => {
+                                                event.stopPropagation()
                                                 removeAttachment(attachment.id)
-                                            }
+                                            }}
                                             aria-label={`Remove ${attachment.name}`}
-                                            className="absolute right-1 top-1 rounded-full bg-slate-900/80 p-1 text-white hover:bg-slate-900 transition"
+                                            className="absolute right-1 top-1 z-10 rounded-full bg-slate-900/80 p-1 text-white hover:bg-slate-900 transition"
                                         >
                                             <X size={12} />
                                         </button>
@@ -1752,6 +1802,11 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                     </section>
                 </div>
             )}
+
+            <ImageLightboxModal
+                image={enlargedImage}
+                onClose={() => setEnlargedImage(null)}
+            />
         </div>
     )
 }

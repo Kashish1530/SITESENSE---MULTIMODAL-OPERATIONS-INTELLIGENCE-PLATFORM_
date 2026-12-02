@@ -75,4 +75,54 @@ describe('UploadPage component', () => {
 
         expect(await screen.findByText(/Compiling All Data Points/i)).toBeInTheDocument()
     })
+
+    it('enlarges an uploaded image when clicked in Selected Files', async () => {
+        if (!URL.createObjectURL) {
+            Object.defineProperty(URL, 'createObjectURL', {
+                writable: true,
+                value: vi.fn(() => 'blob:mock-upload-image'),
+            })
+        } else {
+            vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-upload-image')
+        }
+        if (!URL.revokeObjectURL) {
+            Object.defineProperty(URL, 'revokeObjectURL', {
+                writable: true,
+                value: vi.fn(),
+            })
+        }
+
+        const { container } = render(
+            <UploadPage
+                currentUser={adminUser}
+                inspections={INSPECTIONS}
+                evidence={[]}
+                onInspect={vi.fn()}
+                onNavigate={vi.fn()}
+            />
+        )
+
+        const fileInput = container.querySelector('input[type="file"][multiple]') as HTMLInputElement
+        expect(fileInput).not.toBeNull()
+
+        const file = new File(['fake-image-bytes'], 'helmet-check.png', {
+            type: 'image/png',
+        })
+        fireEvent.change(fileInput, { target: { files: [file] } })
+
+        const enlargeBtn = await screen.findByRole('button', {
+            name: 'Enlarge helmet-check.png',
+        })
+        fireEvent.click(enlargeBtn)
+
+        const dialog = await screen.findByRole('dialog', {
+            name: 'Enlarged preview of helmet-check.png',
+        })
+        expect(dialog).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Close image preview' }))
+        expect(
+            screen.queryByRole('dialog', { name: 'Enlarged preview of helmet-check.png' }),
+        ).not.toBeInTheDocument()
+    })
 })

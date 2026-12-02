@@ -140,4 +140,46 @@ describe('ChatPage Chat History sidebar', () => {
             expect.objectContaining({ method: 'DELETE' }),
         )
     })
+
+    it('enlarges an uploaded image when clicked in Intelligence Chat preview', async () => {
+        if (!URL.createObjectURL) {
+            Object.defineProperty(URL, 'createObjectURL', {
+                writable: true,
+                value: vi.fn(() => 'blob:mock-chat-image'),
+            })
+        } else {
+            vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-chat-image')
+        }
+        if (!URL.revokeObjectURL) {
+            Object.defineProperty(URL, 'revokeObjectURL', {
+                writable: true,
+                value: vi.fn(),
+            })
+        }
+
+        const { container } = render(<ChatPage currentUser={admin} />)
+
+        const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
+        expect(fileInput).not.toBeNull()
+
+        const file = new File(['fake-image-bytes'], 'warehouse-aisle.png', {
+            type: 'image/png',
+        })
+        fireEvent.change(fileInput, { target: { files: [file] } })
+
+        const enlargeBtn = await screen.findByRole('button', {
+            name: 'Enlarge warehouse-aisle.png',
+        })
+        fireEvent.click(enlargeBtn)
+
+        const dialog = await screen.findByRole('dialog', {
+            name: 'Enlarged preview of warehouse-aisle.png',
+        })
+        expect(dialog).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Close image preview' }))
+        expect(
+            screen.queryByRole('dialog', { name: 'Enlarged preview of warehouse-aisle.png' }),
+        ).not.toBeInTheDocument()
+    })
 })

@@ -141,41 +141,55 @@ describe('ChatPage Chat History sidebar', () => {
         )
     })
 
-    it('enlarges an uploaded image when clicked in Intelligence Chat preview', async () => {
-        if (!URL.createObjectURL) {
-            Object.defineProperty(URL, 'createObjectURL', {
-                writable: true,
-                value: vi.fn(() => 'blob:mock-chat-image'),
-            })
-        } else {
-            vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-chat-image')
-        }
-        if (!URL.revokeObjectURL) {
-            Object.defineProperty(URL, 'revokeObjectURL', {
-                writable: true,
-                value: vi.fn(),
-            })
-        }
+    it('enlarges an uploaded image to 3/4 size and swaps across multiple uploaded photos in Intelligence Chat', async () => {
+        vi.spyOn(URL, 'createObjectURL')
+            .mockReturnValueOnce('blob:mock-chat-image-1')
+            .mockReturnValueOnce('blob:mock-chat-image-2')
+        vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
 
         const { container } = render(<ChatPage currentUser={admin} />)
 
         const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
         expect(fileInput).not.toBeNull()
 
-        const file = new File(['fake-image-bytes'], 'warehouse-aisle.png', {
+        const file1 = new File(['fake-image-1'], 'warehouse-aisle.png', {
             type: 'image/png',
         })
-        fireEvent.change(fileInput, { target: { files: [file] } })
+        const file2 = new File(['fake-image-2'], 'loading-bay.jpg', {
+            type: 'image/jpeg',
+        })
+        fireEvent.change(fileInput, { target: { files: [file1, file2] } })
 
         const enlargeBtn = await screen.findByRole('button', {
             name: 'Enlarge warehouse-aisle.png',
         })
         fireEvent.click(enlargeBtn)
 
-        const dialog = await screen.findByRole('dialog', {
-            name: 'Enlarged preview of warehouse-aisle.png',
-        })
-        expect(dialog).toBeInTheDocument()
+        expect(
+            await screen.findByRole('dialog', {
+                name: 'Enlarged preview of warehouse-aisle.png',
+            }),
+        ).toBeInTheDocument()
+        expect(screen.getByText('1 / 2')).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'View photo 1: warehouse-aisle.png' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'View photo 2: loading-bay.jpg' })).toBeInTheDocument()
+
+        // Swap to next photo via button
+        fireEvent.click(screen.getByRole('button', { name: 'Swap to next photo' }))
+        expect(
+            await screen.findByRole('dialog', {
+                name: 'Enlarged preview of loading-bay.jpg',
+            }),
+        ).toBeInTheDocument()
+        expect(screen.getByText('2 / 2')).toBeInTheDocument()
+
+        // Swap back via thumbnail strip
+        fireEvent.click(screen.getByRole('button', { name: 'View photo 1: warehouse-aisle.png' }))
+        expect(
+            await screen.findByRole('dialog', {
+                name: 'Enlarged preview of warehouse-aisle.png',
+            }),
+        ).toBeInTheDocument()
 
         fireEvent.click(screen.getByRole('button', { name: 'Close image preview' }))
         expect(

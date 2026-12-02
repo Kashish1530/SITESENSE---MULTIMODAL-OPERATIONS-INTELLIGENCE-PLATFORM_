@@ -76,21 +76,11 @@ describe('UploadPage component', () => {
         expect(await screen.findByText(/Compiling All Data Points/i)).toBeInTheDocument()
     })
 
-    it('enlarges an uploaded image when clicked in Selected Files', async () => {
-        if (!URL.createObjectURL) {
-            Object.defineProperty(URL, 'createObjectURL', {
-                writable: true,
-                value: vi.fn(() => 'blob:mock-upload-image'),
-            })
-        } else {
-            vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-upload-image')
-        }
-        if (!URL.revokeObjectURL) {
-            Object.defineProperty(URL, 'revokeObjectURL', {
-                writable: true,
-                value: vi.fn(),
-            })
-        }
+    it('enlarges uploaded photos and allows viewing and swapping across multiple selected photos', async () => {
+        vi.spyOn(URL, 'createObjectURL')
+            .mockReturnValueOnce('blob:mock-upload-image-1')
+            .mockReturnValueOnce('blob:mock-upload-image-2')
+        vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
 
         const { container } = render(
             <UploadPage
@@ -105,24 +95,40 @@ describe('UploadPage component', () => {
         const fileInput = container.querySelector('input[type="file"][multiple]') as HTMLInputElement
         expect(fileInput).not.toBeNull()
 
-        const file = new File(['fake-image-bytes'], 'helmet-check.png', {
+        const file1 = new File(['fake-image-1'], 'helmet-check.png', {
             type: 'image/png',
         })
-        fireEvent.change(fileInput, { target: { files: [file] } })
+        const file2 = new File(['fake-image-2'], 'vest-check.jpg', {
+            type: 'image/jpeg',
+        })
+        fireEvent.change(fileInput, { target: { files: [file1, file2] } })
 
         const enlargeBtn = await screen.findByRole('button', {
             name: 'Enlarge helmet-check.png',
         })
         fireEvent.click(enlargeBtn)
 
-        const dialog = await screen.findByRole('dialog', {
-            name: 'Enlarged preview of helmet-check.png',
-        })
-        expect(dialog).toBeInTheDocument()
+        expect(
+            await screen.findByRole('dialog', {
+                name: 'Enlarged preview of helmet-check.png',
+            }),
+        ).toBeInTheDocument()
+        expect(screen.getByText('1 / 2')).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'View photo 2: vest-check.jpg' })).toBeInTheDocument()
 
+        // Swap to second photo via Next button
+        fireEvent.click(screen.getByRole('button', { name: 'Next photo' }))
+        expect(
+            await screen.findByRole('dialog', {
+                name: 'Enlarged preview of vest-check.jpg',
+            }),
+        ).toBeInTheDocument()
+        expect(screen.getByText('2 / 2')).toBeInTheDocument()
+
+        // Close modal via Close button
         fireEvent.click(screen.getByRole('button', { name: 'Close image preview' }))
         expect(
-            screen.queryByRole('dialog', { name: 'Enlarged preview of helmet-check.png' }),
+            screen.queryByRole('dialog', { name: 'Enlarged preview of vest-check.jpg' }),
         ).not.toBeInTheDocument()
     })
 })

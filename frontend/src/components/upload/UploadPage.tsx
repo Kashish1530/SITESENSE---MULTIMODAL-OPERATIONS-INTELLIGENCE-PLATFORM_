@@ -109,6 +109,7 @@ type UploadRecordItem = {
     fileCount: number
     fileTypes: string[]
     evidencePreview?: string
+    evidencePreviews?: LightboxImage[]
 }
 
 const CAMERA_SOURCES = [
@@ -296,7 +297,10 @@ export default function UploadPage({
     // Selected Files State
     // -------------------------------------------------------------------------
     const [selectedFiles, setSelectedFiles] = useState<SelectedFileItem[]>([])
-    const [enlargedImage, setEnlargedImage] = useState<LightboxImage | null>(null)
+    const [lightboxState, setLightboxState] = useState<{
+        images: LightboxImage[]
+        index: number
+    } | null>(null)
     const [isDragOver, setIsDragOver] = useState(false)
     const fileInputRef = useRef<HTMLInputElement>(null)
     const cameraInputRef = useRef<HTMLInputElement>(null)
@@ -337,6 +341,14 @@ export default function UploadPage({
             const site = { name: insp.siteName || (activeSites.find(s => s.id === insp.siteId)?.name) || 'Main Facility' }
             const types = Array.from(new Set(inspEvidence.map(e => e.type || 'Photo')))
 
+            const photoEvidence: LightboxImage[] = inspEvidence
+                .filter(e => Boolean(e.previewUrl) && (!e.type || e.type.toLowerCase() === 'photo'))
+                .map(e => ({
+                    url: e.previewUrl!,
+                    name: e.fileName || e.caption || insp.title || 'Evidence Photo',
+                    subtitle: site.name,
+                }))
+
             return {
                 id: `up-${insp.id}`,
                 inspectionId: insp.id,
@@ -348,7 +360,8 @@ export default function UploadPage({
                 status: (insp.status === 'Completed' ? 'Completed' : insp.status === 'In Progress' ? 'Processing' : 'In Review') as any,
                 fileCount: Math.max(1, inspEvidence.length || ((idx % 3) + 2)),
                 fileTypes: types.length > 0 ? types : ['Photo', 'Video', 'Document'],
-                evidencePreview: inspEvidence[0]?.previewUrl,
+                evidencePreview: photoEvidence[0]?.url || inspEvidence[0]?.previewUrl,
+                evidencePreviews: photoEvidence,
             }
         })
     })
@@ -480,6 +493,14 @@ export default function UploadPage({
             setPipelineStage('completed')
             setIsUploading(false)
 
+            const uploadedPhotos: LightboxImage[] = selectedFiles
+                .filter(f => f.type === 'photo' && Boolean(f.previewUrl))
+                .map(f => ({
+                    url: f.previewUrl,
+                    name: f.name,
+                    subtitle: `${f.sizeLabel} • ${f.formatBadge}`,
+                }))
+
             const newRecord: UploadRecordItem = {
                 id: `up-${Date.now()}`,
                 inspectionId: targetInspectionId,
@@ -491,7 +512,8 @@ export default function UploadPage({
                 status: 'Completed',
                 fileCount: selectedFiles.length,
                 fileTypes: Array.from(new Set(selectedFiles.map(f => f.formatBadge))),
-                evidencePreview: selectedFiles.find(f => f.type === 'photo')?.previewUrl,
+                evidencePreview: uploadedPhotos[0]?.url,
+                evidencePreviews: uploadedPhotos,
             }
 
             setRecentUploads(prev => [newRecord, ...prev])
@@ -1031,15 +1053,28 @@ export default function UploadPage({
                                                     {item.type === 'photo' ? (
                                                         <button
                                                             type="button"
-                                                            onClick={() =>
-                                                                setEnlargedImage({
-                                                                    url: item.previewUrl,
-                                                                    name: item.name,
-                                                                    subtitle: `${item.sizeLabel} • ${item.formatBadge}`,
-                                                                })
-                                                            }
+                                                            onClick={() => {
+                                                                const selectedPhotos = selectedFiles.filter(
+                                                                    f => f.type === 'photo' && Boolean(f.previewUrl),
+                                                                )
+                                                                const gallery: LightboxImage[] = selectedPhotos.map(f => ({
+                                                                    url: f.previewUrl,
+                                                                    name: f.name,
+                                                                    subtitle: `${f.sizeLabel} • ${f.formatBadge}`,
+                                                                }))
+                                                                const clickedIdx = Math.max(
+                                                                    0,
+                                                                    selectedPhotos.findIndex(f => f.id === item.id),
+                                                                )
+                                                                if (gallery.length > 0) {
+                                                                    setLightboxState({
+                                                                        images: gallery,
+                                                                        index: clickedIdx,
+                                                                    })
+                                                                }
+                                                            }}
                                                             aria-label={`Enlarge ${item.name}`}
-                                                            title="Click to enlarge image"
+                                                            title="Click to enlarge and browse photos"
                                                             className="group relative block h-full w-full cursor-zoom-in overflow-hidden"
                                                         >
                                                             <img
@@ -1281,30 +1316,62 @@ export default function UploadPage({
                                         </td>
                                         <td className="py-3 text-slate-600">
                                             <div className="flex items-center gap-2">
-                                                {item.evidencePreview &&
-                                                    item.fileTypes.some(t =>
+                                                {(() => {
+                                                    const hasPhotoType = item.fileTypes.some(t =>
                                                         ['PNG', 'JPG', 'JPEG', 'WEBP', 'BMP', 'TIFF', 'PHOTO'].includes(t.toUpperCase()),
-                                                    ) && (
-                                                        <button
-                                                            type="button"
-                                                            onClick={() =>
-                                                                setEnlargedImage({
-                                                                    url: item.evidencePreview!,
+                                                    )
+                                                    const gallery: LightboxImage[] =
+                                                        item.evidencePreviews && item.evidencePreviews.length > 0
+                                                            ? item.evidencePreviews
+                                                            : item.evidencePreview && hasPhotoType
+                                                                ? [{
+                                                                    url: item.evidencePreview,
                                                                     name: item.inspectionName,
                                                                     subtitle: `${item.siteName} • ${item.zoneName}`,
-                                                                })
-                                                            }
-                                                            aria-label={`Enlarge evidence for ${item.inspectionName}`}
-                                                            title="Click to enlarge uploaded image"
-                                                            className="group relative h-9 w-9 shrink-0 cursor-zoom-in overflow-hidden rounded-md border border-slate-200 bg-slate-100"
-                                                        >
-                                                            <img
-                                                                src={item.evidencePreview}
-                                                                alt={item.inspectionName}
-                                                                className="h-full w-full object-cover transition duration-200 group-hover:scale-110"
-                                                            />
-                                                        </button>
-                                                    )}
+                                                                }]
+                                                                : []
+                                                    if (gallery.length === 0) return null
+                                                    return (
+                                                        <div className="flex items-center gap-1 shrink-0">
+                                                            {gallery.slice(0, 3).map((photo, pIdx) => (
+                                                                <button
+                                                                    key={`${item.id}-thumb-${pIdx}`}
+                                                                    type="button"
+                                                                    onClick={() =>
+                                                                        setLightboxState({
+                                                                            images: gallery,
+                                                                            index: pIdx,
+                                                                        })
+                                                                    }
+                                                                    aria-label={`Enlarge photo ${pIdx + 1} for ${item.inspectionName}`}
+                                                                    title={`Click to view photo ${pIdx + 1} of ${gallery.length}`}
+                                                                    className="group relative h-9 w-9 shrink-0 cursor-zoom-in overflow-hidden rounded-md border border-slate-200 bg-slate-100"
+                                                                >
+                                                                    <img
+                                                                        src={photo.url}
+                                                                        alt={photo.name}
+                                                                        className="h-full w-full object-cover transition duration-200 group-hover:scale-110"
+                                                                    />
+                                                                </button>
+                                                            ))}
+                                                            {gallery.length > 3 && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() =>
+                                                                        setLightboxState({
+                                                                            images: gallery,
+                                                                            index: 3,
+                                                                        })
+                                                                    }
+                                                                    aria-label={`View all ${gallery.length} photos for ${item.inspectionName}`}
+                                                                    className="flex h-9 min-w-[28px] items-center justify-center rounded-md border border-slate-200 bg-slate-100 px-1.5 text-[10px] font-bold text-slate-700 hover:bg-slate-200 transition cursor-pointer"
+                                                                >
+                                                                    +{gallery.length - 3}
+                                                                </button>
+                                                            )}
+                                                        </div>
+                                                    )
+                                                })()}
                                                 <div>
                                                     <span className="inline-flex items-center gap-1 font-semibold text-slate-700">
                                                         {item.fileCount} files
@@ -1546,8 +1613,13 @@ export default function UploadPage({
             </section>
 
             <ImageLightboxModal
-                image={enlargedImage}
-                onClose={() => setEnlargedImage(null)}
+                images={lightboxState?.images || []}
+                currentIndex={lightboxState?.index ?? 0}
+                isOpen={Boolean(lightboxState && lightboxState.images.length > 0)}
+                onClose={() => setLightboxState(null)}
+                onChangeIndex={index =>
+                    setLightboxState(prev => (prev ? { ...prev, index } : null))
+                }
             />
         </div>
     )

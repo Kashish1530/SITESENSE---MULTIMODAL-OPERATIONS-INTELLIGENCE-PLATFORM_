@@ -614,7 +614,7 @@ function HistoryAttachmentMedia({
     onEnlarge,
 }: {
     attachment: ChatAttachment
-    onEnlarge?: (image: LightboxImage) => void
+    onEnlarge?: (resolvedUrl: string) => void
 }) {
     const [mediaUrl, setMediaUrl] = useState<string>(attachment.previewUrl || '')
 
@@ -680,15 +680,7 @@ function HistoryAttachmentMedia({
     return (
         <button
             type="button"
-            onClick={() =>
-                onEnlarge?.({
-                    url: mediaUrl,
-                    name: attachment.name,
-                    subtitle: attachment.size
-                        ? `${(attachment.size / 1024).toFixed(1)} KB`
-                        : 'Attached image',
-                })
-            }
+            onClick={() => onEnlarge?.(mediaUrl)}
             aria-label={`Enlarge ${attachment.name}`}
             title="Click to enlarge image"
             className="group relative block h-28 w-full cursor-zoom-in overflow-hidden text-left"
@@ -721,7 +713,10 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
     const [attachments, setAttachments] = useState<ChatAttachment[]>([])
     const [selectedCitation, setSelectedCitation] =
         useState<ChatCitation | null>(null)
-    const [enlargedImage, setEnlargedImage] = useState<LightboxImage | null>(null)
+    const [lightboxState, setLightboxState] = useState<{
+        images: LightboxImage[]
+        index: number
+    } | null>(null)
     const [isStreaming, setIsStreaming] = useState(false)
     const [attachmentError, setAttachmentError] = useState('')
     const [chatSessions, setChatSessions] = useState<ChatSessionSummary[]>([])
@@ -1397,7 +1392,31 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                                             {attachment.type === 'video' || attachment.type === 'image' || !attachment.type ? (
                                                                 <HistoryAttachmentMedia
                                                                     attachment={attachment}
-                                                                    onEnlarge={setEnlargedImage}
+                                                                    onEnlarge={resolvedUrl => {
+                                                                        const msgImages = (message.attachments || []).filter(
+                                                                            att =>
+                                                                                (att.type === 'image' || !att.type) &&
+                                                                                Boolean(att.id === attachment.id ? resolvedUrl : att.previewUrl),
+                                                                        )
+                                                                        const gallery: LightboxImage[] = msgImages.map(att => ({
+                                                                            url:
+                                                                                att.id === attachment.id
+                                                                                    ? resolvedUrl
+                                                                                    : att.previewUrl || '',
+                                                                            name: att.name,
+                                                                            subtitle: att.size
+                                                                                ? `${(att.size / 1024).toFixed(1)} KB`
+                                                                                : 'Attached image',
+                                                                        }))
+                                                                        const clickedIdx = Math.max(
+                                                                            0,
+                                                                            msgImages.findIndex(att => att.id === attachment.id),
+                                                                        )
+                                                                        setLightboxState({
+                                                                            images: gallery,
+                                                                            index: clickedIdx,
+                                                                        })
+                                                                    }}
                                                                 />
                                                             ) : attachment.type === 'pdf' ? (
                                                                 <div className="flex h-28 w-full flex-col items-center justify-center bg-red-950/40 p-2 text-center">
@@ -1622,16 +1641,33 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                         ) : (
                                             <button
                                                 type="button"
-                                                onClick={() =>
-                                                    attachment.previewUrl &&
-                                                    setEnlargedImage({
-                                                        url: attachment.previewUrl,
-                                                        name: attachment.name,
-                                                        subtitle: attachment.size
-                                                            ? `${(attachment.size / 1024).toFixed(1)} KB`
+                                                onClick={() => {
+                                                    const composerImages = attachments.filter(
+                                                        att =>
+                                                            att.type !== 'video' &&
+                                                            att.type !== 'pdf' &&
+                                                            att.type !== 'excel' &&
+                                                            att.type !== 'doc' &&
+                                                            Boolean(att.previewUrl),
+                                                    )
+                                                    const gallery: LightboxImage[] = composerImages.map(att => ({
+                                                        url: att.previewUrl || '',
+                                                        name: att.name,
+                                                        subtitle: att.size
+                                                            ? `${(att.size / 1024).toFixed(1)} KB`
                                                             : 'Image attachment',
-                                                    })
-                                                }
+                                                    }))
+                                                    const clickedIdx = Math.max(
+                                                        0,
+                                                        composerImages.findIndex(att => att.id === attachment.id),
+                                                    )
+                                                    if (gallery.length > 0) {
+                                                        setLightboxState({
+                                                            images: gallery,
+                                                            index: clickedIdx,
+                                                        })
+                                                    }
+                                                }}
                                                 aria-label={`Enlarge ${attachment.name}`}
                                                 title="Click to enlarge image"
                                                 className="group relative block h-full w-full cursor-zoom-in overflow-hidden"
@@ -1804,8 +1840,13 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
             )}
 
             <ImageLightboxModal
-                image={enlargedImage}
-                onClose={() => setEnlargedImage(null)}
+                images={lightboxState?.images || []}
+                currentIndex={lightboxState?.index ?? 0}
+                isOpen={Boolean(lightboxState && lightboxState.images.length > 0)}
+                onClose={() => setLightboxState(null)}
+                onChangeIndex={index =>
+                    setLightboxState(prev => (prev ? { ...prev, index } : null))
+                }
             />
         </div>
     )

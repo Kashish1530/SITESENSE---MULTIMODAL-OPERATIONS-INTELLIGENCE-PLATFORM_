@@ -1,9 +1,9 @@
-from datetime import datetime, timezone
 import logging
 import uuid
 from typing import Any, Dict, List
 
 from app.db.session import SessionLocal
+from app.models.base import ist_now
 from app.models.inspections_media import Inspection, Job, Media
 from app.models.users_sites import User
 from app.services.detection_service import DetectionService
@@ -124,7 +124,7 @@ def process_image_batch_task(self, job_id: str, media_ids: List[str], user_id: s
 
         total = len(media_ids)
         job.status = "processing"
-        job.started_at = datetime.now(timezone.utc)
+        job.started_at = ist_now()
         job.progress = 5 if total > 0 else 100
         job.current_stage = f"ai_inference_0_of_{total}"
         db.commit()
@@ -179,7 +179,7 @@ def process_image_batch_task(self, job_id: str, media_ids: List[str], user_id: s
             job.status = "completed" if len(results) > 0 or total == 0 else "failed"
             job.progress = 100
             job.current_stage = "completed"
-            job.completed_at = datetime.now(timezone.utc)
+            job.completed_at = ist_now()
             job.result_payload = payload
             if errors and not results:
                 job.error_message = errors[0]["error"]
@@ -194,7 +194,7 @@ def process_image_batch_task(self, job_id: str, media_ids: List[str], user_id: s
                 job.status = "failed"
                 job.current_stage = "failed"
                 job.error_message = str(exc)
-                job.completed_at = datetime.now(timezone.utc)
+                job.completed_at = ist_now()
                 db.commit()
         except Exception:
             pass

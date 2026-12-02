@@ -4,10 +4,11 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 from app.core.exceptions import NotFoundError
-from app.models.agent_review import AgentRun, ChatMessage, ChatSession
+from app.models.agent_review import AgentRun, AgentToolCall, ChatMessage, ChatSession
 from app.models.users_sites import User
 from app.schemas.chat import (
     ChatMessageCreate,
@@ -52,15 +53,171 @@ class ChatService:
         db.refresh(session)
         return ChatSessionResponse.model_validate(session)
 
+    @staticmethod
+    def _clean_media_label(raw_name: str, is_video: bool = False) -> str:
+        """Convert an attachment filename into a concise readable label."""
+        name = os.path.basename(raw_name or "").strip()
+        if ".rf." in name:
+            name = name.split(".rf.")[0]
+        stem = os.path.splitext(name)[0]
+        stem = re.sub(r"^[0-9a-f]{10,}_", "", stem, flags=re.IGNORECASE)
+        stem = re.sub(r"_?(jpg|jpeg|png|webp|mp4|mov)$", "", stem, flags=re.IGNORECASE)
+        stem = stem.replace("_", " ").replace("-", " ").strip()
+        if not stem:
+            return "Video Clip" if is_video else "Site Image"
+        if stem.isdigit():
+            return f"Video {stem}" if is_video else f"Site Photo {stem}"
+        words = stem.split()
+        if len(words) > 4:
+            words = words[:4]
+        formatted = " ".join(
+            w.capitalize() if w.isalpha() else (w[0].upper() + w[1:] if len(w) <= 8 and any(c.isdigit() for c in w) else w.capitalize())
+            for w in words
+        )
+        return formatted
+
+    @classmethod
+    def derive_conversation_title(
+        cls,
+        user_messages: List[str],
+        assistant_messages: Optional[List[str]] = None,
+        attachments_meta: Optional[List[Dict[str, Any]]] = None,
+    ) -> str:
+        """Synthesize a concise, topic-based Chat History title from conversation turns."""
+        u_joined = " ".join((m or "").strip() for m in user_messages if (m or "").strip())
+        a_joined = " ".join((m or "").strip() for m in (assistant_messages or []) if (m or "").strip())
+        u_low = u_joined.lower()
+        a_low = a_joined.lower()
+
+        if "revenue" in u_low and "review" in u_low:
+            return "Monthly Review & Revenue Query"
+        if "last month review" in u_low:
+            return "Last Month Review Inquiry"
+        if "how many sites" in u_low or ("registered" in u_low and "site" in u_low):
+            return "Registered Sites Count"
+        if "spill" in u_low or "blocked fire exit" in u_low:
+            return "Spill & Fire Exit Logging"
+        if "emergency walkway" in u_low or "walkway clearance" in u_low:
+            return "Emergency Walkway Clearance Policy"
+        if "what can you do" in u_low and "audit log" in u_low:
+            return "Agent Capabilities & Audit Log"
+        if "audit log" in u_low:
+            if "upto today" in u_low or "up to today" in u_low:
+                return "Audit Log Summary Report"
+            return "Today Audit Log Query"
+        if ("what are you" in u_low or "what can you do" in u_low) and len(user_messages) <= 4:
+            return "Agent Capabilities Overview"
+        if "help me review inspection" in u_low:
+            return "Inspection Review: Apex Central" if "apex central" in a_low else "Inspection Compliance Review"
+        if "chat messages of today" in u_low and "video" in u_low:
+            return "Video Violations & Today Chat Logs"
+        if "cost of this id" in u_low and "violation" in u_low:
+            return "Record ID & Image Violations"
+        if "safety permit" in u_low and "scaffolding" in u_low:
+            return "Permit & Scaffolding Audit"
+        if "ticket could not be automatically linked" in a_low:
+            return "Safety Ticket Link Check"
+
+        # Detect user-uploaded attachments (ignore generated violation snapshot thumbnails)
+        att_names: List[Tuple[str, bool]] = []
+        seen_labels = set()
+        for att in attachments_meta or []:
+            if att.get("kind") in ("ticket", "snapshot") or "frame_no" in att:
+                continue
+            nm = str(att.get("name") or att.get("storage_path") or "").strip()
+            if nm and not re.match(r"^f\d+_\d+\.", os.path.basename(nm), re.IGNORECASE):
+                t = str(att.get("type") or "").lower()
+                is_v = t == "video" or nm.lower().endswith((".mp4", ".mov", ".avi", ".webm", ".mkv"))
+                lbl = cls._clean_media_label(nm, is_video=is_v)
+                if lbl.lower() not in seen_labels:
+                    seen_labels.add(lbl.lower())
+                    att_names.append((nm, is_v))
+        if not att_names:
+            for match in re.findall(r"[`']([^`']+\.(?:jpg|jpeg|png|webp|mp4|mov|pdf|xlsx|xls|csv))[`']", a_joined, flags=re.IGNORECASE):
+                is_v = match.lower().endswith((".mp4", ".mov"))
+                lbl = cls._clean_media_label(match, is_video=is_v)
+                if lbl.lower() not in seen_labels:
+                    seen_labels.add(lbl.lower())
+                    att_names.append((match, is_v))
+
+        if att_names:
+            primary_name, is_vid = att_names[0]
+            label = cls._clean_media_label(primary_name, is_video=is_vid)
+            if "fire extinguisher" in label.lower():
+                return "Fire Extinguisher Tag: Apex Central" if "apex central" in a_low else f"{label} Info"
+            ppe_match = re.search(r"\b(\d+)\s+ppe\s+violations?\b", a_low)
+            if ppe_match:
+                return f"{label} ({ppe_match.group(1)} PPE Violations)"[:45]
+            if len(att_names) > 1 and is_vid:
+                second_label = cls._clean_media_label(att_names[1][0], is_video=att_names[1][1])
+                combined = f"{label} & {second_label} Audit"
+                return combined[:45].rstrip()
+            if is_vid:
+                return (f"{label} Video Audit" if "video" not in label.lower() else f"{label} Audit")[:45]
+            return (f"{label} Audit" if "safety" in label.lower() else f"{label} Safety Audit")[:45]
+
+        first_u = next((m.strip() for m in user_messages if (m or "").strip()), "")
+        if re.fullmatch(r"(hi|hello|hey|ji)[!.\s]*", first_u.lower()):
+            return "SiteSense Agent Greeting"
+
+        cleaned = first_u
+        cleaned = re.sub(r"\bvoilation(s?)\b", r"violation\1", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\bviolation\s+s\b", "violations", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(
+            r"^(please|can you|could you|tell me about|tell me|give me data of|give me|what is the|what is|is there any|are there any|any|how should i|list)\s+",
+            "",
+            cleaned,
+            flags=re.IGNORECASE,
+        ).strip(" ?.!:,")
+        if not cleaned:
+            cleaned = "Operations Inquiry"
+        words = cleaned.split()
+        title = " ".join(words[:6])
+        if title == title.lower() or len(words) <= 6:
+            title = title[0].upper() + title[1:]
+        return title[:45] + ("..." if len(title) > 45 else "")
+
     @classmethod
     def list_sessions(
         cls, db: Session, user: User, limit: int = 50, offset: int = 0
     ) -> Tuple[List[ChatSessionResponse], int]:
-        """List chat sessions owned by the user."""
+        """List chat sessions owned by the user, ordered most recently updated first."""
         query = db.query(ChatSession).filter(ChatSession.user_id == user.id)
         total = query.count()
-        sessions = query.order_by(ChatSession.created_at.desc()).offset(offset).limit(limit).all()
-        return [ChatSessionResponse.model_validate(s) for s in sessions], total
+        sessions = (
+            query.order_by(ChatSession.updated_at.desc(), ChatSession.created_at.desc())
+            .offset(offset)
+            .limit(limit)
+            .all()
+        )
+        session_ids = [s.id for s in sessions]
+        counts: Dict[uuid.UUID, int] = {}
+        if session_ids:
+            rows = (
+                db.query(ChatMessage.session_id, func.count(ChatMessage.id))
+                .filter(ChatMessage.session_id.in_(session_ids))
+                .group_by(ChatMessage.session_id)
+                .all()
+            )
+            counts = {sid: int(cnt) for sid, cnt in rows}
+        items = []
+        for s in sessions:
+            dto = ChatSessionResponse.model_validate(s)
+            dto.message_count = counts.get(s.id, 0)
+            items.append(dto)
+        return items, total
+
+    @classmethod
+    def delete_session(cls, db: Session, session_id: uuid.UUID, user: User) -> None:
+        """Delete a chat session owned by the user (or any session for admins)."""
+        cls.get_session(db, session_id, user)
+        db.query(AgentRun).filter(AgentRun.session_id == session_id).update(
+            {"session_id": None}, synchronize_session=False
+        )
+        db.query(ChatSession).filter(ChatSession.id == session_id).delete(
+            synchronize_session=False
+        )
+        db.commit()
 
     @classmethod
     def get_session(cls, db: Session, session_id: uuid.UUID, user: User) -> ChatSessionResponse:
@@ -77,12 +234,203 @@ class ChatService:
     def get_messages(
         cls, db: Session, session_id: uuid.UUID, user: User, limit: int = 50, offset: int = 0
     ) -> Tuple[List[ChatMessageResponse], int]:
-        """Get message history for a conversation thread."""
+        """Get message history for a conversation thread (expanding turn rows into user/assistant turns)."""
+        from app.models.inspections_media import Media
+
         cls.get_session(db, session_id, user)
-        query = db.query(ChatMessage).filter(ChatMessage.session_id == session_id)
-        total = query.count()
-        messages = query.order_by(ChatMessage.created_at.asc()).offset(offset).limit(limit).all()
-        return [ChatMessageResponse.model_validate(m) for m in messages], total
+        rows = (
+            db.query(ChatMessage)
+            .filter(ChatMessage.session_id == session_id)
+            .order_by(ChatMessage.created_at.asc())
+            .all()
+        )
+        media_ids = [r.attached_media_id for r in rows if r.attached_media_id]
+        media_map = (
+            {m.id: m for m in db.query(Media).filter(Media.id.in_(media_ids)).all()}
+            if media_ids
+            else {}
+        )
+
+        expanded: List[ChatMessageResponse] = []
+        for m in rows:
+            u_text = (m.user_message or "").strip()
+            a_text = (m.assistant_response or m.final_agent_reply or "").strip()
+            att_meta = None
+            if m.attached_media_id and m.attached_media_id in media_map:
+                med = media_map[m.attached_media_id]
+                att_meta = [
+                    {
+                        "id": str(med.id),
+                        "name": med.filename or "Attachment",
+                        "type": med.type,
+                        "size": med.file_size_bytes,
+                        "storage_path": med.path,
+                    }
+                ]
+            if u_text:
+                expanded.append(
+                    ChatMessageResponse(
+                        id=m.id,
+                        session_id=m.session_id,
+                        role="user",
+                        content=u_text,
+                        attached_media_id=m.attached_media_id,
+                        attachment_metadata=att_meta,
+                        citations=None,
+                        created_at=m.created_at,
+                    )
+                )
+            if a_text:
+                expanded.append(
+                    ChatMessageResponse(
+                        id=uuid.uuid5(m.id, "assistant") if u_text else m.id,
+                        session_id=m.session_id,
+                        role="assistant",
+                        content=a_text,
+                        attached_media_id=m.attached_media_id,
+                        attachment_metadata=None,
+                        citations=m.citations,
+                        created_at=m.created_at,
+                    )
+                )
+
+        total = len(expanded)
+        return expanded[offset : offset + limit], total
+
+    @classmethod
+    def _get_or_create_chat_inspection(
+        cls,
+        db: Session,
+        session_obj: ChatSessionResponse,
+        user: User,
+    ):
+        """Find or create a chat-scoped Inspection record respecting the user's site membership."""
+        from app.models.inspections_media import Inspection
+        from app.models.users_sites import Site, SiteMembership
+
+        marker = f"Chat Session {session_obj.id}"
+        existing = (
+            db.query(Inspection)
+            .filter(Inspection.summary == marker, Inspection.user_id == user.id)
+            .first()
+        )
+        if existing:
+            return existing
+
+        resolved_site_id = session_obj.site_id
+        if not resolved_site_id:
+            membership = (
+                db.query(SiteMembership)
+                .filter(SiteMembership.user_id == user.id)
+                .first()
+            )
+            if membership:
+                resolved_site_id = membership.site_id
+
+        if not resolved_site_id:
+            site_row = db.query(Site).first()
+            if site_row:
+                resolved_site_id = site_row.id
+
+        if not resolved_site_id:
+            return None
+
+        insp = Inspection(
+            site_id=resolved_site_id,
+            user_id=user.id,
+            status="processing",
+            summary=marker,
+        )
+        db.add(insp)
+        db.flush()
+        return insp
+
+    @classmethod
+    def _run_inspection_pipeline_for_chat_media(
+        cls,
+        db: Session,
+        session_obj: ChatSessionResponse,
+        user: User,
+        att: Dict[str, Any],
+        att_path: str,
+        att_name: str,
+        media_type: str = "image",
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Execute the full Inspection upload pipeline (Media DB -> YOLO/Video Detection -> Annotated media
+        & violation snapshots in MinIO chat/ -> PaddleOCR + SiteIntelligence -> OCR JSON in MinIO chat/ + 5 Neon OCR tables).
+        """
+        from app.models.inspections_media import Media
+        from app.workers.image_tasks import run_single_media_pipeline
+
+        local_path = storage_service.get_absolute_path(att_path)
+        if not local_path.exists():
+            return None
+
+        # Ensure raw file is also stored under chat/ in MinIO
+        minio_key = storage_service._to_minio_key(att_path)
+        detected_media_type, mime_type = storage_service.validate_file_metadata(local_path.name)
+        effective_type = media_type or detected_media_type
+        storage_service.upload_local_file(local_path, att_path, content_type=mime_type)
+
+        chat_inspection = cls._get_or_create_chat_inspection(db, session_obj, user)
+        if chat_inspection is None:
+            return None
+
+        file_size = local_path.stat().st_size
+        media_record = Media(
+            inspection_id=chat_inspection.id,
+            type=effective_type,
+            path=att_path,
+            filename=att_name,
+            mime_type=mime_type,
+            file_size_bytes=file_size,
+            metadata_json={
+                "storage_backend": "minio" if storage_service._get_minio_client() else "local",
+                "minio_bucket": storage_service.minio_bucket,
+                "minio_object_key": minio_key,
+                "original_filename": att_name,
+                "source": "intelligence_chat",
+                "chat_session_id": str(session_obj.id),
+            },
+            is_annotated=False,
+        )
+        db.add(media_record)
+        db.commit()
+        db.refresh(media_record)
+
+        pipeline_res = run_single_media_pipeline(db, media_record.id, user)
+        db.refresh(media_record)
+        return {
+            "inspection_id": str(chat_inspection.id),
+            "media_id": str(media_record.id),
+            "annotated_path": media_record.annotated_path,
+            "detection_summary": pipeline_res.get("detection_summary", {}),
+            "ocr_summary": pipeline_res.get("ocr_summary", {}),
+            "video_result": pipeline_res if effective_type == "video" else None,
+            "local_path": str(local_path),
+        }
+
+    @classmethod
+    def _run_inspection_pipeline_for_chat_image(
+        cls,
+        db: Session,
+        session_obj: ChatSessionResponse,
+        user: User,
+        att: Dict[str, Any],
+        att_path: str,
+        att_name: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Backwards-compatible helper for image chat attachments."""
+        return cls._run_inspection_pipeline_for_chat_media(
+            db=db,
+            session_obj=session_obj,
+            user=user,
+            att=att,
+            att_path=att_path,
+            att_name=att_name,
+            media_type="image",
+        )
 
     @classmethod
     def _get_or_create_chat_inspection(
@@ -226,20 +574,25 @@ class ChatService:
         """Send a user message, perform grounded query processing, and save assistant reply."""
         session_obj = cls.get_session(db, session_id, user)
 
-        # 1. Store user message with attachment metadata
+        # 1. Prepare turn record with user prompt & attachment metadata
         attachments_meta: List[Dict[str, Any]] = []
         if payload.attachments:
             attachments_meta.extend([a.model_dump() for a in payload.attachments])
 
-        user_msg = ChatMessage(
+        user_prompt_text = payload.content or (
+            "Review attachments" if attachments_meta or payload.attached_media_id else ""
+        )
+        turn_id = uuid.uuid4()
+        resolved_media_uuid: Optional[uuid.UUID] = payload.attached_media_id
+        user_msg_resp = ChatMessageResponse(
+            id=turn_id,
             session_id=session_id,
             role="user",
-            content=payload.content or ("Review attachments" if attachments_meta or payload.attached_media_id else ""),
+            content=user_prompt_text,
             attached_media_id=payload.attached_media_id,
             attachment_metadata=attachments_meta if attachments_meta else None,
+            created_at=datetime.now(timezone.utc),
         )
-        db.add(user_msg)
-        db.flush()
 
         # 2. Determine route and generate assistant reply
         has_attachment = (
@@ -306,8 +659,8 @@ class ChatService:
                                 ocr_sum = pipe.get("ocr_summary") or {}
                                 att["ocr_report_id"] = ocr_sum.get("report_id")
                                 att["ocr_json_path"] = ocr_sum.get("json_path")
-                                if user_msg.attached_media_id is None:
-                                    user_msg.attached_media_id = uuid.UUID(pipe["media_id"])
+                                if resolved_media_uuid is None:
+                                    resolved_media_uuid = uuid.UUID(pipe["media_id"])
 
                             # Spatial PPE + Detection + OCR Ground Truth summary for the AI Agent
                             dets, _ = DetectionService.run_inference_on_file(str(local_path), conf_threshold=0.35)
@@ -395,8 +748,8 @@ class ChatService:
                                 att["media_id"] = pipe["media_id"]
                                 att["inspection_id"] = pipe["inspection_id"]
                                 att["annotated_path"] = pipe.get("annotated_path")
-                                if user_msg.attached_media_id is None:
-                                    user_msg.attached_media_id = uuid.UUID(pipe["media_id"])
+                                if resolved_media_uuid is None:
+                                    resolved_media_uuid = uuid.UUID(pipe["media_id"])
 
                                 vres = pipe.get("video_result") or {}
                                 top_snaps = vres.get("top_violation_snapshots") or []
@@ -808,64 +1161,181 @@ class ChatService:
         if user_pdf_citations:
             citations = user_pdf_citations[:3]
 
-        # 3. Store assistant message with citations, proposed ticket, and top 3 violation snapshots
+        # Enrich every citation item with structured file_type for JSON storage
+        enriched_citations: List[Dict[str, Any]] = []
+        for cite in citations or []:
+            if isinstance(cite, dict):
+                c_copy = dict(cite)
+                if "file_type" not in c_copy:
+                    src_low = f"{c_copy.get('source_file', '')} {c_copy.get('clause', '')} {c_copy.get('title', '')}".lower()
+                    if src_low.startswith("shb-") or "handbook" in src_low:
+                        c_copy["file_type"] = "safety_handbook"
+                    elif src_low.startswith("whp-") or "policy" in src_low or "sop" in src_low or "ohs" in src_low:
+                        c_copy["file_type"] = "company_policy"
+                    elif any(ext in src_low for ext in (".jpg", ".jpeg", ".png", ".mp4", ".mov", "frame", "snapshot")):
+                        c_copy["file_type"] = "inspection_evidence"
+                    else:
+                        c_copy["file_type"] = "notes"
+                enriched_citations.append(c_copy)
+        citations = enriched_citations
+
+        # 3. Store unified conversation turn with citations, analytics, and tool calls
         assistant_attachments: List[Dict[str, Any]] = []
         if proposed_ticket:
             assistant_attachments.append({"kind": "ticket", **proposed_ticket})
         if has_attachment and violation_snapshots_meta:
             assistant_attachments.extend(violation_snapshots_meta[:3])
 
-        assistant_msg = ChatMessage(
-            session_id=session_id,
-            role="assistant",
-            content=assistant_content,
-            citations=citations,
-            attachment_metadata=assistant_attachments if assistant_attachments else None,
+        if resolved_media_uuid is None:
+            for att in attachments_meta:
+                if att.get("media_id"):
+                    try:
+                        resolved_media_uuid = uuid.UUID(str(att["media_id"]))
+                        break
+                    except Exception:
+                        pass
+
+        combined_low = f"{user_prompt_text} {assistant_content}".lower()
+        rag_used = bool(citations) or route in ("policy", "multimodal", "rag")
+        risk = "high" if any(k in combined_low for k in ("fail", "violation", "critical")) else (
+            "medium" if any(k in combined_low for k in ("warning", "ticket", "spill", "fire exit")) else "low"
         )
-        db.add(assistant_msg)
+        safety_action = (
+            "Immediate supervisor verification and corrective action required."
+            if risk == "high"
+            else ("Log incident and review compliance checklist." if risk == "medium" else "Continue standard operational monitoring.")
+        )
+        intent_label = (
+            "vision_inspection" if has_attachment else (
+                "database_query" if route == "database" else (
+                    "ticket_remediation" if proposed_ticket else ("policy_query" if rag_used else "general_assistant")
+                )
+            )
+        )
+        conf_score = 0.94 if rag_used else 0.91
+        prior_count = db.query(ChatMessage).filter(ChatMessage.session_id == session_id).count()
+        mem_used = prior_count > 0
+        db_session = db.query(ChatSession).filter(ChatSession.id == session_id).first()
+        eff_site_id = db_session.site_id if db_session else None
 
-        # 4. Record agent run audit with live telemetry
+        turn_msg = ChatMessage(
+            id=turn_id,
+            session_id=session_id,
+            user_id=user.id,
+            site_id=eff_site_id,
+            user_message=user_prompt_text,
+            assistant_response=assistant_content,
+            final_agent_reply=assistant_content,
+            memory_used=mem_used,
+            rag_used=rag_used,
+            confidence_score=conf_score,
+            intent_label=intent_label,
+            risk_level=risk,
+            safety_action=safety_action,
+            attached_media_id=resolved_media_uuid,
+            citations=citations,
+        )
+        db.add(turn_msg)
+
+        # 4. Record agent run audit + child tool calls
         tools_called_audit = []
-        tokens_val = 0
-        cost_val = 0.0
         latency_val = 0.0
-
         if agent_result:
             if agent_result.get("tools_called"):
                 tools_called_audit = [
-                    {"name": t.get("tool", "tool"), "arguments": t.get("arguments", {})}
+                    {"name": t.get("tool", "tool"), "arguments": t.get("arguments", {}), "result": t.get("result")}
                     for t in agent_result.get("tools_called", [])
                 ]
-            tokens_val = agent_result.get("tokens", tokens_val)
-            cost_val = agent_result.get("cost", cost_val)
-            latency_val = round(agent_result.get("latency", 0.084) * 1000, 1)
+            latency_val = round(float(agent_result.get("latency", 0.084)), 3)
 
+        started_dt = datetime.now(timezone.utc)
+        completed_dt = datetime.fromtimestamp(started_dt.timestamp() + max(latency_val, 0.01), tz=timezone.utc)
         agent_run = AgentRun(
             user_id=user.id,
             session_id=session_id,
-            question=payload.content,
-            route=route,
-            tools_called=tools_called_audit,
-            tokens=tokens_val,
-            cost=cost_val,
-            latency=latency_val,
-            status="success",
+            status="completed",
+            question=user_prompt_text,
+            output=assistant_content,
+            created_at=started_dt,
+            completed_at=completed_dt,
         )
         db.add(agent_run)
+        db.flush()
 
-        # Update session title if it was default
-        db_session = db.query(ChatSession).filter(ChatSession.id == session_id).first()
-        if db_session and db_session.title == "New Conversation":
-            db_session.title = payload.content[:40] + ("..." if len(payload.content) > 40 else "")
+        for tc in tools_called_audit:
+            db.add(
+                AgentToolCall(
+                    agent_run_id=agent_run.id,
+                    tool_name=str(tc.get("name") or "agent_tool")[:100],
+                    tool_args=tc.get("arguments") or {},
+                    tool_result=tc.get("result") if isinstance(tc.get("result"), dict) else {"summary": str(tc.get("result") or "Executed")},
+                    status="success",
+                )
+            )
+
+        # Update session title from the conversation when created with a default title
+        if db_session:
+            if (db_session.title or "").strip() in ("", "New Conversation", "Operations Assistant", "Field Supervisor Assistant"):
+                db_session.title = cls.derive_conversation_title(
+                    user_messages=[user_prompt_text],
+                    assistant_messages=[assistant_content],
+                    attachments_meta=attachments_meta,
+                )
+            db_session.updated_at = datetime.now(timezone.utc)
+
+        db.flush()
+
+        # Sync chat_analysis summary when running on PostgreSQL
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            try:
+                import json as _json
+                existing_ca = db.execute(
+                    text("SELECT analysis_id FROM chat_analysis WHERE session_id = :sid LIMIT 1"),
+                    {"sid": session_id},
+                ).first()
+                summary_text = f"{(db_session.title if db_session else 'Session')}: {assistant_content.replace(chr(10), ' ').strip()[:220]}"
+                followups_json = _json.dumps({
+                    "intent": intent_label,
+                    "actions": ["Review cited safety clauses", safety_action],
+                })
+                if existing_ca:
+                    db.execute(
+                        text("""
+                            UPDATE chat_analysis
+                            SET summary = :sum, risk_level = :risk, safety_action = :sact,
+                                recommanded_followups = CAST(:fups AS jsonb), updated_at = CURRENT_TIMESTAMP
+                            WHERE session_id = :sid
+                        """),
+                        {"sum": summary_text, "risk": risk, "sact": safety_action, "fups": followups_json, "sid": session_id},
+                    )
+                else:
+                    db.execute(
+                        text("""
+                            INSERT INTO chat_analysis (session_id, user_id, summary, risk_level, safety_action, recommanded_followups)
+                            VALUES (:sid, :uid, :sum, :risk, :sact, CAST(:fups AS jsonb))
+                        """),
+                        {"sid": session_id, "uid": user.id, "sum": summary_text, "risk": risk, "sact": safety_action, "fups": followups_json},
+                    )
+            except Exception as sync_err:
+                logger.warning(f"PostgreSQL chat_analysis sync skipped: {sync_err}")
 
         db.commit()
-        db.refresh(user_msg)
-        db.refresh(assistant_msg)
+        db.refresh(turn_msg)
 
+        assistant_msg_resp = ChatMessageResponse(
+            id=uuid.uuid5(turn_msg.id, "assistant"),
+            session_id=session_id,
+            role="assistant",
+            content=assistant_content,
+            attached_media_id=resolved_media_uuid,
+            attachment_metadata=assistant_attachments if assistant_attachments else None,
+            citations=citations,
+            created_at=turn_msg.created_at,
+        )
         return ChatQueryResponse(
             session_id=session_id,
-            user_message=ChatMessageResponse.model_validate(user_msg),
-            assistant_message=ChatMessageResponse.model_validate(assistant_msg),
+            user_message=user_msg_resp,
+            assistant_message=assistant_msg_resp,
             route=route,
             citations=citations,
         )

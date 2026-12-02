@@ -111,13 +111,13 @@ class DetectionService:
 
     @classmethod
     def get_weights_path(cls) -> str:
-        """Return resolved path to primary YOLO weights (best_3.pt), or fallback weights path."""
+        """Return primary resolved weights file path (best_3.pt or fallback)."""
         paths = cls.get_model_paths()
         if "best_3.pt" in paths:
             return paths["best_3.pt"]
-        if paths:
-            return next(iter(paths.values()))
-        return os.path.abspath(settings.YOLO_MODEL_PATH)
+        if "best_2.pt" in paths:
+            return paths["best_2.pt"]
+        return next(iter(paths.values()), os.path.abspath(settings.YOLO_MODEL_PATH))
 
     @classmethod
     def load_models(cls) -> Dict[str, Any]:

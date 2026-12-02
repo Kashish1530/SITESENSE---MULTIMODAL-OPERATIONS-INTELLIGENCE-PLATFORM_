@@ -83,6 +83,7 @@ class TicketService:
         ticket.approved_by = approver.id
         ticket.approved_at = datetime.now(timezone.utc)
         if resolution_notes:
+            ticket.resolution_notes = resolution_notes
             ticket.description = f"{ticket.description}\n[Manager Notes]: {resolution_notes}"
 
         db.commit()

@@ -30,9 +30,9 @@ def generate_cross_site_summary(limit_inspections: int = 20) -> Dict[str, Any]:
 
     # 1. Total inspections analyzed
     cur.execute("""
-        SELECT i.id, i.created_at, i.status, s.id as site_id, s.name as site_name
+        SELECT i.inspection_id AS id, i.created_at, i.status, s.site_id AS site_id, s.name AS site_name
         FROM inspections i
-        JOIN sites s ON i.site_id = s.id
+        JOIN sites s ON i.site_id = s.site_id
         ORDER BY i.created_at DESC
         LIMIT %s;
     """, (limit_inspections,))
@@ -47,11 +47,11 @@ def generate_cross_site_summary(limit_inspections: int = 20) -> Dict[str, Any]:
 
     # 2. Findings across these inspections
     cur.execute("""
-        SELECT f.id, f.inspection_id, f.status, r.id as rule_id, r.name as rule_name, r.policy_ref, i.site_id, s.name as site_name
+        SELECT f.findings_id AS id, f.inspection_id, f.status, r.rules_id AS rule_id, r.rule_name AS rule_name, r.policy_ref, i.site_id, s.name AS site_name
         FROM findings f
-        JOIN rules r ON f.rule_id = r.id
-        JOIN inspections i ON f.inspection_id = i.id
-        JOIN sites s ON i.site_id = s.id
+        JOIN rules r ON f.rule_id = r.rules_id
+        JOIN inspections i ON f.inspection_id = i.inspection_id
+        JOIN sites s ON i.site_id = s.site_id
         WHERE f.inspection_id::text = ANY(%s);
     """, (inspection_ids,))
     findings = cur.fetchall()

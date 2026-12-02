@@ -44,7 +44,7 @@ def raise_ticket(finding_id: str, description: str) -> Dict[str, Any]:
         cur = conn.cursor(cursor_factory=RealDictCursor)
 
         # Check if finding exists
-        cur.execute("SELECT id, status, rule_id FROM findings WHERE id::text = %s;", (finding_id,))
+        cur.execute("SELECT findings_id AS id, inspection_id, status, rule_id FROM findings WHERE findings_id::text = %s;", (finding_id,))
         finding = cur.fetchone()
         if not finding:
             cur.close()
@@ -53,10 +53,10 @@ def raise_ticket(finding_id: str, description: str) -> Dict[str, Any]:
 
         # Insert ticket strictly in 'proposed' status (Human Approval Gate)
         cur.execute("""
-            INSERT INTO tickets (finding_id, status)
-            VALUES (%s, 'proposed')
-            RETURNING id, finding_id, status, created_at;
-        """, (finding_id,))
+            INSERT INTO ticket (findings_id, inspection_id, title, description, status)
+            VALUES (%s, %s, %s, %s, 'proposed')
+            RETURNING ticket_id AS id, findings_id AS finding_id, status, created_at;
+        """, (finding_id, finding.get("inspection_id"), "Remediation Ticket", description))
         ticket = cur.fetchone()
 
         cur.close()
@@ -90,7 +90,10 @@ def approve_ticket(ticket_id: str, approver_user_id: str) -> Dict[str, Any]:
         cur = conn.cursor(cursor_factory=RealDictCursor)
 
         # Verify approver exists in users table
-        cur.execute("SELECT id, name, role FROM users WHERE id::text = %s;", (approver_user_id,))
+        cur.execute(
+            "SELECT user_id AS id, TRIM(CONCAT_WS(' ', first_name, last_name)) AS name, role FROM users WHERE user_id::text = %s;",
+            (approver_user_id,),
+        )
         approver = cur.fetchone()
         if not approver:
             cur.close()
@@ -99,12 +102,13 @@ def approve_ticket(ticket_id: str, approver_user_id: str) -> Dict[str, Any]:
 
         # Update ticket status to 'approved' and assign approver
         cur.execute("""
-            UPDATE tickets
+            UPDATE ticket
             SET status = 'approved',
                 approved_by = %s,
-                approved_at = CURRENT_TIMESTAMP
-            WHERE id::text = %s
-            RETURNING id, finding_id, status, approved_by, approved_at, created_at;
+                approved_at = CURRENT_TIMESTAMP,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE ticket_id::text = %s
+            RETURNING ticket_id AS id, findings_id AS finding_id, status, approved_by, approved_at, created_at;
         """, (approver_user_id, ticket_id))
         updated = cur.fetchone()
 

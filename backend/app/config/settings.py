@@ -1,6 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
-from typing import List, Optional, Union
+from typing import Any, List, Optional, Union
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL
@@ -164,6 +164,20 @@ class Settings(BaseSettings):
             values["DATABASE_URL"] = url.render_as_string(hide_password=False)
 
         return values
+
+    @field_validator("DEBUG", mode="before")
+    @classmethod
+    def assemble_debug(cls, v: Any) -> bool:
+        """Parse boolean debug flag handling non-standard env strings like 'release'."""
+        if isinstance(v, bool):
+            return v
+        if isinstance(v, str):
+            clean = v.strip().lower()
+            if clean in ("true", "1", "yes", "on", "debug", "dev", "development"):
+                return True
+            if clean in ("false", "0", "no", "off", "release", "prod", "production"):
+                return False
+        return bool(v)
 
     @field_validator("DATABASE_URL", mode="before")
     @classmethod

@@ -35,7 +35,7 @@ class ConversationMemory:
                     cur.execute("""
                         CREATE TABLE IF NOT EXISTS site_memory (
                             id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                            site_id UUID REFERENCES sites(id) ON DELETE CASCADE,
+                            site_id UUID REFERENCES sites(site_id) ON DELETE CASCADE,
                             site_name VARCHAR(255),
                             key VARCHAR(100) NOT NULL,
                             value TEXT NOT NULL,
@@ -81,7 +81,7 @@ class ConversationMemory:
                 with conn.cursor() as cur:
                     # Look up site_id UUID from name or ID string
                     cur.execute("""
-                        SELECT id FROM sites WHERE name ILIKE %s OR id::text = %s LIMIT 1;
+                        SELECT site_id FROM sites WHERE name ILIKE %s OR site_id::text = %s LIMIT 1;
                     """, (f"%{site_identifier}%", site_identifier))
                     row = cur.fetchone()
                     site_id = row[0] if row else None

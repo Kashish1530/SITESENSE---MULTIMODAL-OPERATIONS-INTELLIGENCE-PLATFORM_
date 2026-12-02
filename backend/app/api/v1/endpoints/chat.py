@@ -69,6 +69,21 @@ def get_chat_session(
     return ChatService.get_session(db, session_id, current_user)
 
 
+@router.delete(
+    "/sessions/{session_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete Chat Session",
+    description="Deletes a chat session and its message history.",
+)
+def delete_chat_session(
+    session_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> None:
+    """Delete a chat session owned by the user."""
+    ChatService.delete_session(db, session_id, current_user)
+
+
 @router.get(
     "/sessions/{session_id}/messages",
     response_model=PaginatedResponse[ChatMessageResponse],

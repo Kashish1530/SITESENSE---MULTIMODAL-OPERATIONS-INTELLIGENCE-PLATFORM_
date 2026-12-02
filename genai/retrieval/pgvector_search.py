@@ -13,6 +13,7 @@ from sentence_transformers import SentenceTransformer
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
+load_dotenv(PROJECT_ROOT / "backend" / ".env")
 load_dotenv(PROJECT_ROOT / ".env")
 
 MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
@@ -26,6 +27,9 @@ model = SentenceTransformer(MODEL_NAME)
 
 
 def get_connection():
+    db_url = os.getenv("DATABASE_URL")
+    if db_url and not os.getenv("DB_HOST"):
+        return psycopg2.connect(db_url, connect_timeout=15)
     return psycopg2.connect(
         host=os.getenv("DB_HOST"),
         port=os.getenv("DB_PORT", "5432"),
@@ -74,15 +78,16 @@ def semantic_search(
 
     sql = """
         SELECT
-            chunk_id,
-            document_id,
-            document_type,
-            source_file,
-            page_number,
-            chunk_index,
-            content,
-            1 - (embedding <=> %s::vector) AS similarity
-        FROM document_chunks
+            dc.doc_chunk_id::text,
+            dc.doc_id,
+            CASE WHEN dc.doc_id ILIKE 'SHB-%%' THEN 'handbook' ELSE 'policy' END AS document_type,
+            COALESCE(d.source_file, dc.doc_id) AS source_file,
+            dc.page_number,
+            dc.doc_index,
+            dc.content,
+            1 - (dc.embeddings <=> %s::vector) AS similarity
+        FROM document_chunks dc
+        LEFT JOIN document d ON dc.doc_id = d.doc_id
     """
 
     params = [vector_string]
@@ -93,11 +98,13 @@ def semantic_search(
                 "document_type must be 'policy', 'handbook', or None."
             )
 
-        sql += " WHERE document_type = %s"
-        params.append(document_type)
+        if document_type == "handbook":
+            sql += " WHERE dc.doc_id ILIKE 'SHB-%%'"
+        else:
+            sql += " WHERE dc.doc_id NOT ILIKE 'SHB-%%'"
 
     sql += """
-        ORDER BY embedding <=> %s::vector
+        ORDER BY dc.embeddings <=> %s::vector
         LIMIT %s;
     """
 

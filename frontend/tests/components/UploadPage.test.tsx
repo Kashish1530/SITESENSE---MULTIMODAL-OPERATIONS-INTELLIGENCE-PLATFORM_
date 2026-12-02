@@ -75,4 +75,73 @@ describe('UploadPage component', () => {
 
         expect(await screen.findByText(/Compiling All Data Points/i)).toBeInTheDocument()
     })
+
+    it('enlarges uploaded photos, videos, and docs and allows swapping across all selected files', async () => {
+        vi.spyOn(URL, 'createObjectURL')
+            .mockReturnValueOnce('blob:mock-upload-image-1')
+            .mockReturnValueOnce('blob:mock-upload-video-2')
+            .mockReturnValueOnce('blob:mock-upload-pdf-3')
+        vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+
+        const { container } = render(
+            <UploadPage
+                currentUser={adminUser}
+                inspections={INSPECTIONS}
+                evidence={[]}
+                onInspect={vi.fn()}
+                onNavigate={vi.fn()}
+            />
+        )
+
+        const fileInput = container.querySelector('input[type="file"][multiple]') as HTMLInputElement
+        expect(fileInput).not.toBeNull()
+
+        const file1 = new File(['fake-image-1'], 'helmet-check.png', {
+            type: 'image/png',
+        })
+        const file2 = new File(['fake-video-2'], 'dock-camera.mp4', {
+            type: 'video/mp4',
+        })
+        const file3 = new File(['%PDF-1.4'], 'audit-checklist.pdf', {
+            type: 'application/pdf',
+        })
+        fireEvent.change(fileInput, { target: { files: [file1, file2, file3] } })
+
+        const enlargePdfBtn = await screen.findByRole('button', {
+            name: 'Enlarge audit-checklist.pdf',
+        })
+        fireEvent.click(enlargePdfBtn)
+
+        expect(
+            await screen.findByRole('dialog', {
+                name: 'Enlarged preview of audit-checklist.pdf',
+            }),
+        ).toBeInTheDocument()
+        expect(screen.getByTitle('PDF preview of audit-checklist.pdf')).toBeInTheDocument()
+        expect(screen.getByText('3 / 3')).toBeInTheDocument()
+
+        // Swap to video via Previous button
+        fireEvent.click(screen.getByRole('button', { name: 'Previous photo' }))
+        expect(
+            await screen.findByRole('dialog', {
+                name: 'Enlarged preview of dock-camera.mp4',
+            }),
+        ).toBeInTheDocument()
+        expect(screen.getByLabelText('Video player for dock-camera.mp4')).toBeInTheDocument()
+        expect(screen.getByText('2 / 3')).toBeInTheDocument()
+
+        // Swap to photo via Previous button
+        fireEvent.click(screen.getByRole('button', { name: 'Previous photo' }))
+        expect(
+            await screen.findByRole('dialog', {
+                name: 'Enlarged preview of helmet-check.png',
+            }),
+        ).toBeInTheDocument()
+        expect(screen.getByText('1 / 3')).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Close image preview' }))
+        expect(
+            screen.queryByRole('dialog', { name: 'Enlarged preview of helmet-check.png' }),
+        ).not.toBeInTheDocument()
+    })
 })

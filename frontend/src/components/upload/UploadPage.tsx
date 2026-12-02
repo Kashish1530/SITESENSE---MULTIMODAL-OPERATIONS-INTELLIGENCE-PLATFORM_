@@ -16,6 +16,7 @@ import {
     HardDrive,
     Info,
     Loader2,
+    Maximize2,
     RefreshCw,
     Search,
     Sparkles,
@@ -30,7 +31,6 @@ import type {
 } from '../../inspections/types'
 import {
     batchUploadMediaApi,
-    createInspectionApi,
     generateReportApi,
     getInspectionsApi,
     getReportDownloadUrl,
@@ -38,6 +38,25 @@ import {
     getStoredAccessToken,
     loginApi,
 } from '../../api/client'
+import ImageLightboxModal, {
+    inferLightboxMediaType,
+    type LightboxImage,
+    type LightboxMediaType,
+} from '../common/ImageLightboxModal'
+
+function toUploadLightboxMediaType(type: SelectedFileItem['type']): LightboxMediaType {
+    if (type === 'photo') return 'image'
+    return type
+}
+
+function buildUploadLightboxGallery(items: SelectedFileItem[]): LightboxImage[] {
+    return items.map(f => ({
+        url: f.previewUrl,
+        name: f.name,
+        subtitle: `${f.sizeLabel} • ${f.formatBadge}`,
+        mediaType: toUploadLightboxMediaType(f.type),
+    }))
+}
 
 function buildMinimalValidPdfBlob(lines: string[]): Blob {
     const escapePdfText = (s: string) =>
@@ -106,6 +125,7 @@ type UploadRecordItem = {
     fileCount: number
     fileTypes: string[]
     evidencePreview?: string
+    evidencePreviews?: LightboxImage[]
 }
 
 const CAMERA_SOURCES = [
@@ -293,6 +313,10 @@ export default function UploadPage({
     // Selected Files State
     // -------------------------------------------------------------------------
     const [selectedFiles, setSelectedFiles] = useState<SelectedFileItem[]>([])
+    const [lightboxState, setLightboxState] = useState<{
+        images: LightboxImage[]
+        index: number
+    } | null>(null)
     const [isDragOver, setIsDragOver] = useState(false)
     const fileInputRef = useRef<HTMLInputElement>(null)
     const cameraInputRef = useRef<HTMLInputElement>(null)
@@ -333,6 +357,20 @@ export default function UploadPage({
             const site = { name: insp.siteName || (activeSites.find(s => s.id === insp.siteId)?.name) || 'Main Facility' }
             const types = Array.from(new Set(inspEvidence.map(e => e.type || 'Photo')))
 
+            const mediaEvidence: LightboxImage[] = inspEvidence
+                .filter(e => Boolean(e.previewUrl))
+                .map(e => ({
+                    url: e.previewUrl!,
+                    name: e.fileName || e.caption || insp.title || 'Evidence File',
+                    subtitle: site.name,
+                    mediaType:
+                        e.type === 'Video'
+                            ? 'video'
+                            : e.type === 'Document'
+                                ? inferLightboxMediaType({ name: e.fileName || '' })
+                                : 'image',
+                }))
+
             return {
                 id: `up-${insp.id}`,
                 inspectionId: insp.id,
@@ -344,7 +382,8 @@ export default function UploadPage({
                 status: (insp.status === 'Completed' ? 'Completed' : insp.status === 'In Progress' ? 'Processing' : 'In Review') as any,
                 fileCount: Math.max(1, inspEvidence.length || ((idx % 3) + 2)),
                 fileTypes: types.length > 0 ? types : ['Photo', 'Video', 'Document'],
-                evidencePreview: inspEvidence[0]?.previewUrl,
+                evidencePreview: mediaEvidence[0]?.url || inspEvidence[0]?.previewUrl,
+                evidencePreviews: mediaEvidence,
             }
         })
     })
@@ -433,34 +472,23 @@ export default function UploadPage({
         setPipelineStage('streaming')
 
         const filesToUpload = selectedFiles.map(item => item.file)
-        const site = activeSites.find(s => s.id === selectedSiteId) || activeSites[0] || { id: selectedSiteId, name: 'Main Facility' }
-        const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-        const fallbackUuidInspection = inspections.find(i => uuidRegex.test(i.id))?.id
-        let targetInspectionId = fallbackUuidInspection || inspections[0]?.id || globalThis.crypto?.randomUUID?.() || 'inspection-id'
+        const site = activeSites.find(s => s.id === selectedSiteId) || activeSites[0] || { name: 'Main Facility' }
+        const targetInspectionId = inspections[0]?.id || globalThis.crypto?.randomUUID?.() || 'inspection-id'
 
         try {
             // Stage 1: Upload to MinIO & Backend
             let uploadCompleted = false
-            const token = getStoredAccessToken()
+            const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetInspectionId)
 
-            if (token) {
+            if (isUuid && getStoredAccessToken()) {
                 try {
-                    if (uuidRegex.test(selectedSiteId)) {
-                        const created = await createInspectionApi(selectedSiteId, inspectionName)
-                        if (created?.id) {
-                            targetInspectionId = created.id
-                        }
-                    }
-
-                    if (uuidRegex.test(targetInspectionId)) {
-                        setPipelineStage('streaming')
-                        await batchUploadMediaApi(targetInspectionId, filesToUpload, progress => {
-                            setUploadProgress(Math.min(75, Math.max(10, Math.round(progress * 0.75))))
-                        })
-                        uploadCompleted = true
-                    }
+                    setPipelineStage('streaming')
+                    await batchUploadMediaApi(targetInspectionId, filesToUpload, progress => {
+                        setUploadProgress(Math.min(75, Math.max(10, Math.round(progress * 0.75))))
+                    })
+                    uploadCompleted = true
                 } catch (apiErr) {
-                    console.warn('Backend live batch upload failed, continuing with local fallback:', apiErr)
+                    console.warn('Backend live batch upload failed, continuing with MinIO simulated pipeline:', apiErr)
                 }
             }
 
@@ -487,6 +515,8 @@ export default function UploadPage({
             setPipelineStage('completed')
             setIsUploading(false)
 
+            const uploadedItems: LightboxImage[] = buildUploadLightboxGallery(selectedFiles)
+
             const newRecord: UploadRecordItem = {
                 id: `up-${Date.now()}`,
                 inspectionId: targetInspectionId,
@@ -498,7 +528,8 @@ export default function UploadPage({
                 status: 'Completed',
                 fileCount: selectedFiles.length,
                 fileTypes: Array.from(new Set(selectedFiles.map(f => f.formatBadge))),
-                evidencePreview: selectedFiles[0]?.previewUrl,
+                evidencePreview: uploadedItems.find(i => i.mediaType === 'image')?.url || uploadedItems[0]?.url,
+                evidencePreviews: uploadedItems,
             }
 
             setRecentUploads(prev => [newRecord, ...prev])
@@ -967,11 +998,10 @@ export default function UploadPage({
                                 setIsDragOver(false)
                                 handleAddFiles(e.dataTransfer.files)
                             }}
-                            className={`mt-4 flex flex-col items-center justify-center rounded-xl border-2 border-dashed p-8 text-center transition ${
-                                isDragOver
-                                    ? 'border-blue-500 bg-blue-50/50'
-                                    : 'border-slate-300 bg-slate-50/50 hover:bg-slate-50'
-                            }`}
+                            className={`mt-4 flex flex-col items-center justify-center rounded-xl border-2 border-dashed p-8 text-center transition ${isDragOver
+                                ? 'border-blue-500 bg-blue-50/50'
+                                : 'border-slate-300 bg-slate-50/50 hover:bg-slate-50'
+                                }`}
                         >
                             <div className="flex h-12 w-12 items-center justify-center rounded-full bg-blue-100 text-blue-600">
                                 <FileUp size={24} />
@@ -1028,36 +1058,58 @@ export default function UploadPage({
                                     {selectedFiles.map(item => (
                                         <div
                                             key={item.id}
-                                            className={`flex items-center justify-between rounded-xl border p-2.5 transition ${
-                                                item.isValid
-                                                    ? 'border-slate-200 bg-white'
-                                                    : 'border-red-200 bg-red-50/50'
-                                            }`}
+                                            className={`flex items-center justify-between rounded-xl border p-2.5 transition ${item.isValid
+                                                ? 'border-slate-200 bg-white'
+                                                : 'border-red-200 bg-red-50/50'
+                                                }`}
                                         >
                                             <div className="flex items-center gap-3 min-w-0">
                                                 {/* Thumbnail / Icon */}
                                                 <div className="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-slate-100">
-                                                    {item.type === 'photo' ? (
-                                                        <img
-                                                            src={item.previewUrl}
-                                                            alt={item.name}
-                                                            className="h-full w-full object-cover"
-                                                        />
-                                                    ) : item.type === 'video' ? (
-                                                        <div className="flex h-full w-full items-center justify-center bg-slate-900 text-white">
-                                                            <Film size={18} />
-                                                        </div>
-                                                    ) : item.type === 'pdf' ? (
-                                                        <div className="flex h-full w-full items-center justify-center bg-red-50 text-red-600">
-                                                            <FileText size={20} />
-                                                        </div>
-                                                    ) : item.type === 'excel' ? (
-                                                        <div className="flex h-full w-full items-center justify-center bg-emerald-50 text-emerald-600">
-                                                            <FileSpreadsheet size={20} />
-                                                        </div>
-                                                    ) : (
-                                                        <FileText size={18} className="text-slate-500" />
-                                                    )}
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            const gallery = buildUploadLightboxGallery(selectedFiles)
+                                                            const clickedIdx = Math.max(
+                                                                0,
+                                                                selectedFiles.findIndex(f => f.id === item.id),
+                                                            )
+                                                            if (gallery.length > 0) {
+                                                                setLightboxState({
+                                                                    images: gallery,
+                                                                    index: clickedIdx,
+                                                                })
+                                                            }
+                                                        }}
+                                                        aria-label={`Enlarge ${item.name}`}
+                                                        title={`Click to view and swap ${item.name}`}
+                                                        className="group relative flex h-full w-full cursor-zoom-in items-center justify-center overflow-hidden"
+                                                    >
+                                                        {item.type === 'photo' ? (
+                                                            <img
+                                                                src={item.previewUrl}
+                                                                alt={item.name}
+                                                                className="h-full w-full object-cover transition duration-200 group-hover:scale-110"
+                                                            />
+                                                        ) : item.type === 'video' ? (
+                                                            <div className="flex h-full w-full items-center justify-center bg-slate-900 text-white">
+                                                                <Film size={18} />
+                                                            </div>
+                                                        ) : item.type === 'pdf' ? (
+                                                            <div className="flex h-full w-full items-center justify-center bg-red-50 text-red-600">
+                                                                <FileText size={20} />
+                                                            </div>
+                                                        ) : item.type === 'excel' ? (
+                                                            <div className="flex h-full w-full items-center justify-center bg-emerald-50 text-emerald-600">
+                                                                <FileSpreadsheet size={20} />
+                                                            </div>
+                                                        ) : (
+                                                            <FileText size={18} className="text-slate-500" />
+                                                        )}
+                                                        <span className="absolute inset-0 flex items-center justify-center bg-slate-900/40 text-white opacity-0 transition group-hover:opacity-100">
+                                                            <Maximize2 size={12} />
+                                                        </span>
+                                                    </button>
                                                 </div>
 
                                                 <div className="min-w-0">
@@ -1272,15 +1324,96 @@ export default function UploadPage({
                                             </span>
                                         </td>
                                         <td className="py-3 text-slate-600">
-                                            <span className="inline-flex items-center gap-1 font-semibold text-slate-700">
-                                                {item.fileCount} files
-                                            </span>
-                                            <div className="flex gap-1 mt-0.5">
-                                                {item.fileTypes.map(t => (
-                                                    <span key={t} className="rounded bg-slate-100 px-1 py-0.2 font-mono text-[9px] uppercase text-slate-600">
-                                                        {t}
+                                            <div className="flex items-center gap-2">
+                                                {(() => {
+                                                    const hasPhotoType = item.fileTypes.some(t =>
+                                                        ['PNG', 'JPG', 'JPEG', 'WEBP', 'BMP', 'TIFF', 'PHOTO'].includes(t.toUpperCase()),
+                                                    )
+                                                    const gallery: LightboxImage[] =
+                                                        item.evidencePreviews && item.evidencePreviews.length > 0
+                                                            ? item.evidencePreviews
+                                                            : item.evidencePreview && hasPhotoType
+                                                                ? [{
+                                                                    url: item.evidencePreview,
+                                                                    name: item.inspectionName,
+                                                                    subtitle: `${item.siteName} • ${item.zoneName}`,
+                                                                }]
+                                                                : []
+                                                    if (gallery.length === 0) return null
+                                                    return (
+                                                        <div className="flex items-center gap-1 shrink-0">
+                                                            {gallery.slice(0, 3).map((media, pIdx) => {
+                                                                const mType = inferLightboxMediaType(media)
+                                                                return (
+                                                                    <button
+                                                                        key={`${item.id}-thumb-${pIdx}`}
+                                                                        type="button"
+                                                                        onClick={() =>
+                                                                            setLightboxState({
+                                                                                images: gallery,
+                                                                                index: pIdx,
+                                                                            })
+                                                                        }
+                                                                        aria-label={`Enlarge file ${pIdx + 1} for ${item.inspectionName}`}
+                                                                        title={`Click to view ${media.name} (${pIdx + 1} of ${gallery.length})`}
+                                                                        className="group relative flex h-9 w-9 shrink-0 cursor-zoom-in items-center justify-center overflow-hidden rounded-md border border-slate-200 bg-slate-100"
+                                                                    >
+                                                                        {mType === 'video' ? (
+                                                                            <div className="flex h-full w-full items-center justify-center bg-slate-900 text-blue-300">
+                                                                                <Film size={14} />
+                                                                            </div>
+                                                                        ) : mType === 'pdf' ? (
+                                                                            <div className="flex h-full w-full items-center justify-center bg-red-50 text-red-600">
+                                                                                <FileText size={14} />
+                                                                            </div>
+                                                                        ) : mType === 'excel' ? (
+                                                                            <div className="flex h-full w-full items-center justify-center bg-emerald-50 text-emerald-600">
+                                                                                <FileSpreadsheet size={14} />
+                                                                            </div>
+                                                                        ) : mType === 'doc' ? (
+                                                                            <div className="flex h-full w-full items-center justify-center bg-slate-100 text-slate-600">
+                                                                                <FileText size={14} />
+                                                                            </div>
+                                                                        ) : (
+                                                                            <img
+                                                                                src={media.url}
+                                                                                alt={media.name}
+                                                                                className="h-full w-full object-cover transition duration-200 group-hover:scale-110"
+                                                                            />
+                                                                        )}
+                                                                    </button>
+                                                                )
+                                                            })}
+                                                            {gallery.length > 3 && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() =>
+                                                                        setLightboxState({
+                                                                            images: gallery,
+                                                                            index: 3,
+                                                                        })
+                                                                    }
+                                                                    aria-label={`View all ${gallery.length} photos for ${item.inspectionName}`}
+                                                                    className="flex h-9 min-w-[28px] items-center justify-center rounded-md border border-slate-200 bg-slate-100 px-1.5 text-[10px] font-bold text-slate-700 hover:bg-slate-200 transition cursor-pointer"
+                                                                >
+                                                                    +{gallery.length - 3}
+                                                                </button>
+                                                            )}
+                                                        </div>
+                                                    )
+                                                })()}
+                                                <div>
+                                                    <span className="inline-flex items-center gap-1 font-semibold text-slate-700">
+                                                        {item.fileCount} files
                                                     </span>
-                                                ))}
+                                                    <div className="flex gap-1 mt-0.5">
+                                                        {item.fileTypes.map(t => (
+                                                            <span key={t} className="rounded bg-slate-100 px-1 py-0.2 font-mono text-[9px] uppercase text-slate-600">
+                                                                {t}
+                                                            </span>
+                                                        ))}
+                                                    </div>
+                                                </div>
                                             </div>
                                         </td>
                                         <td className="py-3 text-slate-500 font-mono text-[11px]">
@@ -1288,15 +1421,14 @@ export default function UploadPage({
                                         </td>
                                         <td className="py-3">
                                             <span
-                                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                                                    item.status === 'Completed'
-                                                        ? 'bg-emerald-50 text-emerald-700'
-                                                        : item.status === 'Processing'
+                                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${item.status === 'Completed'
+                                                    ? 'bg-emerald-50 text-emerald-700'
+                                                    : item.status === 'Processing'
                                                         ? 'bg-blue-50 text-blue-700'
                                                         : item.status === 'In Review'
-                                                        ? 'bg-amber-50 text-amber-700'
-                                                        : 'bg-red-50 text-red-700'
-                                                }`}
+                                                            ? 'bg-amber-50 text-amber-700'
+                                                            : 'bg-red-50 text-red-700'
+                                                    }`}
                                             >
                                                 {item.status === 'Completed' && <CheckCircle2 size={11} />}
                                                 {item.status === 'Processing' && <Loader2 size={11} className="animate-spin" />}
@@ -1407,11 +1539,10 @@ export default function UploadPage({
                             <button
                                 type="button"
                                 onClick={() => setReportFormat('pdf')}
-                                className={`flex flex-col items-center justify-center rounded-lg border py-2 text-xs font-semibold transition ${
-                                    reportFormat === 'pdf'
-                                        ? 'border-blue-600 bg-blue-50 text-blue-700 shadow-xs'
-                                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                                }`}
+                                className={`flex flex-col items-center justify-center rounded-lg border py-2 text-xs font-semibold transition ${reportFormat === 'pdf'
+                                    ? 'border-blue-600 bg-blue-50 text-blue-700 shadow-xs'
+                                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                                    }`}
                             >
                                 <FileText size={16} className="text-red-500" />
                                 <span className="mt-1">PDF (.pdf)</span>
@@ -1420,11 +1551,10 @@ export default function UploadPage({
                             <button
                                 type="button"
                                 onClick={() => setReportFormat('excel')}
-                                className={`flex flex-col items-center justify-center rounded-lg border py-2 text-xs font-semibold transition ${
-                                    reportFormat === 'excel'
-                                        ? 'border-emerald-600 bg-emerald-50 text-emerald-700 shadow-xs'
-                                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                                }`}
+                                className={`flex flex-col items-center justify-center rounded-lg border py-2 text-xs font-semibold transition ${reportFormat === 'excel'
+                                    ? 'border-emerald-600 bg-emerald-50 text-emerald-700 shadow-xs'
+                                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                                    }`}
                             >
                                 <FileSpreadsheet size={16} className="text-emerald-600" />
                                 <span className="mt-1">Excel (.xlsx)</span>
@@ -1433,11 +1563,10 @@ export default function UploadPage({
                             <button
                                 type="button"
                                 onClick={() => setReportFormat('json')}
-                                className={`flex flex-col items-center justify-center rounded-lg border py-2 text-xs font-semibold transition ${
-                                    reportFormat === 'json'
-                                        ? 'border-indigo-600 bg-indigo-50 text-indigo-700 shadow-xs'
-                                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                                }`}
+                                className={`flex flex-col items-center justify-center rounded-lg border py-2 text-xs font-semibold transition ${reportFormat === 'json'
+                                    ? 'border-indigo-600 bg-indigo-50 text-indigo-700 shadow-xs'
+                                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                                    }`}
                             >
                                 <CodeIcon size={16} className="text-indigo-600" />
                                 <span className="mt-1">JSON (.json)</span>
@@ -1512,6 +1641,16 @@ export default function UploadPage({
                     </div>
                 </div>
             </section>
+
+            <ImageLightboxModal
+                images={lightboxState?.images || []}
+                currentIndex={lightboxState?.index ?? 0}
+                isOpen={Boolean(lightboxState && lightboxState.images.length > 0)}
+                onClose={() => setLightboxState(null)}
+                onChangeIndex={index =>
+                    setLightboxState(prev => (prev ? { ...prev, index } : null))
+                }
+            />
         </div>
     )
 }

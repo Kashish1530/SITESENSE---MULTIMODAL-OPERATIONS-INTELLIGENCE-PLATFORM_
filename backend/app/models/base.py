@@ -1,7 +1,14 @@
 import uuid
-from datetime import datetime
-from sqlalchemy import DateTime, Uuid, func
+from datetime import datetime, timedelta, timezone
+from sqlalchemy import DateTime, Uuid
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def ist_now() -> datetime:
+    """Return current timezone-aware datetime in Indian Standard Time (UTC+05:30)."""
+    return datetime.now(IST)
 
 
 class Base(DeclarativeBase):
@@ -22,18 +29,18 @@ class UUIDMixin:
 
 
 class TimestampMixin:
-    """Standard audit timestamps mixin for tables (all timestamps in UTC)."""
+    """Standard audit timestamps mixin for tables (all timestamps in IST / UTC+05:30)."""
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
-        server_default=func.now(),
+        default=ist_now,
         nullable=False,
-        doc="Record creation timestamp in UTC",
+        doc="Record creation timestamp in IST (UTC+05:30)",
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
-        server_default=func.now(),
-        onupdate=func.now(),
+        default=ist_now,
+        onupdate=ist_now,
         nullable=False,
-        doc="Record last update timestamp in UTC",
+        doc="Record last update timestamp in IST (UTC+05:30)",
     )

@@ -28,7 +28,7 @@ class Detection(Base, UUIDMixin):
 
     media_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("media.id", ondelete="CASCADE"),
+        ForeignKey("media.media_id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
@@ -79,7 +79,7 @@ class TrackingResult(Base, UUIDMixin):
 
     media_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("media.id", ondelete="CASCADE"),
+        ForeignKey("media.media_id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
@@ -119,7 +119,7 @@ class ZoneConfig(Base, UUIDMixin, TimestampMixin):
 
     site_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("sites.id", ondelete="CASCADE"),
+        ForeignKey("sites.site_id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )

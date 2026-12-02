@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, JSON, String, UniqueConstraint, Uuid
+from sqlalchemy import Boolean, DateTime, FetchedValue, ForeignKey, Integer, JSON, String, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base, TimestampMixin, UUIDMixin
 
@@ -12,19 +12,21 @@ if TYPE_CHECKING:
     from app.models.system import AuditLog
 
 
-class User(Base, UUIDMixin, TimestampMixin):
-    """User accounts with role-based access control (Admin, Manager, Field, Reviewer)."""
+class User(Base, TimestampMixin):
+    """User accounts aligned strictly with Neon users schema."""
 
     __tablename__ = "users"
 
     serial_no: Mapped[Optional[int]] = mapped_column(
-        Integer, nullable=True, doc="Autoincrementing display sequence number"
+        Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
     )
-    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True), nullable=True, index=True, doc="User UUID identifier (mirrors id)"
-    )
-    name: Mapped[str] = mapped_column(
-        String(255), nullable=False, doc="Full display name"
+    id: Mapped[uuid.UUID] = mapped_column(
+        "user_id",
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        nullable=False,
+        doc="Primary UUID identifier (user_id)",
     )
     first_name: Mapped[Optional[str]] = mapped_column(
         String(100), nullable=True, doc="User given name"
@@ -36,10 +38,13 @@ class User(Base, UUIDMixin, TimestampMixin):
         String(255), nullable=True, doc="Supervisory role or manager title"
     )
     site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("sites.id", ondelete="SET NULL"), nullable=True, doc="Assigned primary site ID"
+        Uuid(as_uuid=True),
+        ForeignKey("sites.site_id", ondelete="SET NULL"),
+        nullable=True,
+        doc="Assigned primary site ID",
     )
     gender: Mapped[Optional[str]] = mapped_column(
-        String(20), default="Unspecified", nullable=True, doc="Gender identity"
+        String(20), default=None, nullable=True, doc="Gender identity"
     )
     phone_number: Mapped[Optional[str]] = mapped_column(
         String(50), nullable=True, doc="Contact telephone number"
@@ -48,34 +53,19 @@ class User(Base, UUIDMixin, TimestampMixin):
         Boolean, default=True, server_default="true", nullable=False, doc="Identity validity check"
     )
     address: Mapped[Optional[Dict[str, Any]]] = mapped_column(
-        JSON, nullable=True, doc="Address object containing city, state, country, pincode"
-    )
-    city: Mapped[Optional[str]] = mapped_column(
-        String(100), nullable=True, doc="Address city"
-    )
-    state: Mapped[Optional[str]] = mapped_column(
-        String(100), nullable=True, doc="Address state or province"
-    )
-    country: Mapped[Optional[str]] = mapped_column(
-        String(100), default="United Kingdom", nullable=True, doc="Address country"
-    )
-    pincode: Mapped[Optional[str]] = mapped_column(
-        String(20), nullable=True, doc="Postal/PIN code"
+        JSON, nullable=True, doc="Address object [city, state, country, pincode]"
     )
     email: Mapped[str] = mapped_column(
         String(255), unique=True, index=True, nullable=False, doc="Unique email address"
+    )
+    password_hash: Mapped[Optional[str]] = mapped_column(
+        "hashed_password", String(255), nullable=True, doc="Bcrypt / Argon2 hashed password"
     )
     role: Mapped[str] = mapped_column(
         String(50),
         default="field",
         nullable=False,
         doc="User role: admin | manager | field | reviewer",
-    )
-    password_hash: Mapped[Optional[str]] = mapped_column(
-        String(255), nullable=True, doc="Bcrypt / Argon2 hashed password"
-    )
-    hashed_password: Mapped[Optional[str]] = mapped_column(
-        String(255), nullable=True, doc="Hashed password (mirrors password_hash)"
     )
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False, doc="Active status flag"
@@ -85,15 +75,39 @@ class User(Base, UUIDMixin, TimestampMixin):
     )
 
     def __init__(self, **kwargs: Any) -> None:
+        if "user_id" in kwargs and "id" not in kwargs:
+            kwargs["id"] = kwargs.pop("user_id")
+        else:
+            kwargs.pop("user_id", None)
         if "full_name" in kwargs and "name" not in kwargs:
             kwargs["name"] = kwargs.pop("full_name")
         if "hashed_password" in kwargs and "password_hash" not in kwargs:
             kwargs["password_hash"] = kwargs.pop("hashed_password")
-        if "password_hash" in kwargs and "hashed_password" not in kwargs:
-            kwargs["hashed_password"] = kwargs["password_hash"]
-        if "id" in kwargs and "user_id" not in kwargs:
-            kwargs["user_id"] = kwargs["id"]
+        else:
+            kwargs.pop("hashed_password", None)
+        display_name = kwargs.pop("name", None)
+        if display_name and "first_name" not in kwargs:
+            parts = str(display_name).strip().split(None, 1)
+            kwargs["first_name"] = parts[0] if parts else "User"
+            kwargs.setdefault("last_name", parts[1] if len(parts) > 1 else "SiteSense")
         super().__init__(**kwargs)
+
+    @property
+    def user_id(self) -> uuid.UUID:
+        return self.id
+
+    @property
+    def name(self) -> str:
+        full = f"{self.first_name or ''} {self.last_name or ''}".strip()
+        if full:
+            return full
+        return (self.email or "").split("@")[0]
+
+    @name.setter
+    def name(self, value: str) -> None:
+        parts = (value or "").strip().split(None, 1)
+        self.first_name = parts[0] if parts else "User"
+        self.last_name = parts[1] if len(parts) > 1 else ""
 
     @property
     def full_name(self) -> str:
@@ -116,7 +130,7 @@ class User(Base, UUIDMixin, TimestampMixin):
         "SiteMembership", back_populates="user", cascade="all, delete-orphan"
     )
     inspections: Mapped[List["Inspection"]] = relationship(
-        "Inspection", back_populates="inspector"
+        "Inspection", back_populates="inspector", foreign_keys="Inspection.user_id"
     )
     refresh_tokens: Mapped[List["RefreshToken"]] = relationship(
         "RefreshToken", back_populates="user", cascade="all, delete-orphan"
@@ -132,19 +146,27 @@ class User(Base, UUIDMixin, TimestampMixin):
     )
 
 
-class Site(Base, UUIDMixin, TimestampMixin):
-    """Physical locations, stores, warehouses, construction sites, and depots."""
+class Site(Base, TimestampMixin):
+    """Physical locations aligned strictly with Neon sites schema."""
 
     __tablename__ = "sites"
 
     serial_no: Mapped[Optional[int]] = mapped_column(
-        Integer, nullable=True, doc="Autoincrementing display sequence number"
+        Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
     )
-    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True), nullable=True, index=True, doc="Site UUID identifier (mirrors id)"
+    id: Mapped[uuid.UUID] = mapped_column(
+        "site_id",
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        nullable=False,
+        doc="Primary UUID identifier (site_id)",
     )
     user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, doc="Assigned site manager or lead user"
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="SET NULL"),
+        nullable=True,
+        doc="Assigned site manager or lead user",
     )
     name: Mapped[str] = mapped_column(
         String(255), index=True, nullable=False, doc="Site name or identifier"
@@ -155,41 +177,54 @@ class Site(Base, UUIDMixin, TimestampMixin):
         doc="Site type (retail, warehouse, construction, service_centre, depot)",
     )
     city: Mapped[Optional[str]] = mapped_column(
-        String(100), default="London", nullable=True, doc="City where site is situated"
+        String(100), default=None, nullable=True, doc="City where site is situated"
     )
     state: Mapped[Optional[str]] = mapped_column(
-        String(100), default="Greater London", nullable=True, doc="State or province"
+        String(100), default=None, nullable=True, doc="State or province"
     )
     country: Mapped[Optional[str]] = mapped_column(
-        String(100), default="United Kingdom", nullable=True, doc="Country location"
+        String(100), default=None, nullable=True, doc="Country location"
     )
     pincode: Mapped[Optional[str]] = mapped_column(
-        String(20), default="E1 6AN", nullable=True, doc="Postal/PIN code"
-    )
-    location: Mapped[str] = mapped_column(
-        String(255), default="Operational Zone", nullable=False, doc="Physical address or zone description"
+        String(20), default=None, nullable=True, doc="Postal/PIN code"
     )
     active: Mapped[bool] = mapped_column(
-        Boolean, default=True, server_default="true", nullable=False, doc="Active status of the site"
-    )
-    is_active: Mapped[bool] = mapped_column(
-        Boolean, default=True, server_default="true", nullable=False, doc="Active status flag (mirrors active)"
-    )
-    metadata_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(
-        "metadata",
-        JSON,
-        nullable=True,
-        doc="Optional metadata: GPS coordinates, operating hours, contact",
+        "is_active",
+        Boolean,
+        default=True,
+        server_default="true",
+        nullable=False,
+        doc="Active status of the site",
     )
 
     def __init__(self, **kwargs: Any) -> None:
+        if "site_id" in kwargs and "id" not in kwargs:
+            kwargs["id"] = kwargs.pop("site_id")
+        else:
+            kwargs.pop("site_id", None)
         if "is_active" in kwargs and "active" not in kwargs:
-            kwargs["active"] = kwargs["is_active"]
-        if "active" in kwargs and "is_active" not in kwargs:
-            kwargs["is_active"] = kwargs["active"]
-        if "id" in kwargs and "site_id" not in kwargs:
-            kwargs["site_id"] = kwargs["id"]
+            kwargs["active"] = kwargs.pop("is_active")
+        else:
+            kwargs.pop("is_active", None)
+        loc = kwargs.pop("location", None)
+        if loc and "city" not in kwargs:
+            kwargs["city"] = str(loc)[:100]
+        self._transient_metadata = kwargs.pop("metadata_json", None)
         super().__init__(**kwargs)
+
+    @property
+    def site_id(self) -> uuid.UUID:
+        return self.id
+
+    @property
+    def location(self) -> str:
+        parts = [p for p in (self.city, self.state, self.country) if p]
+        return ", ".join(parts) if parts else "Operational Zone"
+
+    @location.setter
+    def location(self, value: str) -> None:
+        if value:
+            self.city = value.strip()[:100]
 
     @property
     def is_active(self) -> bool:
@@ -198,6 +233,14 @@ class Site(Base, UUIDMixin, TimestampMixin):
     @is_active.setter
     def is_active(self, value: bool) -> None:
         self.active = value
+
+    @property
+    def metadata_json(self) -> Optional[Dict[str, Any]]:
+        return getattr(self, "_transient_metadata", None)
+
+    @metadata_json.setter
+    def metadata_json(self, value: Optional[Dict[str, Any]]) -> None:
+        self._transient_metadata = value
 
     # Relationships
     memberships: Mapped[List["SiteMembership"]] = relationship(
@@ -221,13 +264,13 @@ class SiteMembership(Base, UUIDMixin):
 
     user_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
+        ForeignKey("users.user_id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
     site_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("sites.id", ondelete="CASCADE"),
+        ForeignKey("sites.site_id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
@@ -253,7 +296,7 @@ class RefreshToken(Base, UUIDMixin):
 
     user_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
+        ForeignKey("users.user_id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )

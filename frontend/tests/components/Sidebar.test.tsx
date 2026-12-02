@@ -136,8 +136,8 @@ describe('Sidebar', () => {
             name: 'Inspections',
         })
 
-        expect(inspectionsButton.className).toContain('bg-blue-50')
-        expect(inspectionsButton.className).toContain('text-blue-700')
+        expect(inspectionsButton.className).toContain('from-emerald-500')
+        expect(inspectionsButton.className).toContain('text-white')
     })
 
     it('calls onToggle when the collapse button is clicked', () => {

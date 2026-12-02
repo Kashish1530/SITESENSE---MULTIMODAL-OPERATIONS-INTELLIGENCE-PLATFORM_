@@ -101,7 +101,7 @@ def search_policies(query: str, clause_id: Optional[str] = None, policy_type: Op
                     term = f"%{q_norm}%"
                     cur.execute("""
                         SELECT 
-                            pc.id,
+                            pc.policy_chunk_id AS id,
                             pc.chunk_index,
                             pc.content,
                             pc.page_number,
@@ -110,7 +110,7 @@ def search_policies(query: str, clause_id: Optional[str] = None, policy_type: Op
                             p.source_file,
                             p.version
                         FROM policy_chunks pc
-                        JOIN policies p ON pc.policy_id = p.id
+                        JOIN policies p ON pc.policy_id = p.policy_id
                         WHERE pc.content ILIKE %s OR pc.section_heading ILIKE %s OR p.title ILIKE %s
                         LIMIT 4;
                     """, (term, term, term))

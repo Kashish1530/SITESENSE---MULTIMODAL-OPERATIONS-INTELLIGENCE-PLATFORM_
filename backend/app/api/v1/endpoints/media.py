@@ -30,16 +30,20 @@ def upload_media_file(
     current_user: User = Depends(require_field),
     db: Session = Depends(get_db),
 ) -> MediaUploadResponse:
-    """Upload media file to inspection session."""
+    """Upload media file to inspection session and enqueue YOLO + OCR job."""
     media_res = MediaService.upload_media(
         db=db,
         inspection_id=inspection_id,
         file=file,
         current_user=current_user,
+        auto_process=True,
+        enqueue_async=True,
     )
+    job_id = (media_res.ocr_summary or {}).get("job_id")
     return MediaUploadResponse(
         media=media_res,
-        message=f"File '{media_res.filename}' successfully uploaded and stored.",
+        message=f"File '{media_res.filename}' uploaded and queued for YOLO + OCR processing.",
+        job_id=job_id,
     )
 
 
@@ -160,8 +164,8 @@ async def detect_direct_image(
 @router.post(
     "/{media_id}/detect",
     response_model=DetectionRunResponse,
-    summary="Run YOLO11s Detection on Media",
-    description="Executes YOLO11s (best_3.pt) safety object detection (16 classes) on the media file, evaluates spatial clear zones, renders bounding boxes, and persists detections.",
+    summary="Run YOLO Detection (best_3.pt + best_2.pt) on Media",
+    description="Executes best_3.pt + best_2.pt safety object detection on the media file, renders bounding boxes, uploads annotated image to MinIO/local, and persists detections.",
 )
 def run_media_detection(
     media_id: uuid.UUID,
@@ -179,6 +183,76 @@ def run_media_detection(
         save_annotated=payload.save_annotated,
     )
     return DetectionRunResponse(**result)
+
+
+@router.post(
+    "/{media_id}/ocr",
+    summary="Run OCR Extraction on Annotated Media",
+    description="Runs PaddleOCR + SiteIntelligenceExtractor on the YOLO-annotated image, saves JSON output, and persists to the 5 Neon OCR tables.",
+)
+def run_media_ocr(
+    media_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Run OCR on the annotated image for this media record."""
+    from app.models.inspections_media import Media
+    from app.core.exceptions import NotFoundError
+    from app.services.ocr_service import OCRService
+    from app.services.storage_service import storage_service
+
+    media = db.query(Media).filter(Media.id == media_id).first()
+    if not media:
+        raise NotFoundError(message=f"Media {media_id} not found.")
+
+    target_rel = media.annotated_path or media.path
+    abs_path = str(storage_service.get_absolute_path(target_rel))
+    return OCRService.process_annotated_image(db=db, media=media, annotated_image_path=abs_path)
+
+
+@router.get(
+    "/{media_id}/ocr",
+    summary="Get OCR JSON Report for Media",
+    description="Retrieves the persisted OCR JSON report and table counts for a media item.",
+)
+def get_media_ocr(
+    media_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Retrieve stored OCR JSON report for this media item."""
+    from app.models.inspections_media import Media
+    from app.models.site_text_intelligence import SiteTextGenAIContext, SiteTextReport
+    from app.core.exceptions import NotFoundError
+
+    media = db.query(Media).filter(Media.id == media_id).first()
+    if not media:
+        raise NotFoundError(message=f"Media {media_id} not found.")
+
+    meta = media.metadata_json if isinstance(media.metadata_json, dict) else {}
+    report_id = meta.get("ocr_report_id")
+    report = None
+    if report_id:
+        report = db.query(SiteTextReport).filter(SiteTextReport.report_id == uuid.UUID(str(report_id))).first()
+    if not report:
+        q = db.query(SiteTextReport).filter(SiteTextReport.inspection_id == str(media.inspection_id))
+        if media.filename:
+            by_name = q.filter(SiteTextReport.media_name.ilike(f"%{media.filename}%")).order_by(SiteTextReport.timestamp.desc()).first()
+            report = by_name or q.order_by(SiteTextReport.timestamp.desc()).first()
+        else:
+            report = q.order_by(SiteTextReport.timestamp.desc()).first()
+    if not report:
+        raise NotFoundError(message=f"No OCR report found for media {media_id}.")
+
+    ctx = db.query(SiteTextGenAIContext).filter(SiteTextGenAIContext.report_id == report.report_id).first()
+    ocr_json = (ctx.metadata_ or {}).get("ocr_json") if ctx else None
+    return {
+        "report_id": str(report.report_id),
+        "media_id": str(media.id),
+        "full_text": report.full_text,
+        "processing_time_ms": report.processing_time_ms,
+        "ocr_json": ocr_json,
+    }
 
 
 @router.delete(

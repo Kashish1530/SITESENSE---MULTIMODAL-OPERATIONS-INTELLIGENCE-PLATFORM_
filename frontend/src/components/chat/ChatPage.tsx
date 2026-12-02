@@ -8,20 +8,28 @@ import {
     FileSpreadsheet,
     FileText,
     Film,
+    History,
     LoaderCircle,
+    Maximize2,
     MessageSquare,
     Paperclip,
     Plus,
+    RefreshCw,
     Send,
     ShieldAlert,
     ShieldCheck,
-    Sparkles,
+    Trash2,
     User,
     X,
 } from 'lucide-react'
 
 import {
+    API_BASE_URL,
+    ApiException,
     createChatSessionApi,
+    listChatSessionsApi,
+    getChatMessagesApi,
+    deleteChatSessionApi,
     sendChatMessageApi,
     uploadChatAttachmentApi,
     getStoredAccessToken,
@@ -29,6 +37,8 @@ import {
     loginApi,
     approveTicketApi,
     rejectTicketApi,
+    type ChatMessageDto,
+    type ChatSessionSummary,
 } from '../../api/client'
 import type {
     AttachmentType,
@@ -40,6 +50,31 @@ import type { DemoUser } from '../../data/users'
 import ViolationSnapshotsGallery, {
     mapViolationSnapshots,
 } from './ViolationSnapshotsGallery'
+import ImageLightboxModal, {
+    type LightboxImage,
+    type LightboxMediaType,
+} from '../common/ImageLightboxModal'
+
+function toLightboxMediaType(type?: AttachmentType): LightboxMediaType {
+    if (type === 'video') return 'video'
+    if (type === 'pdf') return 'pdf'
+    if (type === 'excel') return 'excel'
+    if (type === 'doc') return 'doc'
+    return 'image'
+}
+
+function buildChatLightboxGallery(
+    list: ChatAttachment[],
+    overrideId?: string,
+    overrideUrl?: string,
+): LightboxImage[] {
+    return list.map(att => ({
+        url: att.id === overrideId && overrideUrl ? overrideUrl : att.previewUrl || '',
+        name: att.name,
+        subtitle: att.size ? `${(att.size / 1024).toFixed(1)} KB` : 'Attached file',
+        mediaType: toLightboxMediaType(att.type),
+    }))
+}
 
 function createId() {
     return globalThis.crypto?.randomUUID?.() ??
@@ -547,6 +582,156 @@ function FormattedMessage({ content }: { content: string }) {
     )
 }
 
+function mapRawCitations(rawCitations: any[]): ChatCitation[] {
+    const seenKeys = new Set<string>()
+    const mapped: ChatCitation[] = []
+
+    for (const c of rawCitations) {
+        const key = `${c.source_file || ''}-${c.page || ''}-${c.clause || ''}`
+        if (!seenKeys.has(key)) {
+            seenKeys.add(key)
+            mapped.push({
+                id: `cite-${mapped.length}`,
+                title: c.clause || c.title || 'Policy Standard',
+                source: c.source_file
+                    ? `${c.source_file}${c.page ? ` · Page ${c.page}` : ''}`
+                    : 'Warehouse Safety Policy',
+                excerpt: c.excerpt || '',
+            })
+        }
+    }
+
+    return mapped
+}
+
+function resolveChatAttachmentUrl(previewUrl?: string): string {
+    if (!previewUrl) return ''
+    if (
+        previewUrl.startsWith('http://') ||
+        previewUrl.startsWith('https://') ||
+        previewUrl.startsWith('blob:')
+    ) {
+        return previewUrl
+    }
+    const base = API_BASE_URL.replace(/\/api\/v1\/?$/, '')
+    return `${base}${previewUrl.startsWith('/') ? '' : '/'}${previewUrl}`
+}
+
+function formatRelativeSessionTime(iso?: string | null): string {
+    if (!iso) return ''
+    const ts = new Date(iso).getTime()
+    if (Number.isNaN(ts)) return ''
+    const diffMins = Math.floor((Date.now() - ts) / 60000)
+    if (diffMins < 1) return 'Just now'
+    if (diffMins < 60) return `${diffMins}m ago`
+    const diffHours = Math.floor(diffMins / 60)
+    if (diffHours < 24) return `${diffHours}h ago`
+    const diffDays = Math.floor(diffHours / 24)
+    if (diffDays === 1) return 'Yesterday'
+    return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+}
+
+function HistoryAttachmentMedia({
+    attachment,
+    onEnlarge,
+}: {
+    attachment: ChatAttachment
+    onEnlarge?: (resolvedUrl: string) => void
+}) {
+    const [mediaUrl, setMediaUrl] = useState<string>(attachment.previewUrl || '')
+
+    useEffect(() => {
+        const raw = attachment.previewUrl || ''
+        if (!raw || raw.startsWith('blob:')) {
+            setMediaUrl(raw)
+            return
+        }
+
+        let active = true
+        let createdBlobUrl = ''
+        const resolved = resolveChatAttachmentUrl(raw)
+        const token = getStoredAccessToken()
+
+        fetch(resolved, {
+            headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        })
+            .then(res => {
+                if (!res.ok) throw new Error(`HTTP ${res.status}`)
+                return res.blob()
+            })
+            .then(blob => {
+                if (!active) return
+                createdBlobUrl = URL.createObjectURL(blob)
+                setMediaUrl(createdBlobUrl)
+            })
+            .catch(() => {
+                if (active) setMediaUrl('')
+            })
+
+        return () => {
+            active = false
+            if (createdBlobUrl) URL.revokeObjectURL(createdBlobUrl)
+        }
+    }, [attachment.previewUrl])
+
+    if (attachment.type === 'video') {
+        return (
+            <button
+                type="button"
+                onClick={() => onEnlarge?.(mediaUrl || attachment.previewUrl || '')}
+                aria-label={`Enlarge ${attachment.name}`}
+                title="Click to play video in 3/4 view"
+                className="group relative flex h-28 w-full cursor-zoom-in items-center justify-center overflow-hidden bg-slate-900 text-left"
+            >
+                {mediaUrl ? (
+                    <video
+                        src={mediaUrl}
+                        muted
+                        preload="metadata"
+                        className="h-full w-full object-cover opacity-80 transition duration-200 group-hover:scale-105"
+                    />
+                ) : (
+                    <Film size={28} className="text-slate-400" />
+                )}
+                <span className="absolute bottom-1.5 left-1.5 flex items-center gap-1 rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                    <Film size={11} /> Video
+                </span>
+                <span className="absolute right-1.5 top-1.5 rounded bg-black/60 p-1 text-white opacity-0 transition group-hover:opacity-100">
+                    <Maximize2 size={12} />
+                </span>
+            </button>
+        )
+    }
+
+    if (!mediaUrl) {
+        return (
+            <div className="flex h-28 w-full flex-col items-center justify-center bg-slate-900/50 text-slate-300">
+                <Camera size={22} />
+                <span className="mt-1 text-[10px]">Media attached</span>
+            </div>
+        )
+    }
+
+    return (
+        <button
+            type="button"
+            onClick={() => onEnlarge?.(mediaUrl)}
+            aria-label={`Enlarge ${attachment.name}`}
+            title="Click to enlarge image"
+            className="group relative block h-28 w-full cursor-zoom-in overflow-hidden text-left"
+        >
+            <img
+                src={mediaUrl}
+                alt={attachment.name}
+                className="h-full w-full object-cover transition duration-200 group-hover:scale-105"
+            />
+            <span className="absolute right-1.5 top-1.5 rounded bg-black/60 p-1 text-white opacity-0 transition group-hover:opacity-100">
+                <Maximize2 size={12} />
+            </span>
+        </button>
+    )
+}
+
 function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
     const [messages, setMessages] = useState<ChatMessage[]>([
         {
@@ -561,12 +746,18 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
     const [isLiveConnected, setIsLiveConnected] = useState(true)
     const [input, setInput] = useState('')
     const [attachments, setAttachments] = useState<ChatAttachment[]>([])
-    const [activity, setActivity] = useState<string[]>([])
-    const [citations, setCitations] = useState<ChatCitation[]>([])
     const [selectedCitation, setSelectedCitation] =
         useState<ChatCitation | null>(null)
+    const [lightboxState, setLightboxState] = useState<{
+        images: LightboxImage[]
+        index: number
+    } | null>(null)
     const [isStreaming, setIsStreaming] = useState(false)
     const [attachmentError, setAttachmentError] = useState('')
+    const [chatSessions, setChatSessions] = useState<ChatSessionSummary[]>([])
+    const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
+    const [isLoadingHistory, setIsLoadingHistory] = useState(false)
+    const [isLoadingSessionMessages, setIsLoadingSessionMessages] = useState(false)
     const [ticketState, setTicketState] = useState<Record<string, { status: 'approved' | 'rejected', loading: boolean, approver?: string, time?: string }>>({})
 
     async function handleApproveTicket(ticketId: string) {
@@ -641,6 +832,107 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
             urls.clear()
         }
     }, [])
+
+    async function refreshChatSessions() {
+        const token = getStoredAccessToken()
+        if (!token) return
+        setIsLoadingHistory(true)
+        try {
+            const res = await listChatSessionsApi(50, 0)
+            const nonEmpty = (res.items || []).filter(
+                s => s.message_count === undefined || s.message_count > 0 || s.id === backendSessionId.current,
+            )
+            setChatSessions(nonEmpty)
+        } catch {
+            // Keep existing history if backend is unavailable
+        } finally {
+            setIsLoadingHistory(false)
+        }
+    }
+
+    useEffect(() => {
+        void refreshChatSessions()
+    }, [currentUser?.id])
+
+    function mapBackendMessage(dto: ChatMessageDto): ChatMessage {
+        const mappedCitations = mapRawCitations(dto.citations || [])
+        const isAssistant = dto.role === 'assistant'
+        const rawMeta = Array.isArray(dto.attachment_metadata) ? dto.attachment_metadata : []
+
+        const userAttachments: ChatAttachment[] = !isAssistant
+            ? rawMeta.map((att, idx) => ({
+                id: String(att.id || `${dto.id}-att-${idx}`),
+                name: String(att.name || 'Attachment'),
+                previewUrl: resolveChatAttachmentUrl(String(att.preview_url || '')),
+                type: (att.type as AttachmentType) || 'doc',
+                size: typeof att.size === 'number' ? att.size : undefined,
+                storagePath: att.storage_path ? String(att.storage_path) : undefined,
+            }))
+            : []
+
+        return {
+            id: dto.id,
+            role: isAssistant ? 'assistant' : 'user',
+            content: dto.content || '',
+            createdAt: dto.created_at || new Date().toISOString(),
+            attachments: userAttachments.length > 0 ? userAttachments : undefined,
+            citations: mappedCitations.length > 0 ? mappedCitations : undefined,
+            violationSnapshots: isAssistant ? mapViolationSnapshots(rawMeta) : undefined,
+        }
+    }
+
+    async function selectChatSession(session: ChatSessionSummary) {
+        if (isStreaming || isLoadingSessionMessages) return
+        if (activeSessionId === session.id) return
+
+        setIsLoadingSessionMessages(true)
+        setSelectedCitation(null)
+        setAttachmentError('')
+
+        try {
+            const res = await getChatMessagesApi(session.id, 100, 0)
+            backendSessionId.current = session.id
+            setActiveSessionId(session.id)
+
+            const loadedMessages = (res.items || []).map(mapBackendMessage)
+            if (loadedMessages.length === 0) {
+                setMessages([
+                    {
+                        id: createId(),
+                        role: 'assistant',
+                        content: `Resumed conversation "${session.title}". Ask a follow-up question or attach new media.`,
+                        createdAt: new Date().toISOString(),
+                    },
+                ])
+            } else {
+                setMessages(loadedMessages)
+            }
+
+            setIsLiveConnected(true)
+        } catch (err) {
+            console.warn('Failed to load chat session messages:', err)
+        } finally {
+            setIsLoadingSessionMessages(false)
+        }
+    }
+
+    async function handleDeleteSession(
+        event: React.MouseEvent<HTMLButtonElement>,
+        sessionId: string,
+    ) {
+        event.stopPropagation()
+        if (isStreaming) return
+
+        try {
+            await deleteChatSessionApi(sessionId)
+            setChatSessions(prev => prev.filter(s => s.id !== sessionId))
+            if (activeSessionId === sessionId) {
+                startNewChat()
+            }
+        } catch (err) {
+            console.warn('Failed to delete chat session:', err)
+        }
+    }
 
     function addFiles(fileList: FileList | null) {
         if (!fileList) return
@@ -748,8 +1040,6 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
         setInput('')
         setAttachments([])
         setAttachmentError('')
-        setActivity([])
-        setCitations([])
         setSelectedCitation(null)
         setIsStreaming(true)
 
@@ -770,7 +1060,6 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
             if (token) {
                 try {
                     if (!backendSessionId.current) {
-                        setActivity(['Initializing intelligence session...'])
                         const siteUuid =
                             currentUser?.siteId &&
                             /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
@@ -779,26 +1068,23 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                 ? currentUser.siteId
                                 : undefined
                         try {
-                            const session = await createChatSessionApi('Operations Assistant', siteUuid)
+                            const session = await createChatSessionApi('New Conversation', siteUuid)
                             backendSessionId.current = session.id
+                            setActiveSessionId(session.id)
                         } catch (initErr: any) {
                             // If token was expired or rejected, clear credentials and perform auto-reauth
                             if (initErr?.status === 401 || String(initErr?.message || '').toLowerCase().includes('expired')) {
                                 clearStoredSession()
                                 const authRes = await loginApi('admin@sitesense.io', 'SiteSense@2026')
                                 token = authRes.token
-                                const session = await createChatSessionApi('Operations Assistant', siteUuid)
+                                const session = await createChatSessionApi('New Conversation', siteUuid)
                                 backendSessionId.current = session.id
+                                setActiveSessionId(session.id)
                             } else {
                                 throw initErr
                             }
                         }
                     }
-
-                    setActivity([
-                        'Dispatching query to multimodal intelligence engine...',
-                        'Evaluating operational rules & grounding policies...',
-                    ])
 
                     const uploadedAttachmentMetadata: Array<{
                         id?: string
@@ -849,27 +1135,12 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
 
                     if (result?.assistant_message) {
                         const rawCitations = result.citations || result.assistant_message.citations || []
-                        const seenKeys = new Set<string>()
-                        const mappedCitations: ChatCitation[] = []
-
-                        for (const c of rawCitations) {
-                            const key = `${c.source_file || ''}-${c.page || ''}-${c.clause || ''}`
-                            if (!seenKeys.has(key)) {
-                                seenKeys.add(key)
-                                mappedCitations.push({
-                                    id: `cite-${mappedCitations.length}`,
-                                    title: c.clause || c.title || 'Policy Standard',
-                                    source: c.source_file ? `${c.source_file}${c.page ? ` · Page ${c.page}` : ''}` : 'Warehouse Safety Policy',
-                                    excerpt: c.excerpt || '',
-                                })
-                            }
-                        }
+                        const mappedCitations = mapRawCitations(rawCitations)
 
                         const violationSnapshots = mapViolationSnapshots(
                             result.assistant_message.attachment_metadata,
                         )
 
-                        setCitations(mappedCitations)
                         setMessages(previous =>
                             previous.map(message =>
                                 message.id === assistantId
@@ -883,15 +1154,26 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                             ),
                         )
                         setIsLiveConnected(true)
-                        setActivity([
-                            `Query routed to: ${result.route || 'policy'}`,
-                            `Grounded against ${mappedCitations.length} policy clause(s)`,
-                            'ReAct reasoning & citation synthesis complete',
-                        ])
                         handledByLiveBackend = true
+                        void refreshChatSessions()
                     }
                 } catch (apiErr) {
                     console.warn('Live chat API call fallback:', apiErr)
+                    const fallbackDetail =
+                        apiErr instanceof ApiException && apiErr.status > 0
+                            ? `Backend returned an error (${apiErr.status}): ${apiErr.message}`
+                            : 'Unable to reach the live SiteSense Intelligence backend. Please ensure the backend server and PostgreSQL database are running.'
+                    setMessages(previous =>
+                        previous.map(message =>
+                            message.id === assistantId
+                                ? {
+                                    ...message,
+                                    content: fallbackDetail,
+                                }
+                                : message,
+                        ),
+                    )
+                    handledByLiveBackend = true
                 }
             }
 
@@ -928,6 +1210,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
         if (isStreaming) return
 
         backendSessionId.current = null
+        setActiveSessionId(null)
 
         setMessages([
             {
@@ -939,8 +1222,6 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
             },
         ])
 
-        setActivity([])
-        setCitations([])
         setSelectedCitation(null)
         setInput('')
         setAttachments([])
@@ -948,78 +1229,126 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
     }
 
     return (
-        <div className="space-y-5">
-            <div>
-                <p className="text-sm font-medium text-blue-600">
-                    SiteSense Workspace
-                </p>
-                <h1 className="mt-1 text-2xl font-bold text-slate-900">
-                    Intelligence Chat
-                </h1>
-                <p className="mt-2 text-sm text-slate-500">
-                    Ask questions and explore inspection evidence with the
-                    Intelligence Assistant.
-                </p>
-            </div>
-
-            {isLiveConnected ? (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900 flex items-center justify-between">
-                    <div>
-                        <strong>Live Agent Connected:</strong> Powered by SiteSense ReAct Engine & Hybrid Retrieval (pgvector Dense + BM25 + Cross-Encoder).
-                    </div>
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
-                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-600 animate-pulse"></span>
-                        Active
-                    </span>
-                </div>
-            ) : (
-                <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-                    <strong>Preview mode:</strong> Responses, tool activity and
-                    citations are simulated. Images stay in your browser and are
-                    not uploaded or analysed by an AI service.
-                </div>
-            )}
-
-            <div className="grid min-h-[650px] grid-cols-1 gap-4 xl:grid-cols-[210px_minmax(0,1fr)_260px]">
+        <div>
+            <div className="grid h-[calc(100vh-132px)] min-h-[620px] grid-cols-1 gap-4 xl:grid-cols-[265px_minmax(0,1fr)]">
                 {/* Conversation sidebar */}
-                <aside className="rounded-2xl border border-slate-200 bg-white p-4">
+                <aside className="flex min-h-0 flex-col rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs">
                     <button
                         type="button"
                         onClick={startNewChat}
                         disabled={isStreaming}
-                        className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-3 py-3 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:opacity-50"
+                        className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 px-3 py-3 text-sm font-semibold text-white shadow-sm transition hover:from-emerald-700 hover:to-teal-700 disabled:opacity-50"
                     >
                         <Plus size={17} />
                         New conversation
                     </button>
 
-                    <div className="mt-6">
-                        <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                            Workspace
-                        </p>
-
-                        <div className="flex items-center gap-2 rounded-lg bg-blue-50 px-3 py-3 text-sm font-medium text-blue-700">
-                            <MessageSquare size={17} />
-                            Current conversation
+                    <div className="mt-5 flex min-h-0 flex-1 flex-col">
+                        <div className="mb-2.5 flex items-center justify-between">
+                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                                <History size={13} />
+                                Chat History
+                            </span>
+                            <button
+                                type="button"
+                                aria-label="Refresh chat history"
+                                title="Refresh chat history"
+                                onClick={() => void refreshChatSessions()}
+                                disabled={isLoadingHistory}
+                                className="rounded-md p-1 text-slate-400 transition hover:bg-slate-100 hover:text-emerald-700 disabled:opacity-50"
+                            >
+                                <RefreshCw size={13} className={isLoadingHistory ? 'animate-spin' : ''} />
+                            </button>
                         </div>
-                    </div>
 
-                    <div className="mt-8 rounded-xl bg-slate-50 p-3">
-                        <div className="flex items-center gap-2 text-sm font-semibold text-slate-700">
-                            <Sparkles size={16} className="text-blue-500" />
-                            Operations Intelligence
+                        {activeSessionId === null && (
+                            <div className="mb-2 flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50/90 px-3 py-2.5 text-xs font-semibold text-emerald-800">
+                                <span className="flex items-center gap-2 truncate">
+                                    <MessageSquare size={15} className="shrink-0 text-emerald-600" />
+                                    <span className="truncate">Current conversation</span>
+                                </span>
+                                <span className="ml-2 shrink-0 rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                                    Active
+                                </span>
+                            </div>
+                        )}
+
+                        <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-1">
+                            {isLoadingHistory && chatSessions.length === 0 ? (
+                                <div className="space-y-2 py-2">
+                                    <div className="h-9 animate-pulse rounded-xl bg-slate-100" />
+                                    <div className="h-9 animate-pulse rounded-xl bg-slate-100" />
+                                    <div className="h-9 animate-pulse rounded-xl bg-slate-100" />
+                                </div>
+                            ) : chatSessions.length === 0 ? (
+                                <p className="rounded-xl border border-dashed border-slate-200 px-3 py-4 text-center text-xs leading-5 text-slate-400">
+                                    No saved conversations yet. Send a message to save history.
+                                </p>
+                            ) : (
+                                chatSessions.map(session => {
+                                    const isActive = activeSessionId === session.id
+                                    const displayTitle = session.title || 'SiteSense Conversation'
+                                    const timeLabel = formatRelativeSessionTime(
+                                        session.updated_at || session.created_at,
+                                    )
+
+                                    return (
+                                        <div
+                                            key={session.id}
+                                            className={`group flex items-center gap-1 rounded-xl border px-2.5 py-2 transition ${
+                                                isActive
+                                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900 shadow-2xs'
+                                                    : 'border-transparent text-slate-600 hover:border-slate-200 hover:bg-slate-50'
+                                            }`}
+                                        >
+                                            <button
+                                                type="button"
+                                                onClick={() => void selectChatSession(session)}
+                                                disabled={isStreaming || isLoadingSessionMessages}
+                                                className="flex min-w-0 flex-1 items-start gap-2 text-left disabled:opacity-60"
+                                                title={displayTitle}
+                                            >
+                                                <MessageSquare
+                                                    size={14}
+                                                    className={`mt-0.5 shrink-0 ${
+                                                        isActive ? 'text-emerald-600' : 'text-slate-400'
+                                                    }`}
+                                                />
+                                                <div className="min-w-0 flex-1">
+                                                    <p className="truncate text-xs font-semibold leading-snug">
+                                                        {displayTitle}
+                                                    </p>
+                                                    {timeLabel && (
+                                                        <p className="mt-0.5 text-[10px] text-slate-400">
+                                                            {timeLabel}
+                                                        </p>
+                                                    )}
+                                                </div>
+                                            </button>
+
+                                            <button
+                                                type="button"
+                                                aria-label={`Delete ${displayTitle}`}
+                                                title="Delete conversation"
+                                                onClick={e => void handleDeleteSession(e, session.id)}
+                                                disabled={isStreaming}
+                                                className="shrink-0 rounded-lg p-1 text-slate-400 opacity-0 transition hover:bg-red-50 hover:text-red-600 group-hover:opacity-100 focus:opacity-100 disabled:opacity-0"
+                                            >
+                                                <Trash2 size={13} />
+                                            </button>
+                                        </div>
+                                    )
+                                })
+                            )}
                         </div>
-                        <p className="mt-2 text-xs leading-5 text-slate-500">
-                            Live grounded policy reasoning with verified citations & computer vision evidence.
-                        </p>
                     </div>
                 </aside>
 
                 {/* Main chat */}
-                <section className="flex min-h-[650px] min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+                <section className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
                     <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
                         <div className="flex items-center gap-3">
-                            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
+                            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
                                 <Bot size={22} />
                             </div>
                             <div>
@@ -1045,6 +1374,12 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                     </div>
 
                     <div className="flex-1 space-y-6 overflow-y-auto p-4 sm:p-6">
+                        {isLoadingSessionMessages && (
+                            <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-800">
+                                <LoaderCircle size={15} className="animate-spin" />
+                                Loading conversation history...
+                            </div>
+                        )}
                         {messages.map(message => (
                             <div
                                 key={message.id}
@@ -1055,7 +1390,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                             >
                                 <div
                                     className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${message.role === 'assistant'
-                                        ? 'bg-blue-50 text-blue-600'
+                                        ? 'bg-emerald-50 text-emerald-700'
                                         : 'bg-slate-100 text-slate-600'
                                         }`}
                                 >
@@ -1067,7 +1402,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                 <div
                                     className={`min-w-0 max-w-[88%] rounded-2xl px-5 py-4 ${message.role === 'assistant'
                                         ? 'bg-white border border-slate-200/90 text-slate-800 shadow-xs'
-                                        : 'bg-blue-600 text-white shadow-xs'
+                                        : 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-xs'
                                         }`}
                                 >
                                     {message.content && (
@@ -1089,34 +1424,77 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                                             key={attachment.id}
                                                             className="overflow-hidden rounded-lg border border-white/30 bg-black/20"
                                                         >
-                                                            {attachment.type === 'video' ? (
-                                                                <div className="relative flex h-28 w-full items-center justify-center bg-slate-900">
-                                                                    <video
-                                                                        src={attachment.previewUrl}
-                                                                        controls
-                                                                        className="h-full w-full object-cover"
-                                                                    />
-                                                                </div>
-                                                            ) : attachment.type === 'pdf' ? (
-                                                                <div className="flex h-28 w-full flex-col items-center justify-center bg-red-950/40 p-2 text-center">
-                                                                    <FileText size={32} className="text-red-400" />
-                                                                    <span className="mt-1 text-[11px] font-bold uppercase text-red-300">
-                                                                        PDF Document
-                                                                    </span>
-                                                                </div>
-                                                            ) : attachment.type === 'excel' ? (
-                                                                <div className="flex h-28 w-full flex-col items-center justify-center bg-emerald-950/40 p-2 text-center">
-                                                                    <FileSpreadsheet size={32} className="text-emerald-400" />
-                                                                    <span className="mt-1 text-[11px] font-bold uppercase text-emerald-300">
-                                                                        Excel Sheet
-                                                                    </span>
-                                                                </div>
-                                                            ) : (
-                                                                <img
-                                                                    src={attachment.previewUrl}
-                                                                    alt={attachment.name}
-                                                                    className="h-28 w-full object-cover"
+                                                            {attachment.type === 'video' || attachment.type === 'image' || !attachment.type ? (
+                                                                <HistoryAttachmentMedia
+                                                                    attachment={attachment}
+                                                                    onEnlarge={resolvedUrl => {
+                                                                        const allAtts = message.attachments || []
+                                                                        const gallery = buildChatLightboxGallery(
+                                                                            allAtts,
+                                                                            attachment.id,
+                                                                            resolvedUrl,
+                                                                        )
+                                                                        const clickedIdx = Math.max(
+                                                                            0,
+                                                                            allAtts.findIndex(att => att.id === attachment.id),
+                                                                        )
+                                                                        setLightboxState({
+                                                                            images: gallery,
+                                                                            index: clickedIdx,
+                                                                        })
+                                                                    }}
                                                                 />
+                                                            ) : (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => {
+                                                                        const allAtts = message.attachments || []
+                                                                        const gallery = buildChatLightboxGallery(allAtts)
+                                                                        const clickedIdx = Math.max(
+                                                                            0,
+                                                                            allAtts.findIndex(att => att.id === attachment.id),
+                                                                        )
+                                                                        setLightboxState({
+                                                                            images: gallery,
+                                                                            index: clickedIdx,
+                                                                        })
+                                                                    }}
+                                                                    aria-label={`Enlarge ${attachment.name}`}
+                                                                    title={`Click to view ${attachment.name} in 3/4 view`}
+                                                                    className={`group relative flex h-28 w-full cursor-zoom-in flex-col items-center justify-center p-2 text-center transition hover:brightness-110 ${
+                                                                        attachment.type === 'pdf'
+                                                                            ? 'bg-red-950/40'
+                                                                            : attachment.type === 'excel'
+                                                                                ? 'bg-emerald-950/40'
+                                                                                : 'bg-slate-800/70'
+                                                                    }`}
+                                                                >
+                                                                    {attachment.type === 'pdf' ? (
+                                                                        <>
+                                                                            <FileText size={32} className="text-red-400" />
+                                                                            <span className="mt-1 text-[11px] font-bold uppercase text-red-300">
+                                                                                PDF Document
+                                                                            </span>
+                                                                        </>
+                                                                    ) : attachment.type === 'excel' ? (
+                                                                        <>
+                                                                            <FileSpreadsheet size={32} className="text-emerald-400" />
+                                                                            <span className="mt-1 text-[11px] font-bold uppercase text-emerald-300">
+                                                                                Excel Sheet
+                                                                            </span>
+                                                                        </>
+                                                                    ) : (
+                                                                        <>
+                                                                            <FileText size={30} className="text-slate-300" />
+                                                                            <span className="mt-1 text-[11px] font-bold uppercase text-slate-200">
+                                                                                Document
+                                                                            </span>
+                                                                        </>
+                                                                    )}
+                                                                    <span className="absolute right-1.5 top-1.5 rounded bg-black/60 p-1 text-white opacity-0 transition group-hover:opacity-100">
+                                                                        <Maximize2 size={12} />
+                                                                    </span>
+                                                                </button>
                                                             )}
                                                             <p className="truncate bg-black/40 px-2 py-1 text-xs text-white" title={attachment.name}>
                                                                 {attachment.name}
@@ -1293,43 +1671,73 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                         key={attachment.id}
                                         className="relative h-20 w-24 overflow-hidden rounded-xl border border-slate-200 bg-slate-100 shadow-sm"
                                     >
-                                        {attachment.type === 'video' ? (
-                                            <div className="relative flex h-full w-full items-center justify-center bg-slate-900">
-                                                <video
-                                                    src={attachment.previewUrl}
-                                                    className="h-full w-full object-cover opacity-75"
-                                                    muted
-                                                />
-                                                <span className="absolute bottom-1 left-1 flex items-center gap-0.5 rounded bg-black/75 px-1 py-0.5 text-[9px] font-semibold text-white">
-                                                    <Film size={10} /> Video
-                                                </span>
-                                            </div>
-                                        ) : attachment.type === 'pdf' ? (
-                                            <div className="flex h-full w-full flex-col items-center justify-center bg-red-50 p-1 text-center">
-                                                <FileText size={22} className="text-red-500" />
-                                                <span className="text-[9px] font-bold uppercase text-red-600">PDF</span>
-                                                <p className="w-full truncate text-[9px] text-slate-700">{attachment.name}</p>
-                                            </div>
-                                        ) : attachment.type === 'excel' ? (
-                                            <div className="flex h-full w-full flex-col items-center justify-center bg-emerald-50 p-1 text-center">
-                                                <FileSpreadsheet size={22} className="text-emerald-600" />
-                                                <span className="text-[9px] font-bold uppercase text-emerald-700">Excel</span>
-                                                <p className="w-full truncate text-[9px] text-slate-700">{attachment.name}</p>
-                                            </div>
-                                        ) : (
-                                            <img
-                                                src={attachment.previewUrl}
-                                                alt={attachment.name}
-                                                className="h-full w-full object-cover"
-                                            />
-                                        )}
                                         <button
                                             type="button"
-                                            onClick={() =>
+                                            onClick={() => {
+                                                const gallery = buildChatLightboxGallery(attachments)
+                                                const clickedIdx = Math.max(
+                                                    0,
+                                                    attachments.findIndex(att => att.id === attachment.id),
+                                                )
+                                                if (gallery.length > 0) {
+                                                    setLightboxState({
+                                                        images: gallery,
+                                                        index: clickedIdx,
+                                                    })
+                                                }
+                                            }}
+                                            aria-label={`Enlarge ${attachment.name}`}
+                                            title={`Click to enlarge ${attachment.name}`}
+                                            className="group relative block h-full w-full cursor-zoom-in overflow-hidden text-left"
+                                        >
+                                            {attachment.type === 'video' ? (
+                                                <div className="relative flex h-full w-full items-center justify-center bg-slate-900">
+                                                    <video
+                                                        src={attachment.previewUrl}
+                                                        className="h-full w-full object-cover opacity-75 transition duration-200 group-hover:scale-105"
+                                                        muted
+                                                    />
+                                                    <span className="absolute bottom-1 left-1 flex items-center gap-0.5 rounded bg-black/75 px-1 py-0.5 text-[9px] font-semibold text-white">
+                                                        <Film size={10} /> Video
+                                                    </span>
+                                                </div>
+                                            ) : attachment.type === 'pdf' ? (
+                                                <div className="flex h-full w-full flex-col items-center justify-center bg-red-50 p-1 text-center">
+                                                    <FileText size={22} className="text-red-500" />
+                                                    <span className="text-[9px] font-bold uppercase text-red-600">PDF</span>
+                                                    <p className="w-full truncate text-[9px] text-slate-700">{attachment.name}</p>
+                                                </div>
+                                            ) : attachment.type === 'excel' ? (
+                                                <div className="flex h-full w-full flex-col items-center justify-center bg-emerald-50 p-1 text-center">
+                                                    <FileSpreadsheet size={22} className="text-emerald-600" />
+                                                    <span className="text-[9px] font-bold uppercase text-emerald-700">Excel</span>
+                                                    <p className="w-full truncate text-[9px] text-slate-700">{attachment.name}</p>
+                                                </div>
+                                            ) : attachment.type === 'doc' ? (
+                                                <div className="flex h-full w-full flex-col items-center justify-center bg-slate-100 p-1 text-center">
+                                                    <FileText size={22} className="text-slate-600" />
+                                                    <span className="text-[9px] font-bold uppercase text-slate-700">Doc</span>
+                                                    <p className="w-full truncate text-[9px] text-slate-700">{attachment.name}</p>
+                                                </div>
+                                            ) : (
+                                                <img
+                                                    src={attachment.previewUrl}
+                                                    alt={attachment.name}
+                                                    className="h-full w-full object-cover transition duration-200 group-hover:scale-105"
+                                                />
+                                            )}
+                                            <span className="absolute bottom-1 right-1 rounded bg-slate-900/75 p-0.5 text-white opacity-0 transition group-hover:opacity-100">
+                                                <Maximize2 size={10} />
+                                            </span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={event => {
+                                                event.stopPropagation()
                                                 removeAttachment(attachment.id)
-                                            }
+                                            }}
                                             aria-label={`Remove ${attachment.name}`}
-                                            className="absolute right-1 top-1 rounded-full bg-slate-900/80 p-1 text-white hover:bg-slate-900 transition"
+                                            className="absolute right-1 top-1 z-10 rounded-full bg-slate-900/80 p-1 text-white hover:bg-slate-900 transition"
                                         >
                                             <X size={12} />
                                         </button>
@@ -1359,7 +1767,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                             placeholder="Ask about an inspection, safety issue or procedure…"
                             rows={3}
                             disabled={isStreaming}
-                            className="w-full resize-none rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-blue-400 focus:ring-2 focus:ring-blue-100 disabled:opacity-60"
+                            className="w-full resize-none rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 disabled:opacity-60"
                         />
 
                         <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
@@ -1397,7 +1805,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                     className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:opacity-50"
                                     title="Attach photos, videos, PDFs, or Excel spreadsheets at a time"
                                 >
-                                    <Paperclip size={16} className="text-blue-600" />
+                                    <Paperclip size={16} className="text-emerald-600" />
                                     Add Media / File (Photo, Video, PDF, Excel)
                                 </button>
 
@@ -1419,7 +1827,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                     isStreaming ||
                                     (!input.trim() && attachments.length === 0)
                                 }
-                                className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                                className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:from-emerald-700 hover:to-teal-700 disabled:cursor-not-allowed disabled:opacity-50"
                             >
                                 <Send size={16} />
                                 Send
@@ -1431,132 +1839,63 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                         </p>
                     </div>
                 </section>
+            </div>
 
-                {/* Context panel */}
-                <aside className="space-y-4">
-                    <section className="rounded-2xl border border-slate-200 bg-white p-4">
-                        <div className="flex items-center gap-2">
-                            <Sparkles size={17} className="text-blue-600" />
-                            <h3 className="text-sm font-semibold text-slate-800">
-                                Tool activity
-                            </h3>
-                        </div>
-
-                        {activity.length === 0 ? (
-                            <p className="mt-4 text-xs leading-5 text-slate-400">
-                                Tool activity will appear here when you send a
-                                message.
-                            </p>
-                        ) : (
-                            <div className="mt-4 space-y-3">
-                                {activity.map((item, index) => (
-                                    <div
-                                        key={`${item}-${index}`}
-                                        className="flex gap-2 text-xs leading-5 text-slate-600"
-                                    >
-                                        <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-green-500" />
-                                        {item}
-                                    </div>
-                                ))}
-                            </div>
-                        )}
-                    </section>
-
-                    <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-                        <div className="flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                                <FileText size={17} className="text-blue-600" />
-                                <h3 className="text-sm font-semibold text-slate-900">
-                                    Source Citations
+            {selectedCitation && (
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Citation details"
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+                    onClick={() => setSelectedCitation(null)}
+                >
+                    <section
+                        className="w-full max-w-lg rounded-2xl border border-emerald-200 bg-white p-5 shadow-xl"
+                        onClick={e => e.stopPropagation()}
+                    >
+                        <div className="flex items-start justify-between gap-2">
+                            <div>
+                                <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+                                    Verified Policy Clause
+                                </span>
+                                <h3 className="mt-2 text-base font-bold text-slate-900">
+                                    {selectedCitation.title}
                                 </h3>
                             </div>
-                            {citations.length > 0 && (
-                                <span className="rounded-full bg-blue-100 text-blue-800 px-2.5 py-0.5 text-[11px] font-bold">
-                                    {citations.length}
-                                </span>
-                            )}
+                            <button
+                                type="button"
+                                aria-label="Close citation details"
+                                onClick={() => setSelectedCitation(null)}
+                                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+                            >
+                                <X size={18} />
+                            </button>
                         </div>
 
-                        {citations.length === 0 ? (
-                            <p className="mt-4 text-xs leading-5 text-slate-400">
-                                Grounded policy references will appear here after a query is processed.
+                        <p className="mt-2 text-xs font-semibold text-emerald-700">
+                            {selectedCitation.source}
+                        </p>
+                        <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs leading-relaxed text-slate-800">
+                            <p className="italic">
+                                "{selectedCitation.excerpt}"
                             </p>
-                        ) : (
-                            <div className="mt-4 space-y-3">
-                                {citations.map(citation => {
-                                    const info = parseCitationInfo(citation.title, citation.source, citation.excerpt)
-                                    const isSelected = selectedCitation?.id === citation.id
-                                    return (
-                                        <div
-                                            key={citation.id}
-                                            onClick={() => setSelectedCitation(citation)}
-                                            className={`w-full rounded-xl border p-3.5 text-left transition cursor-pointer shadow-xs ${
-                                                isSelected
-                                                    ? 'border-blue-500 bg-blue-50/80 ring-2 ring-blue-100'
-                                                    : 'border-slate-200 bg-white hover:border-blue-300 hover:bg-slate-50/90'
-                                            }`}
-                                        >
-                                            <div className="flex items-center justify-between gap-1.5 mb-1.5">
-                                                <span className="rounded-md bg-blue-100 text-blue-900 text-[10px] font-bold px-2 py-0.5 uppercase tracking-wide">
-                                                    {info.code}
-                                                </span>
-                                                <span className="text-[11px] font-semibold text-slate-500">
-                                                    {info.pageStr}
-                                                </span>
-                                            </div>
-                                            <h4 className="text-xs font-bold text-slate-900 leading-snug">
-                                                {info.cleanTitle}
-                                            </h4>
-                                            {info.excerpt && (
-                                                <div className="mt-2 text-[11px] leading-relaxed text-slate-600 bg-slate-50 rounded-lg p-2.5 border border-slate-100">
-                                                    <p className="line-clamp-3 italic text-slate-700">
-                                                        "{info.excerpt}"
-                                                    </p>
-                                                </div>
-                                            )}
-                                        </div>
-                                    )
-                                })}
-                            </div>
-                        )}
+                        </div>
+                        <p className="mt-2.5 text-right text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+                            Neon DB Knowledge Base Grounded
+                        </p>
                     </section>
+                </div>
+            )}
 
-                    {selectedCitation && (
-                        <section className="rounded-2xl border border-blue-300 bg-blue-50/70 p-4 shadow-sm">
-                            <div className="flex items-start justify-between gap-2">
-                                <div>
-                                    <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 bg-emerald-100 border border-emerald-200 px-2 py-0.5 rounded-full">
-                                        Verified Policy Clause
-                                    </span>
-                                    <h3 className="mt-2 text-sm font-bold text-blue-950">
-                                        {selectedCitation.title}
-                                    </h3>
-                                </div>
-                                <button
-                                    type="button"
-                                    aria-label="Close citation details"
-                                    onClick={() => setSelectedCitation(null)}
-                                    className="rounded-lg p-1 text-slate-500 hover:bg-blue-100 hover:text-slate-700 cursor-pointer"
-                                >
-                                    <X size={16} />
-                                </button>
-                            </div>
-
-                            <p className="mt-2 text-xs font-semibold text-blue-800">
-                                {selectedCitation.source}
-                            </p>
-                            <div className="mt-3 text-xs leading-relaxed text-slate-800 bg-white p-3 rounded-xl border border-blue-200/80 shadow-xs">
-                                <p className="italic">
-                                    "{selectedCitation.excerpt}"
-                                </p>
-                            </div>
-                            <p className="mt-2.5 text-[10px] font-bold uppercase tracking-wider text-blue-700 text-right">
-                                Neon DB Knowledge Base Grounded
-                            </p>
-                        </section>
-                    )}
-                </aside>
-            </div>
+            <ImageLightboxModal
+                images={lightboxState?.images || []}
+                currentIndex={lightboxState?.index ?? 0}
+                isOpen={Boolean(lightboxState && lightboxState.images.length > 0)}
+                onClose={() => setLightboxState(null)}
+                onChangeIndex={index =>
+                    setLightboxState(prev => (prev ? { ...prev, index } : null))
+                }
+            />
         </div>
     )
 }

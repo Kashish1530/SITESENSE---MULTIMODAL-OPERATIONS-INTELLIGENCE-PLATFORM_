@@ -21,6 +21,12 @@ class MediaResponse(BaseModel):
     annotated_path: Optional[str] = Field(default=None, description="Storage path for annotated image")
     download_url: str = Field(..., description="Direct API download link")
     created_at: datetime
+    detection_summary: Optional[Dict[str, Any]] = Field(
+        default=None, description="Summary of YOLO best_3+best_2 detections if auto-processed"
+    )
+    ocr_summary: Optional[Dict[str, Any]] = Field(
+        default=None, description="Summary of OCR JSON report persisted to Neon OCR tables"
+    )
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -39,3 +45,5 @@ class MediaBatchUploadResponse(BaseModel):
     uploaded: List[MediaResponse]
     total_uploaded: int
     errors: List[Dict[str, Any]] = Field(default_factory=list)
+    job_id: Optional[str] = Field(default=None, description="ID of queued Celery/Redis batch processing job")
+    status: str = Field(default="queued", description="Initial job status: queued | completed")

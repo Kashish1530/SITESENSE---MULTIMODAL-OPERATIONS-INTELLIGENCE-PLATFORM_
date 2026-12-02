@@ -133,11 +133,14 @@ def generate_report(inspection_id: str, export_pdf: bool = True) -> Dict[str, An
 
         # 1. Inspection details
         cur.execute("""
-            SELECT i.id, i.created_at, i.status, s.name AS site_name, s.location, u.name AS inspector
+            SELECT i.inspection_id AS id, i.created_at, i.status,
+                   s.name AS site_name,
+                   TRIM(BOTH ', ' FROM CONCAT_WS(', ', s.city, s.state, s.country)) AS location,
+                   COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''), u.email) AS inspector
             FROM inspections i
-            JOIN sites s ON i.site_id = s.id
-            LEFT JOIN users u ON i.user_id = u.id
-            WHERE i.id::text = %s;
+            JOIN sites s ON i.site_id = s.site_id
+            LEFT JOIN users u ON i.user_id = u.user_id
+            WHERE i.inspection_id::text = %s;
         """, (inspection_id,))
         insp = cur.fetchone()
         if not insp:
@@ -147,9 +150,10 @@ def generate_report(inspection_id: str, export_pdf: bool = True) -> Dict[str, An
 
         # 2. Findings & Rules
         cur.execute("""
-            SELECT f.id AS finding_id, f.status, f.evidence_ids, r.name AS rule_name, r.policy_ref, r.description
+            SELECT f.findings_id AS finding_id, f.status, f.evidence_reference AS evidence_ids,
+                   r.rule_name AS rule_name, r.policy_ref, r.description
             FROM findings f
-            JOIN rules r ON f.rule_id = r.id
+            JOIN rules r ON f.rule_id = r.rules_id
             WHERE f.inspection_id::text = %s;
         """, (inspection_id,))
         findings = cur.fetchall()
@@ -158,7 +162,7 @@ def generate_report(inspection_id: str, export_pdf: bool = True) -> Dict[str, An
         cur.execute("""
             SELECT e.field_name, e.value, e.confidence
             FROM extractions e
-            JOIN media m ON e.media_id = m.id
+            JOIN media m ON e.media_id = m.media_id
             WHERE m.inspection_id::text = %s
             LIMIT 10;
         """, (inspection_id,))

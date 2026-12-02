@@ -44,10 +44,10 @@ export default function Header({
             : activePage
     const headerSubtitle = isFieldSupervisor
         ? 'Capture site data, upload inspections and track processing status'
-        : 'Monitor and manage your operations'
+        : 'Monitor site compliance, AI inspections, and policy intelligence'
 
     return (
-        <header className="sticky top-0 z-30 flex h-[72px] shrink-0 items-center justify-between border-b border-slate-200 bg-white/95 px-4 backdrop-blur sm:px-6 lg:px-8">
+        <header className="sticky top-0 z-30 flex h-[72px] shrink-0 items-center justify-between border-b border-slate-200/80 bg-white/95 px-4 backdrop-blur sm:px-6 lg:px-8">
             <div className="flex min-w-0 items-center gap-3">
                 <button
                     onClick={onMenuClick}
@@ -57,11 +57,14 @@ export default function Header({
                     <Menu size={21} />
                 </button>
 
-                {isFieldSupervisor && (
-                    <div className="hidden h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-500 border border-amber-200/70 sm:flex">
-                        <HardHat size={22} />
-                    </div>
-                )}
+                <div
+                    className={`hidden h-10 w-10 shrink-0 items-center justify-center rounded-xl border sm:flex ${isFieldSupervisor
+                            ? 'border-amber-200/70 bg-amber-50 text-amber-500'
+                            : 'border-emerald-200/80 bg-emerald-50 text-emerald-600'
+                        }`}
+                >
+                    <HardHat size={22} />
+                </div>
 
                 <div className="min-w-0">
                     <h2 className="truncate text-lg font-bold tracking-tight text-slate-900 sm:text-xl">
@@ -74,7 +77,7 @@ export default function Header({
             </div>
 
             <div className="flex items-center gap-2 sm:gap-3">
-                {isFieldSupervisor && onNavigate && (
+                {onNavigate && activePage !== 'Intelligence Chat' && (
                     <button
                         type="button"
                         onClick={() => onNavigate('Intelligence Chat')}
@@ -115,13 +118,7 @@ export default function Header({
                         aria-expanded={profileOpen}
                         aria-label="Open account menu"
                     >
-                        <div
-                            className={`flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold ${
-                                isFieldSupervisor
-                                    ? 'bg-emerald-500 text-white'
-                                    : 'bg-blue-100 text-blue-700'
-                            }`}
-                        >
+                        <div className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-500 text-xs font-bold text-white">
                             {getInitials(currentUser.name)}
                         </div>
 

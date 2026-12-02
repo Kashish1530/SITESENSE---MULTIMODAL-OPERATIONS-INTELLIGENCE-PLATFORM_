@@ -159,6 +159,7 @@ export default function Sidebar({
 }: SidebarProps) {
     const roleConfig = getRoleConfig(currentUser.role)
     const isFieldSupervisor = currentUser.role === 'employee'
+    const roleLabel = isFieldSupervisor ? 'Field Supervisor' : currentUser.role
 
     const visibleSections = [
         'WORKSPACE',
@@ -177,172 +178,51 @@ export default function Sidebar({
         }))
         .filter((group) => group.items.length > 0)
 
-    if (isFieldSupervisor) {
+    const renderNavButton = (item: string) => {
+        const Icon =
+            iconMap[item as keyof typeof iconMap] ??
+            LayoutDashboard
+        const displayLabel = isFieldSupervisor
+            ? (fieldSupervisorLabels[item] ?? item)
+            : item
+        const active = activePage === item
+        const isChat = item === 'Intelligence Chat'
+
         return (
-            <>
-                {mobileOpen && (
-                    <button
-                        className="fixed inset-0 z-40 bg-slate-950/50 lg:hidden"
-                        onClick={onMobileClose}
-                        aria-label="Close navigation"
-                    />
+            <button
+                key={item}
+                onClick={() => {
+                    onNavigate(item)
+                    onMobileClose()
+                }}
+                aria-label={item}
+                title={collapsed ? displayLabel : undefined}
+                className={`flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-sm font-medium transition-all ${
+                    active
+                        ? 'bg-gradient-to-r from-emerald-500 to-green-500 text-white shadow-md shadow-emerald-950/40 font-semibold'
+                        : 'text-emerald-100/80 hover:bg-white/10 hover:text-white'
+                } ${collapsed ? 'lg:justify-center lg:px-2' : ''}`}
+            >
+                <span className="flex min-w-0 items-center gap-3">
+                    <Icon size={18} className="shrink-0" />
+                    <span className={`truncate ${collapsed ? 'lg:hidden' : ''}`}>
+                        {displayLabel}
+                    </span>
+                </span>
+
+                {isChat && !collapsed && (
+                    <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
+                            active
+                                ? 'bg-white/20 text-white'
+                                : 'border border-emerald-400/30 bg-emerald-400/20 text-emerald-200'
+                        }`}
+                    >
+                        <Sparkles size={10} />
+                        AI
+                    </span>
                 )}
-
-                <aside
-                    className={`fixed inset-y-0 left-0 z-50 flex h-full shrink-0 w-64 flex-col border-r border-emerald-950/60 bg-gradient-to-b from-[#0b3b2e] via-[#083025] to-[#052119] text-emerald-50 transition-all duration-200 lg:static lg:z-auto ${
-                        collapsed ? 'lg:w-[78px]' : 'lg:w-64'
-                    } ${
-                        mobileOpen
-                            ? 'translate-x-0'
-                            : '-translate-x-full lg:translate-x-0'
-                    }`}
-                >
-                    {/* Brand Header */}
-                    <div className="flex h-[72px] items-center justify-between border-b border-white/10 px-5">
-                        <div className="flex items-center gap-3 overflow-hidden">
-                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-400/15 text-amber-400 ring-1 ring-amber-400/30">
-                                <HardHat size={22} />
-                            </div>
-
-                            <div className={collapsed ? 'lg:hidden' : ''}>
-                                <h1 className="whitespace-nowrap text-lg font-bold tracking-tight text-white">
-                                    SiteSense
-                                </h1>
-                                <p className="whitespace-nowrap text-[10px] font-medium tracking-wide text-emerald-200/75">
-                                    Operations Intelligence
-                                </p>
-                            </div>
-                        </div>
-
-                        <button
-                            onClick={onMobileClose}
-                            className="rounded-lg p-2 text-emerald-200 hover:bg-white/10 lg:hidden"
-                            aria-label="Close sidebar"
-                        >
-                            <X size={19} />
-                        </button>
-
-                        <button
-                            onClick={onToggle}
-                            className={`hidden rounded-lg p-2 text-emerald-200/80 hover:bg-white/10 hover:text-white lg:block ${
-                                collapsed ? 'lg:hidden' : ''
-                            }`}
-                            aria-label="Collapse sidebar"
-                            title="Collapse sidebar"
-                        >
-                            <PanelLeftClose size={18} />
-                        </button>
-                    </div>
-
-                    {collapsed && (
-                        <button
-                            onClick={onToggle}
-                            className="mt-2 hidden self-center rounded-lg p-2 text-emerald-200 hover:bg-white/10 lg:block"
-                            aria-label="Expand sidebar"
-                            title="Expand sidebar"
-                        >
-                            <PanelLeftOpen size={18} />
-                        </button>
-                    )}
-
-                    {/* Role Pill Badge */}
-                    {!collapsed && (
-                        <div className="px-4 pt-4">
-                            <div className="flex items-center gap-2.5 rounded-full border border-emerald-400/25 bg-gradient-to-r from-emerald-800/80 to-emerald-700/60 px-4 py-2 text-sm font-semibold text-white shadow-inner">
-                                <HardHat size={17} className="shrink-0 text-amber-400" />
-                                <span className="truncate">Field Supervisor</span>
-                            </div>
-                        </div>
-                    )}
-
-                    {/* Navigation Links */}
-                    <nav className="flex-1 space-y-1.5 overflow-y-auto px-3 py-4">
-                        {roleConfig.navigation.map((item) => {
-                            const Icon =
-                                iconMap[item as keyof typeof iconMap] ??
-                                LayoutDashboard
-                            const displayLabel =
-                                fieldSupervisorLabels[item] ?? item
-                            const active = activePage === item
-                            const isChat = item === 'Intelligence Chat'
-
-                            return (
-                                <button
-                                    key={item}
-                                    onClick={() => {
-                                        onNavigate(item)
-                                        onMobileClose()
-                                    }}
-                                    aria-label={item}
-                                    title={collapsed ? displayLabel : undefined}
-                                    className={`flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-sm font-medium transition-all ${
-                                        active
-                                            ? 'bg-gradient-to-r from-emerald-500 to-green-500 text-white shadow-md shadow-emerald-950/40 font-semibold'
-                                            : 'text-emerald-100/80 hover:bg-white/10 hover:text-white'
-                                    } ${
-                                        collapsed
-                                            ? 'lg:justify-center lg:px-2'
-                                            : ''
-                                    }`}
-                                >
-                                    <span className="flex items-center gap-3 min-w-0">
-                                        <Icon size={18} className="shrink-0" />
-                                        <span
-                                            className={`truncate ${
-                                                collapsed ? 'lg:hidden' : ''
-                                            }`}
-                                        >
-                                            {displayLabel}
-                                        </span>
-                                    </span>
-
-                                    {isChat && !collapsed && (
-                                        <span
-                                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
-                                                active
-                                                    ? 'bg-white/20 text-white'
-                                                    : 'bg-emerald-400/20 text-emerald-200 border border-emerald-400/30'
-                                            }`}
-                                        >
-                                            <Sparkles size={10} />
-                                            AI
-                                        </span>
-                                    )}
-                                </button>
-                            )
-                        })}
-                    </nav>
-
-                    {/* Field Worker Illustration */}
-                    {!collapsed && (
-                        <div className="px-4 pt-2">
-                            <FieldWorkerIllustration />
-                        </div>
-                    )}
-
-                    {/* User Footer */}
-                    <div className="border-t border-white/10 p-4">
-                        <div
-                            className={`flex items-center gap-3 ${
-                                collapsed ? 'lg:justify-center' : ''
-                            }`}
-                        >
-                            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-sm font-bold text-white shadow">
-                                {getInitials(currentUser.name)}
-                            </div>
-
-                            <div className={`min-w-0 ${collapsed ? 'lg:hidden' : ''}`}>
-                                <p className="truncate text-sm font-semibold text-white">
-                                    {currentUser.name}
-                                </p>
-                                <p className="text-xs text-emerald-200/75">
-                                    Field Supervisor
-                                </p>
-                            </div>
-                        </div>
-                    </div>
-                </aside>
-            </>
+            </button>
         )
     }
 
@@ -350,30 +230,33 @@ export default function Sidebar({
         <>
             {mobileOpen && (
                 <button
-                    className="fixed inset-0 z-40 bg-slate-950/40 lg:hidden"
+                    className="fixed inset-0 z-40 bg-slate-950/50 lg:hidden"
                     onClick={onMobileClose}
                     aria-label="Close navigation"
                 />
             )}
 
             <aside
-                className={`fixed inset-y-0 left-0 z-50 flex h-full shrink-0 w-64 flex-col border-r border-slate-200 bg-white transition-all duration-200 lg:static lg:z-auto ${collapsed ? 'lg:w-[76px]' : 'lg:w-64'
-                    } ${mobileOpen
+                className={`fixed inset-y-0 left-0 z-50 flex h-full shrink-0 w-64 flex-col border-r border-emerald-950/60 bg-gradient-to-b from-[#0b3b2e] via-[#083025] to-[#052119] text-emerald-50 transition-all duration-200 lg:static lg:z-auto ${
+                    collapsed ? 'lg:w-[78px]' : 'lg:w-64'
+                } ${
+                    mobileOpen
                         ? 'translate-x-0'
                         : '-translate-x-full lg:translate-x-0'
-                    }`}
+                }`}
             >
-                <div className="flex h-[72px] items-center justify-between border-b border-slate-100 px-5">
+                {/* Brand Header */}
+                <div className="flex h-[72px] items-center justify-between border-b border-white/10 px-5">
                     <div className="flex items-center gap-3 overflow-hidden">
-                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white">
-                            <Activity size={21} />
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-400/15 text-amber-400 ring-1 ring-amber-400/30">
+                            {isFieldSupervisor ? <HardHat size={22} /> : <Activity size={21} />}
                         </div>
 
                         <div className={collapsed ? 'lg:hidden' : ''}>
-                            <h1 className="whitespace-nowrap text-lg font-bold tracking-tight text-slate-900">
+                            <h1 className="whitespace-nowrap text-lg font-bold tracking-tight text-white">
                                 SiteSense
                             </h1>
-                            <p className="whitespace-nowrap text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400">
+                            <p className="whitespace-nowrap text-[10px] font-medium tracking-wide text-emerald-200/75">
                                 Operations Intelligence
                             </p>
                         </div>
@@ -381,7 +264,7 @@ export default function Sidebar({
 
                     <button
                         onClick={onMobileClose}
-                        className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 lg:hidden"
+                        className="rounded-lg p-2 text-emerald-200 hover:bg-white/10 lg:hidden"
                         aria-label="Close sidebar"
                     >
                         <X size={19} />
@@ -389,8 +272,9 @@ export default function Sidebar({
 
                     <button
                         onClick={onToggle}
-                        className={`hidden rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900 lg:block ${collapsed ? 'lg:hidden' : ''
-                            }`}
+                        className={`hidden rounded-lg p-2 text-emerald-200/80 hover:bg-white/10 hover:text-white lg:block ${
+                            collapsed ? 'lg:hidden' : ''
+                        }`}
                         aria-label="Collapse sidebar"
                         title="Collapse sidebar"
                     >
@@ -401,7 +285,7 @@ export default function Sidebar({
                 {collapsed && (
                     <button
                         onClick={onToggle}
-                        className="hidden self-center rounded-lg p-2 text-slate-500 hover:bg-slate-100 lg:block"
+                        className="mt-2 hidden self-center rounded-lg p-2 text-emerald-200 hover:bg-white/10 lg:block"
                         aria-label="Expand sidebar"
                         title="Expand sidebar"
                     >
@@ -409,67 +293,68 @@ export default function Sidebar({
                     </button>
                 )}
 
-                <nav className="flex-1 space-y-7 overflow-y-auto px-3 py-6">
-                    {groupedNavigation.map((group) => (
-                        <div key={group.section}>
-                            <p
-                                className={`mb-2 px-3 text-[10px] font-bold tracking-[0.14em] text-slate-400 ${collapsed ? 'lg:hidden' : ''
-                                    }`}
-                            >
-                                {group.section}
-                            </p>
-
-                            <div className="space-y-1">
-                                {group.items.map((item) => {
-                                    const Icon =
-                                        iconMap[item as keyof typeof iconMap] ??
-                                        LayoutDashboard
-
-                                    const active = activePage === item
-
-                                    return (
-                                        <button
-                                            key={item}
-                                            onClick={() => {
-                                                onNavigate(item)
-                                                onMobileClose()
-                                            }}
-                                            title={collapsed ? item : undefined}
-                                            className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm font-medium transition-colors ${active
-                                                    ? 'bg-blue-50 text-blue-700'
-                                                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                                                } ${collapsed
-                                                    ? 'lg:justify-center lg:px-2'
-                                                    : ''
-                                                }`}
-                                        >
-                                            <Icon size={19} className="shrink-0" />
-                                            <span className={collapsed ? 'lg:hidden' : ''}>
-                                                {item}
-                                            </span>
-                                        </button>
-                                    )
-                                })}
-                            </div>
+                {/* Role Pill Badge */}
+                {!collapsed && (
+                    <div className="px-4 pt-4">
+                        <div className="flex items-center gap-2.5 rounded-full border border-emerald-400/25 bg-gradient-to-r from-emerald-800/80 to-emerald-700/60 px-4 py-2 text-sm font-semibold capitalize text-white shadow-inner">
+                            {isFieldSupervisor ? (
+                                <HardHat size={17} className="shrink-0 text-amber-400" />
+                            ) : (
+                                <ShieldCheck size={17} className="shrink-0 text-emerald-300" />
+                            )}
+                            <span className="truncate">{roleLabel}</span>
                         </div>
-                    ))}
+                    </div>
+                )}
+
+                {/* Navigation Links */}
+                <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
+                    {isFieldSupervisor ? (
+                        <div className="space-y-1.5">
+                            {roleConfig.navigation.map(renderNavButton)}
+                        </div>
+                    ) : (
+                        groupedNavigation.map((group) => (
+                            <div key={group.section}>
+                                <p
+                                    className={`mb-2 px-3 text-[10px] font-bold tracking-[0.14em] text-emerald-200/60 ${
+                                        collapsed ? 'lg:hidden' : ''
+                                    }`}
+                                >
+                                    {group.section}
+                                </p>
+                                <div className="space-y-1">
+                                    {group.items.map(renderNavButton)}
+                                </div>
+                            </div>
+                        ))
+                    )}
                 </nav>
 
-                <div className="border-t border-slate-100 p-4">
+                {/* Field Worker Illustration */}
+                {isFieldSupervisor && !collapsed && (
+                    <div className="px-4 pt-2">
+                        <FieldWorkerIllustration />
+                    </div>
+                )}
+
+                {/* User Footer */}
+                <div className="border-t border-white/10 p-4">
                     <div
-                        className={`flex items-center gap-3 ${collapsed ? 'lg:justify-center' : ''
-                            }`}
+                        className={`flex items-center gap-3 ${
+                            collapsed ? 'lg:justify-center' : ''
+                        }`}
                     >
-                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-blue-100 text-sm font-bold text-blue-700">
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-sm font-bold text-white shadow">
                             {getInitials(currentUser.name)}
                         </div>
 
                         <div className={`min-w-0 ${collapsed ? 'lg:hidden' : ''}`}>
-                            <p className="truncate text-sm font-semibold text-slate-800">
+                            <p className="truncate text-sm font-semibold text-white">
                                 {currentUser.name}
                             </p>
-                            <p className="text-xs capitalize text-slate-400">
-                                {currentUser.role}
+                            <p className="text-xs capitalize text-emerald-200/75">
+                                {roleLabel}
                             </p>
                         </div>
                     </div>

@@ -52,7 +52,29 @@ import ViolationSnapshotsGallery, {
 } from './ViolationSnapshotsGallery'
 import ImageLightboxModal, {
     type LightboxImage,
+    type LightboxMediaType,
 } from '../common/ImageLightboxModal'
+
+function toLightboxMediaType(type?: AttachmentType): LightboxMediaType {
+    if (type === 'video') return 'video'
+    if (type === 'pdf') return 'pdf'
+    if (type === 'excel') return 'excel'
+    if (type === 'doc') return 'doc'
+    return 'image'
+}
+
+function buildChatLightboxGallery(
+    list: ChatAttachment[],
+    overrideId?: string,
+    overrideUrl?: string,
+): LightboxImage[] {
+    return list.map(att => ({
+        url: att.id === overrideId && overrideUrl ? overrideUrl : att.previewUrl || '',
+        name: att.name,
+        subtitle: att.size ? `${(att.size / 1024).toFixed(1)} KB` : 'Attached file',
+        mediaType: toLightboxMediaType(att.type),
+    }))
+}
 
 function createId() {
     return globalThis.crypto?.randomUUID?.() ??
@@ -654,17 +676,30 @@ function HistoryAttachmentMedia({
 
     if (attachment.type === 'video') {
         return (
-            <div className="relative flex h-28 w-full items-center justify-center bg-slate-900">
+            <button
+                type="button"
+                onClick={() => onEnlarge?.(mediaUrl || attachment.previewUrl || '')}
+                aria-label={`Enlarge ${attachment.name}`}
+                title="Click to play video in 3/4 view"
+                className="group relative flex h-28 w-full cursor-zoom-in items-center justify-center overflow-hidden bg-slate-900 text-left"
+            >
                 {mediaUrl ? (
                     <video
                         src={mediaUrl}
-                        controls
-                        className="h-full w-full object-cover"
+                        muted
+                        preload="metadata"
+                        className="h-full w-full object-cover opacity-80 transition duration-200 group-hover:scale-105"
                     />
                 ) : (
                     <Film size={28} className="text-slate-400" />
                 )}
-            </div>
+                <span className="absolute bottom-1.5 left-1.5 flex items-center gap-1 rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                    <Film size={11} /> Video
+                </span>
+                <span className="absolute right-1.5 top-1.5 rounded bg-black/60 p-1 text-white opacity-0 transition group-hover:opacity-100">
+                    <Maximize2 size={12} />
+                </span>
+            </button>
         )
     }
 
@@ -1393,24 +1428,15 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                                                 <HistoryAttachmentMedia
                                                                     attachment={attachment}
                                                                     onEnlarge={resolvedUrl => {
-                                                                        const msgImages = (message.attachments || []).filter(
-                                                                            att =>
-                                                                                (att.type === 'image' || !att.type) &&
-                                                                                Boolean(att.id === attachment.id ? resolvedUrl : att.previewUrl),
+                                                                        const allAtts = message.attachments || []
+                                                                        const gallery = buildChatLightboxGallery(
+                                                                            allAtts,
+                                                                            attachment.id,
+                                                                            resolvedUrl,
                                                                         )
-                                                                        const gallery: LightboxImage[] = msgImages.map(att => ({
-                                                                            url:
-                                                                                att.id === attachment.id
-                                                                                    ? resolvedUrl
-                                                                                    : att.previewUrl || '',
-                                                                            name: att.name,
-                                                                            subtitle: att.size
-                                                                                ? `${(att.size / 1024).toFixed(1)} KB`
-                                                                                : 'Attached image',
-                                                                        }))
                                                                         const clickedIdx = Math.max(
                                                                             0,
-                                                                            msgImages.findIndex(att => att.id === attachment.id),
+                                                                            allAtts.findIndex(att => att.id === attachment.id),
                                                                         )
                                                                         setLightboxState({
                                                                             images: gallery,
@@ -1418,27 +1444,57 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                                                         })
                                                                     }}
                                                                 />
-                                                            ) : attachment.type === 'pdf' ? (
-                                                                <div className="flex h-28 w-full flex-col items-center justify-center bg-red-950/40 p-2 text-center">
-                                                                    <FileText size={32} className="text-red-400" />
-                                                                    <span className="mt-1 text-[11px] font-bold uppercase text-red-300">
-                                                                        PDF Document
-                                                                    </span>
-                                                                </div>
-                                                            ) : attachment.type === 'excel' ? (
-                                                                <div className="flex h-28 w-full flex-col items-center justify-center bg-emerald-950/40 p-2 text-center">
-                                                                    <FileSpreadsheet size={32} className="text-emerald-400" />
-                                                                    <span className="mt-1 text-[11px] font-bold uppercase text-emerald-300">
-                                                                        Excel Sheet
-                                                                    </span>
-                                                                </div>
                                                             ) : (
-                                                                <div className="flex h-28 w-full flex-col items-center justify-center bg-slate-800/70 p-2 text-center">
-                                                                    <FileText size={30} className="text-slate-300" />
-                                                                    <span className="mt-1 text-[11px] font-bold uppercase text-slate-200">
-                                                                        Document
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => {
+                                                                        const allAtts = message.attachments || []
+                                                                        const gallery = buildChatLightboxGallery(allAtts)
+                                                                        const clickedIdx = Math.max(
+                                                                            0,
+                                                                            allAtts.findIndex(att => att.id === attachment.id),
+                                                                        )
+                                                                        setLightboxState({
+                                                                            images: gallery,
+                                                                            index: clickedIdx,
+                                                                        })
+                                                                    }}
+                                                                    aria-label={`Enlarge ${attachment.name}`}
+                                                                    title={`Click to view ${attachment.name} in 3/4 view`}
+                                                                    className={`group relative flex h-28 w-full cursor-zoom-in flex-col items-center justify-center p-2 text-center transition hover:brightness-110 ${
+                                                                        attachment.type === 'pdf'
+                                                                            ? 'bg-red-950/40'
+                                                                            : attachment.type === 'excel'
+                                                                                ? 'bg-emerald-950/40'
+                                                                                : 'bg-slate-800/70'
+                                                                    }`}
+                                                                >
+                                                                    {attachment.type === 'pdf' ? (
+                                                                        <>
+                                                                            <FileText size={32} className="text-red-400" />
+                                                                            <span className="mt-1 text-[11px] font-bold uppercase text-red-300">
+                                                                                PDF Document
+                                                                            </span>
+                                                                        </>
+                                                                    ) : attachment.type === 'excel' ? (
+                                                                        <>
+                                                                            <FileSpreadsheet size={32} className="text-emerald-400" />
+                                                                            <span className="mt-1 text-[11px] font-bold uppercase text-emerald-300">
+                                                                                Excel Sheet
+                                                                            </span>
+                                                                        </>
+                                                                    ) : (
+                                                                        <>
+                                                                            <FileText size={30} className="text-slate-300" />
+                                                                            <span className="mt-1 text-[11px] font-bold uppercase text-slate-200">
+                                                                                Document
+                                                                            </span>
+                                                                        </>
+                                                                    )}
+                                                                    <span className="absolute right-1.5 top-1.5 rounded bg-black/60 p-1 text-white opacity-0 transition group-hover:opacity-100">
+                                                                        <Maximize2 size={12} />
                                                                     </span>
-                                                                </div>
+                                                                </button>
                                                             )}
                                                             <p className="truncate bg-black/40 px-2 py-1 text-xs text-white" title={attachment.name}>
                                                                 {attachment.name}
@@ -1615,73 +1671,65 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                         key={attachment.id}
                                         className="relative h-20 w-24 overflow-hidden rounded-xl border border-slate-200 bg-slate-100 shadow-sm"
                                     >
-                                        {attachment.type === 'video' ? (
-                                            <div className="relative flex h-full w-full items-center justify-center bg-slate-900">
-                                                <video
-                                                    src={attachment.previewUrl}
-                                                    className="h-full w-full object-cover opacity-75"
-                                                    muted
-                                                />
-                                                <span className="absolute bottom-1 left-1 flex items-center gap-0.5 rounded bg-black/75 px-1 py-0.5 text-[9px] font-semibold text-white">
-                                                    <Film size={10} /> Video
-                                                </span>
-                                            </div>
-                                        ) : attachment.type === 'pdf' ? (
-                                            <div className="flex h-full w-full flex-col items-center justify-center bg-red-50 p-1 text-center">
-                                                <FileText size={22} className="text-red-500" />
-                                                <span className="text-[9px] font-bold uppercase text-red-600">PDF</span>
-                                                <p className="w-full truncate text-[9px] text-slate-700">{attachment.name}</p>
-                                            </div>
-                                        ) : attachment.type === 'excel' ? (
-                                            <div className="flex h-full w-full flex-col items-center justify-center bg-emerald-50 p-1 text-center">
-                                                <FileSpreadsheet size={22} className="text-emerald-600" />
-                                                <span className="text-[9px] font-bold uppercase text-emerald-700">Excel</span>
-                                                <p className="w-full truncate text-[9px] text-slate-700">{attachment.name}</p>
-                                            </div>
-                                        ) : (
-                                            <button
-                                                type="button"
-                                                onClick={() => {
-                                                    const composerImages = attachments.filter(
-                                                        att =>
-                                                            att.type !== 'video' &&
-                                                            att.type !== 'pdf' &&
-                                                            att.type !== 'excel' &&
-                                                            att.type !== 'doc' &&
-                                                            Boolean(att.previewUrl),
-                                                    )
-                                                    const gallery: LightboxImage[] = composerImages.map(att => ({
-                                                        url: att.previewUrl || '',
-                                                        name: att.name,
-                                                        subtitle: att.size
-                                                            ? `${(att.size / 1024).toFixed(1)} KB`
-                                                            : 'Image attachment',
-                                                    }))
-                                                    const clickedIdx = Math.max(
-                                                        0,
-                                                        composerImages.findIndex(att => att.id === attachment.id),
-                                                    )
-                                                    if (gallery.length > 0) {
-                                                        setLightboxState({
-                                                            images: gallery,
-                                                            index: clickedIdx,
-                                                        })
-                                                    }
-                                                }}
-                                                aria-label={`Enlarge ${attachment.name}`}
-                                                title="Click to enlarge image"
-                                                className="group relative block h-full w-full cursor-zoom-in overflow-hidden"
-                                            >
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                const gallery = buildChatLightboxGallery(attachments)
+                                                const clickedIdx = Math.max(
+                                                    0,
+                                                    attachments.findIndex(att => att.id === attachment.id),
+                                                )
+                                                if (gallery.length > 0) {
+                                                    setLightboxState({
+                                                        images: gallery,
+                                                        index: clickedIdx,
+                                                    })
+                                                }
+                                            }}
+                                            aria-label={`Enlarge ${attachment.name}`}
+                                            title={`Click to enlarge ${attachment.name}`}
+                                            className="group relative block h-full w-full cursor-zoom-in overflow-hidden text-left"
+                                        >
+                                            {attachment.type === 'video' ? (
+                                                <div className="relative flex h-full w-full items-center justify-center bg-slate-900">
+                                                    <video
+                                                        src={attachment.previewUrl}
+                                                        className="h-full w-full object-cover opacity-75 transition duration-200 group-hover:scale-105"
+                                                        muted
+                                                    />
+                                                    <span className="absolute bottom-1 left-1 flex items-center gap-0.5 rounded bg-black/75 px-1 py-0.5 text-[9px] font-semibold text-white">
+                                                        <Film size={10} /> Video
+                                                    </span>
+                                                </div>
+                                            ) : attachment.type === 'pdf' ? (
+                                                <div className="flex h-full w-full flex-col items-center justify-center bg-red-50 p-1 text-center">
+                                                    <FileText size={22} className="text-red-500" />
+                                                    <span className="text-[9px] font-bold uppercase text-red-600">PDF</span>
+                                                    <p className="w-full truncate text-[9px] text-slate-700">{attachment.name}</p>
+                                                </div>
+                                            ) : attachment.type === 'excel' ? (
+                                                <div className="flex h-full w-full flex-col items-center justify-center bg-emerald-50 p-1 text-center">
+                                                    <FileSpreadsheet size={22} className="text-emerald-600" />
+                                                    <span className="text-[9px] font-bold uppercase text-emerald-700">Excel</span>
+                                                    <p className="w-full truncate text-[9px] text-slate-700">{attachment.name}</p>
+                                                </div>
+                                            ) : attachment.type === 'doc' ? (
+                                                <div className="flex h-full w-full flex-col items-center justify-center bg-slate-100 p-1 text-center">
+                                                    <FileText size={22} className="text-slate-600" />
+                                                    <span className="text-[9px] font-bold uppercase text-slate-700">Doc</span>
+                                                    <p className="w-full truncate text-[9px] text-slate-700">{attachment.name}</p>
+                                                </div>
+                                            ) : (
                                                 <img
                                                     src={attachment.previewUrl}
                                                     alt={attachment.name}
                                                     className="h-full w-full object-cover transition duration-200 group-hover:scale-105"
                                                 />
-                                                <span className="absolute bottom-1 left-1 rounded bg-slate-900/75 p-0.5 text-white opacity-0 transition group-hover:opacity-100">
-                                                    <Maximize2 size={10} />
-                                                </span>
-                                            </button>
-                                        )}
+                                            )}
+                                            <span className="absolute bottom-1 right-1 rounded bg-slate-900/75 p-0.5 text-white opacity-0 transition group-hover:opacity-100">
+                                                <Maximize2 size={10} />
+                                            </span>
+                                        </button>
                                         <button
                                             type="button"
                                             onClick={event => {

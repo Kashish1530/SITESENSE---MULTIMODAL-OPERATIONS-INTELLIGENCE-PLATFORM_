@@ -39,8 +39,24 @@ import {
     loginApi,
 } from '../../api/client'
 import ImageLightboxModal, {
+    inferLightboxMediaType,
     type LightboxImage,
+    type LightboxMediaType,
 } from '../common/ImageLightboxModal'
+
+function toUploadLightboxMediaType(type: SelectedFileItem['type']): LightboxMediaType {
+    if (type === 'photo') return 'image'
+    return type
+}
+
+function buildUploadLightboxGallery(items: SelectedFileItem[]): LightboxImage[] {
+    return items.map(f => ({
+        url: f.previewUrl,
+        name: f.name,
+        subtitle: `${f.sizeLabel} • ${f.formatBadge}`,
+        mediaType: toUploadLightboxMediaType(f.type),
+    }))
+}
 
 function buildMinimalValidPdfBlob(lines: string[]): Blob {
     const escapePdfText = (s: string) =>
@@ -341,12 +357,18 @@ export default function UploadPage({
             const site = { name: insp.siteName || (activeSites.find(s => s.id === insp.siteId)?.name) || 'Main Facility' }
             const types = Array.from(new Set(inspEvidence.map(e => e.type || 'Photo')))
 
-            const photoEvidence: LightboxImage[] = inspEvidence
-                .filter(e => Boolean(e.previewUrl) && (!e.type || e.type.toLowerCase() === 'photo'))
+            const mediaEvidence: LightboxImage[] = inspEvidence
+                .filter(e => Boolean(e.previewUrl))
                 .map(e => ({
                     url: e.previewUrl!,
-                    name: e.fileName || e.caption || insp.title || 'Evidence Photo',
+                    name: e.fileName || e.caption || insp.title || 'Evidence File',
                     subtitle: site.name,
+                    mediaType:
+                        e.type === 'Video'
+                            ? 'video'
+                            : e.type === 'Document'
+                                ? inferLightboxMediaType({ name: e.fileName || '' })
+                                : 'image',
                 }))
 
             return {
@@ -360,8 +382,8 @@ export default function UploadPage({
                 status: (insp.status === 'Completed' ? 'Completed' : insp.status === 'In Progress' ? 'Processing' : 'In Review') as any,
                 fileCount: Math.max(1, inspEvidence.length || ((idx % 3) + 2)),
                 fileTypes: types.length > 0 ? types : ['Photo', 'Video', 'Document'],
-                evidencePreview: photoEvidence[0]?.url || inspEvidence[0]?.previewUrl,
-                evidencePreviews: photoEvidence,
+                evidencePreview: mediaEvidence[0]?.url || inspEvidence[0]?.previewUrl,
+                evidencePreviews: mediaEvidence,
             }
         })
     })
@@ -493,13 +515,7 @@ export default function UploadPage({
             setPipelineStage('completed')
             setIsUploading(false)
 
-            const uploadedPhotos: LightboxImage[] = selectedFiles
-                .filter(f => f.type === 'photo' && Boolean(f.previewUrl))
-                .map(f => ({
-                    url: f.previewUrl,
-                    name: f.name,
-                    subtitle: `${f.sizeLabel} • ${f.formatBadge}`,
-                }))
+            const uploadedItems: LightboxImage[] = buildUploadLightboxGallery(selectedFiles)
 
             const newRecord: UploadRecordItem = {
                 id: `up-${Date.now()}`,
@@ -512,8 +528,8 @@ export default function UploadPage({
                 status: 'Completed',
                 fileCount: selectedFiles.length,
                 fileTypes: Array.from(new Set(selectedFiles.map(f => f.formatBadge))),
-                evidencePreview: uploadedPhotos[0]?.url,
-                evidencePreviews: uploadedPhotos,
+                evidencePreview: uploadedItems.find(i => i.mediaType === 'image')?.url || uploadedItems[0]?.url,
+                evidencePreviews: uploadedItems,
             }
 
             setRecentUploads(prev => [newRecord, ...prev])
@@ -1050,57 +1066,50 @@ export default function UploadPage({
                                             <div className="flex items-center gap-3 min-w-0">
                                                 {/* Thumbnail / Icon */}
                                                 <div className="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-slate-100">
-                                                    {item.type === 'photo' ? (
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => {
-                                                                const selectedPhotos = selectedFiles.filter(
-                                                                    f => f.type === 'photo' && Boolean(f.previewUrl),
-                                                                )
-                                                                const gallery: LightboxImage[] = selectedPhotos.map(f => ({
-                                                                    url: f.previewUrl,
-                                                                    name: f.name,
-                                                                    subtitle: `${f.sizeLabel} • ${f.formatBadge}`,
-                                                                }))
-                                                                const clickedIdx = Math.max(
-                                                                    0,
-                                                                    selectedPhotos.findIndex(f => f.id === item.id),
-                                                                )
-                                                                if (gallery.length > 0) {
-                                                                    setLightboxState({
-                                                                        images: gallery,
-                                                                        index: clickedIdx,
-                                                                    })
-                                                                }
-                                                            }}
-                                                            aria-label={`Enlarge ${item.name}`}
-                                                            title="Click to enlarge and browse photos"
-                                                            className="group relative block h-full w-full cursor-zoom-in overflow-hidden"
-                                                        >
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            const gallery = buildUploadLightboxGallery(selectedFiles)
+                                                            const clickedIdx = Math.max(
+                                                                0,
+                                                                selectedFiles.findIndex(f => f.id === item.id),
+                                                            )
+                                                            if (gallery.length > 0) {
+                                                                setLightboxState({
+                                                                    images: gallery,
+                                                                    index: clickedIdx,
+                                                                })
+                                                            }
+                                                        }}
+                                                        aria-label={`Enlarge ${item.name}`}
+                                                        title={`Click to view and swap ${item.name}`}
+                                                        className="group relative flex h-full w-full cursor-zoom-in items-center justify-center overflow-hidden"
+                                                    >
+                                                        {item.type === 'photo' ? (
                                                             <img
                                                                 src={item.previewUrl}
                                                                 alt={item.name}
                                                                 className="h-full w-full object-cover transition duration-200 group-hover:scale-110"
                                                             />
-                                                            <span className="absolute inset-0 flex items-center justify-center bg-slate-900/40 text-white opacity-0 transition group-hover:opacity-100">
-                                                                <Maximize2 size={12} />
-                                                            </span>
-                                                        </button>
-                                                    ) : item.type === 'video' ? (
-                                                        <div className="flex h-full w-full items-center justify-center bg-slate-900 text-white">
-                                                            <Film size={18} />
-                                                        </div>
-                                                    ) : item.type === 'pdf' ? (
-                                                        <div className="flex h-full w-full items-center justify-center bg-red-50 text-red-600">
-                                                            <FileText size={20} />
-                                                        </div>
-                                                    ) : item.type === 'excel' ? (
-                                                        <div className="flex h-full w-full items-center justify-center bg-emerald-50 text-emerald-600">
-                                                            <FileSpreadsheet size={20} />
-                                                        </div>
-                                                    ) : (
-                                                        <FileText size={18} className="text-slate-500" />
-                                                    )}
+                                                        ) : item.type === 'video' ? (
+                                                            <div className="flex h-full w-full items-center justify-center bg-slate-900 text-white">
+                                                                <Film size={18} />
+                                                            </div>
+                                                        ) : item.type === 'pdf' ? (
+                                                            <div className="flex h-full w-full items-center justify-center bg-red-50 text-red-600">
+                                                                <FileText size={20} />
+                                                            </div>
+                                                        ) : item.type === 'excel' ? (
+                                                            <div className="flex h-full w-full items-center justify-center bg-emerald-50 text-emerald-600">
+                                                                <FileSpreadsheet size={20} />
+                                                            </div>
+                                                        ) : (
+                                                            <FileText size={18} className="text-slate-500" />
+                                                        )}
+                                                        <span className="absolute inset-0 flex items-center justify-center bg-slate-900/40 text-white opacity-0 transition group-hover:opacity-100">
+                                                            <Maximize2 size={12} />
+                                                        </span>
+                                                    </button>
                                                 </div>
 
                                                 <div className="min-w-0">
@@ -1333,27 +1342,48 @@ export default function UploadPage({
                                                     if (gallery.length === 0) return null
                                                     return (
                                                         <div className="flex items-center gap-1 shrink-0">
-                                                            {gallery.slice(0, 3).map((photo, pIdx) => (
-                                                                <button
-                                                                    key={`${item.id}-thumb-${pIdx}`}
-                                                                    type="button"
-                                                                    onClick={() =>
-                                                                        setLightboxState({
-                                                                            images: gallery,
-                                                                            index: pIdx,
-                                                                        })
-                                                                    }
-                                                                    aria-label={`Enlarge photo ${pIdx + 1} for ${item.inspectionName}`}
-                                                                    title={`Click to view photo ${pIdx + 1} of ${gallery.length}`}
-                                                                    className="group relative h-9 w-9 shrink-0 cursor-zoom-in overflow-hidden rounded-md border border-slate-200 bg-slate-100"
-                                                                >
-                                                                    <img
-                                                                        src={photo.url}
-                                                                        alt={photo.name}
-                                                                        className="h-full w-full object-cover transition duration-200 group-hover:scale-110"
-                                                                    />
-                                                                </button>
-                                                            ))}
+                                                            {gallery.slice(0, 3).map((media, pIdx) => {
+                                                                const mType = inferLightboxMediaType(media)
+                                                                return (
+                                                                    <button
+                                                                        key={`${item.id}-thumb-${pIdx}`}
+                                                                        type="button"
+                                                                        onClick={() =>
+                                                                            setLightboxState({
+                                                                                images: gallery,
+                                                                                index: pIdx,
+                                                                            })
+                                                                        }
+                                                                        aria-label={`Enlarge file ${pIdx + 1} for ${item.inspectionName}`}
+                                                                        title={`Click to view ${media.name} (${pIdx + 1} of ${gallery.length})`}
+                                                                        className="group relative flex h-9 w-9 shrink-0 cursor-zoom-in items-center justify-center overflow-hidden rounded-md border border-slate-200 bg-slate-100"
+                                                                    >
+                                                                        {mType === 'video' ? (
+                                                                            <div className="flex h-full w-full items-center justify-center bg-slate-900 text-blue-300">
+                                                                                <Film size={14} />
+                                                                            </div>
+                                                                        ) : mType === 'pdf' ? (
+                                                                            <div className="flex h-full w-full items-center justify-center bg-red-50 text-red-600">
+                                                                                <FileText size={14} />
+                                                                            </div>
+                                                                        ) : mType === 'excel' ? (
+                                                                            <div className="flex h-full w-full items-center justify-center bg-emerald-50 text-emerald-600">
+                                                                                <FileSpreadsheet size={14} />
+                                                                            </div>
+                                                                        ) : mType === 'doc' ? (
+                                                                            <div className="flex h-full w-full items-center justify-center bg-slate-100 text-slate-600">
+                                                                                <FileText size={14} />
+                                                                            </div>
+                                                                        ) : (
+                                                                            <img
+                                                                                src={media.url}
+                                                                                alt={media.name}
+                                                                                className="h-full w-full object-cover transition duration-200 group-hover:scale-110"
+                                                                            />
+                                                                        )}
+                                                                    </button>
+                                                                )
+                                                            })}
                                                             {gallery.length > 3 && (
                                                                 <button
                                                                     type="button"

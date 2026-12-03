@@ -34,6 +34,8 @@ class EntityType(str, Enum):
     CAPACITY_RATING = "capacity_rating"
     INSPECTION_DATE = "inspection_date"
     EXPIRY_DATE = "expiry_date"
+    SAFETY_PPE = "Safety_PPE"
+    MACHINERY = "machinery"
     SAFETY_SIGNAGE = "safety_signage"
     CERTIFICATION = "certification"
     BARCODE_DATA = "barcode_data"
@@ -137,9 +139,25 @@ PATTERNS = {
     ]
 }
 
+PPE_KEYWORDS = [
+    "SAFETY_HELMET", "SAFETY HELMET", "HELMET", "HARDHAT", "HARD HAT",
+    "SAFETY_VEST", "SAFETY VEST", "HI-VIS", "HIGH VIS", "VEST",
+    "SAFETY_GLOVES", "SAFETY GLOVES", "GLOVES",
+    "SAFETY_GOGGLES", "SAFETY GOGGLES", "GOGGLES",
+    "SAFETY_BOOTS", "SAFETY BOOTS", "STEEL TOE",
+    "FACE_SHIELD", "FACE SHIELD", "RESPIRATOR", "EAR_PROTECTION",
+    "EARPLUG", "HARNESS", "PPE",
+]
+
+MACHINERY_KEYWORDS = [
+    "MACHINERY", "VEHICLE", "VEHICLES", "FORKLIFT", "CRANE", "EXCAVATOR",
+    "BULLDOZER", "LOADER", "TRUCK", "TRACTOR", "HOIST",
+    "PALLET JACK", "CONVEYOR", "HEAVY EQUIPMENT",
+]
+
 SAFETY_KEYWORDS = [
     "FIRE", "EXTINGUISHER", "DANGER", "CAUTION", "WARNING", "EMERGENCY",
-    "EXIT", "SAFETY", "HELMET", "PPE", "FIRST AID", "HARNESS", "RESTRICTED",
+    "EXIT", "SAFETY", "FIRST AID", "RESTRICTED",
     "SORTIE DE SECOURS", "ATTENTION", "ACHTUNG", "NOTFAUSGANG"
 ]
 
@@ -242,6 +260,16 @@ class SiteIntelligenceExtractor:
             if upper == cert or f" {cert} " in f" {upper} ":
                 return EntityType.CERTIFICATION, cert
 
+        # Check Safety PPE (must run BEFORE general safety signage so safety_helmet / safety_vest -> Safety_PPE)
+        for kw in PPE_KEYWORDS:
+            if kw in upper:
+                return EntityType.SAFETY_PPE, text
+
+        # Check Machinery & Vehicles
+        for kw in MACHINERY_KEYWORDS:
+            if kw in upper:
+                return EntityType.MACHINERY, text
+
         # Check Safety Signage
         for kw in SAFETY_KEYWORDS:
             if kw in upper:
@@ -266,7 +294,19 @@ class SiteIntelligenceExtractor:
         checks: List[ComplianceCheck] = []
         overall = ComplianceStatus.COMPLIANT
 
-        # Rule 1: Safety Signage Legibility & Presence
+        # Rule 1: Safety Signage & PPE Legibility / Presence
+        has_ppe = any(e.entity_type == EntityType.SAFETY_PPE for e in entities)
+        if has_ppe:
+            ppe_items = [e.normalized_value for e in entities if e.entity_type == EntityType.SAFETY_PPE]
+            checks.append(ComplianceCheck(
+                rule_id="RULE-PPE-001",
+                rule_name="Personal Protective Equipment (PPE) Detection",
+                policy_reference="Site Safety Standard Sec 3.1: Required PPE (helmets, vests, gloves) must be worn in active zones.",
+                status=ComplianceStatus.COMPLIANT,
+                details=f"PPE detected and classified: {', '.join(ppe_items[:5])}",
+                evidence_text=full_text,
+            ))
+
         has_safety = any(e.entity_type == EntityType.SAFETY_SIGNAGE for e in entities)
         if any("EXTINGUISHER" in e.raw_text.upper() or "FIRE" in e.raw_text.upper() for e in entities):
             checks.append(ComplianceCheck(

@@ -1,7 +1,7 @@
 {
   "include": [
     "backend",
-    "database_sql",
+    "legacy/database_sql",
     "agentic",
     "genai"
   ],
@@ -9,7 +9,7 @@
   "extraPaths": [
     ".",
     "backend",
-    "database_sql",
+    "legacy/database_sql",
     "C:\\Users\\kashish\\AppData\\Local\\Python\\pythoncore-3.14-64\\Lib\\site-packages"
   ],
   "reportMissingImports": "none",

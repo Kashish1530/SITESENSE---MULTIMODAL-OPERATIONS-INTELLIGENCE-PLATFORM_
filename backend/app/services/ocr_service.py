@@ -25,7 +25,7 @@ logger = logging.getLogger("app.ocr")
 
 # Ensure <repo_root>/src is importable so `ocr_module` can be loaded
 _SERVICE_DIR = Path(__file__).resolve().parent
-_REPO_ROOT = _SERVICE_DIR.parent.parent.parent.parent
+_REPO_ROOT = _SERVICE_DIR.parent.parent.parent
 _SRC_DIR = str(_REPO_ROOT / "src")
 if _SRC_DIR not in sys.path:
     sys.path.insert(0, _SRC_DIR)

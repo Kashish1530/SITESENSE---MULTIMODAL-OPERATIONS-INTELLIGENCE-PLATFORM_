@@ -6,7 +6,6 @@ from typing import Any, Dict, List, Optional, Tuple
 import uuid
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
-from sqlalchemy.orm.attributes import flag_modified
 from app.core.exceptions import NotFoundError
 from app.models.agent_review import AgentRun, AgentToolCall, ChatMessage, ChatSession
 from app.models.users_sites import User
@@ -296,6 +295,141 @@ class ChatService:
 
         total = len(expanded)
         return expanded[offset : offset + limit], total
+
+    @classmethod
+    def _get_or_create_chat_inspection(
+        cls,
+        db: Session,
+        session_obj: ChatSessionResponse,
+        user: User,
+    ):
+        """Find or create a chat-scoped Inspection record respecting the user's site membership."""
+        from app.models.inspections_media import Inspection
+        from app.models.users_sites import Site, SiteMembership
+
+        marker = f"Chat Session {session_obj.id}"
+        existing = (
+            db.query(Inspection)
+            .filter(Inspection.summary == marker, Inspection.user_id == user.id)
+            .first()
+        )
+        if existing:
+            return existing
+
+        resolved_site_id = session_obj.site_id
+        if not resolved_site_id:
+            membership = (
+                db.query(SiteMembership)
+                .filter(SiteMembership.user_id == user.id)
+                .first()
+            )
+            if membership:
+                resolved_site_id = membership.site_id
+
+        if not resolved_site_id:
+            site_row = db.query(Site).first()
+            if site_row:
+                resolved_site_id = site_row.id
+
+        if not resolved_site_id:
+            return None
+
+        insp = Inspection(
+            site_id=resolved_site_id,
+            user_id=user.id,
+            status="processing",
+            summary=marker,
+        )
+        db.add(insp)
+        db.flush()
+        return insp
+
+    @classmethod
+    def _run_inspection_pipeline_for_chat_media(
+        cls,
+        db: Session,
+        session_obj: ChatSessionResponse,
+        user: User,
+        att: Dict[str, Any],
+        att_path: str,
+        att_name: str,
+        media_type: str = "image",
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Execute the full Inspection upload pipeline (Media DB -> YOLO/Video Detection -> Annotated media
+        & violation snapshots in MinIO chat/ -> PaddleOCR + SiteIntelligence -> OCR JSON in MinIO chat/ + 5 Neon OCR tables).
+        """
+        from app.models.inspections_media import Media
+        from app.workers.image_tasks import run_single_media_pipeline
+
+        local_path = storage_service.get_absolute_path(att_path)
+        if not local_path.exists():
+            return None
+
+        # Ensure raw file is also stored under chat/ in MinIO
+        minio_key = storage_service._to_minio_key(att_path)
+        detected_media_type, mime_type = storage_service.validate_file_metadata(local_path.name)
+        effective_type = media_type or detected_media_type
+        storage_service.upload_local_file(local_path, att_path, content_type=mime_type)
+
+        chat_inspection = cls._get_or_create_chat_inspection(db, session_obj, user)
+        if chat_inspection is None:
+            return None
+
+        file_size = local_path.stat().st_size
+        media_record = Media(
+            inspection_id=chat_inspection.id,
+            type=effective_type,
+            path=att_path,
+            filename=att_name,
+            mime_type=mime_type,
+            file_size_bytes=file_size,
+            metadata_json={
+                "storage_backend": "minio" if storage_service._get_minio_client() else "local",
+                "minio_bucket": storage_service.minio_bucket,
+                "minio_object_key": minio_key,
+                "original_filename": att_name,
+                "source": "intelligence_chat",
+                "chat_session_id": str(session_obj.id),
+            },
+            is_annotated=False,
+        )
+        db.add(media_record)
+        db.commit()
+        db.refresh(media_record)
+
+        pipeline_res = run_single_media_pipeline(db, media_record.id, user)
+        db.refresh(media_record)
+        return {
+            "inspection_id": str(chat_inspection.id),
+            "media_id": str(media_record.id),
+            "annotated_path": media_record.annotated_path,
+            "detection_summary": pipeline_res.get("detection_summary", {}),
+            "ocr_summary": pipeline_res.get("ocr_summary", {}),
+            "video_result": pipeline_res if effective_type == "video" else None,
+            "local_path": str(local_path),
+        }
+
+    @classmethod
+    def _run_inspection_pipeline_for_chat_image(
+        cls,
+        db: Session,
+        session_obj: ChatSessionResponse,
+        user: User,
+        att: Dict[str, Any],
+        att_path: str,
+        att_name: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Backwards-compatible helper for image chat attachments."""
+        return cls._run_inspection_pipeline_for_chat_media(
+            db=db,
+            session_obj=session_obj,
+            user=user,
+            att=att,
+            att_path=att_path,
+            att_name=att_name,
+            media_type="image",
+        )
 
     @classmethod
     def _get_or_create_chat_inspection(
@@ -808,6 +942,11 @@ class ChatService:
                                     })
                     except Exception as pdf_err:
                         logger.warning(f"Error running ingestion and retrieval on chat PDF attachment: {pdf_err}")
+
+            if attachments_meta:
+                user_msg_resp.attachment_metadata = attachments_meta
+            if resolved_media_uuid is not None:
+                user_msg_resp.attached_media_id = resolved_media_uuid
 
             cv_evidence_text = "\n\n".join(det_summary_items) if det_summary_items else "No explicit visual detections recorded."
             user_query = payload.content.strip() if payload.content else "Inspect the attached media for any compliance or safety violations."

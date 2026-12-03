@@ -123,9 +123,12 @@ class Settings(BaseSettings):
     VECTOR_STORE_DIR: str = Field(default="./vector_store", description="Vector database path")
     YOLO_MODEL_PATH: str = Field(default="./app/weights/best_3.pt", description="YOLO weights file")
 
-    # Resolve the project-root .env regardless of the current working directory.
+    # Resolve backend/.env and project-root .env regardless of the current working directory.
     model_config = SettingsConfigDict(
-        env_file=Path(__file__).resolve().parents[3] / ".env",
+        env_file=(
+            Path(__file__).resolve().parents[2] / ".env",
+            Path(__file__).resolve().parents[3] / ".env",
+        ),
         env_file_encoding="utf-8",
         case_sensitive=True,
         extra="ignore",

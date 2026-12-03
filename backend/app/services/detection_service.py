@@ -117,7 +117,7 @@ class DetectionService:
             return paths["best_3.pt"]
         if "best_2.pt" in paths:
             return paths["best_2.pt"]
-        return next(iter(paths.values()), "")
+        return next(iter(paths.values()), os.path.abspath(settings.YOLO_MODEL_PATH))
 
     @classmethod
     def load_models(cls) -> Dict[str, Any]:

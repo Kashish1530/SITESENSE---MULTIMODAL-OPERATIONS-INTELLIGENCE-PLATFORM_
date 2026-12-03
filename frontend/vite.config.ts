@@ -6,8 +6,13 @@ import { defineConfig } from 'vitest/config'
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
+    allowedHosts: true,
     proxy: {
       '/api': {
+        target: 'http://localhost:8000',
+        changeOrigin: true,
+      },
+      '/reports': {
         target: 'http://localhost:8000',
         changeOrigin: true,
       },
@@ -21,3 +26,6 @@ export default defineConfig({
     restoreMocks: true,
   },
 })
+
+
+

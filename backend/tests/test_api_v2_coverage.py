@@ -197,6 +197,20 @@ def test_chat_api_lifecycle(client: TestClient, full_api_setup):
     assert list_sessions.status_code == 200
     assert list_sessions.json()["total"] >= 1
 
+    # 5. Send message with attachment metadata
+    att_res = client.post(
+        f"/api/v1/chat/sessions/{session_id}/messages",
+        headers=headers,
+        json={
+            "content": "Inspect this site photo",
+            "attachments": [{"name": "site_photo.jpg", "type": "image"}],
+        },
+    )
+    assert att_res.status_code == 201
+    att_data = att_res.json()
+    assert att_data["route"] == "multimodal"
+    assert att_data["user_message"]["attachment_metadata"][0]["name"] == "site_photo.jpg"
+
 
 def test_review_queue_and_action(client: TestClient, full_api_setup):
     """Test GET /reviews/queue, POST /reviews, and GET /reviews/history."""

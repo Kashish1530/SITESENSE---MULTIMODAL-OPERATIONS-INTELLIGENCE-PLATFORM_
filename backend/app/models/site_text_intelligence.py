@@ -17,7 +17,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
-from .base import Base, ist_now
+from .base import Base
 
 JSONVariant = JSON().with_variant(JSONB(), "postgresql")
 
@@ -78,7 +78,7 @@ class SiteTextReport(Base):
     media_name: Mapped[str] = mapped_column(String(512), nullable=False)
     timestamp: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
-        default=ist_now,
+        default=lambda: datetime.now(timezone.utc),
         nullable=False,
         index=True,
     )

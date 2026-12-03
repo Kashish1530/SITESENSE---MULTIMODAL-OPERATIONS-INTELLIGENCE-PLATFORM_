@@ -144,7 +144,8 @@ function renderInlineFormatting(text: string) {
         if (mdLinkMatch) {
             const label = mdLinkMatch[1]
             const rawUrl = mdLinkMatch[2]
-            const href = rawUrl.startsWith('/') ? `http://localhost:8000${rawUrl}` : rawUrl
+            const base = API_BASE_URL.replace(/\/api\/v1\/?$/, '')
+            const href = rawUrl.startsWith('/') ? `${base}${rawUrl}` : rawUrl
             return (
                 <a
                     key={idx}

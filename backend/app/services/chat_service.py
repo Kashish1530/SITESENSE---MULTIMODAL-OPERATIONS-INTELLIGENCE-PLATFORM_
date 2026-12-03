@@ -6,7 +6,6 @@ from typing import Any, Dict, List, Optional, Tuple
 import uuid
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
-from sqlalchemy.orm.attributes import flag_modified
 from app.core.exceptions import NotFoundError
 from app.models.agent_review import AgentRun, AgentToolCall, ChatMessage, ChatSession
 from app.models.users_sites import User
@@ -945,8 +944,9 @@ class ChatService:
                         logger.warning(f"Error running ingestion and retrieval on chat PDF attachment: {pdf_err}")
 
             if attachments_meta:
-                user_msg.attachment_metadata = attachments_meta
-                flag_modified(user_msg, "attachment_metadata")
+                user_msg_resp.attachment_metadata = attachments_meta
+            if resolved_media_uuid is not None:
+                user_msg_resp.attached_media_id = resolved_media_uuid
 
             cv_evidence_text = "\n\n".join(det_summary_items) if det_summary_items else "No explicit visual detections recorded."
             user_query = payload.content.strip() if payload.content else "Inspect the attached media for any compliance or safety violations."

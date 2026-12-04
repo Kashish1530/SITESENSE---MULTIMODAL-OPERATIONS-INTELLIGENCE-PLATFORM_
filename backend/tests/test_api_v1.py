@@ -385,3 +385,109 @@ def test_policy_batch_upload(client: TestClient, api_test_setup, monkeypatch):
     assert body["total_uploaded"] == 2
     assert body["total_failed"] == 0
     assert [c["title"] for c in seen_calls] == ["Custom Helmet Standard", "Fire Egress SOP"]
+
+
+def test_multiformat_batch_upload_and_persisted_metadata(client: TestClient, api_test_setup, monkeypatch):
+    """M1.1: Single batch submission with 15 images + 1 video (.mov) + 1 PDF + 1 DOCX persists media + metadata + downloadable files."""
+    import io
+    import zipfile
+    from PIL import Image
+    from app.services.media_service import MediaService
+    from app.services.document_ingestion_service import DocumentIngestionService
+
+    monkeypatch.setattr(MediaService, "_enqueue_image_job", classmethod(lambda cls, **kwargs: None))
+    monkeypatch.setattr(
+        DocumentIngestionService,
+        "ingest_media_document",
+        classmethod(lambda cls, db, media, site_id: {"ingested": True, "filename": media.filename, "chunks_created": 1}),
+    )
+
+    admin_token = get_token(client, api_test_setup["admin_email"])
+    site_id = api_test_setup["site_id"]
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    # Create inspection
+    insp_res = client.post(
+        "/api/v1/inspections",
+        json={"site_id": site_id, "summary": "M1.1 batch multi-format test"},
+        headers=headers,
+    )
+    assert insp_res.status_code == 201
+    insp_id = insp_res.json()["id"]
+
+    # Build valid JPEG bytes
+    img_buf = io.BytesIO()
+    Image.new("RGB", (32, 24), color=(10, 120, 200)).save(img_buf, format="JPEG")
+    jpg_bytes = img_buf.getvalue()
+
+    # Build valid DOCX archive bytes
+    docx_buf = io.BytesIO()
+    with zipfile.ZipFile(docx_buf, "w") as zf:
+        zf.writestr(
+            "word/document.xml",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            "<w:body><w:p><w:r><w:t>Forklift Safety Checklist Permit</w:t></w:r></w:p></w:body>"
+            "</w:document>",
+        )
+    docx_bytes = docx_buf.getvalue()
+
+    files_payload = [
+        ("files", (f"img_{i}.jpg", jpg_bytes, "image/jpeg")) for i in range(15)
+    ] + [
+        ("files", ("walkthrough.mov", b"\x00\x00\x00\x14ftypqt  ", "video/quicktime")),
+        ("files", ("permit.pdf", b"%PDF-1.4\n%Test", "application/pdf")),
+        (
+            "files",
+            (
+                "sop_notes.docx",
+                docx_bytes,
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ),
+        ),
+    ]
+
+    res = client.post(
+        "/api/v1/media/batch-upload",
+        data={"inspection_id": insp_id},
+        files=files_payload,
+        headers=headers,
+    )
+    assert res.status_code == 201
+    body = res.json()
+    assert body["total_uploaded"] == 18
+    assert body["errors"] == []
+
+    type_counts = {}
+    for item in body["uploaded"]:
+        type_counts[item["type"]] = type_counts.get(item["type"], 0) + 1
+    assert type_counts == {"image": 15, "video": 1, "doc": 2}
+
+    # Verify persisted metadata survives GET /media/{id} reload and files download cleanly
+    sample_img = next(u for u in body["uploaded"] if u["type"] == "image")
+    sample_vid = next(u for u in body["uploaded"] if u["filename"] == "walkthrough.mov")
+    sample_docx = next(u for u in body["uploaded"] if u["filename"] == "sop_notes.docx")
+
+    got_img = client.get(f"/api/v1/media/{sample_img['id']}", headers=headers)
+    assert got_img.status_code == 200
+    assert got_img.json()["metadata"]["sha256"]
+    assert got_img.json()["metadata"]["width"] == 32
+    assert got_img.json()["metadata"]["height"] == 24
+
+    for item in (sample_img, sample_vid, sample_docx):
+        dl = client.get(item["download_url"], headers=headers)
+        assert dl.status_code == 200
+        assert len(dl.content) > 0
+
+    # Verify native DOCX text extraction helper
+    from pathlib import Path
+    import tempfile
+    from app.services.document_ingestion_service import _extract_docx_text
+
+    with tempfile.NamedTemporaryFile(suffix=".docx", delete=False) as tf:
+        tf.write(docx_bytes)
+        tmp_path = Path(tf.name)
+    try:
+        assert "Forklift Safety Checklist Permit" in _extract_docx_text(tmp_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)

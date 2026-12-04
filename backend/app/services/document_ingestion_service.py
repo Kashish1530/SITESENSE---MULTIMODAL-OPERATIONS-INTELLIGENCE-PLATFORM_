@@ -6,6 +6,8 @@ from pathlib import Path
 import sys
 from typing import Any, Dict, List, Optional
 import uuid
+import xml.etree.ElementTree as ET
+import zipfile
 
 from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
@@ -28,11 +30,28 @@ from genai.ingestion.chunker import create_document_chunks, validate_chunks
 from genai.ingestion.text_extractor import extract_pdf_text
 
 RETENTION_DAYS = 30
-INGESTIBLE_DOC_EXTENSIONS = {".pdf", ".txt", ".md", ".csv", ".json"}
+INGESTIBLE_DOC_EXTENSIONS = {".pdf", ".docx", ".txt", ".md", ".csv", ".json"}
+
+
+def _extract_docx_text(file_path: Path) -> str:
+    """Extract paragraph text from a .docx archive via standard-library XML parsing."""
+    with zipfile.ZipFile(file_path, "r") as zf:
+        if "word/document.xml" not in zf.namelist():
+            return ""
+        xml_bytes = zf.read("word/document.xml")
+    root = ET.fromstring(xml_bytes)
+    paragraphs: List[str] = []
+    for para in root.iter():
+        if para.tag.endswith("}p"):
+            runs = [node.text for node in para.iter() if node.tag.endswith("}t") and node.text]
+            line = "".join(runs).strip()
+            if line:
+                paragraphs.append(line)
+    return "\n".join(paragraphs).strip()
 
 
 def _extract_pages_for_file(file_path: Path) -> List[Dict[str, Any]]:
-    """Extract page-level text from a PDF or plain-text document."""
+    """Extract page-level text from a PDF, DOCX, or plain-text document."""
     suffix = file_path.suffix.lower()
     if suffix == ".pdf":
         pages = extract_pdf_text(file_path)
@@ -56,6 +75,16 @@ def _extract_pages_for_file(file_path: Path) -> List[Dict[str, Any]]:
         except Exception as exc:
             logger.warning(f"PyMuPDF fallback failed for {file_path.name}: {exc}")
             return pages or []
+
+    if suffix == ".docx":
+        try:
+            docx_text = _extract_docx_text(file_path)
+            if not docx_text:
+                return []
+            return [{"page_number": 1, "text": docx_text, "has_text": True}]
+        except Exception as exc:
+            logger.warning(f"DOCX extraction failed for {file_path.name}: {exc}")
+            return []
 
     if suffix in {".txt", ".md", ".csv", ".json"}:
         raw_text = file_path.read_text(encoding="utf-8", errors="ignore").strip()

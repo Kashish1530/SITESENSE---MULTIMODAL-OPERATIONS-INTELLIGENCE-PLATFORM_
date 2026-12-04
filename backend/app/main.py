@@ -10,7 +10,8 @@ from app.config.settings import get_settings
 from app.core.handlers import register_exception_handlers
 from app.core.logging import get_logger, setup_logging
 from app.core.middleware import RequestLoggingMiddleware
-from app.db.session import SessionLocal, check_database_connection
+from app.db.session import SessionLocal, check_database_connection, engine
+from sqlalchemy import inspect as sa_inspect, text
 
 settings = get_settings()
 logger = get_logger("app.main")
@@ -29,6 +30,27 @@ def _run_document_retention_cleanup() -> None:
         db.close()
 
 
+def _ensure_media_metadata_column() -> None:
+    """Idempotently ensure the `media.metadata` JSON/JSONB column exists in older DBs."""
+    try:
+        inspector = sa_inspect(engine)
+        if not inspector.has_table("media"):
+            return
+        cols = {c["name"] for c in inspector.get_columns("media")}
+        if "metadata" in cols:
+            return
+        stmt = (
+            "ALTER TABLE media ADD COLUMN IF NOT EXISTS metadata JSONB DEFAULT '{}'::jsonb"
+            if "postgres" in engine.dialect.name.lower()
+            else "ALTER TABLE media ADD COLUMN metadata JSON"
+        )
+        with engine.begin() as conn:
+            conn.execute(text(stmt))
+        logger.info("Added missing `media.metadata` column.")
+    except Exception as exc:
+        logger.warning(f"Media metadata column check skipped: {exc}")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Application lifespan manager to initialize logging, database, and background services."""
@@ -42,6 +64,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.info(
             f"Database connected successfully: {db_status['dialect']} (latency: {db_status['latency_ms']}ms)"
         )
+        _ensure_media_metadata_column()
     else:
         logger.error(f"Database connection failed on startup: {db_status.get('error')}")
 

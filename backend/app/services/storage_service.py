@@ -19,7 +19,7 @@ T = TypeVar("T")
 
 # Allowed extensions and classification
 ALLOWED_EXTENSIONS: Dict[str, str] = {
-    # Images
+    # Images & scanned images
     ".jpg": "image",
     ".jpeg": "image",
     ".png": "image",
@@ -34,11 +34,14 @@ ALLOWED_EXTENSIONS: Dict[str, str] = {
     ".webm": "video",
     # Documents & Spreadsheets
     ".pdf": "doc",
+    ".docx": "doc",
+    ".doc": "doc",
     ".xlsx": "doc",
     ".xls": "doc",
     ".csv": "doc",
     ".json": "doc",
     ".txt": "doc",
+    ".md": "doc",
 }
 
 # Default MIME type mapping fallback
@@ -48,15 +51,21 @@ MIME_TYPE_MAPPING: Dict[str, str] = {
     ".png": "image/png",
     ".webp": "image/webp",
     ".bmp": "image/bmp",
+    ".tiff": "image/tiff",
     ".mp4": "video/mp4",
     ".mov": "video/quicktime",
     ".avi": "video/x-msvideo",
+    ".mkv": "video/x-matroska",
+    ".webm": "video/webm",
     ".pdf": "application/pdf",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".doc": "application/msword",
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     ".xls": "application/vnd.ms-excel",
     ".csv": "text/csv",
     ".json": "application/json",
     ".txt": "text/plain",
+    ".md": "text/markdown",
 }
 
 

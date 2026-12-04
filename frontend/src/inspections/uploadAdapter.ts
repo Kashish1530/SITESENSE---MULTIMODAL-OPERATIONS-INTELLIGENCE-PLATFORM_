@@ -6,9 +6,14 @@ export const ALLOWED_FILE_TYPES = [
     'image/jpeg',
     'image/png',
     'image/webp',
+    'image/bmp',
+    'image/tiff',
     'video/mp4',
+    'video/quicktime',
     'video/webm',
     'application/pdf',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'application/msword',
     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     'application/vnd.ms-excel',
     'text/csv',
@@ -39,7 +44,7 @@ export function validateInspectionFiles(files: File[]): string | null {
         const isAllowedType = ALLOWED_FILE_TYPES.includes(
             file.type as (typeof ALLOWED_FILE_TYPES)[number],
         )
-        const isAllowedExt = /\.(jpe?g|png|webp|mp4|webm|pdf|xlsx|xls|csv)$/i.test(file.name)
+        const isAllowedExt = /\.(jpe?g|png|webp|bmp|tiff|mp4|mov|webm|pdf|docx?|xlsx|xls|csv)$/i.test(file.name)
 
         if (!isAllowedType && !isAllowedExt) {
             return `Unsupported file type: ${file.name}`

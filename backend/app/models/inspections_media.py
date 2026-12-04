@@ -13,8 +13,11 @@ from sqlalchemy import (
     Text,
     Uuid,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base
+
+JSONVariant = JSON().with_variant(JSONB(), "postgresql")
 
 if TYPE_CHECKING:
     from app.models.users_sites import Site, User
@@ -166,6 +169,13 @@ class Media(Base):
         nullable=True,
         doc="User who uploaded this media item",
     )
+    metadata_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(
+        "metadata",
+        JSONVariant,
+        default=dict,
+        nullable=True,
+        doc="Upload & storage metadata (sha256, dimensions, storage_backend, minio keys)",
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=datetime.utcnow,
@@ -188,10 +198,11 @@ class Media(Base):
             kwargs["type"] = kwargs.pop("media_type")
         if "file_size" in kwargs and "file_size_bytes" not in kwargs:
             kwargs["file_size_bytes"] = kwargs.pop("file_size")
+        if "metadata" in kwargs and "metadata_json" not in kwargs:
+            kwargs["metadata_json"] = kwargs.pop("metadata")
         self._transient_annotated_path = kwargs.pop("annotated_path", None)
         self._transient_is_annotated = kwargs.pop("is_annotated", None)
         self._transient_quality_flag = kwargs.pop("quality_flag", None)
-        self._transient_metadata = kwargs.pop("metadata_json", None)
         super().__init__(**kwargs)
 
     @property
@@ -248,14 +259,6 @@ class Media(Base):
     @quality_flag.setter
     def quality_flag(self, value: Optional[str]) -> None:
         self._transient_quality_flag = value
-
-    @property
-    def metadata_json(self) -> Optional[Dict[str, Any]]:
-        return getattr(self, "_transient_metadata", None)
-
-    @metadata_json.setter
-    def metadata_json(self, value: Optional[Dict[str, Any]]) -> None:
-        self._transient_metadata = value
 
     # Relationships
     inspection: Mapped["Inspection"] = relationship("Inspection", back_populates="media_items")

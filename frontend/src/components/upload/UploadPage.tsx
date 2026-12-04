@@ -227,11 +227,25 @@ function classifyFile(file: File): {
         }
     }
 
+    if (
+        /\.(docx?|txt|md|json)$/i.test(ext) ||
+        file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+        file.type === 'application/msword' ||
+        file.type === 'text/plain' ||
+        file.type === 'application/json'
+    ) {
+        return {
+            type: 'doc',
+            formatBadge: ext.replace('.', '').toUpperCase() || 'DOC',
+            isValid: true,
+        }
+    }
+
     return {
         type: 'doc',
         formatBadge: ext.replace('.', '').toUpperCase() || 'FILE',
         isValid: false,
-        validationError: 'Unsupported format. Upload photo, video, PDF, or Excel',
+        validationError: 'Unsupported format. Upload photo, video, PDF, DOCX, or Excel',
     }
 }
 
@@ -1022,7 +1036,7 @@ export default function UploadPage({
                             ref={fileInputRef}
                             type="file"
                             multiple
-                            accept="image/*,video/*,application/pdf,.xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
+                            accept="image/*,video/*,application/pdf,.docx,.doc,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,.xlsx,.xls,.csv,.txt,.md,.json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
                             className="hidden"
                             onChange={e => {
                                 handleAddFiles(e.target.files)

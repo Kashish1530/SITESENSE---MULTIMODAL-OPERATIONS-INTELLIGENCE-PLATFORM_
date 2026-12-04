@@ -200,4 +200,23 @@ describe('InspectionEvidenceUploader', () => {
         expect(screen.getByLabelText('Choose evidence files')).toBeDisabled()
         expect(screen.getByLabelText('Take a photo')).toBeDisabled()
     })
+
+    it('accepts DOCX documents and MOV videos', () => {
+        render(<TestUploader />)
+
+        const docx = createFile(
+            'site-permit.docx',
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        )
+        const mov = createFile('walkthrough.mov', 'video/quicktime')
+
+        fireEvent.change(
+            screen.getByLabelText('Choose evidence files'),
+            { target: { files: [docx, mov] } },
+        )
+
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+        expect(screen.getByText('site-permit.docx')).toBeInTheDocument()
+        expect(screen.getByText('walkthrough.mov')).toBeInTheDocument()
+    })
 })

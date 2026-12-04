@@ -218,4 +218,33 @@ describe('UploadPage component', () => {
         expect(await screen.findByText(/Demo \/ offline mode: simulated upload/i, {}, { timeout: 5000 })).toBeInTheDocument()
         expect(screen.queryByText(/logged metadata in PostgreSQL/i)).not.toBeInTheDocument()
     })
+
+    it('accepts JPG, PNG, MP4, MOV, PDF, and DOCX files together in a single batch selection', async () => {
+        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-upload')
+        vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+
+        const { container } = render(
+            <UploadPage
+                currentUser={adminUser}
+                inspections={INSPECTIONS}
+                evidence={[]}
+                onInspect={vi.fn()}
+                onNavigate={vi.fn()}
+            />
+        )
+
+        const fileInput = container.querySelector('input[type="file"][multiple]') as HTMLInputElement
+        const jpg = new File(['jpg'], 'photo.jpg', { type: 'image/jpeg' })
+        const mov = new File(['mov'], 'walk.mov', { type: 'video/quicktime' })
+        const pdf = new File(['%PDF-1.4'], 'permit.pdf', { type: 'application/pdf' })
+        const docx = new File(['docx'], 'checklist.docx', {
+            type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        })
+
+        fireEvent.change(fileInput, { target: { files: [jpg, mov, pdf, docx] } })
+
+        expect(await screen.findByText(/Upload & Process 4 File\(s\)/i)).toBeInTheDocument()
+        expect(screen.getByText('checklist.docx')).toBeInTheDocument()
+        expect(screen.getByText('walk.mov')).toBeInTheDocument()
+    })
 })

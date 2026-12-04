@@ -180,29 +180,37 @@ class ChatService:
     def list_sessions(
         cls, db: Session, user: User, limit: int = 50, offset: int = 0
     ) -> Tuple[List[ChatSessionResponse], int]:
-        """List chat sessions owned by the user, ordered most recently updated first."""
-        query = db.query(ChatSession).filter(ChatSession.user_id == user.id)
-        total = query.count()
-        sessions = (
-            query.order_by(ChatSession.updated_at.desc(), ChatSession.created_at.desc())
+        """List chat sessions owned by the user in a single query, ordered most recently updated first."""
+        msg_counts_sq = (
+            db.query(
+                ChatMessage.session_id.label("session_id"),
+                func.count(ChatMessage.id).label("msg_count"),
+            )
+            .group_by(ChatMessage.session_id)
+            .subquery()
+        )
+        rows = (
+            db.query(
+                ChatSession,
+                func.coalesce(msg_counts_sq.c.msg_count, 0).label("msg_count"),
+                func.count(ChatSession.id).over().label("total_count"),
+            )
+            .outerjoin(msg_counts_sq, ChatSession.id == msg_counts_sq.c.session_id)
+            .filter(ChatSession.user_id == user.id)
+            .order_by(ChatSession.updated_at.desc(), ChatSession.created_at.desc())
             .offset(offset)
             .limit(limit)
             .all()
         )
-        session_ids = [s.id for s in sessions]
-        counts: Dict[uuid.UUID, int] = {}
-        if session_ids:
-            rows = (
-                db.query(ChatMessage.session_id, func.count(ChatMessage.id))
-                .filter(ChatMessage.session_id.in_(session_ids))
-                .group_by(ChatMessage.session_id)
-                .all()
-            )
-            counts = {sid: int(cnt) for sid, cnt in rows}
+        total = int(rows[0][2]) if rows else (
+            db.query(func.count(ChatSession.id)).filter(ChatSession.user_id == user.id).scalar() or 0
+            if offset > 0
+            else 0
+        )
         items = []
-        for s in sessions:
+        for s, msg_count, _total_count in rows:
             dto = ChatSessionResponse.model_validate(s)
-            dto.message_count = counts.get(s.id, 0)
+            dto.message_count = int(msg_count or 0)
             items.append(dto)
         return items, total
 

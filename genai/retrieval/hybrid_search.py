@@ -4,7 +4,8 @@ from typing import Dict, List, Tuple
 import re
 import time
 
-from genai.retrieval.bm25_search import BM25Search
+# BM25 keyword search commented out — retrieval uses Cosine Similarity only
+# from genai.retrieval.bm25_search import BM25Search
 from genai.retrieval.pgvector_search import semantic_search
 from genai.retrieval.reranker import CrossEncoderReranker
 from genai.retrieval.query_analyzer import QueryAnalyzer
@@ -247,8 +248,10 @@ class HybridSearch:
 
     def __init__(self):
 
-        print("Initializing BM25 search...")
-        self.bm25 = BM25Search()
+        # BM25 keyword search commented out — Cosine Similarity only
+        # print("Initializing BM25 search...")
+        # self.bm25 = BM25Search()
+        self.bm25 = None
 
         print("Initializing query analyzer...")
         self.query_analyzer = QueryAnalyzer()
@@ -259,7 +262,7 @@ class HybridSearch:
         print("Initializing cross-encoder reranker...")
         self.reranker = CrossEncoderReranker()
 
-        print("Adaptive hybrid retrieval initialized.")
+        print("Cosine-similarity retrieval initialized.")
 
     # --------------------------------------------------
     # RETRIEVE ONE QUERY
@@ -272,13 +275,8 @@ class HybridSearch:
         source_prefix: str = "",
     ) -> List[Tuple[str, list]]:
         """
-        Execute dense and BM25 retrieval for one query.
-
-        Standard retrieval preserves the source names:
-            dense
-            bm25
-
-        Other strategies use unique source names.
+        Execute dense Cosine Similarity retrieval for one query.
+        (BM25 keyword retrieval is commented out.)
         """
 
         dense_results = semantic_search(
@@ -286,24 +284,22 @@ class HybridSearch:
             top_k=candidate_count,
         )
 
-        bm25_results = self.bm25.search(
-            query=query,
-            top_k=candidate_count,
-        )
+        # BM25 keyword search commented out — Cosine Similarity only
+        # bm25_results = self.bm25.search(
+        #     query=query,
+        #     top_k=candidate_count,
+        # )
 
         if source_prefix:
-
             dense_source = f"{source_prefix}_dense"
-            bm25_source = f"{source_prefix}_bm25"
-
+            # bm25_source = f"{source_prefix}_bm25"
         else:
-
             dense_source = "dense"
-            bm25_source = "bm25"
+            # bm25_source = "bm25"
 
         return [
             (dense_source, dense_results),
-            (bm25_source, bm25_results),
+            # (bm25_source, bm25_results),
         ]
 
     # --------------------------------------------------

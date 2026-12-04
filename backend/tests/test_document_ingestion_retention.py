@@ -259,7 +259,7 @@ def test_agent_companion_response_when_no_documents_uploaded(monkeypatch):
 
 
 def test_search_policies_rejects_low_score_and_does_not_hallucinate_on_unrelated_keywords(monkeypatch):
-    """Ensure low cross-encoder matches are rejected without noisy SQL OR resurrection."""
+    """Ensure cosine-only retrieval accepts synonyms (>=0.35) and rejects unrelated out-of-scope queries (<0.35)."""
     import sys
     from pathlib import Path
 
@@ -269,25 +269,51 @@ def test_search_policies_rejects_low_score_and_does_not_hallucinate_on_unrelated
 
     from agentic.tools import search_policies as sp
 
-    class _FakeSearcher:
-        bm25 = None
+    monkeypatch.setattr(sp, "has_indexed_knowledge_pdfs", lambda: True)
 
-        def search(self, query, top_k=5):
-            # Simulate CrossEncoder rejecting unrelated chunks (score < -3.0)
-            return [
+    # 1. Low cosine similarity (< 0.35) must return found=False (no keyword/SQL hallucination fallback)
+    monkeypatch.setattr(
+        sp,
+        "get_semantic_search",
+        lambda: (
+            lambda query, top_k=10: [
                 {
                     "chunk_id": "c1",
                     "document_id": "d1",
+                    "source_type": "policy",
                     "source_file": "PPE_Policy.pdf",
+                    "document_title": "PPE Policy",
                     "page_number": 1,
                     "text": "Workers must wear safety helmets in the warehouse.",
-                    "rerank_score": -8.4,
+                    "similarity": 0.22,
                 }
             ]
+        ),
+    )
+    res_low = sp.search_policies("What is the company policy on cryptocurrency mining?")
+    assert res_low["found"] is False
+    assert "results" not in res_low
 
-    monkeypatch.setattr(sp, "has_indexed_knowledge_pdfs", lambda: True)
-    monkeypatch.setattr(sp, "get_hybrid_search", lambda: _FakeSearcher())
-
-    res = sp.search_policies("What is the company policy on cryptocurrency mining?")
-    assert res["found"] is False
-    assert "results" not in res
+    # 2. High cosine similarity synonym match (>= 0.35) must succeed purely on Cosine Similarity
+    monkeypatch.setattr(
+        sp,
+        "get_semantic_search",
+        lambda: (
+            lambda query, top_k=10: [
+                {
+                    "chunk_id": "c1",
+                    "document_id": "d1",
+                    "source_type": "policy",
+                    "source_file": "PPE_Policy.pdf",
+                    "document_title": "PPE Policy",
+                    "page_number": 1,
+                    "text": "Workers must wear approved hard hats and protective head gear in operational areas.",
+                    "similarity": 0.61,
+                }
+            ]
+        ),
+    )
+    res_synonym = sp.search_policies("Are employees required to wear head protection?")
+    assert res_synonym["found"] is True
+    assert res_synonym["results"][0]["retrieval_method"] == "Dense Cosine Similarity (pgvector <=>)"
+    assert res_synonym["results"][0]["cosine_similarity"] == 0.61

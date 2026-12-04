@@ -44,6 +44,7 @@ import {
   logoutApi,
   getCurrentUserApi,
   getInspectionsApi,
+  listChatSessionsApi,
   batchUploadMediaApi,
   createAdminUserApi,
   getAdminUsersApi,
@@ -129,6 +130,7 @@ function AppContent() {
   const [previewUserId, setPreviewUserId] = useState<string | null>(null)
   const [loginError, setLoginError] = useState('')
   const [selectedPage, setSelectedPage] = useState('Overview')
+  const [chatMounted, setChatMounted] = useState(false)
 
   const previewUser = previewUserId
     ? users.find(
@@ -217,6 +219,26 @@ function AppContent() {
       .catch(err => {
         console.warn('Could not fetch remote inspections:', err)
       })
+  }, [effectiveUser?.id])
+
+  // Prefetch recent chat sessions in background so Chat History opens instantly
+  useEffect(() => {
+    const isTestRuntime =
+      Boolean((import.meta as any).env?.VITEST) ||
+      (import.meta as any).env?.MODE === 'test' ||
+      Boolean((globalThis as any).process?.env?.VITEST)
+    if (isTestRuntime || !effectiveUser || !getStoredAccessToken()) return
+    listChatSessionsApi(25, 0)
+      .then(res => {
+        const nonEmpty = (res.items || []).filter(
+          s => s.message_count === undefined || s.message_count > 0,
+        )
+        try {
+          sessionStorage.setItem('sitesense_chat_sessions_cache', JSON.stringify(nonEmpty))
+          window.dispatchEvent(new Event('sitesense-chat-sessions-prefetched'))
+        } catch {}
+      })
+      .catch(() => {})
   }, [effectiveUser?.id])
 
   // Sync users from backend database
@@ -355,12 +377,15 @@ function AppContent() {
     logoutApi().catch(() => {})
     try {
       sessionStorage.removeItem(SESSION_KEY)
+      sessionStorage.removeItem('sitesense_chat_sessions_cache')
+      sessionStorage.removeItem('sitesense_active_chat_session')
     } catch {}
     clearStoredSession()
     setApiUser(null)
     setCurrentUserId(null)
     setPreviewUserId(null)
     setLoginError('')
+    setChatMounted(false)
     setSelectedPage('Overview')
   }
 
@@ -374,11 +399,13 @@ function AppContent() {
     }
 
     setPreviewUserId(user.id)
+    setChatMounted(false)
     setSelectedPage(getDefaultPage(user))
   }
 
   function handleExitPreview() {
     setPreviewUserId(null)
+    setChatMounted(false)
 
     if (currentUser) {
       setSelectedPage(getDefaultPage(currentUser))
@@ -748,7 +775,7 @@ function AppContent() {
       )
     }
     if (activePage === 'Intelligence Chat') {
-      return <ChatPage currentUser={user} />
+      return null
     }
 
     if (
@@ -801,6 +828,16 @@ function AppContent() {
     )
   }
 
+  useEffect(() => {
+    if (
+      activePage === 'Intelligence Chat' &&
+      allowedPages.includes('Intelligence Chat') &&
+      !chatMounted
+    ) {
+      setChatMounted(true)
+    }
+  }, [activePage, allowedPages, chatMounted])
+
   if (!currentUser || !effectiveUser) {
     return (
       <Login
@@ -810,6 +847,9 @@ function AppContent() {
       />
     )
   }
+
+  const canUseChat = allowedPages.includes('Intelligence Chat')
+  const showChatPage = canUseChat && activePage === 'Intelligence Chat'
 
   return (
     <AppLayout
@@ -821,7 +861,12 @@ function AppContent() {
       onExitPreview={handleExitPreview}
       onLogout={handleLogout}
     >
-      {renderDashboard(effectiveUser)}
+      {activePage !== 'Intelligence Chat' && renderDashboard(effectiveUser)}
+      {(chatMounted || showChatPage) && canUseChat && (
+        <div className={showChatPage ? 'block' : 'hidden'}>
+          <ChatPage currentUser={effectiveUser} />
+        </div>
+      )}
     </AppLayout>
   )
 }

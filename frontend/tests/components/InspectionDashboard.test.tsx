@@ -319,4 +319,54 @@ describe('InspectionDashboard', () => {
         const remaining = updater(INSPECTIONS)
         expect(remaining.some((i: any) => i.id === INSPECTIONS[0].id)).toBe(false)
     })
+
+    it('supports selecting multiple or all inspections and bulk deleting for admin only', () => {
+        // Non-admin does not see selection checkboxes or bulk delete
+        renderDashboard(supervisor)
+        openTab('All Inspections')
+        expect(screen.queryByRole('checkbox', { name: /select all inspections/i })).not.toBeInTheDocument()
+
+        cleanup()
+
+        // Admin selects two specific rows and deletes them
+        const setInspections = vi.fn()
+        renderDashboard(admin, { setInspections })
+        openTab('All Inspections')
+
+        fireEvent.click(screen.getByRole('checkbox', { name: `Select ${INSPECTIONS[0].title}` }))
+        fireEvent.click(screen.getByRole('checkbox', { name: `Select ${INSPECTIONS[1].title}` }))
+
+        expect(screen.getByText('2 inspections selected')).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Delete selected inspections' }))
+
+        expect(
+            screen.getByRole('dialog', { name: 'Delete inspection confirmation' }),
+        ).toBeInTheDocument()
+        expect(screen.getByText('Delete 2 Inspections?')).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: /confirm & delete/i }))
+
+        expect(setInspections).toHaveBeenCalled()
+        const updater = setInspections.mock.calls[0][0]
+        const remaining = updater(INSPECTIONS)
+        expect(remaining.some((i: any) => i.id === INSPECTIONS[0].id)).toBe(false)
+        expect(remaining.some((i: any) => i.id === INSPECTIONS[1].id)).toBe(false)
+        expect(remaining).toHaveLength(INSPECTIONS.length - 2)
+    })
+
+    it('supports select-all toggle and clear selection in All Inspections', () => {
+        renderDashboard(admin)
+        openTab('All Inspections')
+
+        const selectAll = screen.getByRole('checkbox', { name: 'Select all inspections' }) as HTMLInputElement
+        fireEvent.click(selectAll)
+
+        expect(screen.getByText(`${INSPECTIONS.length} inspections selected`)).toBeInTheDocument()
+        expect(selectAll.checked).toBe(true)
+
+        fireEvent.click(screen.getByRole('button', { name: 'Clear selection' }))
+        expect(screen.queryByText(/inspections selected/i)).not.toBeInTheDocument()
+        expect(selectAll.checked).toBe(false)
+    })
 })

@@ -443,4 +443,22 @@ describe('App integration', () => {
 
         expect(screen.getByTestId('active-page')).toHaveTextContent('Intelligence Chat')
     })
+
+    it('preserves active Intelligence Chat state when switching between tabs', () => {
+        sessionStorage.setItem('sitesense_demo_session', admin.id)
+
+        render(<App />)
+
+        fireEvent.click(screen.getByRole('button', { name: 'Intelligence Chat' }))
+        const chatBox = screen.getByPlaceholderText(/Ask about an inspection/i) as HTMLTextAreaElement
+        fireEvent.change(chatBox, { target: { value: 'Ongoing safety check' } })
+        expect(chatBox.value).toBe('Ongoing safety check')
+
+        // Switch away to Inspections and back
+        fireEvent.click(screen.getByRole('button', { name: 'Inspections' }))
+        expect(screen.getByTestId('inspection-dashboard')).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Intelligence Chat' }))
+        expect((screen.getByPlaceholderText(/Ask about an inspection/i) as HTMLTextAreaElement).value).toBe('Ongoing safety check')
+    })
 })

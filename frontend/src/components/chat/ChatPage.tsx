@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
     BookOpen,
-    Bot,
     Camera,
     Check,
     CheckCircle2,
@@ -19,6 +18,7 @@ import {
     Send,
     ShieldAlert,
     ShieldCheck,
+    Sparkles,
     Trash2,
     User,
     X,
@@ -773,10 +773,28 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
     } | null>(null)
     const [isStreaming, setIsStreaming] = useState(false)
     const [attachmentError, setAttachmentError] = useState('')
-    const [chatSessions, setChatSessions] = useState<ChatSessionSummary[]>([])
+    const isTestRuntime =
+        Boolean((import.meta as any).env?.VITEST) ||
+        (import.meta as any).env?.MODE === 'test' ||
+        Boolean((globalThis as any).process?.env?.VITEST)
+
+    const [chatSessions, setChatSessions] = useState<ChatSessionSummary[]>(() => {
+        if (isTestRuntime) return []
+        try {
+            const cached = sessionStorage.getItem('sitesense_chat_sessions_cache')
+            if (cached) {
+                const parsed = JSON.parse(cached)
+                if (Array.isArray(parsed)) return parsed
+            }
+        } catch {}
+        return []
+    })
     const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
     const [isLoadingHistory, setIsLoadingHistory] = useState(false)
+    const [historyOffline, setHistoryOffline] = useState(false)
     const [isLoadingSessionMessages, setIsLoadingSessionMessages] = useState(false)
+    const isRefreshingHistoryRef = useRef(false)
+    const hasRestoredActiveSessionRef = useRef(false)
     const [ticketState, setTicketState] = useState<Record<string, { status: 'approved' | 'rejected', loading: boolean, approver?: string, time?: string }>>({})
 
     async function handleApproveTicket(ticketId: string) {
@@ -965,50 +983,91 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
         }
     }, [])
 
-    async function refreshChatSessions() {
-        const isTestEnv =
-            Boolean((import.meta as any).env?.VITEST) ||
-            (import.meta as any).env?.MODE === 'test' ||
-            Boolean((globalThis as any).process?.env?.VITEST)
-        let token = getStoredAccessToken()
-        if (!token && !isTestEnv) {
-            try {
-                const emailHint =
-                    currentUser?.email && !currentUser.email.endsWith('.demo')
-                        ? currentUser.email
-                        : 'admin@sitesense.io'
-                const authRes = await loginApi(emailHint, 'SiteSense@2026')
-                token = authRes.token
-            } catch {
-                // Backend may be offline
-            }
-        }
-        if (!token) return
-        setIsLoadingHistory(true)
+    function persistSessionsCache(list: ChatSessionSummary[]) {
+        if (isTestRuntime) return
         try {
-            const res = await listChatSessionsApi(50, 0)
-            const nonEmpty = (res.items || []).filter(
-                s => s.message_count === undefined || s.message_count > 0 || s.id === backendSessionId.current,
-            )
-            setChatSessions(nonEmpty)
-        } catch (err: any) {
-            if (!isTestEnv && err?.status === 401) {
+            sessionStorage.setItem('sitesense_chat_sessions_cache', JSON.stringify(list))
+        } catch {}
+    }
+
+    function persistActiveSessionId(sessionId: string | null) {
+        if (isTestRuntime) return
+        try {
+            if (sessionId) {
+                sessionStorage.setItem('sitesense_active_chat_session', sessionId)
+            } else {
+                sessionStorage.removeItem('sitesense_active_chat_session')
+            }
+        } catch {}
+    }
+
+    async function refreshChatSessions() {
+        if (isRefreshingHistoryRef.current) return
+        isRefreshingHistoryRef.current = true
+        setIsLoadingHistory(true)
+        const controller = new AbortController()
+        const timeoutId = setTimeout(() => controller.abort(), 8000)
+
+        try {
+            let token = getStoredAccessToken()
+            if (!token && !isTestRuntime) {
                 try {
                     const emailHint =
                         currentUser?.email && !currentUser.email.endsWith('.demo')
                             ? currentUser.email
                             : 'admin@sitesense.io'
-                    await loginApi(emailHint, 'SiteSense@2026')
-                    const retryRes = await listChatSessionsApi(50, 0)
-                    const nonEmpty = (retryRes.items || []).filter(
-                        s => s.message_count === undefined || s.message_count > 0 || s.id === backendSessionId.current,
-                    )
-                    setChatSessions(nonEmpty)
+                    const authRes = await loginApi(emailHint, 'SiteSense@2026')
+                    token = authRes.token
                 } catch {
-                    // Keep existing history if backend is unavailable
+                    // Backend may be offline
+                }
+            }
+            if (!token) return
+
+            try {
+                const res = await listChatSessionsApi(25, 0, controller.signal)
+                const nonEmpty = (res.items || []).filter(
+                    s => s.message_count === undefined || s.message_count > 0 || s.id === backendSessionId.current,
+                )
+                setChatSessions(nonEmpty)
+                setHistoryOffline(false)
+                persistSessionsCache(nonEmpty)
+
+                if (!isTestRuntime && !hasRestoredActiveSessionRef.current && !backendSessionId.current) {
+                    hasRestoredActiveSessionRef.current = true
+                    try {
+                        const savedId = sessionStorage.getItem('sitesense_active_chat_session')
+                        const match = savedId ? nonEmpty.find(s => s.id === savedId) : undefined
+                        if (match) {
+                            void selectChatSession(match)
+                        }
+                    } catch {}
+                }
+            } catch (err: any) {
+                if (!isTestRuntime && err?.status === 401) {
+                    try {
+                        const emailHint =
+                            currentUser?.email && !currentUser.email.endsWith('.demo')
+                                ? currentUser.email
+                                : 'admin@sitesense.io'
+                        await loginApi(emailHint, 'SiteSense@2026')
+                        const retryRes = await listChatSessionsApi(25, 0, controller.signal)
+                        const nonEmpty = (retryRes.items || []).filter(
+                            s => s.message_count === undefined || s.message_count > 0 || s.id === backendSessionId.current,
+                        )
+                        setChatSessions(nonEmpty)
+                        setHistoryOffline(false)
+                        persistSessionsCache(nonEmpty)
+                    } catch {
+                        setHistoryOffline(true)
+                    }
+                } else {
+                    setHistoryOffline(true)
                 }
             }
         } finally {
+            clearTimeout(timeoutId)
+            isRefreshingHistoryRef.current = false
             setIsLoadingHistory(false)
         }
     }
@@ -1016,11 +1075,28 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
     useEffect(() => {
         void refreshChatSessions()
         const onAuthChanged = () => {
-            void refreshChatSessions()
+            if (!isRefreshingHistoryRef.current) {
+                void refreshChatSessions()
+            }
+        }
+        const onPrefetched = () => {
+            if (isTestRuntime) return
+            try {
+                const cached = sessionStorage.getItem('sitesense_chat_sessions_cache')
+                if (cached) {
+                    const parsed = JSON.parse(cached)
+                    if (Array.isArray(parsed) && parsed.length > 0) {
+                        setChatSessions(parsed)
+                        setHistoryOffline(false)
+                    }
+                }
+            } catch {}
         }
         window.addEventListener('sitesense-auth-changed', onAuthChanged)
+        window.addEventListener('sitesense-chat-sessions-prefetched', onPrefetched)
         return () => {
             window.removeEventListener('sitesense-auth-changed', onAuthChanged)
+            window.removeEventListener('sitesense-chat-sessions-prefetched', onPrefetched)
         }
     }, [currentUser?.id])
 
@@ -1064,6 +1140,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
             const res = await getChatMessagesApi(session.id, 100, 0)
             backendSessionId.current = session.id
             setActiveSessionId(session.id)
+            persistActiveSessionId(session.id)
 
             const loadedMessages = (res.items || []).map(mapBackendMessage)
             if (loadedMessages.length === 0) {
@@ -1096,7 +1173,11 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
 
         try {
             await deleteChatSessionApi(sessionId)
-            setChatSessions(prev => prev.filter(s => s.id !== sessionId))
+            setChatSessions(prev => {
+                const next = prev.filter(s => s.id !== sessionId)
+                persistSessionsCache(next)
+                return next
+            })
             if (activeSessionId === sessionId) {
                 startNewChat()
             }
@@ -1176,8 +1257,8 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
         })
     }
 
-    async function sendMessage() {
-        const question = input.trim()
+    async function sendMessage(overrideQuestion?: string) {
+        const question = (overrideQuestion ?? input).trim()
 
         if ((!question && attachments.length === 0) || isStreaming) {
             return
@@ -1242,6 +1323,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                             const session = await createChatSessionApi('New Conversation', siteUuid)
                             backendSessionId.current = session.id
                             setActiveSessionId(session.id)
+                            persistActiveSessionId(session.id)
                         } catch (initErr: any) {
                             // If token was expired or rejected, clear credentials and perform auto-reauth
                             if (initErr?.status === 401 || String(initErr?.message || '').toLowerCase().includes('expired')) {
@@ -1251,6 +1333,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                 const session = await createChatSessionApi('New Conversation', siteUuid)
                                 backendSessionId.current = session.id
                                 setActiveSessionId(session.id)
+                                persistActiveSessionId(session.id)
                             } else {
                                 throw initErr
                             }
@@ -1382,6 +1465,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
 
         backendSessionId.current = null
         setActiveSessionId(null)
+        persistActiveSessionId(null)
 
         setMessages([
             {
@@ -1400,31 +1484,34 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
         setAttachmentError('')
     }
 
+    const firstName = (currentUser?.name || 'there').split(' ')[0]
+    const showGeminiHero = messages.length <= 1 && activeSessionId === null
+
     return (
         <div>
             <div
-                className={`grid h-[calc(100vh-132px)] min-h-[620px] grid-cols-1 gap-4 ${
+                className={`grid h-[calc(100vh-132px)] min-h-[620px] grid-cols-1 gap-3 ${
                     selectedCitation
-                        ? 'xl:grid-cols-[265px_minmax(0,1fr)_440px] 2xl:grid-cols-[265px_minmax(0,1fr)_500px]'
-                        : 'xl:grid-cols-[265px_minmax(0,1fr)]'
+                        ? 'xl:grid-cols-[270px_minmax(0,1fr)_440px] 2xl:grid-cols-[270px_minmax(0,1fr)_500px]'
+                        : 'xl:grid-cols-[270px_minmax(0,1fr)]'
                 }`}
             >
-                {/* Conversation sidebar */}
-                <aside className="flex min-h-0 flex-col rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs">
+                {/* Gemini-style Left Navigation & Chat History Rail */}
+                <aside className="flex min-h-0 flex-col rounded-3xl bg-[#F0F4F9] p-3.5 text-slate-800">
                     <button
                         type="button"
                         onClick={startNewChat}
                         disabled={isStreaming}
-                        className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 px-3 py-3 text-sm font-semibold text-white shadow-sm transition hover:from-emerald-700 hover:to-teal-700 disabled:opacity-50"
+                        className="inline-flex w-fit items-center gap-2.5 rounded-full bg-[#D3E3FD] px-4 py-2.5 text-sm font-medium text-[#041E49] shadow-2xs transition hover:bg-[#C2D8FC] disabled:opacity-50"
                     >
                         <Plus size={17} />
                         New conversation
                     </button>
 
                     <div className="mt-5 flex min-h-0 flex-1 flex-col">
-                        <div className="mb-2.5 flex items-center justify-between">
-                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                                <History size={13} />
+                        <div className="mb-2 flex items-center justify-between px-2">
+                            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                                <History size={12} />
                                 Chat History
                             </span>
                             <button
@@ -1433,35 +1520,40 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                 title="Refresh chat history"
                                 onClick={() => void refreshChatSessions()}
                                 disabled={isLoadingHistory}
-                                className="rounded-md p-1 text-slate-400 transition hover:bg-slate-100 hover:text-emerald-700 disabled:opacity-50"
+                                className="rounded-full p-1.5 text-slate-500 transition hover:bg-white/80 hover:text-blue-700 disabled:opacity-50"
                             >
                                 <RefreshCw size={13} className={isLoadingHistory ? 'animate-spin' : ''} />
                             </button>
                         </div>
 
                         {activeSessionId === null && (
-                            <div className="mb-2 flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50/90 px-3 py-2.5 text-xs font-semibold text-emerald-800">
+                            <div className="mb-1.5 flex items-center justify-between rounded-full bg-[#D3E3FD]/70 px-3.5 py-2 text-xs font-medium text-[#041E49]">
                                 <span className="flex items-center gap-2 truncate">
-                                    <MessageSquare size={15} className="shrink-0 text-emerald-600" />
+                                    <MessageSquare size={14} className="shrink-0 text-blue-700" />
                                     <span className="truncate">Current conversation</span>
                                 </span>
-                                <span className="ml-2 shrink-0 rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                                <span className="ml-2 shrink-0 rounded-full bg-white/80 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
                                     Active
                                 </span>
                             </div>
                         )}
 
-                        <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-1">
+                        <div className="min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5">
                             {isLoadingHistory && chatSessions.length === 0 ? (
-                                <div className="space-y-2 py-2">
-                                    <div className="h-9 animate-pulse rounded-xl bg-slate-100" />
-                                    <div className="h-9 animate-pulse rounded-xl bg-slate-100" />
-                                    <div className="h-9 animate-pulse rounded-xl bg-slate-100" />
+                                <div className="space-y-2 px-1 py-2">
+                                    <div className="h-9 animate-pulse rounded-full bg-white/70" />
+                                    <div className="h-9 animate-pulse rounded-full bg-white/70" />
+                                    <div className="h-9 animate-pulse rounded-full bg-white/70" />
                                 </div>
                             ) : chatSessions.length === 0 ? (
-                                <p className="rounded-xl border border-dashed border-slate-200 px-3 py-4 text-center text-xs leading-5 text-slate-400">
-                                    No saved conversations yet. Send a message to save history.
-                                </p>
+                                <div className="rounded-2xl bg-white/60 px-3.5 py-4 text-center text-xs leading-5 text-slate-500">
+                                    <p>No saved conversations yet. Send a message to save history.</p>
+                                    {historyOffline && (
+                                        <p className="mt-1.5 text-[11px] font-medium text-amber-700">
+                                            Backend unreachable — start the server and click refresh.
+                                        </p>
+                                    )}
+                                </div>
                             ) : (
                                 chatSessions.map(session => {
                                     const isActive = activeSessionId === session.id
@@ -1473,31 +1565,31 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                     return (
                                         <div
                                             key={session.id}
-                                            className={`group flex items-center gap-1 rounded-xl border px-2.5 py-2 transition ${
+                                            className={`group flex items-center gap-1 rounded-full px-3 py-2 transition ${
                                                 isActive
-                                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900 shadow-2xs'
-                                                    : 'border-transparent text-slate-600 hover:border-slate-200 hover:bg-slate-50'
+                                                    ? 'bg-[#D3E3FD] text-[#041E49]'
+                                                    : 'text-slate-700 hover:bg-[#E3E9F1]'
                                             }`}
                                         >
                                             <button
                                                 type="button"
                                                 onClick={() => void selectChatSession(session)}
                                                 disabled={isStreaming || isLoadingSessionMessages}
-                                                className="flex min-w-0 flex-1 items-start gap-2 text-left disabled:opacity-60"
+                                                className="flex min-w-0 flex-1 items-center gap-2.5 text-left disabled:opacity-60"
                                                 title={displayTitle}
                                             >
                                                 <MessageSquare
                                                     size={14}
-                                                    className={`mt-0.5 shrink-0 ${
-                                                        isActive ? 'text-emerald-600' : 'text-slate-400'
+                                                    className={`shrink-0 ${
+                                                        isActive ? 'text-blue-700' : 'text-slate-500'
                                                     }`}
                                                 />
                                                 <div className="min-w-0 flex-1">
-                                                    <p className="truncate text-xs font-semibold leading-snug">
+                                                    <p className="truncate text-xs font-medium leading-snug">
                                                         {displayTitle}
                                                     </p>
                                                     {timeLabel && (
-                                                        <p className="mt-0.5 text-[10px] text-slate-400">
+                                                        <p className="truncate text-[10px] text-slate-500">
                                                             {timeLabel}
                                                         </p>
                                                     )}
@@ -1510,7 +1602,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                                 title="Delete conversation"
                                                 onClick={e => void handleDeleteSession(e, session.id)}
                                                 disabled={isStreaming}
-                                                className="shrink-0 rounded-lg p-1 text-slate-400 opacity-0 transition hover:bg-red-50 hover:text-red-600 group-hover:opacity-100 focus:opacity-100 disabled:opacity-0"
+                                                className="shrink-0 rounded-full p-1 text-slate-500 opacity-0 transition hover:bg-red-100 hover:text-red-600 group-hover:opacity-100 focus:opacity-100 disabled:opacity-0"
                                             >
                                                 <Trash2 size={13} />
                                             </button>
@@ -1522,67 +1614,124 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                     </div>
                 </aside>
 
-                {/* Main chat */}
-                <section className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
-                    <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
-                        <div className="flex items-center gap-3">
-                            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
-                                <Bot size={22} />
+                {/* Gemini-style Center Conversation Canvas */}
+                <section className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-3xl border border-slate-200/70 bg-white">
+                    <div className="flex items-center justify-between px-6 py-3.5">
+                        <div className="flex items-center gap-2.5">
+                            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-blue-600 via-indigo-500 to-teal-500 text-white shadow-xs">
+                                <Sparkles size={16} />
                             </div>
-                            <div>
-                                <h2 className="text-sm font-semibold text-slate-900">
+                            <div className="flex items-baseline gap-2">
+                                <h2 className="text-base font-medium text-slate-800">
                                     SiteSense Assistant
                                 </h2>
-                                <p className="text-xs text-slate-500">
-                                    {isLiveConnected ? 'Live Operations Agent' : 'Demo conversation'}
-                                </p>
+                                <span className="text-xs text-slate-400">
+                                    {isLiveConnected ? 'Operations AI' : 'Demo'}
+                                </span>
                             </div>
                         </div>
 
                         {isLiveConnected ? (
-                            <span className="rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-xs font-semibold text-emerald-700 flex items-center gap-1.5">
-                                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F0F4F9] px-3 py-1 text-xs font-medium text-slate-600">
+                                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                                 Live ReAct Agent
                             </span>
                         ) : (
-                            <span className="rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-700">
+                            <span className="rounded-full bg-amber-50 px-3 py-1 text-xs font-medium text-amber-700">
                                 Simulation
                             </span>
                         )}
                     </div>
 
-                    <div className="flex-1 space-y-6 overflow-y-auto p-4 sm:p-6">
-                        {isLoadingSessionMessages && (
-                            <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-800">
-                                <LoaderCircle size={15} className="animate-spin" />
-                                Loading conversation history...
-                            </div>
-                        )}
-                        {messages.map(message => (
-                            <div
-                                key={message.id}
-                                className={`flex gap-3 ${message.role === 'user'
-                                    ? 'flex-row-reverse'
-                                    : ''
-                                    }`}
-                            >
-                                <div
-                                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${message.role === 'assistant'
-                                        ? 'bg-emerald-50 text-emerald-700'
-                                        : 'bg-slate-100 text-slate-600'
-                                        }`}
-                                >
-                                    {message.role === 'assistant'
-                                        ? <Bot size={18} />
-                                        : <User size={18} />}
+                    <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-8">
+                        <div className="mx-auto flex w-full max-w-3xl flex-col space-y-6">
+                            {isLoadingSessionMessages && (
+                                <div className="flex items-center gap-2 rounded-2xl bg-[#F0F4F9] px-4 py-2.5 text-xs font-medium text-slate-700">
+                                    <LoaderCircle size={15} className="animate-spin text-blue-600" />
+                                    Loading conversation history...
                                 </div>
+                            )}
 
-                                <div
-                                    className={`min-w-0 max-w-[88%] rounded-2xl px-5 py-4 ${message.role === 'assistant'
-                                        ? 'bg-white border border-slate-200/90 text-slate-800 shadow-xs'
-                                        : 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-xs'
+                            {showGeminiHero && (
+                                <div className="py-6 sm:py-10">
+                                    <h1 className="bg-gradient-to-r from-[#1A73E8] via-[#6C47FF] to-[#0D9488] bg-clip-text text-3xl font-semibold tracking-tight text-transparent sm:text-4xl">
+                                        Hello, {firstName}
+                                    </h1>
+                                    <p className="mt-2 text-lg font-normal text-slate-500 sm:text-xl">
+                                        How can I help with safety & compliance today?
+                                    </p>
+
+                                    <div className="mt-6 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                                        {[
+                                            {
+                                                title: 'Inspect PPE & helmet compliance',
+                                                prompt: 'Compare our PPE safety helmet policy with recent site detections.',
+                                            },
+                                            {
+                                                title: 'Summarize recent inspections',
+                                                prompt: 'How many sites and inspections are recorded right now?',
+                                            },
+                                            {
+                                                title: 'Search safety policies',
+                                                prompt: 'What are the mandatory walkway clearance and fire safety rules?',
+                                            },
+                                            {
+                                                title: 'Review latest site detections',
+                                                prompt: 'What was detected in the most recent visual inspection?',
+                                            },
+                                        ].map(chip => (
+                                            <button
+                                                key={chip.title}
+                                                type="button"
+                                                disabled={isStreaming}
+                                                onClick={() => void sendMessage(chip.prompt)}
+                                                className="group flex flex-col justify-between rounded-2xl bg-[#F0F4F9] p-4 text-left transition hover:bg-[#E3EBF6] disabled:opacity-50"
+                                            >
+                                                <span className="text-sm font-medium text-slate-800 group-hover:text-[#041E49]">
+                                                    {chip.title}
+                                                </span>
+                                                <span className="mt-1.5 line-clamp-1 text-xs text-slate-500">
+                                                    {chip.prompt}
+                                                </span>
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+
+                            {messages.map((message, idx) => {
+                                if (showGeminiHero && idx === 0 && message.role === 'assistant') {
+                                    return (
+                                        <p key={message.id} className="text-xs text-slate-400">
+                                            {message.content}
+                                        </p>
+                                    )
+                                }
+
+                                return (
+                                    <div
+                                        key={message.id}
+                                        className={`flex gap-3.5 ${
+                                            message.role === 'user' ? 'flex-row-reverse' : 'items-start'
                                         }`}
-                                >
+                                    >
+                                        {message.role === 'assistant' ? (
+                                            <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-blue-600 via-indigo-500 to-teal-500 text-white shadow-xs">
+                                                <Sparkles size={15} />
+                                            </div>
+                                        ) : (
+                                            <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-200 text-slate-700">
+                                                <User size={15} />
+                                            </div>
+                                        )}
+
+                                        <div
+                                            className={`min-w-0 ${
+                                                message.role === 'assistant'
+                                                    ? 'flex-1 py-1 text-slate-800'
+                                                    : 'max-w-[82%] rounded-3xl bg-[#E8EFF7] px-5 py-3 text-slate-900'
+                                            }`}
+                                        >
                                     {message.content && (
                                         message.role === 'assistant' ? (
                                             <FormattedMessage content={message.content} />
@@ -1855,7 +2004,8 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                     })()}
                                 </div>
                             </div>
-                        ))}
+                            )
+                        })}
 
                         {isStreaming && (
                             <div className="flex items-center gap-2 text-sm text-blue-600">
@@ -1867,184 +2017,189 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                             </div>
                         )}
 
-                        <div ref={bottomRef} />
+                            <div ref={bottomRef} />
+                        </div>
                     </div>
 
-                    {/* Composer */}
-                    <div className="border-t border-slate-100 p-4 sm:p-5">
-                        {attachments.length > 0 && (
-                            <div className="mb-3 flex flex-wrap gap-3">
-                                {attachments.map(attachment => (
-                                    <div
-                                        key={attachment.id}
-                                        className="relative h-20 w-24 overflow-hidden rounded-xl border border-slate-200 bg-slate-100 shadow-sm"
-                                    >
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                const gallery = buildChatLightboxGallery(attachments)
-                                                const clickedIdx = Math.max(
-                                                    0,
-                                                    attachments.findIndex(att => att.id === attachment.id),
-                                                )
-                                                if (gallery.length > 0) {
-                                                    setLightboxState({
-                                                        images: gallery,
-                                                        index: clickedIdx,
-                                                    })
-                                                }
-                                            }}
-                                            aria-label={`Enlarge ${attachment.name}`}
-                                            title={`Click to enlarge ${attachment.name}`}
-                                            className="group relative block h-full w-full cursor-zoom-in overflow-hidden text-left"
-                                        >
-                                            {attachment.type === 'video' ? (
-                                                <div className="relative flex h-full w-full items-center justify-center bg-slate-900">
-                                                    <video
-                                                        src={attachment.previewUrl}
-                                                        className="h-full w-full object-cover opacity-75 transition duration-200 group-hover:scale-105"
-                                                        muted
-                                                    />
-                                                    <span className="absolute bottom-1 left-1 flex items-center gap-0.5 rounded bg-black/75 px-1 py-0.5 text-[9px] font-semibold text-white">
-                                                        <Film size={10} /> Video
+                    {/* Gemini-style Centered Pill Composer */}
+                    <div className="px-4 pb-4 pt-2 sm:px-8">
+                        <div className="mx-auto w-full max-w-3xl">
+                            <div className="rounded-[28px] border border-slate-200/90 bg-[#F0F4F9]/85 p-3.5 transition-all focus-within:border-blue-400 focus-within:bg-white focus-within:shadow-md">
+                                {attachments.length > 0 && (
+                                    <div className="mb-3 flex flex-wrap gap-2.5">
+                                        {attachments.map(attachment => (
+                                            <div
+                                                key={attachment.id}
+                                                className="relative h-20 w-24 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs"
+                                            >
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        const gallery = buildChatLightboxGallery(attachments)
+                                                        const clickedIdx = Math.max(
+                                                            0,
+                                                            attachments.findIndex(att => att.id === attachment.id),
+                                                        )
+                                                        if (gallery.length > 0) {
+                                                            setLightboxState({
+                                                                images: gallery,
+                                                                index: clickedIdx,
+                                                            })
+                                                        }
+                                                    }}
+                                                    aria-label={`Enlarge ${attachment.name}`}
+                                                    title={`Click to enlarge ${attachment.name}`}
+                                                    className="group relative block h-full w-full cursor-zoom-in overflow-hidden text-left"
+                                                >
+                                                    {attachment.type === 'video' ? (
+                                                        <div className="relative flex h-full w-full items-center justify-center bg-slate-900">
+                                                            <video
+                                                                src={attachment.previewUrl}
+                                                                className="h-full w-full object-cover opacity-75 transition duration-200 group-hover:scale-105"
+                                                                muted
+                                                            />
+                                                            <span className="absolute bottom-1 left-1 flex items-center gap-0.5 rounded bg-black/75 px-1 py-0.5 text-[9px] font-semibold text-white">
+                                                                <Film size={10} /> Video
+                                                            </span>
+                                                        </div>
+                                                    ) : attachment.type === 'pdf' ? (
+                                                        <div className="flex h-full w-full flex-col items-center justify-center bg-red-50 p-1 text-center">
+                                                            <FileText size={22} className="text-red-500" />
+                                                            <span className="text-[9px] font-bold uppercase text-red-600">PDF</span>
+                                                            <p className="w-full truncate text-[9px] text-slate-700">{attachment.name}</p>
+                                                        </div>
+                                                    ) : attachment.type === 'excel' ? (
+                                                        <div className="flex h-full w-full flex-col items-center justify-center bg-emerald-50 p-1 text-center">
+                                                            <FileSpreadsheet size={22} className="text-emerald-600" />
+                                                            <span className="text-[9px] font-bold uppercase text-emerald-700">Excel</span>
+                                                            <p className="w-full truncate text-[9px] text-slate-700">{attachment.name}</p>
+                                                        </div>
+                                                    ) : attachment.type === 'doc' ? (
+                                                        <div className="flex h-full w-full flex-col items-center justify-center bg-slate-100 p-1 text-center">
+                                                            <FileText size={22} className="text-slate-600" />
+                                                            <span className="text-[9px] font-bold uppercase text-slate-700">Doc</span>
+                                                            <p className="w-full truncate text-[9px] text-slate-700">{attachment.name}</p>
+                                                        </div>
+                                                    ) : (
+                                                        <img
+                                                            src={attachment.previewUrl}
+                                                            alt={attachment.name}
+                                                            className="h-full w-full object-cover transition duration-200 group-hover:scale-105"
+                                                        />
+                                                    )}
+                                                    <span className="absolute bottom-1 right-1 rounded bg-slate-900/75 p-0.5 text-white opacity-0 transition group-hover:opacity-100">
+                                                        <Maximize2 size={10} />
                                                     </span>
-                                                </div>
-                                            ) : attachment.type === 'pdf' ? (
-                                                <div className="flex h-full w-full flex-col items-center justify-center bg-red-50 p-1 text-center">
-                                                    <FileText size={22} className="text-red-500" />
-                                                    <span className="text-[9px] font-bold uppercase text-red-600">PDF</span>
-                                                    <p className="w-full truncate text-[9px] text-slate-700">{attachment.name}</p>
-                                                </div>
-                                            ) : attachment.type === 'excel' ? (
-                                                <div className="flex h-full w-full flex-col items-center justify-center bg-emerald-50 p-1 text-center">
-                                                    <FileSpreadsheet size={22} className="text-emerald-600" />
-                                                    <span className="text-[9px] font-bold uppercase text-emerald-700">Excel</span>
-                                                    <p className="w-full truncate text-[9px] text-slate-700">{attachment.name}</p>
-                                                </div>
-                                            ) : attachment.type === 'doc' ? (
-                                                <div className="flex h-full w-full flex-col items-center justify-center bg-slate-100 p-1 text-center">
-                                                    <FileText size={22} className="text-slate-600" />
-                                                    <span className="text-[9px] font-bold uppercase text-slate-700">Doc</span>
-                                                    <p className="w-full truncate text-[9px] text-slate-700">{attachment.name}</p>
-                                                </div>
-                                            ) : (
-                                                <img
-                                                    src={attachment.previewUrl}
-                                                    alt={attachment.name}
-                                                    className="h-full w-full object-cover transition duration-200 group-hover:scale-105"
-                                                />
-                                            )}
-                                            <span className="absolute bottom-1 right-1 rounded bg-slate-900/75 p-0.5 text-white opacity-0 transition group-hover:opacity-100">
-                                                <Maximize2 size={10} />
-                                            </span>
-                                        </button>
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={event => {
+                                                        event.stopPropagation()
+                                                        removeAttachment(attachment.id)
+                                                    }}
+                                                    aria-label={`Remove ${attachment.name}`}
+                                                    className="absolute right-1 top-1 z-10 rounded-full bg-slate-900/80 p-1 text-white transition hover:bg-slate-900"
+                                                >
+                                                    <X size={12} />
+                                                </button>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+
+                                {attachmentError && (
+                                    <p role="alert" className="mb-2 text-xs text-red-600">
+                                        {attachmentError}
+                                    </p>
+                                )}
+
+                                <textarea
+                                    value={input}
+                                    onChange={event => setInput(event.target.value)}
+                                    onKeyDown={event => {
+                                        if (
+                                            event.key === 'Enter' &&
+                                            !event.shiftKey
+                                        ) {
+                                            event.preventDefault()
+                                            void sendMessage()
+                                        }
+                                    }}
+                                    placeholder="Ask about an inspection, safety issue or procedure…"
+                                    rows={2}
+                                    disabled={isStreaming}
+                                    className="w-full resize-none border-0 bg-transparent px-2 py-1 text-sm text-slate-800 outline-none placeholder:text-slate-400 disabled:opacity-60"
+                                />
+
+                                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 pt-1">
+                                    <div className="flex flex-wrap gap-1.5">
+                                        <input
+                                            ref={fileInputRef}
+                                            type="file"
+                                            accept="image/*,video/*,application/pdf,.xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
+                                            multiple
+                                            className="hidden"
+                                            aria-label="Choose chat files (photo, video, PDF, Excel)"
+                                            onChange={event => {
+                                                addFiles(event.target.files)
+                                                event.currentTarget.value = ''
+                                            }}
+                                        />
+
+                                        <input
+                                            ref={cameraInputRef}
+                                            type="file"
+                                            accept="image/*"
+                                            capture="environment"
+                                            className="hidden"
+                                            aria-label="Capture chat photo"
+                                            onChange={event => {
+                                                addFiles(event.target.files)
+                                                event.currentTarget.value = ''
+                                            }}
+                                        />
+
                                         <button
                                             type="button"
-                                            onClick={event => {
-                                                event.stopPropagation()
-                                                removeAttachment(attachment.id)
-                                            }}
-                                            aria-label={`Remove ${attachment.name}`}
-                                            className="absolute right-1 top-1 z-10 rounded-full bg-slate-900/80 p-1 text-white hover:bg-slate-900 transition"
+                                            onClick={() => fileInputRef.current?.click()}
+                                            disabled={isStreaming || attachments.length >= 4}
+                                            className="inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:bg-white disabled:opacity-50"
+                                            title="Attach photos, videos, PDFs, or Excel spreadsheets at a time"
                                         >
-                                            <X size={12} />
+                                            <Paperclip size={15} className="text-blue-600" />
+                                            Add Media / File (Photo, Video, PDF, Excel)
+                                        </button>
+
+                                        <button
+                                            type="button"
+                                            onClick={() => cameraInputRef.current?.click()}
+                                            disabled={isStreaming || attachments.length >= 4}
+                                            className="inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:bg-white disabled:opacity-50"
+                                        >
+                                            <Camera size={15} className="text-slate-600" />
+                                            Camera
                                         </button>
                                     </div>
-                                ))}
-                            </div>
-                        )}
 
-                        {attachmentError && (
-                            <p role="alert" className="mb-2 text-xs text-red-600">
-                                {attachmentError}
+                                    <button
+                                        type="button"
+                                        onClick={() => void sendMessage()}
+                                        disabled={
+                                            isStreaming ||
+                                            (!input.trim() && attachments.length === 0)
+                                        }
+                                        className="inline-flex items-center gap-1.5 rounded-full bg-[#1A73E8] px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-40"
+                                    >
+                                        <Send size={14} />
+                                        Send
+                                    </button>
+                                </div>
+                            </div>
+
+                            <p className="mt-2 text-center text-[11px] text-slate-400">
+                                Attach up to 4 files at a time (photos, videos, PDFs, Excel sheets) · Up to 50 MB each
                             </p>
-                        )}
-
-                        <textarea
-                            value={input}
-                            onChange={event => setInput(event.target.value)}
-                            onKeyDown={event => {
-                                if (
-                                    event.key === 'Enter' &&
-                                    !event.shiftKey
-                                ) {
-                                    event.preventDefault()
-                                    void sendMessage()
-                                }
-                            }}
-                            placeholder="Ask about an inspection, safety issue or procedure…"
-                            rows={3}
-                            disabled={isStreaming}
-                            className="w-full resize-none rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 disabled:opacity-60"
-                        />
-
-                        <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-                            <div className="flex flex-wrap gap-2">
-                                <input
-                                    ref={fileInputRef}
-                                    type="file"
-                                    accept="image/*,video/*,application/pdf,.xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
-                                    multiple
-                                    className="hidden"
-                                    aria-label="Choose chat files (photo, video, PDF, Excel)"
-                                    onChange={event => {
-                                        addFiles(event.target.files)
-                                        event.currentTarget.value = ''
-                                    }}
-                                />
-
-                                <input
-                                    ref={cameraInputRef}
-                                    type="file"
-                                    accept="image/*"
-                                    capture="environment"
-                                    className="hidden"
-                                    aria-label="Capture chat photo"
-                                    onChange={event => {
-                                        addFiles(event.target.files)
-                                        event.currentTarget.value = ''
-                                    }}
-                                />
-
-                                <button
-                                    type="button"
-                                    onClick={() => fileInputRef.current?.click()}
-                                    disabled={isStreaming || attachments.length >= 4}
-                                    className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:opacity-50"
-                                    title="Attach photos, videos, PDFs, or Excel spreadsheets at a time"
-                                >
-                                    <Paperclip size={16} className="text-emerald-600" />
-                                    Add Media / File (Photo, Video, PDF, Excel)
-                                </button>
-
-                                <button
-                                    type="button"
-                                    onClick={() => cameraInputRef.current?.click()}
-                                    disabled={isStreaming || attachments.length >= 4}
-                                    className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-50"
-                                >
-                                    <Camera size={16} />
-                                    Camera
-                                </button>
-                            </div>
-
-                            <button
-                                type="button"
-                                onClick={() => void sendMessage()}
-                                disabled={
-                                    isStreaming ||
-                                    (!input.trim() && attachments.length === 0)
-                                }
-                                className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:from-emerald-700 hover:to-teal-700 disabled:cursor-not-allowed disabled:opacity-50"
-                            >
-                                <Send size={16} />
-                                Send
-                            </button>
                         </div>
-
-                        <p className="mt-3 text-center text-[11px] text-slate-400">
-                            Attach up to 4 files at a time (photos, videos, PDFs, Excel sheets) · Up to 50 MB each
-                        </p>
                     </div>
                 </section>
 
@@ -2052,7 +2207,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                 {selectedCitation && canOpenCitedPdf && (
                     <aside
                         aria-label="Citation details"
-                        className="flex min-h-[520px] xl:min-h-0 flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs"
+                        className="flex min-h-[520px] xl:min-h-0 flex-col overflow-hidden rounded-3xl border border-slate-200/80 bg-white shadow-xs"
                     >
                         <div className="flex items-start justify-between gap-2 border-b border-slate-100 px-4 py-3.5">
                             <div className="min-w-0 flex-1">

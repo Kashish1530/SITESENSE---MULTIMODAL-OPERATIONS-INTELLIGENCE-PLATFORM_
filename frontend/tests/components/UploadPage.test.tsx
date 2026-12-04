@@ -1,11 +1,16 @@
 import { render, screen, fireEvent } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as apiClient from '../../src/api/client'
 import UploadPage from '../../src/components/upload/UploadPage'
 import { DEMO_USERS } from '../../src/data/users'
 import { INSPECTIONS } from '../../src/data/inspectionData'
 
 describe('UploadPage component', () => {
     const adminUser = DEMO_USERS.find(u => u.role === 'admin') || DEMO_USERS[0]
+
+    afterEach(() => {
+        vi.restoreAllMocks()
+    })
 
     it('renders all 8 required sections and report generation options', () => {
         render(
@@ -138,5 +143,79 @@ describe('UploadPage component', () => {
         expect(
             screen.queryByRole('dialog', { name: 'Enlarged preview of helmet-check.png' }),
         ).not.toBeInTheDocument()
+    })
+
+    it('calls createInspectionApi and batchUploadMediaApi and reports indexed document chunks', async () => {
+        const siteUuid = '3591c762-1cb9-4fd4-9be0-f15ca5514c64'
+        const inspUuid = 'bbf7b0ef-013e-4fbb-8f97-5749900a72e7'
+
+        vi.spyOn(apiClient, 'getStoredAccessToken').mockReturnValue('fake-jwt-token')
+        vi.spyOn(apiClient, 'getSitesApi').mockResolvedValue([
+            { id: siteUuid, name: 'Site 7 - North Warehouse', code: 'S7', timezone: 'UTC', isActive: true },
+        ] as any)
+        const createSpy = vi.spyOn(apiClient, 'createInspectionApi').mockResolvedValue({
+            id: inspUuid,
+            site_id: siteUuid,
+        } as any)
+        const batchSpy = vi.spyOn(apiClient, 'batchUploadMediaApi').mockResolvedValue({
+            uploaded: [
+                {
+                    id: 'doc-1',
+                    inspection_id: inspUuid,
+                    type: 'doc',
+                    filename: 'policy.pdf',
+                    ocr_summary: { ingested: true, chunks_created: 5, retention_days: 30 },
+                },
+            ],
+            total_uploaded: 1,
+            errors: [],
+            status: 'completed',
+        } as any)
+
+        const { container } = render(
+            <UploadPage
+                currentUser={adminUser}
+                inspections={INSPECTIONS}
+                evidence={[]}
+                onInspect={vi.fn()}
+                onNavigate={vi.fn()}
+            />
+        )
+
+        const fileInput = container.querySelector('input[type="file"][multiple]') as HTMLInputElement
+        const pdfFile = new File(['%PDF-1.4\ntest content'], 'policy.pdf', { type: 'application/pdf' })
+        fireEvent.change(fileInput, { target: { files: [pdfFile] } })
+
+        const uploadBtn = await screen.findByRole('button', { name: /Upload & Process 1 File\(s\)/i })
+        fireEvent.click(uploadBtn)
+
+        expect(await screen.findByText(/indexed 5 chunk\(s\) into Neon document_chunks/i, {}, { timeout: 5000 })).toBeInTheDocument()
+        expect(createSpy).toHaveBeenCalledTimes(1)
+        expect(batchSpy).toHaveBeenCalledWith(inspUuid, [pdfFile], expect.any(Function))
+    })
+
+    it('clearly labels unauthenticated demo mode instead of claiming PostgreSQL persistence', async () => {
+        vi.spyOn(apiClient, 'getStoredAccessToken').mockReturnValue(null)
+        vi.spyOn(apiClient, 'getSitesApi').mockResolvedValue([])
+
+        const { container } = render(
+            <UploadPage
+                currentUser={adminUser}
+                inspections={INSPECTIONS}
+                evidence={[]}
+                onInspect={vi.fn()}
+                onNavigate={vi.fn()}
+            />
+        )
+
+        const fileInput = container.querySelector('input[type="file"][multiple]') as HTMLInputElement
+        const pdfFile = new File(['%PDF-1.4\ntest content'], 'offline.pdf', { type: 'application/pdf' })
+        fireEvent.change(fileInput, { target: { files: [pdfFile] } })
+
+        const uploadBtn = await screen.findByRole('button', { name: /Upload & Process 1 File\(s\)/i })
+        fireEvent.click(uploadBtn)
+
+        expect(await screen.findByText(/Demo \/ offline mode: simulated upload/i, {}, { timeout: 5000 })).toBeInTheDocument()
+        expect(screen.queryByText(/logged metadata in PostgreSQL/i)).not.toBeInTheDocument()
     })
 })

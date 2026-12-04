@@ -532,9 +532,11 @@ export interface ChatMessageDto {
 export async function listChatSessionsApi(
   limit = 30,
   offset = 0,
+  signal?: AbortSignal,
 ): Promise<{ items: ChatSessionSummary[]; total: number; limit: number; offset: number }> {
   return await apiFetch<{ items: ChatSessionSummary[]; total: number; limit: number; offset: number }>(
     `/chat/sessions?limit=${limit}&offset=${offset}`,
+    signal ? { signal } : {},
   )
 }
 

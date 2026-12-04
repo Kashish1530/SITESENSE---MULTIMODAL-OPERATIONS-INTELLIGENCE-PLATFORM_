@@ -195,6 +195,17 @@ def test_inspections_crud_and_full_detail(client: TestClient, api_test_setup):
     assert full_detail["detections"][0]["class_name"] == "pallet"
     assert full_detail["findings"][0]["status"] == "fail"
 
+    # 4. Delete inspection (RBAC: field -> 403, admin -> 200)
+    admin_token = get_token(client, api_test_setup["admin_email"])
+    assert client.delete(f"/api/v1/inspections/{created_id}", headers=headers).status_code == 403
+    del_res = client.delete(
+        f"/api/v1/inspections/{created_id}",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert del_res.status_code == 200
+    assert del_res.json()["success"] is True
+    assert client.get(f"/api/v1/inspections/{created_id}", headers={"Authorization": f"Bearer {admin_token}"}).status_code == 404
+
 
 def test_rules_endpoints(client: TestClient, api_test_setup):
     """Verify GET and POST /api/v1/rules."""
@@ -331,3 +342,46 @@ def test_policy_deletion_and_rbac(client: TestClient, api_test_setup):
     assert verify_session.query(Policy).filter(Policy.id == uuid.UUID(policy_id)).first() is None
     assert verify_session.query(PolicyChunk).filter(PolicyChunk.policy_id == uuid.UUID(policy_id)).count() == 0
     verify_session.close()
+
+
+def test_policy_batch_upload(client: TestClient, api_test_setup, monkeypatch):
+    """Verify multiple policy PDFs can be uploaded together in a single POST /policies/upload call."""
+    import json
+    from app.services.policy_ingestion_service import PolicyIngestionService
+
+    seen_calls = []
+
+    def _mock_ingest(db, site_id, current_user, upload, title, version="1.0", effective_date=None, description=None):
+        seen_calls.append({"filename": upload.filename, "title": title})
+        return {
+            "policy_id": str(uuid.uuid4()),
+            "site_id": str(site_id),
+            "title": title,
+            "filename": upload.filename,
+            "pages_extracted": 3,
+            "chunks_created": 5,
+            "status": "active",
+        }
+
+    monkeypatch.setattr(PolicyIngestionService, "ingest", staticmethod(_mock_ingest))
+    admin_token = get_token(client, api_test_setup["admin_email"])
+    site_id = api_test_setup["site_id"]
+
+    res = client.post(
+        "/api/v1/policies/upload",
+        data={
+            "site_id": site_id,
+            "titles_json": json.dumps(["Custom Helmet Standard", "Fire Egress SOP"]),
+            "version": "2.0",
+        },
+        files=[
+            ("files", ("ppe.pdf", b"%PDF-1.4\n1", "application/pdf")),
+            ("files", ("fire_sop.pdf", b"%PDF-1.4\n2", "application/pdf")),
+        ],
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["total_uploaded"] == 2
+    assert body["total_failed"] == 0
+    assert [c["title"] for c in seen_calls] == ["Custom Helmet Standard", "Fire Egress SOP"]

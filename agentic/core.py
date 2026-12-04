@@ -23,6 +23,7 @@ load_dotenv(_ROOT_DIR / "backend" / ".env")
 load_dotenv(_ROOT_DIR / ".env")
 
 from agentic.tools import registry
+from agentic.tools.search_policies import has_indexed_knowledge_pdfs
 from agentic.router import route_query
 from agentic.guardrails import check_input_guardrail
 from agentic.memory import memory
@@ -57,12 +58,12 @@ Guidelines for Conversational & General Questions:
 Tool Guidelines:
 1. `search_policies`: Call this to retrieve governing policy clauses, section numbers, and mandatory standards.
 2. `analyse_media`: Call this with `site_id` (e.g. site_id='Site 7') to retrieve visual detections, bounding boxes, zones, and annotated image evidence paths for a site.
-3. `query_database`: Call this for SQL queries. Common query pattern for rule compliance:
-   SELECT s.name as site, f.status, f.evidence_ids, r.name as rule, r.policy_ref, i.created_at
+3. `query_database`: Call this for read-only PostgreSQL SELECT queries. Common query pattern for rule compliance:
+   SELECT s.name AS site, f.status, f.evidence_reference, f.media_id, r.rule_name AS rule, r.policy_ref, i.created_at
    FROM findings f
-   JOIN inspections i ON f.inspection_id = i.id
-   JOIN sites s ON i.site_id = s.id
-   JOIN rules r ON f.rule_id = r.id
+   JOIN inspections i ON f.inspection_id = i.inspection_id
+   JOIN sites s ON i.site_id = s.site_id
+   JOIN rules r ON f.rule_id = r.rules_id
    WHERE s.name ILIKE '%<site_name>%'
 4. `raise_ticket`: Propose a ticket for a failed finding (status is always 'proposed' awaiting approval).
 5. `generate_report`: Generate comprehensive evidence-linked compliance reports exportable as PDF.
@@ -159,7 +160,8 @@ class SiteSenseAgent:
         user_id: Optional[str] = None,
         has_image: bool = False,
         use_cache: bool = True,
-        user_role: Optional[str] = "admin"
+        user_role: Optional[str] = "admin",
+        log_run: bool = True,
     ) -> Dict[str, Any]:
         """
         Executes the agentic workflow:
@@ -186,40 +188,19 @@ class SiteSenseAgent:
                 "audit_run_id": None
             }
 
-        # Check GenAI Semantic / Exact Request Cache (Feature 3.10)
-        if use_cache and cache_manager:
-            hit, cached_data, match_type = cache_manager.get(question)
-            if hit and cached_data:
-                return {
-                    "answer": cached_data.get("answer", ""),
-                    "route": cached_data.get("route", "cached"),
-                    "tools_called": cached_data.get("tools_called", []),
-                    "tokens": 0,
-                    "cost": 0.0,
-                    "latency": 0.002,
-                    "audit_run_id": cached_data.get("audit_run_id"),
-                    "cache_hit": True,
-                    "cache_match_type": match_type
-                }
-
-        # Route query
-        routing = route_query(question, has_image=has_image, groq_api_key=self.api_key)
-        route = routing.get("route", "general")
-
         # Role-Based Access Control (RBAC): Database queries restricted to Admin, Supervisor, and Super Admin
         role_clean = (user_role or "field").lower().strip()
         allowed_db_roles = {"admin", "super_admin", "supervisor", "manager"}
         db_keywords = ["database", "audit_log", "audit log", "table", "sql query", "select from", "records from", "show me data", "give me data", "data of"]
-        is_db_query = route == "database" or any(kw in question.lower() for kw in db_keywords)
 
-        if is_db_query and role_clean not in allowed_db_roles:
+        def _deny_db_access() -> Dict[str, Any]:
             refusal_msg = (
                 f"### Access Denied: Database Access Restricted\n\n"
                 f"🔒 **Permission Required:** Direct database inspection, table queries, and audit log retrieval are strictly restricted to **Admin**, **Supervisor**, and **Super Admin** personnel.\n\n"
                 f"Your current account role is `{user_role or 'field'}`. Access to database tables and raw system records is denied."
             )
             elapsed = time.time() - start_time
-            run_id = log_agent_run_to_neon(user_id, question, "blocked", [], 25, 0.0001, elapsed)
+            run_id = log_agent_run_to_neon(user_id, question, "blocked", [], 25, 0.0001, elapsed) if log_run else None
             return {
                 "answer": refusal_msg,
                 "route": "blocked",
@@ -230,6 +211,40 @@ class SiteSenseAgent:
                 "audit_run_id": run_id
             }
 
+        if any(kw in question.lower() for kw in db_keywords) and role_clean not in allowed_db_roles:
+            return _deny_db_access()
+
+        pdfs_available = has_indexed_knowledge_pdfs()
+
+        # Check GenAI Semantic / Exact Request Cache (Feature 3.10) — enforce RBAC & active PDF check
+        if use_cache and cache_manager:
+            hit, cached_data, match_type = cache_manager.get(question)
+            if hit and cached_data:
+                cached_route = cached_data.get("route", "cached")
+                if cached_route == "policy" and not pdfs_available:
+                    cached_data = None
+                elif cached_route != "database" or role_clean in allowed_db_roles:
+                    return {
+                        "answer": cached_data.get("answer", ""),
+                        "route": cached_route,
+                        "tools_called": cached_data.get("tools_called", []),
+                        "tokens": 0,
+                        "cost": 0.0,
+                        "latency": 0.002,
+                        "audit_run_id": cached_data.get("audit_run_id"),
+                        "cache_hit": True,
+                        "cache_match_type": match_type
+                    }
+
+        # Route query
+        routing = route_query(question, has_image=has_image, groq_api_key=self.api_key)
+        route = routing.get("route", "general")
+
+        is_db_query = route == "database" or any(kw in question.lower() for kw in db_keywords)
+
+        if is_db_query and role_clean not in allowed_db_roles:
+            return _deny_db_access()
+
         # Early exit strictly for literal greetings (e.g. 'hi', 'hello', 'hey')
         q_clean = question.lower().strip().rstrip("!?.,")
         pure_greetings = {"hi", "hello", "hey", "good morning", "good afternoon", "good evening", "howdy", "greetings"}
@@ -239,7 +254,7 @@ class SiteSenseAgent:
                 "site inspection findings, visual detections, and compliance reports. How can I help you today?"
             )
             elapsed = time.time() - start_time
-            run_id = log_agent_run_to_neon(user_id, question, route, [], 35, 0.0001, elapsed)
+            run_id = log_agent_run_to_neon(user_id, question, route, [], 35, 0.0001, elapsed) if log_run else None
             return {
                 "answer": greeting,
                 "route": route,
@@ -250,11 +265,33 @@ class SiteSenseAgent:
                 "audit_run_id": run_id
             }
 
+        # When no PDFs/documents are uploaded, give a friendly companion response instead of a generic policy answer
+        if not pdfs_available and route == "policy" and not has_image:
+            companion_reply = (
+                "I don't have any uploaded documents or policy files in the system right now, so I can't provide an answer for that question.\n\n"
+                "Once a policy PDF is uploaded in **Policies & Knowledge** (or a document is shared via **Upload**), ask me again and I'll be glad to help!"
+            )
+            elapsed = time.time() - start_time
+            memory.add_message(session_id, "user", question)
+            memory.add_message(session_id, "assistant", companion_reply)
+            run_id = log_agent_run_to_neon(
+                user_id, question, route, [], 0, 0.0, elapsed, session_id=session_id, output=companion_reply
+            ) if log_run else None
+            return {
+                "answer": companion_reply,
+                "route": route,
+                "tools_called": [],
+                "tokens": 0,
+                "cost": 0.0,
+                "latency": round(elapsed, 3),
+                "audit_run_id": run_id
+            }
+
         # Offline fallback when GROQ_API_KEY is not configured
         if not self.api_key:
             tools_called = []
             tool_fn = registry.get_tool("search_policies")
-            if tool_fn:
+            if tool_fn and pdfs_available:
                 try:
                     tool_res = tool_fn(query=question)
                     tools_called.append({
@@ -265,7 +302,12 @@ class SiteSenseAgent:
                 except Exception:
                     pass
 
-            if route == "multimodal" or has_image:
+            if not pdfs_available:
+                answer = (
+                    "I don't have any uploaded documents or policy files in the system right now, so I can't provide an answer for that question.\n\n"
+                    "Once a policy PDF is uploaded in **Policies & Knowledge** (or a document is shared via **Upload**), ask me again and I'll be glad to help!"
+                )
+            elif route == "multimodal" or has_image:
                 answer = (
                     "### Executive Summary\n\n"
                     "Visual arrangement analyzed against governing operational standards.\n\n"
@@ -281,11 +323,11 @@ class SiteSenseAgent:
                 answer = (
                     f"Based on SiteSense operational policies regarding '{question}':\n\n"
                     "Emergency walkways must remain unobstructed, and all personnel in operational zones must wear "
-                    "approved safety helmets and high-visibility vests per WHP-003 and WHP-004."
+                    "approved safety helmets and high-visibility vests."
                 )
 
             elapsed = time.time() - start_time
-            run_id = log_agent_run_to_neon(user_id, question, route, tools_called, 65, 0.0001, elapsed)
+            run_id = log_agent_run_to_neon(user_id, question, route, tools_called, 65, 0.0001, elapsed) if log_run else None
             return {
                 "answer": answer,
                 "route": route,
@@ -297,11 +339,21 @@ class SiteSenseAgent:
             }
 
         # Prepare context and tool schemas
-        client = Groq(api_key=self.api_key)
+        client = Groq(api_key=self.api_key, max_retries=0)
         schemas = registry.get_all_schemas()
+        system_prompt = AGENT_PROMPT
+        if not pdfs_available:
+            schemas = [s for s in schemas if s.get("function", {}).get("name") != "search_policies"]
+            system_prompt += (
+                "\n\nKnowledge Base Note:\n"
+                "- There are currently NO policy PDFs or uploaded documents stored in the system. Retrieval (`search_policies`) is disabled.\n"
+                "- STRICT: Never provide general safety policy overviews, textbook definitions, generic best-practice checklists, or invented policy clauses when no documents are uploaded.\n"
+                "- If the user asks about policies, rules, handbooks, or uploaded documents, respond briefly like a friendly companion saying you don't have any documents uploaded yet so you can't answer that question, and invite them to upload a PDF in Policies & Knowledge or Upload first.\n"
+                "- Only call `query_database` or `analyse_media` when the user is specifically asking for live site, inspection, detection, or ticket data (while still stating clearly that no policy documents exist in the system)."
+            )
 
         messages = [
-            {"role": "system", "content": AGENT_PROMPT}
+            {"role": "system", "content": system_prompt}
         ]
 
         # Inject session history if any exists
@@ -313,12 +365,67 @@ class SiteSenseAgent:
 
         # Main reasoning loop
         active_model = self.model_name
+        available_models = ["qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b"]
+        SYNTHESIS_SYSTEM_PROMPT = (
+            "You are SiteSense Operations Agent writing a helpful, user-friendly compliance response.\n"
+            "All required database, visual detection, and policy tools have ALREADY been executed.\n"
+            "STRICT ANTI-HALLUCINATION RULE: State ONLY facts, measurements, rules, and keywords that explicitly appear in the provided tool observations.\n"
+            "If the user's specific keyword or topic does not appear in the observations, explicitly state that it was not found in the uploaded documents—NEVER extrapolate or fill gaps from general AI knowledge.\n"
+            "Write a clear, natural, easy-to-read Markdown answer directly from the provided tool observations.\n"
+            "Use clean headings, concise bullet points, and multi-line Markdown tables where helpful (with a blank line before and after each table).\n"
+            "Only cite policy documents or clauses that actually appear in the observations. NEVER emit tool calls, function JSON payloads, <tool_call> tags, or code blocks asking to run a tool."
+        )
+
+        def _synthesize_from_observations(instruction: str) -> str:
+            """Synthesizes a clean final answer from collected tool_trace without triggering tool-call prompts."""
+            nonlocal total_tokens
+            obs_payload = json.dumps(
+                [
+                    {"tool": t.get("tool"), "arguments": t.get("arguments"), "result": t.get("result")}
+                    for t in tool_trace
+                ],
+                default=str,
+            )[:7500]
+            synth_messages = [
+                {"role": "system", "content": SYNTHESIS_SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": (
+                        f"User question: {question}\n\n"
+                        f"Collected tool observations:\n{obs_payload}\n\n"
+                        f"{instruction}"
+                    ),
+                },
+            ]
+            synth_order = [active_model] + [m for m in available_models if m != active_model]
+            for m in synth_order:
+                try:
+                    synth_resp = client.chat.completions.create(
+                        model=m,
+                        messages=synth_messages,
+                        temperature=0.0,
+                    )
+                    if hasattr(synth_resp, "usage") and synth_resp.usage:
+                        total_tokens += synth_resp.usage.total_tokens
+                    raw = (synth_resp.choices[0].message.content or "").strip()
+                    raw = re.sub(r'<tool_call>[\s\S]*?</tool_call>', '', raw).strip()
+                    raw = re.sub(r'<function=[\s\S]*?</function>', '', raw).strip()
+                    # Reject accidental raw JSON pseudo-tool-call responses
+                    if re.search(r'"tool"\s*:\s*"[a-z_]+"', raw) and re.search(r'"arguments"\s*:', raw) and len(raw) < 900:
+                        continue
+                    if raw:
+                        return raw
+                except Exception as synth_err:
+                    print(f"  [Groq Synthesis Warning] Model {m} failed ({type(synth_err).__name__}), trying next...", flush=True)
+                    continue
+            return ""
+
         while iteration < self.max_iterations:
             iteration += 1
 
             response = None
             models_to_try = [active_model]
-            for fb in ["openai/gpt-oss-20b", "llama-3.3-70b-versatile", "qwen/qwen3.8-27b", "llama-3.1-8b-instant"]:
+            for fb in available_models:
                 if fb not in models_to_try:
                     models_to_try.append(fb)
 
@@ -330,7 +437,7 @@ class SiteSenseAgent:
                         messages=messages,
                         tools=schemas,
                         tool_choice="auto",
-                        temperature=0.1
+                        temperature=0.0
                     )
                     active_model = m
                     break
@@ -364,8 +471,8 @@ class SiteSenseAgent:
                     # Only raise non-tool fatal errors if we also cannot recover below
                     print(f"  [Groq Recovery Warning] All tool-calling models failed: {last_err}", flush=True)
 
-                # Graceful recovery without tools: ground via search_policies if not yet called, then synthesize plain markdown
-                if not any(t.get("tool") == "search_policies" for t in tool_trace):
+                # Graceful recovery without tools: ground via search_policies only if indexed PDFs exist
+                if pdfs_available and not any(t.get("tool") == "search_policies" for t in tool_trace):
                     try:
                         pol_res = registry.execute("search_policies", {"query": question})
                         tool_trace.append({
@@ -438,11 +545,47 @@ class SiteSenseAgent:
             if hasattr(response, "usage") and response.usage:
                 total_tokens += response.usage.total_tokens
 
-            # Process tool calls
+            # Process tool calls (ignore hallucinated Harmony pseudo-tools such as 'commentary')
             if msg.tool_calls:
-                messages.append(msg)
+                valid_calls = [
+                    c for c in msg.tool_calls
+                    if registry.get_tool(c.function.name) is not None
+                ]
+                if not valid_calls:
+                    cleaned_text = (msg.content or "").strip()
+                    cleaned_text = re.sub(r'<tool_call>[\s\S]*?</tool_call>', '', cleaned_text).strip()
+                    if cleaned_text:
+                        final_answer = cleaned_text
+                        break
+                    if tool_trace:
+                        final_answer = _synthesize_from_observations(
+                            "Provide your final concise answer and policy citations to the user based on the collected observations."
+                        )
+                        if final_answer:
+                            break
+                    messages.append({
+                        "role": "user",
+                        "content": "Respond directly to the user using only registered tools if needed; do not call 'commentary' or pseudo-tools.",
+                    })
+                    continue
 
-                for call in msg.tool_calls:
+                messages.append({
+                    "role": "assistant",
+                    "content": msg.content or "",
+                    "tool_calls": [
+                        {
+                            "id": c.id,
+                            "type": "function",
+                            "function": {
+                                "name": c.function.name,
+                                "arguments": c.function.arguments,
+                            },
+                        }
+                        for c in valid_calls
+                    ],
+                })
+
+                for call in valid_calls:
                     fn_name = call.function.name
                     try:
                         fn_args = json.loads(call.function.arguments)
@@ -477,26 +620,41 @@ class SiteSenseAgent:
                         "content": output_str
                     })
 
-                    # Performance optimization: For policy, multimodal, or hybrid queries, once governing clauses are retrieved, synthesize immediately
-                    if route in ["policy", "multimodal", "hybrid"] and fn_name == "search_policies" and exec_result.get("result", {}).get("found"):
-                        try:
-                            synth_prompt = (
-                                "Based on the governing policy standards retrieved above, provide a comprehensive, well-structured compliance answer with exact policy citations. "
-                                "Format key requirements clearly with bold titles and exact measurements. Do NOT output any XML or <tool_call> tags."
-                            )
-                            synth_resp = client.chat.completions.create(
-                                model=active_model,
-                                messages=messages + [{"role": "user", "content": synth_prompt}],
-                                temperature=0.1
-                            )
-                            raw_synth = (synth_resp.choices[0].message.content or "").strip()
-                            raw_synth = re.sub(r'<tool_call>[\s\S]*?</tool_call>', '', raw_synth).strip()
-                            raw_synth = re.sub(r'<function=[\s\S]*?</function>', '', raw_synth).strip()
-                            if raw_synth:
-                                final_answer = raw_synth
-                                break
-                        except Exception:
-                            pass
+                    # Performance optimization: Only pure policy or multimodal-image turns exit right after search_policies;
+                    # hybrid queries synthesize as soon as both policy AND live site/media/DB observations exist.
+                    if route in ["policy", "multimodal"] and fn_name == "search_policies" and exec_result.get("result", {}).get("found"):
+                        raw_synth = _synthesize_from_observations(
+                            "Based on the governing policy standards retrieved above, provide a comprehensive, well-structured compliance answer with exact policy citations. "
+                            "Only state facts and keywords directly supported by the retrieved passages; if part of the question isn't covered, say so clearly."
+                        )
+                        if raw_synth:
+                            final_answer = raw_synth
+                            break
+                    elif route == "policy" and fn_name == "search_policies" and exec_result.get("result", {}).get("found") is False:
+                        final_answer = (
+                            "I searched the uploaded policy and document files in the system, "
+                            "but couldn't find any clause or section covering that specific topic or keyword.\n\n"
+                            "Please check the wording or upload the relevant document under **Policies & Knowledge** or **Upload** if it hasn't been added yet."
+                        )
+                        break
+
+                if not final_answer and route == "hybrid":
+                    has_policy_obs = any(
+                        t.get("tool") == "search_policies" and isinstance(t.get("result"), dict) and t["result"].get("found")
+                        for t in tool_trace
+                    )
+                    has_live_obs = any(
+                        t.get("tool") in ("analyse_media", "query_database") and isinstance(t.get("result"), dict) and t["result"].get("success")
+                        for t in tool_trace
+                    )
+                    if has_policy_obs and has_live_obs:
+                        raw_synth = _synthesize_from_observations(
+                            "Compare the retrieved governing policy standards with the actual detections and inspection findings above. "
+                            "Present exact statuses, evidence, and policy citations clearly in Markdown."
+                        )
+                        if raw_synth:
+                            final_answer = raw_synth
+                            break
                 
                 if final_answer:
                     break
@@ -505,34 +663,16 @@ class SiteSenseAgent:
                 final_answer = (msg.content or "").strip()
                 final_answer = re.sub(r'<tool_call>[\s\S]*?</tool_call>', '', final_answer).strip()
                 if not final_answer and tool_trace:
-                    # Final synthesis from collected observations
-                    try:
-                        synth_prompt = (
-                            "Please provide your final concise answer and citation to the user based on the tool observations above. Do NOT output any <tool_call> tags."
-                        )
-                        synth_resp = client.chat.completions.create(
-                            model=active_model,
-                            messages=messages + [{"role": "user", "content": synth_prompt}],
-                            temperature=0.1
-                        )
-                        final_answer = (synth_resp.choices[0].message.content or "").strip()
-                        final_answer = re.sub(r'<tool_call>[\s\S]*?</tool_call>', '', final_answer).strip()
-                    except Exception:
-                        pass
+                    final_answer = _synthesize_from_observations(
+                        "Provide your final concise answer and policy citations to the user based on the collected observations."
+                    )
                 break
 
         # Fallback if iterations exhausted but observations exist
         if not final_answer and tool_trace:
-            try:
-                synth_resp = client.chat.completions.create(
-                    model=active_model,
-                    messages=messages + [{"role": "user", "content": "Synthesize a clear summary answer and policy citations from the findings above. Do NOT output any <tool_call> tags."}],
-                    temperature=0.1
-                )
-                final_answer = (synth_resp.choices[0].message.content or "").strip()
-                final_answer = re.sub(r'<tool_call>[\s\S]*?</tool_call>', '', final_answer).strip()
-            except Exception:
-                pass
+            final_answer = _synthesize_from_observations(
+                "Synthesize a clear summary answer, exact findings/metrics, and policy citations from the observations above."
+            )
 
         if not final_answer:
             final_answer = (
@@ -549,16 +689,20 @@ class SiteSenseAgent:
         memory.add_message(session_id, "assistant", final_answer)
 
         # Log to Neon DB
-        run_id = log_agent_run_to_neon(
-            user_id=user_id,
-            question=question,
-            route=route,
-            tools_called=tool_trace,
-            tokens=total_tokens,
-            cost=cost,
-            latency=elapsed,
-            session_id=session_id,
-            output=final_answer,
+        run_id = (
+            log_agent_run_to_neon(
+                user_id=user_id,
+                question=question,
+                route=route,
+                tools_called=tool_trace,
+                tokens=total_tokens,
+                cost=cost,
+                latency=elapsed,
+                session_id=session_id,
+                output=final_answer,
+            )
+            if log_run
+            else None
         )
 
         result_payload = {
@@ -571,8 +715,8 @@ class SiteSenseAgent:
             "audit_run_id": run_id
         }
 
-        # Cache result in GenAI Semantic Cache
-        if use_cache and cache_manager and final_answer:
+        # Cache result in GenAI Semantic Cache (avoid caching empty-KB responses)
+        if use_cache and cache_manager and final_answer and (pdfs_available or route not in ("policy", "hybrid")):
             try:
                 cache_manager.put(question, result_payload, cost=cost, latency=elapsed)
             except Exception:

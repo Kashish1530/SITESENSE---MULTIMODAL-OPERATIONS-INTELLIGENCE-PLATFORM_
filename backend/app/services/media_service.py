@@ -134,8 +134,24 @@ class MediaService:
         detection_summary: Optional[Dict[str, Any]] = None
         ocr_summary: Optional[Dict[str, Any]] = None
 
-        # 5. Either enqueue to Redis/Celery or run inline for images & videos
-        if auto_process and media.type in ("image", "video"):
+        # 5. Either enqueue to Redis/Celery or run inline for images, videos, or documents
+        if auto_process and media.type == "doc":
+            try:
+                from app.services.document_ingestion_service import DocumentIngestionService
+
+                doc_res = DocumentIngestionService.ingest_media_document(
+                    db=db,
+                    media=media,
+                    site_id=inspection.site_id,
+                )
+                db.refresh(media)
+                ocr_summary = doc_res
+            except Exception as exc:
+                import logging
+                logging.getLogger("app.media").error(
+                    f"Auto document ingestion failed for media {media.id}: {exc}", exc_info=True
+                )
+        elif auto_process and media.type in ("image", "video"):
             if enqueue_async:
                 job = cls._enqueue_image_job(
                     db=db,
@@ -214,17 +230,42 @@ class MediaService:
                 uploaded.append(res)
                 if res.type in ("image", "video"):
                     image_media_ids.append(str(res.id))
+                elif res.type == "doc":
+                    try:
+                        from app.services.document_ingestion_service import DocumentIngestionService
+
+                        media_obj = db.query(Media).filter(Media.id == res.id).first()
+                        if media_obj is not None:
+                            doc_res = DocumentIngestionService.ingest_media_document(
+                                db=db,
+                                media=media_obj,
+                                site_id=inspection.site_id,
+                            )
+                            res.ocr_summary = doc_res
+                    except Exception as doc_exc:
+                        import logging
+                        logging.getLogger("app.media").error(
+                            f"Batch document ingestion failed for media {res.id}: {doc_exc}", exc_info=True
+                        )
+                        errors.append({
+                            "filename": file.filename,
+                            "error": f"Document ingestion failed: {doc_exc}",
+                        })
             except Exception as e:
                 errors.append({
                     "filename": file.filename,
                     "error": str(e),
                 })
 
-        job = cls._enqueue_image_job(
-            db=db,
-            inspection_id=inspection_id,
-            media_ids=image_media_ids,
-            user_id=str(current_user.id),
+        job = (
+            cls._enqueue_image_job(
+                db=db,
+                inspection_id=inspection_id,
+                media_ids=image_media_ids,
+                user_id=str(current_user.id),
+            )
+            if image_media_ids
+            else None
         )
 
         return MediaBatchUploadResponse(
@@ -232,7 +273,7 @@ class MediaService:
             total_uploaded=len(uploaded),
             errors=errors,
             job_id=str(job.id) if job else None,
-            status=job.status if job else "completed",
+            status=job.status if job else ("completed" if uploaded else "failed"),
         )
 
     @classmethod
@@ -321,7 +362,7 @@ class MediaService:
         media_id: uuid.UUID,
         current_user: User,
     ) -> bool:
-        """Delete media record and underlying storage files."""
+        """Delete media record, any uploaded document chunks, and underlying disk/MinIO files."""
         media = db.query(Media).filter(Media.id == media_id).first()
         if not media:
             raise NotFoundError(
@@ -329,9 +370,18 @@ class MediaService:
                 detail={"media_id": str(media_id)},
             )
 
+        user_role = (current_user.role or "").lower()
+        is_document = (media.type or "").lower() == "doc" or str(media.filename or "").lower().endswith(
+            (".pdf", ".txt", ".md", ".csv", ".json")
+        )
+        if is_document and user_role != "admin":
+            raise ForbiddenError(
+                message="Only Administrators can delete uploaded documents and their indexed chunks.",
+                detail={"user_role": current_user.role, "media_id": str(media_id)},
+            )
+
         inspection = db.query(Inspection).filter(Inspection.id == media.inspection_id).first()
         if inspection:
-            user_role = (current_user.role or "").lower()
             is_owner = inspection.user_id == current_user.id
             if user_role not in ("admin", "manager") and not is_owner:
                 raise ForbiddenError(
@@ -339,7 +389,14 @@ class MediaService:
                     detail={"user_role": current_user.role, "media_id": str(media_id)},
                 )
 
-        # Remove physical files
+        if is_document:
+            from app.services.document_ingestion_service import DocumentIngestionService
+
+            res = DocumentIngestionService.delete_document_everywhere(db=db, doc_id=str(media.id))
+            if res.get("deleted_media"):
+                return True
+
+        # Remove physical & MinIO files
         storage_service.delete_file(media.path)
         if media.annotated_path:
             storage_service.delete_file(media.annotated_path)

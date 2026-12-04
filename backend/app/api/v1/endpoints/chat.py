@@ -154,10 +154,26 @@ def download_chat_attachment(
     path: str = Query(..., description="Storage path"),
     current_user: User = Depends(get_current_user),
 ) -> FileResponse:
-    """Stream chat attachment."""
+    """Stream chat attachment (PDF attachments are restricted to Supervisors and Administrators)."""
+    from app.core.exceptions import ForbiddenError
+
+    is_pdf = str(path or "").lower().endswith(".pdf")
+    if is_pdf and (current_user.role or "").lower() not in ("admin", "super_admin", "supervisor"):
+        raise ForbiddenError(
+            message="Only Supervisors and Administrators can open cited PDF documents.",
+            detail={"user_role": current_user.role, "attachment_id": str(attachment_id)},
+        )
+
     try:
         safe_path = storage_service.get_absolute_path(path)
     except Exception:
         raise NotFoundError(message="Chat attachment not found.")
     _, mime_type = storage_service.validate_file_metadata(safe_path.name)
+    if is_pdf or mime_type == "application/pdf":
+        return FileResponse(
+            path=str(safe_path),
+            media_type="application/pdf",
+            filename=safe_path.name,
+            content_disposition_type="inline",
+        )
     return FileResponse(path=str(safe_path), media_type=mime_type, filename=safe_path.name)

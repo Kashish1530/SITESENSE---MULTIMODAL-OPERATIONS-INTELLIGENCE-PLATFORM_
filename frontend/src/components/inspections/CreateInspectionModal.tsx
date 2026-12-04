@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react'
 import { X, ArrowLeft, ArrowRight, ClipboardCheck } from 'lucide-react'
 
 import { DEMO_SITES, type DemoUser, type DemoSite } from '../../data/users'
+import { getStoredAccessToken } from '../../api/client'
 import { INSPECTION_TEMPLATES } from '../../data/inspectionData'
 import type { InspectionRecord, InspectionType } from '../../inspections/types'
 import InspectionEvidenceUploader from './InspectionEvidenceUploader'
@@ -460,7 +461,9 @@ function CreateInspectionModal({
                                 />
 
                                 <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
-                                    Demo mode: uploads are simulated. Files are not sent to a server.
+                                    {getStoredAccessToken()
+                                        ? 'Files will be uploaded to the backend and readable PDFs will be indexed into document_chunks (30-day retention).'
+                                        : 'Demo mode: uploads are simulated. Files are not sent to a server.'}
                                 </div>
 
                                 {isSubmitting && selectedFiles.length > 0 && (

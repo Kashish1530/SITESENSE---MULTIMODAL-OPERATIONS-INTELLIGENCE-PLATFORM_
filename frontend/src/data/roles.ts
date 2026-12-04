@@ -19,13 +19,11 @@ export const ROLE_CONFIGS: RoleConfig[] = [
         description: 'Organization-wide access and management.',
         navigation: [
             'Overview',
-            'Search',
             'Inspections',
             'Upload',
             'Policies & Knowledge',
             'Review Queue',
             'Intelligence Chat',
-            'Agent Trace Viewer',
             'Report Viewer',
             'Sites & Zones',
             'Team',
@@ -40,7 +38,6 @@ export const ROLE_CONFIGS: RoleConfig[] = [
         description: 'Oversee assigned sites, managers and teams.',
         navigation: [
             'Overview',
-            'Search',
             'Inspections',
             'Upload',
             'Policies & Knowledge',
@@ -59,7 +56,6 @@ export const ROLE_CONFIGS: RoleConfig[] = [
         description: 'Manage assigned employees and operations.',
         navigation: [
             'Overview',
-            'Search',
             'Inspections',
             'Upload',
             'Policies & Knowledge',
@@ -83,7 +79,6 @@ export const ROLE_CONFIGS: RoleConfig[] = [
             'My History',
             'Policies & Knowledge',
             'Intelligence Chat',
-            'Search',
             'Help & Support',
         ],
     },

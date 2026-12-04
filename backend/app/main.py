@@ -1,3 +1,4 @@
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncGenerator
@@ -9,10 +10,23 @@ from app.config.settings import get_settings
 from app.core.handlers import register_exception_handlers
 from app.core.logging import get_logger, setup_logging
 from app.core.middleware import RequestLoggingMiddleware
-from app.db.session import check_database_connection
+from app.db.session import SessionLocal, check_database_connection
 
 settings = get_settings()
 logger = get_logger("app.main")
+
+
+def _run_document_retention_cleanup() -> None:
+    """Purge expired (>30 days) rows from document_chunks and orphaned document records."""
+    db = SessionLocal()
+    try:
+        from app.services.document_ingestion_service import DocumentIngestionService
+
+        DocumentIngestionService.cleanup_expired_document_chunks(db)
+    except Exception as exc:
+        logger.warning(f"Document retention cleanup skipped: {exc}")
+    finally:
+        db.close()
 
 
 @asynccontextmanager
@@ -31,12 +45,23 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     else:
         logger.error(f"Database connection failed on startup: {db_status.get('error')}")
 
+    stop_event = threading.Event()
+
+    def _retention_loop() -> None:
+        if db_status.get("connected"):
+            _run_document_retention_cleanup()
+        while not stop_event.wait(6 * 3600):
+            _run_document_retention_cleanup()
+
+    threading.Thread(target=_retention_loop, daemon=True, name="doc-retention-cleanup").start()
+
     logger.info(f"API v1 endpoints mounted under {settings.API_V1_PREFIX}")
     logger.info(f"Swagger Documentation available at /docs")
 
     yield
 
     # Shutdown
+    stop_event.set()
     logger.info("Shutting down SiteSense backend...")
 
 

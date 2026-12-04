@@ -3,7 +3,7 @@ from typing import List, Optional
 import uuid
 from fastapi import APIRouter, Depends, File, Query, UploadFile, status
 from sqlalchemy.orm import Session
-from app.api.deps import get_current_user, get_db, require_field
+from app.api.deps import get_current_user, get_db, require_admin, require_field
 from app.models.users_sites import User
 from app.schemas.common import PaginatedResponse
 from app.schemas.inspections import (
@@ -149,6 +149,20 @@ def run_inspection_detection(
         iou_threshold=payload.iou_threshold,
     )
     return InspectionDetectionRunResponse(**result)
+
+
+@router.delete(
+    "/{inspection_id}",
+    summary="Delete Inspection Session",
+    description="Permanently deletes an inspection session, its media, uploaded document chunks, findings, and stored files. Restricted to Administrators.",
+)
+def delete_inspection(
+    inspection_id: uuid.UUID,
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Permanently delete an inspection and all dependent records/files (Admin only)."""
+    return InspectionService.delete_inspection(db=db, inspection_id=inspection_id)
 
 
 

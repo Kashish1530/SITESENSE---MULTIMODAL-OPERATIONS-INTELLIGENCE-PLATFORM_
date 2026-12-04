@@ -5,6 +5,8 @@ import ChatPage from '../../src/components/chat/ChatPage'
 import { DEMO_USERS } from '../../src/data/users'
 
 const admin = DEMO_USERS.find(u => u.role === 'admin')!
+const supervisor = DEMO_USERS.find(u => u.role === 'supervisor')!
+const fieldUser = DEMO_USERS.find(u => u.role === 'employee')!
 
 beforeEach(() => {
     sessionStorage.clear()
@@ -141,6 +143,39 @@ describe('ChatPage Chat History sidebar', () => {
         )
     })
 
+    it('loads chat history automatically when sitesense-auth-changed fires after background login', async () => {
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+            if (String(input).includes('/chat/sessions')) {
+                return new Response(
+                    JSON.stringify({
+                        items: [
+                            {
+                                id: 'sess-restored',
+                                title: 'Restored Background Session',
+                                message_count: 2,
+                                created_at: new Date().toISOString(),
+                                updated_at: new Date().toISOString(),
+                            },
+                        ],
+                        total: 1,
+                        limit: 50,
+                        offset: 0,
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } },
+                )
+            }
+            return new Response(JSON.stringify({}), { status: 404 })
+        })
+
+        render(<ChatPage currentUser={admin} />)
+        expect(screen.getByText(/No saved conversations yet/i)).toBeInTheDocument()
+
+        sessionStorage.setItem('sitesense_access_token', 'late-token')
+        window.dispatchEvent(new Event('sitesense-auth-changed'))
+
+        expect(await screen.findByText('Restored Background Session')).toBeInTheDocument()
+    })
+
     it('enlarges photos, videos, and docs to 3/4 size and swaps across all uploaded files in Intelligence Chat', async () => {
         vi.spyOn(URL, 'createObjectURL')
             .mockReturnValueOnce('blob:mock-chat-image-1')
@@ -199,5 +234,204 @@ describe('ChatPage Chat History sidebar', () => {
         expect(
             screen.queryByRole('dialog', { name: 'Enlarged preview of warehouse-aisle.png' }),
         ).not.toBeInTheDocument()
+    })
+
+    it('opens right-side PDF reader panel only when user clicks a citation PDF', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-cited-pdf')
+        vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+
+        const sessionsPayload = {
+            items: [
+                {
+                    id: 'sess-pdf',
+                    title: 'Warehouse Safety Inquiry',
+                    created_at: new Date().toISOString(),
+                    updated_at: new Date().toISOString(),
+                },
+            ],
+            total: 1,
+            limit: 30,
+            offset: 0,
+        }
+
+        const messagesPayload = {
+            items: [
+                {
+                    id: 'msg-u',
+                    session_id: 'sess-pdf',
+                    role: 'user',
+                    content: 'What are the warehouse safety rules?',
+                    created_at: new Date().toISOString(),
+                },
+                {
+                    id: 'msg-a',
+                    session_id: 'sess-pdf',
+                    role: 'assistant',
+                    content: 'Helmets and high-vis vests are mandatory.',
+                    citations: [
+                        {
+                            source_file: 'SHB-01_Warehouse_Safety.pdf',
+                            document_title: 'Warehouse Safety Handbook',
+                            page: 4,
+                            clause: 'Chapter 2',
+                            excerpt: 'High-visibility vests and helmets are mandatory.',
+                            source_type: 'policy',
+                            source_id: '96276253-93e6-4053-b999-8e953266ac39',
+                            file_url: '/api/v1/policies/96276253-93e6-4053-b999-8e953266ac39/file',
+                        },
+                    ],
+                    created_at: new Date().toISOString(),
+                },
+            ],
+            total: 2,
+            limit: 100,
+            offset: 0,
+        }
+
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+            const url = String(input)
+            if (url.includes('/chat/sessions/sess-pdf/messages')) {
+                return new Response(JSON.stringify(messagesPayload), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+            if (url.includes('/chat/sessions')) {
+                return new Response(JSON.stringify(sessionsPayload), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+            if (url.includes('/policies/96276253-93e6-4053-b999-8e953266ac39/file')) {
+                return new Response(new Blob(['%PDF-1.4 mock'], { type: 'application/pdf' }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/pdf' },
+                })
+            }
+            return new Response(JSON.stringify({}), { status: 404 })
+        })
+
+        render(<ChatPage currentUser={admin} />)
+
+        expect(screen.queryByLabelText('Citation details')).not.toBeInTheDocument()
+
+        const sessionBtn = await screen.findByRole('button', { name: /^warehouse safety inquiry/i })
+        fireEvent.click(sessionBtn)
+
+        const citationBtn = await screen.findByTitle('Click to open and read PDF in right-side document viewer')
+        expect(screen.queryByLabelText('Citation details')).not.toBeInTheDocument()
+
+        fireEvent.click(citationBtn)
+
+        const readerAside = await screen.findByLabelText('Citation details')
+        expect(readerAside).toBeInTheDocument()
+
+        const iframe = await screen.findByTitle('PDF viewer for Warehouse Safety Handbook')
+        expect(iframe).toHaveAttribute('src', 'blob:mock-cited-pdf#page=4')
+
+        fireEvent.click(screen.getByRole('button', { name: 'Close citation details' }))
+        expect(screen.queryByLabelText('Citation details')).not.toBeInTheDocument()
+    })
+
+    it('restricts opening cited PDFs on click to supervisor and admin only', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-sup-pdf')
+        vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+
+        const sessionsPayload = {
+            items: [
+                {
+                    id: 'sess-rbac-pdf',
+                    title: 'RBAC Citation Test',
+                    created_at: new Date().toISOString(),
+                    updated_at: new Date().toISOString(),
+                },
+            ],
+            total: 1,
+            limit: 30,
+            offset: 0,
+        }
+
+        const messagesPayload = {
+            items: [
+                {
+                    id: 'msg-u-rbac',
+                    session_id: 'sess-rbac-pdf',
+                    role: 'user',
+                    content: 'Check helmet policy PDF',
+                    created_at: new Date().toISOString(),
+                },
+                {
+                    id: 'msg-a-rbac',
+                    session_id: 'sess-rbac-pdf',
+                    role: 'assistant',
+                    content: 'Safety helmets are required.',
+                    citations: [
+                        {
+                            source_file: 'Safety_Policy.pdf',
+                            document_title: 'Safety Policy',
+                            page: 2,
+                            clause: 'Clause 2.1',
+                            excerpt: 'Wear safety helmets.',
+                            source_type: 'policy',
+                            source_id: '11111111-1111-1111-1111-111111111111',
+                            file_url: '/api/v1/policies/11111111-1111-1111-1111-111111111111/file',
+                        },
+                    ],
+                    created_at: new Date().toISOString(),
+                },
+            ],
+            total: 2,
+            limit: 100,
+            offset: 0,
+        }
+
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+            const url = String(input)
+            if (url.includes('/chat/sessions/sess-rbac-pdf/messages')) {
+                return new Response(JSON.stringify(messagesPayload), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+            if (url.includes('/chat/sessions')) {
+                return new Response(JSON.stringify(sessionsPayload), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+            if (url.includes('/policies/11111111-1111-1111-1111-111111111111/file')) {
+                return new Response(new Blob(['%PDF-1.4 mock'], { type: 'application/pdf' }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/pdf' },
+                })
+            }
+            return new Response(JSON.stringify({}), { status: 404 })
+        })
+
+        // 1. Field user cannot open PDF viewer when clicking citation
+        render(<ChatPage currentUser={fieldUser} />)
+        fireEvent.click(await screen.findByRole('button', { name: /^rbac citation test/i }))
+        const lockedCitationBtn = await screen.findByTitle(
+            'Restricted: Only Supervisor and Admin can open cited PDFs'
+        )
+        fireEvent.click(lockedCitationBtn)
+        expect(screen.queryByLabelText('Citation details')).not.toBeInTheDocument()
+        expect(screen.getByText('Only Supervisor and Admin can open cited PDFs.')).toBeInTheDocument()
+        expect(fetchSpy.mock.calls.some(([u]) => String(u).includes('/policies/'))).toBe(false)
+
+        cleanup()
+
+        // 2. Supervisor user CAN open complete PDF on right-hand side
+        render(<ChatPage currentUser={supervisor} />)
+        fireEvent.click(await screen.findByRole('button', { name: /^rbac citation test/i }))
+        const supCitationBtn = await screen.findByTitle(
+            'Click to open and read PDF in right-side document viewer'
+        )
+        fireEvent.click(supCitationBtn)
+        expect(await screen.findByLabelText('Citation details')).toBeInTheDocument()
+        const iframe = await screen.findByTitle('PDF viewer for Safety Policy')
+        expect(iframe).toHaveAttribute('src', 'blob:mock-sup-pdf#page=2')
     })
 })

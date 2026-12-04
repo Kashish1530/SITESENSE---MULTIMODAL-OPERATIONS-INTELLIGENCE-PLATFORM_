@@ -30,6 +30,12 @@ export type ChatCitation = {
     title: string
     source: string
     excerpt: string
+    documentTitle?: string
+    sourceFile?: string
+    page?: number
+    sourceType?: string
+    sourceId?: string
+    fileUrl?: string
 }
 
 export type ChatMessage = {

@@ -9,6 +9,7 @@ from app.api.v1.endpoints import (
     jobs,
     media,
     modules,
+    notifications,
     policies,  # harsh changes
     reports,
     reviews,
@@ -40,6 +41,7 @@ api_router.include_router(findings.router, prefix="/findings", tags=["Compliance
 api_router.include_router(chat.router, prefix="/chat", tags=["Intelligence Chat"])
 api_router.include_router(reviews.router, prefix="/reviews", tags=["Human Review Queue"])
 api_router.include_router(reports.router, prefix="/reports", tags=["Inspection Reports"])
+api_router.include_router(notifications.router, prefix="/notifications", tags=["Notifications"])
 api_router.include_router(admin.router, prefix="/admin", tags=["Admin & System Audit"])
 
 # Domain & Orchestration Engines

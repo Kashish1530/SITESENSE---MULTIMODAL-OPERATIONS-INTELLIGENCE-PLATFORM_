@@ -3,6 +3,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import socket
 import time
 from typing import Any, Callable, Dict, Optional, Tuple, TypeVar
 import uuid
@@ -68,7 +69,7 @@ class StorageService:
         self.max_size_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
         self.minio_bucket = settings.MINIO_BUCKET_NAME
         self._last_minio_attempt_ts: float = 0.0
-        self._minio_retry_cooldown_s: float = 5.0
+        self._minio_retry_cooldown_s: float = 30.0
 
         # MinIO S3 Object Storage Client (lazy-reconnectable so startup ordering never disables MinIO permanently)
         self.minio_client = None
@@ -88,6 +89,16 @@ class StorageService:
 
         self._last_minio_attempt_ts = now
         try:
+            endpoint_clean = re.sub(r"^https?://", "", str(settings.MINIO_ENDPOINT or "localhost:9000")).split("/")[0]
+            if ":" in endpoint_clean:
+                host, port_str = endpoint_clean.rsplit(":", 1)
+                port = int(port_str)
+            else:
+                host = endpoint_clean
+                port = 443 if settings.MINIO_SECURE else 9000
+            with socket.create_connection((host, port), timeout=0.3):
+                pass
+
             from minio import Minio
 
             client = Minio(
@@ -103,6 +114,12 @@ class StorageService:
                 f"Connected to MinIO at {settings.MINIO_ENDPOINT}, bucket: '{self.minio_bucket}'"
             )
             return self.minio_client
+        except OSError:
+            logger.info(
+                f"MinIO not running at {settings.MINIO_ENDPOINT}; using local storage fallback."
+            )
+            self.minio_client = None
+            return None
         except Exception as e:
             logger.warning(
                 f"Could not connect to MinIO ({e}). Falling back to local storage for now; will retry."
@@ -133,9 +150,9 @@ class StorageService:
 
     @staticmethod
     def _to_minio_key(relative_path: str) -> str:
-        """Map a relative storage path to its MinIO object key, preserving chat/ vs inspections/ prefixes."""
+        """Map a relative storage path to its MinIO object key, preserving chat/, policies/, and inspections/ prefixes."""
         clean_key = relative_path.replace("\\", "/").lstrip("/")
-        if clean_key.startswith(("inspections/", "chat/")):
+        if clean_key.startswith(("inspections/", "chat/", "policies/")):
             return clean_key
         return f"inspections/{clean_key}"
 

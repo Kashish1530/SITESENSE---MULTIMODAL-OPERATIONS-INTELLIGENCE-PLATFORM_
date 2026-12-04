@@ -50,14 +50,18 @@ describe('Sidebar', () => {
         ).toBeInTheDocument()
     })
 
-    it('renders admin navigation items', () => {
+    it('renders admin navigation items without section classification headings', () => {
         renderSidebar(admin)
 
         expect(screen.getByRole('button', { name: 'Overview' })).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: 'Search' })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Search' })).not.toBeInTheDocument()
         expect(screen.getByRole('button', { name: 'Inspections' })).toBeInTheDocument()
         expect(screen.getByRole('button', { name: 'Team' })).toBeInTheDocument()
         expect(screen.getByRole('button', { name: 'Settings' })).toBeInTheDocument()
+
+        for (const heading of ['WORKSPACE', 'OPERATIONS', 'INTELLIGENCE', 'REPORTS', 'MANAGEMENT']) {
+            expect(screen.queryByText(heading)).not.toBeInTheDocument()
+        }
     })
 
     it('does not show admin-only navigation to employees', () => {

@@ -7,7 +7,6 @@ import SupervisorDashboard from './components/dashboard/SupervisorDashboard'
 import ManagerDashboard from './components/dashboard/ManagerDashboard'
 import EmployeeDashboard from './components/dashboard/EmployeeDashboard'
 import TeamManagement from './components/dashboard/TeamManagement'
-import EmployeeSearch from './components/search/EmployeeSearch'
 import InspectionDashboard from './components/inspections/InspectionDashboard'
 import MyTasks from './components/inspections/MyTasks'
 import UploadPage from './components/upload/UploadPage'
@@ -174,8 +173,10 @@ function AppContent() {
             })
           }
         })
-        .catch(() => {
-          clearStoredSession()
+        .catch((err: any) => {
+          if (err?.status === 401 || err?.status === 403) {
+            clearStoredSession()
+          }
         })
     }
   }, [])
@@ -185,7 +186,7 @@ function AppContent() {
     if (!effectiveUser || !getStoredAccessToken()) return
     getInspectionsApi()
       .then(remoteItems => {
-        if (!remoteItems || remoteItems.length === 0) return
+        if (!Array.isArray(remoteItems)) return
         const mapped: InspectionRecord[] = remoteItems.map(item => ({
           id: item.id,
           title: `Inspection ${item.id.slice(0, 8)}`,
@@ -211,10 +212,7 @@ function AppContent() {
           reviewStatus: (item.status === 'completed' ? 'Approved' : 'Pending') as any,
         }))
 
-        setInspections(prev => {
-          const remoteIds = new Set(mapped.map(m => m.id))
-          return [...mapped, ...prev.filter(p => !remoteIds.has(p.id))]
-        })
+        setInspections(mapped)
       })
       .catch(err => {
         console.warn('Could not fetch remote inspections:', err)
@@ -652,10 +650,6 @@ function AppContent() {
           onPreviewUser={handlePreviewUser}
         />
       )
-    }
-
-    if (activePage === 'Search') {
-      return <EmployeeSearch />
     }
 
     if (activePage === 'My Tasks' && user.role === 'employee') {

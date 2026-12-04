@@ -6,8 +6,20 @@
 import type { DemoRole } from '../data/roles'
 import type { DemoUser, DemoSite } from '../data/users'
 
+const isVitestEnv =
+  Boolean((import.meta as any).env?.VITEST) ||
+  (import.meta as any).env?.MODE === 'test' ||
+  Boolean((globalThis as any).process?.env?.VITEST)
+const isBrowserApp =
+  !isVitestEnv &&
+  typeof window !== 'undefined' &&
+  typeof window.location?.origin === 'string' &&
+  window.location.origin.startsWith('http') &&
+  window.location.port !== '8000'
+
 export const API_BASE_URL =
-  (import.meta as any).env?.VITE_API_BASE_URL || 'http://localhost:8000/api/v1'
+  (import.meta as any).env?.VITE_API_BASE_URL ||
+  (isBrowserApp ? '/api/v1' : 'http://localhost:8000/api/v1')
 
 const ACCESS_TOKEN_KEY = 'sitesense_access_token'
 const REFRESH_TOKEN_KEY = 'sitesense_refresh_token'
@@ -102,6 +114,9 @@ export function setStoredSession(
     localStorage.setItem(ACCESS_TOKEN_KEY, accessToken)
     localStorage.setItem(REFRESH_TOKEN_KEY, refreshToken)
     localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user))
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('sitesense-auth-changed'))
+    }
   } catch {
     // Storage quota or restriction fallback
   }
@@ -396,6 +411,12 @@ export async function createInspectionApi(
   return await apiFetch<BackendInspectionItem>('/inspections', {
     method: 'POST',
     body: JSON.stringify({ site_id: siteId, summary }),
+  })
+}
+
+export async function deleteInspectionApi(inspectionId: string): Promise<any> {
+  return await apiFetch<any>(`/inspections/${inspectionId}`, {
+    method: 'DELETE',
   })
 }
 
@@ -754,6 +775,57 @@ export async function uploadPolicyApi(payload: {
   return await res.json()
 }
 
+export async function uploadPoliciesBatchApi(payload: {
+  siteId: string
+  version?: string
+  effectiveDate?: string
+  description?: string
+  items: Array<{ file: File; title?: string }>
+}): Promise<{
+  uploaded: any[]
+  failed: Array<{ filename: string; error: string }>
+  total_uploaded: number
+  total_failed: number
+  message?: string
+}> {
+  const formData = new FormData()
+  formData.append('site_id', payload.siteId)
+  formData.append('version', payload.version || '1.0')
+  if (payload.effectiveDate) {
+    formData.append('effective_date', payload.effectiveDate)
+  }
+  if (payload.description) {
+    formData.append('description', payload.description)
+  }
+  const titles = payload.items.map((item) => (item.title || '').trim())
+  formData.append('titles_json', JSON.stringify(titles))
+  payload.items.forEach((item) => {
+    formData.append('files', item.file)
+  })
+
+  const token = getStoredAccessToken()
+  const res = await fetch(`${API_BASE_URL}/policies/upload`, {
+    method: 'POST',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    body: formData,
+  })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(err.detail || 'Policy documents ingestion failed.')
+  }
+  const data = await res.json()
+  if (Array.isArray(data?.uploaded)) {
+    return data
+  }
+  return {
+    uploaded: [data],
+    failed: [],
+    total_uploaded: 1,
+    total_failed: 0,
+    message: data?.message,
+  }
+}
+
 export async function getRulesApi(): Promise<any[]> {
   const data = await apiFetch<any>('/rules')
   return Array.isArray(data) ? data : (data?.items || [])
@@ -834,5 +906,38 @@ export async function rejectTicketApi(
       approved: false,
       resolution_notes: resolutionNotes,
     }),
+  })
+}
+
+export type BackendNotification = {
+  id: string
+  title: string
+  message: string
+  notification_type: string
+  status: string
+  is_read: boolean
+  created_at: string | null
+}
+
+export async function getNotificationsApi(
+  limit: number = 25,
+): Promise<{ items: BackendNotification[]; total: number; unread_count: number }> {
+  const data = await apiFetch<any>(`/notifications?limit=${limit}`)
+  return {
+    items: Array.isArray(data?.items) ? data.items : [],
+    total: Number(data?.total ?? 0),
+    unread_count: Number(data?.unread_count ?? 0),
+  }
+}
+
+export async function markNotificationReadApi(notificationId: string): Promise<BackendNotification> {
+  return await apiFetch<BackendNotification>(`/notifications/${notificationId}/read`, {
+    method: 'PATCH',
+  })
+}
+
+export async function markAllNotificationsReadApi(): Promise<{ success: boolean; marked_read: number }> {
+  return await apiFetch<{ success: boolean; marked_read: number }>('/notifications/read-all', {
+    method: 'POST',
   })
 }

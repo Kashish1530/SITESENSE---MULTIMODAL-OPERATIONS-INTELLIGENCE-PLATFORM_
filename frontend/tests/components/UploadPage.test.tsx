@@ -38,13 +38,8 @@ describe('UploadPage component', () => {
         expect(screen.getByRole('button', { name: /Browse Files/i })).toBeInTheDocument()
         expect(screen.getByRole('button', { name: /Capture Photo/i })).toBeInTheDocument()
 
-        // Section 6: Recent Uploads
-        expect(screen.getByText('Recent Uploads & Previous Inspections')).toBeInTheDocument()
-
-        // Section 7: Filters
-        expect(screen.getByText('All Sites')).toBeInTheDocument()
-        expect(screen.getByText('All Statuses')).toBeInTheDocument()
-        expect(screen.getByPlaceholderText(/Search inspection or zone/i)).toBeInTheDocument()
+        // Removed duplicate Recent Uploads & Previous Inspections section (now in Inspections -> All Inspections)
+        expect(screen.queryByText('Recent Uploads & Previous Inspections')).not.toBeInTheDocument()
 
         // Section 8: Information Panel
         expect(screen.getByText('Information & Upload Instructions')).toBeInTheDocument()

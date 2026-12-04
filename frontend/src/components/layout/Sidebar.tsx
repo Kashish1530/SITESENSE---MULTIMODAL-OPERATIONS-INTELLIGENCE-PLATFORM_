@@ -14,7 +14,6 @@ import {
     Sparkles,
     Users,
     Upload,
-    Search,
     PanelLeftClose,
     PanelLeftOpen,
     X,
@@ -35,13 +34,11 @@ type SidebarProps = {
 const iconMap = {
     Overview: LayoutDashboard,
     'My Dashboard': LayoutDashboard,
-    Search,
     Inspections: ClipboardCheck,
     Upload,
     'Policies & Knowledge': BookOpen,
     'Review Queue': ShieldCheck,
     'Intelligence Chat': MessageSquare,
-    'Agent Trace Viewer': Activity,
     'Report Viewer': FileText,
     'Sites & Zones': Building2,
     Team: Users,
@@ -59,27 +56,7 @@ const fieldSupervisorLabels: Record<string, string> = {
     'My History': 'Inspection History',
     'Policies & Knowledge': 'Guidelines',
     'Intelligence Chat': 'Intelligence Chat',
-    Search: 'Site & Task Search',
     'Help & Support': 'Help & Support',
-}
-
-const sectionMap: Record<string, string> = {
-    Overview: 'WORKSPACE',
-    'My Dashboard': 'WORKSPACE',
-    Search: 'WORKSPACE',
-    Inspections: 'WORKSPACE',
-    Upload: 'WORKSPACE',
-    'My Tasks': 'WORKSPACE',
-    'My History': 'WORKSPACE',
-    'Policies & Knowledge': 'OPERATIONS',
-    'Review Queue': 'OPERATIONS',
-    'Intelligence Chat': 'INTELLIGENCE',
-    'Agent Trace Viewer': 'INTELLIGENCE',
-    'Report Viewer': 'REPORTS',
-    'Sites & Zones': 'MANAGEMENT',
-    Team: 'MANAGEMENT',
-    Settings: 'MANAGEMENT',
-    'Help & Support': 'OPERATIONS',
 }
 
 function getInitials(name: string) {
@@ -160,23 +137,6 @@ export default function Sidebar({
     const roleConfig = getRoleConfig(currentUser.role)
     const isFieldSupervisor = currentUser.role === 'employee'
     const roleLabel = isFieldSupervisor ? 'Field Supervisor' : currentUser.role
-
-    const visibleSections = [
-        'WORKSPACE',
-        'OPERATIONS',
-        'INTELLIGENCE',
-        'REPORTS',
-        'MANAGEMENT',
-    ]
-
-    const groupedNavigation = visibleSections
-        .map((section) => ({
-            section,
-            items: roleConfig.navigation.filter(
-                (item) => sectionMap[item] === section,
-            ),
-        }))
-        .filter((group) => group.items.length > 0)
 
     const renderNavButton = (item: string) => {
         const Icon =
@@ -307,28 +267,11 @@ export default function Sidebar({
                     </div>
                 )}
 
-                {/* Navigation Links */}
-                <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
-                    {isFieldSupervisor ? (
-                        <div className="space-y-1.5">
-                            {roleConfig.navigation.map(renderNavButton)}
-                        </div>
-                    ) : (
-                        groupedNavigation.map((group) => (
-                            <div key={group.section}>
-                                <p
-                                    className={`mb-2 px-3 text-[10px] font-bold tracking-[0.14em] text-emerald-200/60 ${
-                                        collapsed ? 'lg:hidden' : ''
-                                    }`}
-                                >
-                                    {group.section}
-                                </p>
-                                <div className="space-y-1">
-                                    {group.items.map(renderNavButton)}
-                                </div>
-                            </div>
-                        ))
-                    )}
+                {/* Navigation Links (flat ungrouped list for all users) */}
+                <nav className="flex-1 overflow-y-auto px-3 py-4">
+                    <div className="space-y-1.5">
+                        {roleConfig.navigation.map(renderNavButton)}
+                    </div>
                 </nav>
 
                 {/* Field Worker Illustration */}

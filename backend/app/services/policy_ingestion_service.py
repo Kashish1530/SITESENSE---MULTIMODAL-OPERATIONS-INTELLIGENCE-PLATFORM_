@@ -127,6 +127,17 @@ class PolicyIngestionService:
                 Path("policies") / str(site_id) / stored_name
             ).replace("\\", "/")
 
+            try:
+                from app.services.storage_service import storage_service
+
+                storage_service.upload_local_file(
+                    saved_path,
+                    relative_path,
+                    content_type="application/pdf",
+                )
+            except Exception:
+                pass
+
             policy = Policy(
                 id=policy_id,
                 site_id=site_id,
@@ -163,6 +174,13 @@ class PolicyIngestionService:
 
             db.add_all(policy_chunks)
             db.commit()
+
+            try:
+                from agentic.tools.search_policies import clear_retrieval_and_cache
+
+                clear_retrieval_and_cache()
+            except Exception:
+                pass
 
             return {
                 "policy_id": str(policy_id),

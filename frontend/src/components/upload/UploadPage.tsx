@@ -6,19 +6,16 @@ import {
     CheckCircle2,
     ChevronRight,
     Download,
-    Eye,
     FileCheck,
     FileSpreadsheet,
     FileText,
     FileUp,
     Film,
-    Filter,
     HardDrive,
     Info,
     Loader2,
     Maximize2,
     RefreshCw,
-    Search,
     Sparkles,
     UploadCloud,
     X,
@@ -31,6 +28,7 @@ import type {
 } from '../../inspections/types'
 import {
     batchUploadMediaApi,
+    createInspectionApi,
     generateReportApi,
     getInspectionsApi,
     getReportDownloadUrl,
@@ -241,7 +239,7 @@ export default function UploadPage({
     currentUser,
     inspections,
     evidence,
-    onInspect,
+    onInspect: _onInspect,
     onNavigate,
     onSubmitTaskPhotos: _onSubmitTaskPhotos,
 }: Props) {
@@ -329,14 +327,6 @@ export default function UploadPage({
     const [pipelineStage, setPipelineStage] = useState<string>('idle')
     const [errorMessage, setErrorMessage] = useState<string>('')
     const [successMessage, setSuccessMessage] = useState<string>('')
-
-    // -------------------------------------------------------------------------
-    // Filters for Recent Uploads Table
-    // -------------------------------------------------------------------------
-    const [filterSite, setFilterSite] = useState<string>('all')
-    const [filterStatus, setFilterStatus] = useState<string>('all')
-    const [_filterDateRange, _setFilterDateRange] = useState<string>('all')
-    const [searchQuery, setSearchQuery] = useState<string>('')
 
     // -------------------------------------------------------------------------
     // Report Generation State
@@ -472,28 +462,51 @@ export default function UploadPage({
         setPipelineStage('streaming')
 
         const filesToUpload = selectedFiles.map(item => item.file)
-        const site = activeSites.find(s => s.id === selectedSiteId) || activeSites[0] || { name: 'Main Facility' }
-        const targetInspectionId = inspections[0]?.id || globalThis.crypto?.randomUUID?.() || 'inspection-id'
+        const site = activeSites.find(s => s.id === selectedSiteId) || activeSites[0] || { id: '', name: 'Main Facility' }
+        const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+        const matchingInspection =
+            inspections.find(i => i.siteId === site.id && uuidRe.test(i.id)) ||
+            inspections.find(i => uuidRe.test(i.id))
+        let targetInspectionId = matchingInspection?.id || ''
 
         try {
-            // Stage 1: Upload to MinIO & Backend
+            // Stage 1: Upload to Backend, MinIO/Local Storage, & Neon Document Chunks
             let uploadCompleted = false
-            const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetInspectionId)
+            let indexedChunksTotal = 0
+            let batchErrors: Array<{ filename?: string; error?: string }> = []
 
-            if (isUuid && getStoredAccessToken()) {
-                try {
-                    setPipelineStage('streaming')
-                    await batchUploadMediaApi(targetInspectionId, filesToUpload, progress => {
-                        setUploadProgress(Math.min(75, Math.max(10, Math.round(progress * 0.75))))
-                    })
-                    uploadCompleted = true
-                } catch (apiErr) {
-                    console.warn('Backend live batch upload failed, continuing with MinIO simulated pipeline:', apiErr)
+            if (getStoredAccessToken()) {
+                setPipelineStage('streaming')
+                if (!uuidRe.test(targetInspectionId)) {
+                    const siteUuid = uuidRe.test(String(site.id))
+                        ? String(site.id)
+                        : activeSites.find(s => uuidRe.test(s.id))?.id
+                    if (!siteUuid) {
+                        throw new Error('No registered facility site found to attach this upload to.')
+                    }
+                    const createdInsp = await createInspectionApi(
+                        siteUuid,
+                        `${inspectionName}${selectedZone ? ` (${selectedZone})` : ''}`
+                    )
+                    targetInspectionId = createdInsp.id
+                }
+
+                const batchRes = await batchUploadMediaApi(targetInspectionId, filesToUpload, progress => {
+                    setUploadProgress(Math.min(75, Math.max(10, Math.round(progress * 0.75))))
+                })
+                uploadCompleted = true
+                batchErrors = Array.isArray(batchRes?.errors) ? batchRes.errors : []
+                for (const item of batchRes?.uploaded || []) {
+                    const c = item?.ocr_summary?.chunks_created
+                    if (typeof c === 'number') indexedChunksTotal += c
                 }
             }
 
             if (!uploadCompleted) {
-                // Smooth simulated progress
+                if (!targetInspectionId) {
+                    targetInspectionId = globalThis.crypto?.randomUUID?.() || 'inspection-id'
+                }
+                // Demo mode (unauthenticated): smooth simulated progress
                 for (let p = 15; p <= 75; p += 15) {
                     await new Promise(r => setTimeout(r, 200))
                     setUploadProgress(p)
@@ -525,7 +538,7 @@ export default function UploadPage({
                 zoneName: selectedZone,
                 cameraSource,
                 uploadedAt: new Date().toISOString().replace('T', ' ').slice(0, 19),
-                status: 'Completed',
+                status: batchErrors.length > 0 && indexedChunksTotal === 0 ? 'In Review' : 'Completed',
                 fileCount: selectedFiles.length,
                 fileTypes: Array.from(new Set(selectedFiles.map(f => f.formatBadge))),
                 evidencePreview: uploadedItems.find(i => i.mediaType === 'image')?.url || uploadedItems[0]?.url,
@@ -533,8 +546,14 @@ export default function UploadPage({
             }
 
             setRecentUploads(prev => [newRecord, ...prev])
+            if (batchErrors.length > 0) {
+                const errSummary = batchErrors.map(e => `${e.filename || 'file'}: ${e.error || 'failed'}`).join('; ')
+                setErrorMessage(`Some files reported issues: ${errSummary}`)
+            }
             setSuccessMessage(
-                `Successfully uploaded ${selectedFiles.length} file(s) to MinIO bucket 'sitesense-media' and logged metadata in PostgreSQL.`
+                indexedChunksTotal > 0
+                    ? `Successfully uploaded ${selectedFiles.length} file(s) and indexed ${indexedChunksTotal} chunk(s) into Neon document_chunks (30-day retention).`
+                    : `Successfully uploaded ${selectedFiles.length} file(s) to storage and logged metadata in PostgreSQL.`
             )
 
             // Reset selected files
@@ -654,28 +673,6 @@ export default function UploadPage({
             setErrorMessage('Failed to compile report: ' + (err.message || 'Unknown error'))
         }
     }
-
-    // -------------------------------------------------------------------------
-    // Filtered Uploads List
-    // -------------------------------------------------------------------------
-    const filteredUploads = useMemo(() => {
-        return recentUploads.filter(item => {
-            if (filterSite !== 'all' && !item.siteName.toLowerCase().includes(filterSite.toLowerCase())) {
-                return false
-            }
-            if (filterStatus !== 'all' && item.status.toLowerCase() !== filterStatus.toLowerCase()) {
-                return false
-            }
-            if (searchQuery.trim()) {
-                const query = searchQuery.toLowerCase()
-                const matchesName = item.inspectionName.toLowerCase().includes(query)
-                const matchesSite = item.siteName.toLowerCase().includes(query)
-                const matchesZone = item.zoneName.toLowerCase().includes(query)
-                if (!matchesName && !matchesSite && !matchesZone) return false
-            }
-            return true
-        })
-    }, [recentUploads, filterSite, filterStatus, searchQuery])
 
     return (
         <div className="space-y-8 pb-12">
@@ -1227,256 +1224,6 @@ export default function UploadPage({
             </div>
 
             {/* ================================================================= */}
-            {/* SECTION 6 & 7: Recent Uploads + Filters                           */}
-            {/* ================================================================= */}
-            <section aria-labelledby="section-recent" className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-                <div className="flex flex-col justify-between gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-center">
-                    <div>
-                        <h2 id="section-recent" className="text-base font-semibold text-slate-900">
-                            Recent Uploads & Previous Inspections
-                        </h2>
-                        <p className="mt-0.5 text-xs text-slate-500">
-                            Review previously ingested inspection evidence, AI processing states, and actions.
-                        </p>
-                    </div>
-
-                    {/* SECTION 7: Filters Bar */}
-                    <div className="flex flex-wrap items-center gap-2">
-                        {/* Site Filter */}
-                        <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700">
-                            <Building2 size={13} className="text-slate-400" />
-                            <select
-                                value={filterSite}
-                                onChange={e => setFilterSite(e.target.value)}
-                                className="bg-transparent font-medium focus:outline-none"
-                            >
-                                <option value="all">All Sites</option>
-                                {activeSites.map(s => (
-                                    <option key={s.id} value={s.name}>{s.name}</option>
-                                ))}
-                            </select>
-                        </div>
-
-                        {/* Status Filter */}
-                        <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700">
-                            <Filter size={13} className="text-slate-400" />
-                            <select
-                                value={filterStatus}
-                                onChange={e => setFilterStatus(e.target.value)}
-                                className="bg-transparent font-medium focus:outline-none"
-                            >
-                                <option value="all">All Statuses</option>
-                                <option value="completed">Completed</option>
-                                <option value="processing">Processing</option>
-                                <option value="in review">In Review</option>
-                                <option value="failed">Failed</option>
-                            </select>
-                        </div>
-
-                        {/* Search Input */}
-                        <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700">
-                            <Search size={13} className="text-slate-400" />
-                            <input
-                                type="text"
-                                placeholder="Search inspection or zone..."
-                                value={searchQuery}
-                                onChange={e => setSearchQuery(e.target.value)}
-                                className="w-36 bg-transparent placeholder:text-slate-400 focus:outline-none sm:w-44"
-                            />
-                        </div>
-                    </div>
-                </div>
-
-                {/* Table */}
-                <div className="mt-4 overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                        <thead>
-                            <tr className="border-b border-slate-200 text-slate-500 uppercase tracking-wider font-semibold">
-                                <th className="pb-3 pl-2">Inspection Name</th>
-                                <th className="pb-3">Site & Zone</th>
-                                <th className="pb-3">Source / Camera</th>
-                                <th className="pb-3">Evidence</th>
-                                <th className="pb-3">Date</th>
-                                <th className="pb-3">Status</th>
-                                <th className="pb-3 pr-2 text-right">Actions</th>
-                            </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                            {filteredUploads.length === 0 ? (
-                                <tr>
-                                    <td colSpan={7} className="py-8 text-center text-slate-400">
-                                        No recent uploads match the selected filters.
-                                    </td>
-                                </tr>
-                            ) : (
-                                filteredUploads.map(item => (
-                                    <tr key={item.id} className="hover:bg-slate-50/70 transition">
-                                        <td className="py-3 pl-2 font-medium text-slate-800">
-                                            {item.inspectionName}
-                                        </td>
-                                        <td className="py-3 text-slate-600">
-                                            <p className="font-semibold text-slate-800">{item.siteName}</p>
-                                            <p className="text-[11px] text-slate-400">{item.zoneName}</p>
-                                        </td>
-                                        <td className="py-3 text-slate-600">
-                                            <span className="truncate max-w-[140px] block" title={item.cameraSource}>
-                                                {item.cameraSource}
-                                            </span>
-                                        </td>
-                                        <td className="py-3 text-slate-600">
-                                            <div className="flex items-center gap-2">
-                                                {(() => {
-                                                    const hasPhotoType = item.fileTypes.some(t =>
-                                                        ['PNG', 'JPG', 'JPEG', 'WEBP', 'BMP', 'TIFF', 'PHOTO'].includes(t.toUpperCase()),
-                                                    )
-                                                    const gallery: LightboxImage[] =
-                                                        item.evidencePreviews && item.evidencePreviews.length > 0
-                                                            ? item.evidencePreviews
-                                                            : item.evidencePreview && hasPhotoType
-                                                                ? [{
-                                                                    url: item.evidencePreview,
-                                                                    name: item.inspectionName,
-                                                                    subtitle: `${item.siteName} • ${item.zoneName}`,
-                                                                }]
-                                                                : []
-                                                    if (gallery.length === 0) return null
-                                                    return (
-                                                        <div className="flex items-center gap-1 shrink-0">
-                                                            {gallery.slice(0, 3).map((media, pIdx) => {
-                                                                const mType = inferLightboxMediaType(media)
-                                                                return (
-                                                                    <button
-                                                                        key={`${item.id}-thumb-${pIdx}`}
-                                                                        type="button"
-                                                                        onClick={() =>
-                                                                            setLightboxState({
-                                                                                images: gallery,
-                                                                                index: pIdx,
-                                                                            })
-                                                                        }
-                                                                        aria-label={`Enlarge file ${pIdx + 1} for ${item.inspectionName}`}
-                                                                        title={`Click to view ${media.name} (${pIdx + 1} of ${gallery.length})`}
-                                                                        className="group relative flex h-9 w-9 shrink-0 cursor-zoom-in items-center justify-center overflow-hidden rounded-md border border-slate-200 bg-slate-100"
-                                                                    >
-                                                                        {mType === 'video' ? (
-                                                                            <div className="flex h-full w-full items-center justify-center bg-slate-900 text-blue-300">
-                                                                                <Film size={14} />
-                                                                            </div>
-                                                                        ) : mType === 'pdf' ? (
-                                                                            <div className="flex h-full w-full items-center justify-center bg-red-50 text-red-600">
-                                                                                <FileText size={14} />
-                                                                            </div>
-                                                                        ) : mType === 'excel' ? (
-                                                                            <div className="flex h-full w-full items-center justify-center bg-emerald-50 text-emerald-600">
-                                                                                <FileSpreadsheet size={14} />
-                                                                            </div>
-                                                                        ) : mType === 'doc' ? (
-                                                                            <div className="flex h-full w-full items-center justify-center bg-slate-100 text-slate-600">
-                                                                                <FileText size={14} />
-                                                                            </div>
-                                                                        ) : (
-                                                                            <img
-                                                                                src={media.url}
-                                                                                alt={media.name}
-                                                                                className="h-full w-full object-cover transition duration-200 group-hover:scale-110"
-                                                                            />
-                                                                        )}
-                                                                    </button>
-                                                                )
-                                                            })}
-                                                            {gallery.length > 3 && (
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() =>
-                                                                        setLightboxState({
-                                                                            images: gallery,
-                                                                            index: 3,
-                                                                        })
-                                                                    }
-                                                                    aria-label={`View all ${gallery.length} photos for ${item.inspectionName}`}
-                                                                    className="flex h-9 min-w-[28px] items-center justify-center rounded-md border border-slate-200 bg-slate-100 px-1.5 text-[10px] font-bold text-slate-700 hover:bg-slate-200 transition cursor-pointer"
-                                                                >
-                                                                    +{gallery.length - 3}
-                                                                </button>
-                                                            )}
-                                                        </div>
-                                                    )
-                                                })()}
-                                                <div>
-                                                    <span className="inline-flex items-center gap-1 font-semibold text-slate-700">
-                                                        {item.fileCount} files
-                                                    </span>
-                                                    <div className="flex gap-1 mt-0.5">
-                                                        {item.fileTypes.map(t => (
-                                                            <span key={t} className="rounded bg-slate-100 px-1 py-0.2 font-mono text-[9px] uppercase text-slate-600">
-                                                                {t}
-                                                            </span>
-                                                        ))}
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        </td>
-                                        <td className="py-3 text-slate-500 font-mono text-[11px]">
-                                            {item.uploadedAt}
-                                        </td>
-                                        <td className="py-3">
-                                            <span
-                                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${item.status === 'Completed'
-                                                    ? 'bg-emerald-50 text-emerald-700'
-                                                    : item.status === 'Processing'
-                                                        ? 'bg-blue-50 text-blue-700'
-                                                        : item.status === 'In Review'
-                                                            ? 'bg-amber-50 text-amber-700'
-                                                            : 'bg-red-50 text-red-700'
-                                                    }`}
-                                            >
-                                                {item.status === 'Completed' && <CheckCircle2 size={11} />}
-                                                {item.status === 'Processing' && <Loader2 size={11} className="animate-spin" />}
-                                                {item.status}
-                                            </span>
-                                        </td>
-                                        <td className="py-3 pr-2 text-right">
-                                            <div className="flex items-center justify-end gap-1.5">
-                                                {onInspect && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => onInspect(item.inspectionId)}
-                                                        className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-semibold text-blue-600 hover:bg-blue-50 transition"
-                                                        title="View full inspection details"
-                                                    >
-                                                        <Eye size={13} />
-                                                        View
-                                                    </button>
-                                                )}
-                                                <button
-                                                    type="button"
-                                                    onClick={() => {
-                                                        const jsonManifest = JSON.stringify(item, null, 2)
-                                                        const blob = new Blob([jsonManifest], { type: 'application/json' })
-                                                        const url = URL.createObjectURL(blob)
-                                                        const a = document.createElement('a')
-                                                        a.href = url
-                                                        a.download = `manifest_${item.inspectionId.slice(0, 8)}.json`
-                                                        a.click()
-                                                        URL.revokeObjectURL(url)
-                                                    }}
-                                                    className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-100 transition"
-                                                    title="Download Evidence Manifest"
-                                                >
-                                                    <Download size={13} />
-                                                    Download
-                                                </button>
-                                            </div>
-                                        </td>
-                                    </tr>
-                                ))
-                            )}
-                        </tbody>
-                    </table>
-                </div>
-            </section>
-
-            {/* ================================================================= */}
             {/* FINAL SECTION: Report Generation Options on All the Points       */}
             {/* ================================================================= */}
             <section aria-labelledby="section-reports" className="rounded-2xl border border-blue-200 bg-linear-to-r from-blue-50/50 to-indigo-50/50 p-6 shadow-sm">
@@ -1587,8 +1334,8 @@ export default function UploadPage({
                             onChange={e => setReportScope(e.target.value)}
                             className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
                         >
-                            <option value="current">Current Upload Session ({selectedFiles.length > 0 ? `${selectedFiles.length} files selected` : `${recentUploads[0]?.inspectionName}`})</option>
-                            <option value="all_filtered">All Filtered Recent Uploads ({filteredUploads.length} inspections)</option>
+                            <option value="current">Current Upload Session ({selectedFiles.length > 0 ? `${selectedFiles.length} files selected` : `${recentUploads[0]?.inspectionName || 'Latest session'}`})</option>
+                            <option value="all_filtered">All Uploaded Sessions ({recentUploads.length} inspections)</option>
                             <option value="site_aggregate">Site Aggregation ({activeSites.find(s => s.id === selectedSiteId)?.name || 'All Sites'})</option>
                         </select>
                         <p className="mt-1.5 text-[11px] text-slate-400">

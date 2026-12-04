@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
-import { ClipboardCheck } from 'lucide-react'
+import { ClipboardCheck, Trash2 } from 'lucide-react'
 
 import {
     INSPECTION_TEMPLATES,
@@ -10,6 +10,7 @@ import { DEMO_SITES, type DemoUser, type DemoSite } from '../../data/users'
 import {
     getStoredAccessToken,
     createInspectionApi,
+    deleteInspectionApi,
     batchUploadMediaApi,
     getSitesApi,
 } from '../../api/client'
@@ -120,6 +121,7 @@ function InspectionDashboard({
     inspections,
     setInspections,
     findings,
+    setFindings,
     evidence,
     setEvidence,
     correctiveActions,
@@ -130,6 +132,34 @@ function InspectionDashboard({
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false)
     const [uploadNotice, setUploadNotice] = useState<string | null>(null)
     const [selectedInspectionId, setSelectedInspectionId] = useState<string | null>(null)
+    const [inspectionToDelete, setInspectionToDelete] = useState<InspectionRecord | null>(null)
+    const [isDeletingInspection, setIsDeletingInspection] = useState(false)
+    const [deleteInspectionError, setDeleteInspectionError] = useState<string | null>(null)
+
+    const handleConfirmDeleteInspection = async () => {
+        if (!inspectionToDelete) return
+        setIsDeletingInspection(true)
+        setDeleteInspectionError(null)
+        try {
+            const delId = inspectionToDelete.id
+            const isBackendUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(delId)
+            if (getStoredAccessToken() && isBackendUuid) {
+                await deleteInspectionApi(delId)
+            }
+            setInspections(prev => prev.filter(item => item.id !== delId))
+            setFindings(prev => prev.filter(f => f.inspectionId !== delId))
+            setEvidence(prev => prev.filter(e => e.inspectionId !== delId))
+            if (selectedInspectionId === delId) {
+                setSelectedInspectionId(null)
+            }
+            setUploadNotice(`Inspection "${inspectionToDelete.title}" was permanently deleted.`)
+            setInspectionToDelete(null)
+        } catch (err: any) {
+            setDeleteInspectionError(err?.message || 'Failed to delete inspection.')
+        } finally {
+            setIsDeletingInspection(false)
+        }
+    }
 
     const visibleInspections = useMemo(() => {
         if (currentUser.role === 'admin') {
@@ -472,12 +502,24 @@ function InspectionDashboard({
                     const backendInspectionId = created.id
 
                     let uploadedCount = 0
+                    let indexedChunksTotal = 0
+                    let mediaErrMsg = ''
                     if (files.length > 0) {
                         try {
-                            await batchUploadMediaApi(backendInspectionId, files)
-                            uploadedCount = files.length
-                        } catch (mediaError) {
+                            const batchRes = await batchUploadMediaApi(backendInspectionId, files)
+                            uploadedCount = batchRes?.total_uploaded ?? files.length
+                            for (const item of batchRes?.uploaded || []) {
+                                const c = item?.ocr_summary?.chunks_created
+                                if (typeof c === 'number') indexedChunksTotal += c
+                            }
+                            if (Array.isArray(batchRes?.errors) && batchRes.errors.length > 0) {
+                                mediaErrMsg = batchRes.errors
+                                    .map((e: any) => `${e.filename || 'file'}: ${e.error || 'failed'}`)
+                                    .join('; ')
+                            }
+                        } catch (mediaError: any) {
                             console.warn('Batch media upload warning:', mediaError)
+                            mediaErrMsg = mediaError?.message || 'Upload request failed'
                         }
                     }
 
@@ -493,11 +535,19 @@ function InspectionDashboard({
                         ),
                     )
 
-                    setUploadNotice(
-                        uploadedCount > 0
-                            ? `Inspection successfully saved to database (ID: ${backendInspectionId}) with ${uploadedCount} evidence file(s).`
-                            : `Inspection successfully saved to database (ID: ${backendInspectionId}).`,
-                    )
+                    if (mediaErrMsg) {
+                        setUploadNotice(
+                            `Inspection saved (ID: ${backendInspectionId}), uploaded ${uploadedCount} file(s), but upload reported errors: ${mediaErrMsg}`,
+                        )
+                    } else {
+                        setUploadNotice(
+                            indexedChunksTotal > 0
+                                ? `Inspection saved (ID: ${backendInspectionId}) with ${uploadedCount} file(s) and ${indexedChunksTotal} indexed document chunk(s).`
+                                : uploadedCount > 0
+                                  ? `Inspection successfully saved to database (ID: ${backendInspectionId}) with ${uploadedCount} evidence file(s).`
+                                  : `Inspection successfully saved to database (ID: ${backendInspectionId}).`,
+                        )
+                    }
                 } catch (err: any) {
                     console.error('Failed to save inspection to backend:', err)
                     setUploadNotice(
@@ -577,14 +627,28 @@ function InspectionDashboard({
                                 </td>
 
                                 <td className="px-5 py-4">
-                                    <button
-                                        type="button"
-                                        onClick={() => setSelectedInspectionId(inspection.id)}
-                                        aria-label={`View ${inspection.title}`}
-                                        className="rounded-lg border border-blue-200 px-3 py-1.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-50"
-                                    >
-                                        View
-                                    </button>
+                                    <div className="flex items-center gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => setSelectedInspectionId(inspection.id)}
+                                            aria-label={`View ${inspection.title}`}
+                                            className="rounded-lg border border-blue-200 px-3 py-1.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-50"
+                                        >
+                                            View
+                                        </button>
+                                        {currentUser.role === 'admin' && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setInspectionToDelete(inspection)}
+                                                aria-label={`Delete ${inspection.title}`}
+                                                title="Delete inspection (Admin only)"
+                                                className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2.5 py-1.5 text-xs font-semibold text-red-600 transition hover:bg-red-50"
+                                            >
+                                                <Trash2 size={13} />
+                                                Delete
+                                            </button>
+                                        )}
+                                    </div>
                                 </td>
                             </tr>
                         )
@@ -899,6 +963,67 @@ function InspectionDashboard({
                     onCreate={handleCreateInspection}
                     sites={remoteSites.length > 0 ? remoteSites : DEMO_SITES}
                 />
+            )}
+
+            {inspectionToDelete && (
+                <div
+                    role="dialog"
+                    aria-label="Delete inspection confirmation"
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+                >
+                    <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+                        <div className="flex items-center gap-3">
+                            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-red-100 text-red-600">
+                                <Trash2 size={20} />
+                            </div>
+                            <div>
+                                <h3 className="text-base font-bold text-slate-900">
+                                    Delete Inspection?
+                                </h3>
+                                <p className="text-xs text-slate-500">
+                                    This action is permanent and restricted to Administrators.
+                                </p>
+                            </div>
+                        </div>
+
+                        <p className="mt-4 rounded-xl border border-red-100 bg-red-50/70 p-3.5 text-xs text-slate-700">
+                            Are you sure you want to permanently delete{' '}
+                            <strong className="font-semibold text-slate-900">
+                                "{inspectionToDelete.title}"
+                            </strong>{' '}
+                            and all attached media, uploaded document chunks, and findings?
+                        </p>
+
+                        {deleteInspectionError && (
+                            <p className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-xs font-medium text-red-600">
+                                {deleteInspectionError}
+                            </p>
+                        )}
+
+                        <div className="mt-5 flex items-center justify-end gap-2.5">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setInspectionToDelete(null)
+                                    setDeleteInspectionError(null)
+                                }}
+                                disabled={isDeletingInspection}
+                                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => void handleConfirmDeleteInspection()}
+                                disabled={isDeletingInspection}
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                            >
+                                <Trash2 size={13} />
+                                {isDeletingInspection ? 'Deleting...' : 'Confirm & Delete'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
             )}
         </div>
     )

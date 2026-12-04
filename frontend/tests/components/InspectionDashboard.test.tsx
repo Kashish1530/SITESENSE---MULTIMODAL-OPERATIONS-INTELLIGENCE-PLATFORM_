@@ -289,4 +289,34 @@ describe('InspectionDashboard', () => {
             screen.getByPlaceholderText('Search inspection name or ID...'),
         ).toBeInTheDocument()
     })
+
+    it('shows Delete button in All Inspections only to admin and removes inspection on confirm', async () => {
+        // Non-admin (supervisor) does not see Delete action
+        renderDashboard(supervisor)
+        openTab('All Inspections')
+        expect(screen.queryByRole('button', { name: /delete /i })).not.toBeInTheDocument()
+
+        cleanup()
+
+        // Admin sees Delete action and confirms deletion
+        const setInspections = vi.fn()
+        renderDashboard(admin, { setInspections })
+        openTab('All Inspections')
+
+        const firstDeleteBtn = screen.getByRole('button', {
+            name: `Delete ${INSPECTIONS[0].title}`,
+        })
+        fireEvent.click(firstDeleteBtn)
+
+        expect(
+            screen.getByRole('dialog', { name: 'Delete inspection confirmation' }),
+        ).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: /confirm & delete/i }))
+
+        expect(setInspections).toHaveBeenCalled()
+        const updater = setInspections.mock.calls[0][0]
+        const remaining = updater(INSPECTIONS)
+        expect(remaining.some((i: any) => i.id === INSPECTIONS[0].id)).toBe(false)
+    })
 })

@@ -219,4 +219,27 @@ describe('InspectionEvidenceUploader', () => {
         expect(screen.getByText('site-permit.docx')).toBeInTheDocument()
         expect(screen.getByText('walkthrough.mov')).toBeInTheDocument()
     })
+
+    it('accepts TXT, XLSX, Markdown, and JSON documents', () => {
+        render(<TestUploader />)
+
+        const txt = createFile('notes.txt', 'text/plain')
+        const xlsx = createFile(
+            'audit.xlsx',
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        )
+        const md = createFile('summary.md', 'text/markdown')
+        const jsonFile = createFile('telemetry.json', 'application/json')
+
+        fireEvent.change(
+            screen.getByLabelText('Choose evidence files'),
+            { target: { files: [txt, xlsx, md, jsonFile] } },
+        )
+
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+        expect(screen.getByText('notes.txt')).toBeInTheDocument()
+        expect(screen.getByText('audit.xlsx')).toBeInTheDocument()
+        expect(screen.getByText('summary.md')).toBeInTheDocument()
+        expect(screen.getByText('telemetry.json')).toBeInTheDocument()
+    })
 })

@@ -9,6 +9,8 @@ class MediaResponse(BaseModel):
 
     id: uuid.UUID
     inspection_id: uuid.UUID
+    site_id: Optional[uuid.UUID] = Field(default=None, description="Site identifier")
+    uploaded_by: Optional[uuid.UUID] = Field(default=None, description="Uploading user UUID")
     type: str = Field(..., description="Media type: image | video | doc")
     path: str = Field(..., description="Relative storage path")
     filename: Optional[str] = Field(default=None, description="Original uploaded filename")
@@ -17,8 +19,17 @@ class MediaResponse(BaseModel):
     metadata: Optional[Dict[str, Any]] = Field(
         default=None, description="Device, EXIF, dimensions, video FPS, or SHA256 checksum"
     )
+    quality_flag: str = Field(
+        default="passed",
+        description="Quality gate result: passed | blurry | too_dark | corrupt | duplicate",
+    )
+    quality_reason: Optional[str] = Field(
+        default=None,
+        description="Human-readable reason when flagged by quality gate",
+    )
     is_annotated: bool = Field(default=False, description="Whether visual bounding boxes are rendered")
     annotated_path: Optional[str] = Field(default=None, description="Storage path for annotated image")
+    annotated_url: Optional[str] = Field(default=None, description="Direct API annotated download link when annotated")
     download_url: str = Field(..., description="Direct API download link")
     created_at: datetime
     detection_summary: Optional[Dict[str, Any]] = Field(
@@ -45,5 +56,13 @@ class MediaBatchUploadResponse(BaseModel):
     uploaded: List[MediaResponse]
     total_uploaded: int
     errors: List[Dict[str, Any]] = Field(default_factory=list)
+    flagged_count: int = Field(
+        default=0,
+        description="Number of files flagged by the quality gate and excluded from AI inference",
+    )
+    flagged: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="Details of quality-flagged media (media_id, filename, quality_flag, quality_reason)",
+    )
     job_id: Optional[str] = Field(default=None, description="ID of queued Celery/Redis batch processing job")
-    status: str = Field(default="queued", description="Initial job status: queued | completed")
+    status: str = Field(default="queued", description="Initial job status: queued | completed | flagged")

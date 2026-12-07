@@ -26,6 +26,7 @@ export function getReviewQueue(
     if (
         reviewer.role !== 'admin' &&
         reviewer.role !== 'supervisor' &&
+        reviewer.role !== 'reviewer' &&
         reviewer.role !== 'manager'
     ) {
         return []
@@ -52,8 +53,8 @@ export function getReviewQueue(
 
             if (reviewer.role === 'admin') return true
 
-            if (reviewer.role === 'supervisor') {
-                return inspection.siteId === reviewer.siteId
+            if (reviewer.role === 'supervisor' || reviewer.role === 'reviewer') {
+                return !reviewer.siteId || inspection.siteId === reviewer.siteId
             }
 
             return directReportIds!.has(inspection.assignedToUserId)

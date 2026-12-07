@@ -399,7 +399,7 @@ def test_multiformat_batch_upload_and_persisted_metadata(client: TestClient, api
     monkeypatch.setattr(
         DocumentIngestionService,
         "ingest_media_document",
-        classmethod(lambda cls, db, media, site_id: {"ingested": True, "filename": media.filename, "chunks_created": 1}),
+        classmethod(lambda cls, db, media, site_id, **kwargs: {"ingested": True, "filename": media.filename, "chunks_created": 1}),
     )
 
     admin_token = get_token(client, api_test_setup["admin_email"])
@@ -491,3 +491,312 @@ def test_multiformat_batch_upload_and_persisted_metadata(client: TestClient, api
         assert "Forklift Safety Checklist Permit" in _extract_docx_text(tmp_path)
     finally:
         tmp_path.unlink(missing_ok=True)
+
+    # Verify native XLSX & TXT extraction and batch upload acceptance
+    from app.services.document_ingestion_service import _extract_xlsx_pages
+
+    xlsx_buf = io.BytesIO()
+    with zipfile.ZipFile(xlsx_buf, "w") as zf:
+        zf.writestr(
+            "xl/sharedStrings.xml",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="2" uniqueCount="2">'
+            "<si><t>Zone A</t></si><si><t>Helmet Missing</t></si></sst>",
+        )
+        zf.writestr(
+            "xl/worksheets/sheet1.xml",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            '<sheetData><row r="1">'
+            '<c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c>'
+            "</row></sheetData></worksheet>",
+        )
+    xlsx_bytes = xlsx_buf.getvalue()
+
+    with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as xf:
+        xf.write(xlsx_bytes)
+        x_path = Path(xf.name)
+    try:
+        x_pages = _extract_xlsx_pages(x_path)
+        assert len(x_pages) == 1
+        assert "Zone A | Helmet Missing" in x_pages[0]["text"]
+    finally:
+        x_path.unlink(missing_ok=True)
+
+    extra_res = client.post(
+        "/api/v1/media/batch-upload",
+        data={"inspection_id": insp_id},
+        files=[
+            ("files", ("notes.txt", b"Warehouse Aisle 4 hazard log", "text/plain")),
+            ("files", ("audit.xlsx", xlsx_bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")),
+            ("files", ("summary.md", b"# Daily Log\nAll exits clear", "text/markdown")),
+            ("files", ("metrics.tsv", b"zone\tstatus\nA\tok", "text/tab-separated-values")),
+        ],
+        headers=headers,
+    )
+    assert extra_res.status_code == 201
+    extra_body = extra_res.json()
+    assert extra_body["total_uploaded"] == 4
+    assert extra_body["errors"] == []
+    assert all(u["type"] == "doc" for u in extra_body["uploaded"])
+
+
+def test_m1_2_metadata_capture_exif_filtering_and_pipeline_traceability(client: TestClient, api_test_setup, monkeypatch):
+    """M1.2: Capture site_id, user, timestamp, device_type, EXIF GPS; query by site & date range; trace through findings."""
+    import io
+    from datetime import datetime, timedelta, timezone
+    from PIL import Image
+    from app.services.detection_service import DetectionService
+    from app.services.media_service import MediaService
+
+    monkeypatch.setattr(MediaService, "_enqueue_image_job", classmethod(lambda cls, **kwargs: None))
+
+    admin_token = get_token(client, api_test_setup["admin_email"])
+    headers = {"Authorization": f"Bearer {admin_token}"}
+    site_a_id = api_test_setup["site_id"]
+
+    # Create a second site to verify site isolation on GET /api/v1/media?site_id=
+    site_b_res = client.post(
+        "/api/v1/sites",
+        json={"name": "Secondary Plant B", "code": "SPB-002", "type": "warehouse", "location": "Austin"},
+        headers=headers,
+    )
+    assert site_b_res.status_code == 201
+    site_b_id = site_b_res.json()["id"]
+
+    insp_a = client.post("/api/v1/inspections", json={"site_id": site_a_id, "summary": "Site A M1.2"}, headers=headers).json()["id"]
+    insp_b = client.post("/api/v1/inspections", json={"site_id": site_b_id, "summary": "Site B M1.2"}, headers=headers).json()["id"]
+
+    # Build a JPEG containing EXIF Make/Model/DateTimeOriginal & GPSInfo (37.7749, -122.4194)
+    from PIL.TiffImagePlugin import IFDRational
+
+    img = Image.new("RGB", (64, 64), color=(100, 150, 200))
+    exif = Image.Exif()
+    exif[0x010F] = "Apple"  # Make
+    exif[0x0110] = "iPhone 15 Pro"  # Model
+    exif[0x0132] = "2026:12:07 10:15:30"
+    exif[0x9003] = "2026:12:07 10:15:30"
+    exif[0x8825] = {
+        1: "N",
+        2: (IFDRational(37, 1), IFDRational(46, 1), IFDRational(2964, 100)),
+        3: "W",
+        4: (IFDRational(122, 1), IFDRational(25, 1), IFDRational(984, 100)),
+    }
+    exif_buf = io.BytesIO()
+    img.save(exif_buf, format="JPEG", exif=exif.tobytes())
+    exif_jpg_bytes = exif_buf.getvalue()
+
+    # 1. Upload EXIF JPEG to Site A (device_type inferred from EXIF, GPS parsed from EXIF)
+    up_a = client.post(
+        "/api/v1/media/upload",
+        data={"inspection_id": insp_a},
+        files={"file": ("exif_site_a.jpg", exif_jpg_bytes, "image/jpeg")},
+        headers=headers,
+    )
+    assert up_a.status_code == 201
+    media_a = up_a.json()["media"]
+    assert media_a["site_id"] == site_a_id
+    assert media_a["uploaded_by"] is not None
+    assert media_a["created_at"] is not None
+    assert "iPhone 15 Pro" in media_a["metadata"]["device_type"]
+    assert media_a["metadata"]["captured_at"].startswith("2026-12-07T10:15:30")
+    assert abs(media_a["metadata"]["gps_latitude"] - 37.7749) < 0.01
+    assert abs(media_a["metadata"]["gps_longitude"] - (-122.4194)) < 0.01
+
+    # 2. Upload explicit device_type + GPS coords to Site B
+    plain_buf = io.BytesIO()
+    Image.new("RGB", (32, 32), color=(20, 40, 60)).save(plain_buf, format="JPEG")
+    up_b = client.post(
+        "/api/v1/media/batch-upload",
+        data={
+            "inspection_id": insp_b,
+            "device_type": "Drone Surveillance (Matrice 300)",
+            "gps_latitude": "30.2672",
+            "gps_longitude": "-97.7431",
+            "captured_at": "2026-12-06T08:00:00Z",
+        },
+        files=[("files", ("site_b_drone.jpg", plain_buf.getvalue(), "image/jpeg"))],
+        headers=headers,
+    )
+    assert up_b.status_code == 201
+    media_b = up_b.json()["uploaded"][0]
+    assert media_b["site_id"] == site_b_id
+    assert media_b["metadata"]["device_type"] == "Drone Surveillance (Matrice 300)"
+    assert media_b["metadata"]["gps"]["latitude"] == 30.2672
+    assert media_b["metadata"]["gps"]["longitude"] == -97.7431
+
+    # 3. Query filtering by site_id + date range returns exact matching media
+    today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    yesterday_utc = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
+    past_start = "2020-01-01"
+    past_end = "2020-01-02"
+
+    res_site_a = client.get(
+        f"/api/v1/media?site_id={site_a_id}&start_date={yesterday_utc}&end_date={today_utc}",
+        headers=headers,
+    )
+    assert res_site_a.status_code == 200
+    items_a = res_site_a.json()["items"]
+    assert any(item["id"] == media_a["id"] for item in items_a)
+    assert all(item["site_id"] == site_a_id for item in items_a)
+    assert not any(item["id"] == media_b["id"] for item in items_a)
+
+    res_out_of_range = client.get(
+        f"/api/v1/media?site_id={site_a_id}&start_date={past_start}&end_date={past_end}",
+        headers=headers,
+    )
+    assert res_out_of_range.status_code == 200
+    assert res_out_of_range.json()["total"] == 0
+
+    # 4. Downstream pipeline propagation: detect_media links Finding.media_id and returns media_metadata
+    monkeypatch.setattr(
+        DetectionService,
+        "run_inference_on_file",
+        classmethod(
+            lambda cls, path, conf_threshold=0.25, iou_threshold=0.45: (
+                [{"class_name": "person", "confidence": 0.92, "bbox": [5.0, 5.0, 50.0, 55.0]}],
+                12.5,
+            )
+        ),
+    )
+    det_res = client.post(
+        f"/api/v1/media/{media_a['id']}/detect",
+        json={"confidence_threshold": 0.25, "iou_threshold": 0.45, "save_annotated": False},
+        headers=headers,
+    )
+    assert det_res.status_code == 200
+    det_body = det_res.json()
+    assert det_body["media_metadata"]["site_id"] == site_a_id
+    assert det_body["media_metadata"]["uploaded_by"] == media_a["uploaded_by"]
+    assert "iPhone 15 Pro" in det_body["media_metadata"]["device_type"]
+    assert det_body["media_metadata"]["gps"]["latitude"] == media_a["metadata"]["gps"]["latitude"]
+
+    db = SessionLocal()
+    try:
+        m_row = db.query(Media).filter(Media.id == uuid.UUID(media_a["id"])).first()
+        assert m_row is not None and str(m_row.site_id) == site_a_id and m_row.uploaded_by is not None
+        f_row = db.query(Finding).filter(Finding.inspection_id == uuid.UUID(insp_a)).first()
+        assert f_row is not None and str(f_row.media_id) == media_a["id"]
+    finally:
+        db.close()
+
+
+def test_m1_3_async_job_queue_and_status_polling(client: TestClient, api_test_setup, monkeypatch):
+    """M1.3: Single & batch uploads (including docs) return immediately (<2s) with a job_id; polling tracks queued -> processing -> completed."""
+    import io
+    import time
+    from PIL import Image
+    from app.services.detection_service import DetectionService
+    from app.services.document_ingestion_service import DocumentIngestionService
+    from app.services.media_service import MediaService
+    from app.services.ocr_service import OCRService
+    from app.workers import image_tasks
+
+    monkeypatch.setattr(MediaService, "_is_redis_reachable", staticmethod(lambda *a, **kw: False))
+    monkeypatch.setattr(
+        DetectionService,
+        "detect_media",
+        classmethod(lambda cls, db, media_id, current_user, **kw: {
+            "model_version": "yolo_mock",
+            "total_detections": 2,
+            "class_counts": {"person": 2},
+            "violations_detected": 0,
+            "annotated_media_url": None,
+            "annotated_abs_path": None,
+            "inference_time_ms": 5.0,
+        }),
+    )
+    monkeypatch.setattr(
+        OCRService,
+        "process_annotated_image",
+        classmethod(lambda cls, db, media, annotated_image_path, site_id=None: {"report_id": str(uuid.uuid4())}),
+    )
+    monkeypatch.setattr(
+        DocumentIngestionService,
+        "ingest_media_document",
+        classmethod(lambda cls, db, media, site_id=None, **kw: {
+            "ingested": True,
+            "filename": media.filename,
+            "chunks_created": 3,
+            "retention_days": 30,
+        }),
+    )
+
+    admin_token = get_token(client, api_test_setup["admin_email"])
+    headers = {"Authorization": f"Bearer {admin_token}"}
+    site_id = api_test_setup["site_id"]
+    insp_id = client.post("/api/v1/inspections", json={"site_id": site_id, "summary": "M1.3 Async Job"}, headers=headers).json()["id"]
+
+    # Pause worker briefly inside run_single_media_pipeline so polling observes intermediate processing/queued states
+    orig_pipeline = image_tasks.run_single_media_pipeline
+
+    def _slow_pipeline(db, media_id, current_user, progress_callback=None):
+        time.sleep(0.15)
+        return orig_pipeline(db, media_id, current_user, progress_callback=progress_callback)
+
+    monkeypatch.setattr(image_tasks, "run_single_media_pipeline", _slow_pipeline)
+
+    # 1. Single PDF document upload returns immediately with a job_id (not blocking on chunking)
+    t0 = time.perf_counter()
+    up_doc = client.post(
+        "/api/v1/media/upload",
+        data={"inspection_id": insp_id},
+        files={"file": ("async_manual.txt", b"Warehouse hazard procedures", "text/plain")},
+        headers=headers,
+    )
+    dt_single = time.perf_counter() - t0
+    assert up_doc.status_code == 201
+    assert dt_single < 2.0
+    doc_job_id = up_doc.json()["job_id"]
+    assert doc_job_id is not None
+
+    # Poll until completed
+    final_doc_job = None
+    for _ in range(40):
+        poll = client.get(f"/api/v1/jobs/{doc_job_id}", headers=headers)
+        assert poll.status_code == 200
+        j = poll.json()
+        if j["status"] == "completed":
+            final_doc_job = j
+            break
+        time.sleep(0.05)
+    assert final_doc_job is not None
+    assert final_doc_job["progress"] == 100
+    assert final_doc_job["result_payload"]["total_doc_chunks"] == 3
+
+    # 2. Mixed batch upload (image + doc) returns immediately (<2s) with a job_id and completes via polling
+    img_buf = io.BytesIO()
+    Image.new("RGB", (32, 32), color=(20, 100, 180)).save(img_buf, format="JPEG")
+    t1 = time.perf_counter()
+    batch_res = client.post(
+        "/api/v1/media/batch-upload",
+        data={"inspection_id": insp_id},
+        files=[
+            ("files", ("site.jpg", img_buf.getvalue(), "image/jpeg")),
+            ("files", ("notes.txt", b"Forklift speed limit 5 mph", "text/plain")),
+        ],
+        headers=headers,
+    )
+    dt_batch = time.perf_counter() - t1
+    assert batch_res.status_code == 201
+    assert dt_batch < 2.0
+    batch_body = batch_res.json()
+    assert batch_body["status"] == "queued"
+    batch_job_id = batch_body["job_id"]
+    assert batch_job_id is not None
+
+    seen_statuses = set()
+    final_batch_job = None
+    for _ in range(40):
+        poll = client.get(f"/api/v1/jobs/{batch_job_id}", headers=headers)
+        assert poll.status_code == 200
+        j = poll.json()
+        seen_statuses.add(j["status"])
+        if j["status"] == "completed":
+            final_batch_job = j
+            break
+        time.sleep(0.05)
+    assert final_batch_job is not None
+    assert "completed" in seen_statuses
+    assert final_batch_job["result_payload"]["processed_count"] == 2
+    assert final_batch_job["result_payload"]["total_doc_chunks"] == 3

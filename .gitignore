@@ -90,3 +90,4 @@ Thumbs.db
 .paddlex/
 samples/output/*
 !samples/output/.gitkeep
+evals/latest_eval_report.json

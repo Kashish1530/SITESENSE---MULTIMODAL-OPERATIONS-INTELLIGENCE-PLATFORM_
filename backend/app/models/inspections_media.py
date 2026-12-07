@@ -144,6 +144,13 @@ class Media(Base):
         nullable=False,
         index=True,
     )
+    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sites.site_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+        doc="Site identifier associated with this media asset",
+    )
     filename: Mapped[Optional[str]] = mapped_column(
         "file_name", String(255), nullable=True, default="", doc="Original uploaded filename"
     )
@@ -230,8 +237,10 @@ class Media(Base):
         ext = ".mp4" if (self.type or "").lower() == "video" else ".jpg"
         candidate = f"{rel_dir}/annotated_{self.id}{ext}" if rel_dir else f"annotated_{self.id}{ext}"
         try:
-            abs_p = storage_service.get_absolute_path(candidate)
-            if abs_p.exists():
+            abs_p = storage_service.resolve_safe_path(candidate)
+            if abs_p.exists() and abs_p.is_file():
+                return candidate
+            if storage_service.file_exists(candidate):
                 return candidate
         except Exception:
             pass
@@ -254,11 +263,35 @@ class Media(Base):
 
     @property
     def quality_flag(self) -> Optional[str]:
-        return getattr(self, "_transient_quality_flag", None)
+        explicit = getattr(self, "_transient_quality_flag", None)
+        if explicit is not None:
+            return explicit
+        if isinstance(self.metadata_json, dict) and self.metadata_json.get("quality_flag"):
+            return str(self.metadata_json["quality_flag"])
+        return "passed"
 
     @quality_flag.setter
     def quality_flag(self, value: Optional[str]) -> None:
         self._transient_quality_flag = value
+        if value is not None:
+            meta = dict(self.metadata_json) if isinstance(self.metadata_json, dict) else {}
+            meta["quality_flag"] = str(value)
+            self.metadata_json = meta
+
+    @property
+    def quality_reason(self) -> Optional[str]:
+        if isinstance(self.metadata_json, dict):
+            return self.metadata_json.get("quality_reason")
+        return None
+
+    @quality_reason.setter
+    def quality_reason(self, value: Optional[str]) -> None:
+        meta = dict(self.metadata_json) if isinstance(self.metadata_json, dict) else {}
+        if value is None:
+            meta.pop("quality_reason", None)
+        else:
+            meta["quality_reason"] = str(value)
+        self.metadata_json = meta
 
     # Relationships
     inspection: Mapped["Inspection"] = relationship("Inspection", back_populates="media_items")
@@ -336,13 +369,22 @@ class Job(Base):
             kwargs["result_payload"] = kwargs.pop("result")
         if "error" in kwargs and "error_message" not in kwargs:
             kwargs["error_message"] = kwargs.pop("error")
-        self._transient_stage = kwargs.pop("current_stage", None)
+        stage_val = kwargs.pop("current_stage", None)
+        if stage_val is not None:
+            payload = dict(kwargs.get("result_payload") or {})
+            payload["stage"] = str(stage_val)
+            kwargs["result_payload"] = payload
+        self._transient_stage = stage_val
         kwargs.pop("updated_at", None)
         super().__init__(**kwargs)
 
     @property
     def job_id(self) -> uuid.UUID:
         return self.id
+
+    @property
+    def updated_at(self) -> Optional[datetime]:
+        return self.completed_at or self.started_at or self.created_at
 
     @property
     def current_stage(self) -> Optional[str]:
@@ -355,6 +397,10 @@ class Job(Base):
     @current_stage.setter
     def current_stage(self, value: Optional[str]) -> None:
         self._transient_stage = value
+        if value is not None:
+            payload = dict(self.result_payload) if isinstance(self.result_payload, dict) else {}
+            payload["stage"] = str(value)
+            self.result_payload = payload
 
     # Relationships
     inspection: Mapped[Optional["Inspection"]] = relationship("Inspection", back_populates="jobs")

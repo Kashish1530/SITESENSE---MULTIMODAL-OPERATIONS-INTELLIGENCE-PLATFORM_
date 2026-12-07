@@ -1,0 +1,78 @@
+{
+  "total_calibration_documents": 38,
+  "clean_documents": 32,
+  "noisy_ambiguous_documents": 6,
+  "selected_threshold": 0.85,
+  "selected_metrics": {
+    "threshold": 0.85,
+    "total_documents": 38,
+    "auto_approved_count": 32,
+    "review_queue_count": 6,
+    "auto_approval_rate_pct": 84.21,
+    "review_queue_rate_pct": 15.79,
+    "auto_approved_errors": 0,
+    "error_in_auto_approved_pct": 0.0
+  },
+  "sweep": [
+    {
+      "threshold": 0.5,
+      "total_documents": 38,
+      "auto_approved_count": 38,
+      "review_queue_count": 0,
+      "auto_approval_rate_pct": 100.0,
+      "review_queue_rate_pct": 0.0,
+      "auto_approved_errors": 6,
+      "error_in_auto_approved_pct": 15.79
+    },
+    {
+      "threshold": 0.65,
+      "total_documents": 38,
+      "auto_approved_count": 32,
+      "review_queue_count": 6,
+      "auto_approval_rate_pct": 84.21,
+      "review_queue_rate_pct": 15.79,
+      "auto_approved_errors": 0,
+      "error_in_auto_approved_pct": 0.0
+    },
+    {
+      "threshold": 0.75,
+      "total_documents": 38,
+      "auto_approved_count": 32,
+      "review_queue_count": 6,
+      "auto_approval_rate_pct": 84.21,
+      "review_queue_rate_pct": 15.79,
+      "auto_approved_errors": 0,
+      "error_in_auto_approved_pct": 0.0
+    },
+    {
+      "threshold": 0.85,
+      "total_documents": 38,
+      "auto_approved_count": 32,
+      "review_queue_count": 6,
+      "auto_approval_rate_pct": 84.21,
+      "review_queue_rate_pct": 15.79,
+      "auto_approved_errors": 0,
+      "error_in_auto_approved_pct": 0.0
+    },
+    {
+      "threshold": 0.9,
+      "total_documents": 38,
+      "auto_approved_count": 32,
+      "review_queue_count": 6,
+      "auto_approval_rate_pct": 84.21,
+      "review_queue_rate_pct": 15.79,
+      "auto_approved_errors": 0,
+      "error_in_auto_approved_pct": 0.0
+    },
+    {
+      "threshold": 0.95,
+      "total_documents": 38,
+      "auto_approved_count": 0,
+      "review_queue_count": 38,
+      "auto_approval_rate_pct": 0.0,
+      "review_queue_rate_pct": 100.0,
+      "auto_approved_errors": 0,
+      "error_in_auto_approved_pct": 0.0
+    }
+  ]
+}

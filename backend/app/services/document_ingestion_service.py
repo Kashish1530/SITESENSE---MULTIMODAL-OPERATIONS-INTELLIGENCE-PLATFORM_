@@ -12,6 +12,7 @@ import zipfile
 from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
+from app.config.settings import get_settings
 from app.models.inspections_media import Media
 from app.services.policy_ingestion_service import get_embedding_model
 from app.services.storage_service import storage_service
@@ -29,8 +30,20 @@ for _parent_idx in (2, 3):
 from genai.ingestion.chunker import create_document_chunks, validate_chunks
 from genai.ingestion.text_extractor import extract_pdf_text
 
-RETENTION_DAYS = 30
-INGESTIBLE_DOC_EXTENSIONS = {".pdf", ".docx", ".txt", ".md", ".csv", ".json"}
+RETENTION_DAYS = get_settings().DOCUMENT_RETENTION_DAYS
+INGESTIBLE_DOC_EXTENSIONS = {
+    ".pdf",
+    ".docx",
+    ".xlsx",
+    ".xlsm",
+    ".xls",
+    ".csv",
+    ".tsv",
+    ".txt",
+    ".md",
+    ".json",
+    ".log",
+}
 
 
 def _extract_docx_text(file_path: Path) -> str:
@@ -50,18 +63,69 @@ def _extract_docx_text(file_path: Path) -> str:
     return "\n".join(paragraphs).strip()
 
 
+def _extract_xlsx_pages(file_path: Path) -> List[Dict[str, Any]]:
+    """Extract readable sheet/row text from .xlsx/.xlsm without external dependencies."""
+    with zipfile.ZipFile(file_path, "r") as zf:
+        names = set(zf.namelist())
+        shared_strings: List[str] = []
+        if "xl/sharedStrings.xml" in names:
+            ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            for si in ss_root:
+                if si.tag.endswith("}si"):
+                    parts = [n.text for n in si.iter() if n.tag.endswith("}t") and n.text]
+                    shared_strings.append("".join(parts))
+
+        sheet_files = sorted(
+            n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")
+        )
+        pages: List[Dict[str, Any]] = []
+        for idx, sheet_name in enumerate(sheet_files, start=1):
+            sh_root = ET.fromstring(zf.read(sheet_name))
+            row_lines: List[str] = []
+            for row in sh_root.iter():
+                if not row.tag.endswith("}row"):
+                    continue
+                vals: List[str] = []
+                for cell in row:
+                    if not cell.tag.endswith("}c"):
+                        continue
+                    cell_type = cell.attrib.get("t", "")
+                    text_val = ""
+                    if cell_type == "inlineStr":
+                        text_val = "".join(
+                            n.text for n in cell.iter() if n.tag.endswith("}t") and n.text
+                        )
+                    else:
+                        v_node = next((n for n in cell if n.tag.endswith("}v")), None)
+                        if v_node is not None and v_node.text is not None:
+                            raw_v = v_node.text.strip()
+                            if cell_type == "s" and raw_v.isdigit():
+                                s_idx = int(raw_v)
+                                text_val = shared_strings[s_idx] if s_idx < len(shared_strings) else raw_v
+                            else:
+                                text_val = raw_v
+                    if text_val.strip():
+                        vals.append(text_val.strip())
+                if vals:
+                    row_lines.append(" | ".join(vals))
+            sheet_text = "\n".join(row_lines).strip()
+            if sheet_text:
+                pages.append({"page_number": idx, "text": sheet_text, "has_text": True})
+        return pages
+
+
 def _extract_pages_for_file(file_path: Path) -> List[Dict[str, Any]]:
-    """Extract page-level text from a PDF, DOCX, or plain-text document."""
+    """Extract page-level text from PDF, DOCX, Excel, or plain-text documents."""
     suffix = file_path.suffix.lower()
     if suffix == ".pdf":
         pages = extract_pdf_text(file_path)
-        if pages and any(p.get("has_text") for p in pages):
+        if pages and all(p.get("has_text") for p in pages):
             return pages
 
         try:
-            import fitz
+            import pymupdf
 
-            doc = fitz.open(str(file_path))
+            doc = pymupdf.open(str(file_path))
             fitz_pages: List[Dict[str, Any]] = []
             for idx in range(len(doc)):
                 txt = (doc[idx].get_text() or "").strip()
@@ -71,9 +135,18 @@ def _extract_pages_for_file(file_path: Path) -> List[Dict[str, Any]]:
                     "has_text": bool(txt),
                 })
             doc.close()
-            return fitz_pages
+
+            if fitz_pages and all(p.get("has_text") for p in fitz_pages):
+                return fitz_pages
+
+            from app.services.preprocessing_service import PreprocessingService
+
+            ocr_pages = PreprocessingService.extract_scanned_pdf_pages_via_ocr(
+                file_path, existing_pages=fitz_pages or pages
+            )
+            return ocr_pages
         except Exception as exc:
-            logger.warning(f"PyMuPDF fallback failed for {file_path.name}: {exc}")
+            logger.warning(f"PyMuPDF / scanned-PDF OCR fallback failed for {file_path.name}: {exc}")
             return pages or []
 
     if suffix == ".docx":
@@ -86,7 +159,29 @@ def _extract_pages_for_file(file_path: Path) -> List[Dict[str, Any]]:
             logger.warning(f"DOCX extraction failed for {file_path.name}: {exc}")
             return []
 
-    if suffix in {".txt", ".md", ".csv", ".json"}:
+    if suffix in {".xlsx", ".xlsm"}:
+        try:
+            return _extract_xlsx_pages(file_path)
+        except Exception as exc:
+            logger.warning(f"XLSX extraction failed for {file_path.name}: {exc}")
+            return []
+
+    if suffix == ".xls":
+        try:
+            import pandas as pd
+
+            sheets = pd.read_excel(file_path, sheet_name=None)
+            pages: List[Dict[str, Any]] = []
+            for idx, (sheet_name, df) in enumerate(sheets.items(), start=1):
+                txt = df.dropna(how="all").to_csv(index=False).strip()
+                if txt:
+                    pages.append({"page_number": idx, "text": f"[{sheet_name}]\n{txt}", "has_text": True})
+            return pages
+        except Exception as exc:
+            logger.warning(f"XLS extraction skipped for {file_path.name}: {exc}")
+            return []
+
+    if suffix in {".txt", ".md", ".csv", ".tsv", ".json", ".log"}:
         raw_text = file_path.read_text(encoding="utf-8", errors="ignore").strip()
         if not raw_text:
             return []
@@ -186,9 +281,11 @@ class DocumentIngestionService:
     def cleanup_expired_document_chunks(
         cls,
         db: Session,
-        retention_days: int = RETENTION_DAYS,
+        retention_days: Optional[int] = None,
     ) -> Dict[str, int]:
         """Delete `document_chunks` (and orphaned `document` rows + storage files) older than `retention_days`."""
+        if retention_days is None:
+            retention_days = get_settings().DOCUMENT_RETENTION_DAYS
         try:
             bind = db.get_bind()
             inspector = inspect(bind)
@@ -252,9 +349,13 @@ class DocumentIngestionService:
         db: Session,
         media: Media,
         site_id: Optional[uuid.UUID] = None,
+        run_cleanup: bool = True,
+        defer_refresh: bool = False,
+        is_new_media: bool = False,
     ) -> Dict[str, Any]:
         """Extract text, chunk, embed, and store an uploaded document in `document` & `document_chunks`."""
-        cls.cleanup_expired_document_chunks(db)
+        if run_cleanup:
+            cls.cleanup_expired_document_chunks(db)
 
         bind = db.get_bind()
         inspector = inspect(bind)
@@ -296,8 +397,9 @@ class DocumentIngestionService:
         now_utc = datetime.now(timezone.utc)
         dialect_name = bind.dialect.name if bind is not None else ""
 
-        db.execute(text("DELETE FROM document_chunks WHERE doc_id = :doc_id"), {"doc_id": doc_id})
-        db.execute(text("DELETE FROM document WHERE doc_id = :doc_id"), {"doc_id": doc_id})
+        if not is_new_media:
+            db.execute(text("DELETE FROM document_chunks WHERE doc_id = :doc_id"), {"doc_id": doc_id})
+            db.execute(text("DELETE FROM document WHERE doc_id = :doc_id"), {"doc_id": doc_id})
 
         db.execute(
             text(
@@ -356,31 +458,63 @@ class DocumentIngestionService:
                     "retrieval_score": 1.0,
                     "content": chunk["text"],
                     "page_number": chunk["page_number"],
-                    "section_heading": f"Page {chunk['page_number']}",
+                    "section_heading": chunk.get("section_heading") or f"Page {chunk['page_number']}",
                     "embeddings": vec_str,
                     "embedding_id": chunk["chunk_id"],
                     "created_at": now_utc,
                 },
             )
 
+        extraction_summary: Dict[str, Any] = {}
+        if inspector.has_table("extractions"):
+            full_text = "\n".join(str(p.get("text") or "") for p in pages if p.get("has_text")).strip()
+            low_t = full_text.lower()
+            if any(
+                kw in low_t
+                for kw in ("delivery note", "work permit", "invoice", "bill of lading", "inspection checklist", "safety signoff")
+            ):
+                try:
+                    import os
+                    from genai.extraction.document_extractor import DocumentExtractor
+
+                    extractor = DocumentExtractor()
+                    ext_res = extractor.extract_from_text(
+                        full_text,
+                        use_llm=bool(get_settings().GROQ_API_KEY and not os.getenv("PYTEST_CURRENT_TEST")),
+                    )
+                    if ext_res.get("success"):
+                        saved_stats = extractor.save_to_db(db, media.id, ext_res)
+                        extraction_summary = {
+                            "extracted_fields_count": saved_stats["total_saved"],
+                            "auto_approved_fields_count": saved_stats["auto_approved_fields"],
+                            "review_queue_fields_count": saved_stats["queued_for_review"],
+                            "extraction_auto_approved": bool(ext_res.get("auto_approved")),
+                            "low_confidence_fields": ext_res.get("low_confidence_fields", []),
+                        }
+                except Exception as ext_exc:
+                    logger.warning(f"Structured extraction skipped for '{filename}': {ext_exc}")
+
+        retention_days = get_settings().DOCUMENT_RETENTION_DAYS
         meta = dict(media.metadata_json) if isinstance(media.metadata_json, dict) else {}
         meta.update({
             "document_ingested": True,
             "doc_id": doc_id,
             "chunks_created": len(chunks),
             "pages_extracted": len(pages),
-            "retention_days": RETENTION_DAYS,
-            "expires_at": (now_utc + timedelta(days=RETENTION_DAYS)).isoformat(),
+            "retention_days": retention_days,
+            "expires_at": (now_utc + timedelta(days=retention_days)).isoformat(),
+            **extraction_summary,
         })
         media.metadata_json = meta
         db.commit()
 
-        try:
-            from agentic.tools.search_policies import refresh_hybrid_search
+        if not defer_refresh:
+            try:
+                from agentic.tools.search_policies import refresh_hybrid_search
 
-            refresh_hybrid_search()
-        except Exception:
-            pass
+                refresh_hybrid_search()
+            except Exception:
+                pass
 
         logger.info(
             f"Ingested uploaded document '{filename}' (doc_id={doc_id}) into {len(chunks)} document_chunks."
@@ -391,5 +525,6 @@ class DocumentIngestionService:
             "filename": filename,
             "pages_extracted": len(pages),
             "chunks_created": len(chunks),
-            "retention_days": RETENTION_DAYS,
+            "retention_days": retention_days,
+            **extraction_summary,
         }

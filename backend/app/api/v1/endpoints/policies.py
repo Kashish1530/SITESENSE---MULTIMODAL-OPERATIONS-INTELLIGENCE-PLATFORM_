@@ -195,12 +195,27 @@ def get_uploaded_document_content(
 )
 def delete_uploaded_document(
     doc_id: str,
-    _admin: User = Depends(require_admin),
+    admin_user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     res = DocumentIngestionService.delete_document_everywhere(db=db, doc_id=doc_id)
     if not res.get("found"):
         raise HTTPException(status_code=404, detail="Uploaded document not found.")
+    try:
+        from app.services.audit_service import AuditService
+
+        parsed_doc_uuid = uuid.UUID(str(doc_id)) if len(str(doc_id)) == 36 else None
+        AuditService.record_event(
+            db,
+            action="delete_document",
+            entity_type="document",
+            entity_id=parsed_doc_uuid,
+            user_id=admin_user.id,
+            details={"doc_id": str(doc_id), "result": res},
+            commit=True,
+        )
+    except Exception:
+        pass
     return {
         "success": True,
         "message": "Uploaded document, chunks, and stored files were permanently deleted.",
@@ -469,7 +484,7 @@ def get_policy_file(
 )
 def delete_policy(
     policy_id: uuid.UUID,
-    _admin: User = Depends(require_admin),
+    admin_user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     policy = db.query(Policy).filter(Policy.id == policy_id).first()
@@ -477,11 +492,23 @@ def delete_policy(
         raise HTTPException(status_code=404, detail="Policy document not found.")
 
     rel_path = policy.file_path
+    policy_title = policy.title
+    policy_src = policy.source_file
 
     # 1. Detach any rules referencing this policy and purge all chunks + policy row
     db.query(Rule).filter(Rule.policy_id == policy_id).update({"policy_id": None}, synchronize_session=False)
     db.query(PolicyChunk).filter(PolicyChunk.policy_id == policy_id).delete(synchronize_session=False)
     db.delete(policy)
+    from app.services.audit_service import AuditService
+
+    AuditService.record_event(
+        db,
+        action="delete_policy",
+        entity_type="policy",
+        entity_id=policy_id,
+        user_id=admin_user.id,
+        details={"title": policy_title, "source_file": policy_src},
+    )
     db.commit()
 
     # 2. Clean up disk and MinIO storage
@@ -501,6 +528,6 @@ def delete_policy(
 
     return {
         "success": True,
-        "message": f"Policy '{policy.title}' and all associated vector chunks were deleted from everywhere.",
+        "message": f"Policy '{policy_title}' and all associated vector chunks were deleted from everywhere.",
         "deleted_id": str(policy_id),
     }

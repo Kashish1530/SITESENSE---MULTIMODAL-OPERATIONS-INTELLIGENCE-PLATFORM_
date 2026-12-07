@@ -68,7 +68,9 @@ function getInitialUserId(): string | null {
 }
 
 function getDefaultPage(user: DemoUser): string {
-  return user.role === 'employee' ? 'My Dashboard' : 'Overview'
+  if (user.role === 'employee') return 'My Dashboard'
+  if (user.role === 'reviewer') return 'Review Queue'
+  return 'Overview'
 }
 
 function getNextNumber(
@@ -544,7 +546,7 @@ function AppContent() {
       return null
     }
 
-    const fallbackSupervisor = users.find(u => u.role === 'supervisor')
+    const fallbackSupervisor = users.find(u => u.role === 'reviewer' || u.role === 'supervisor')
     const supervisorId = manager.supervisorId || fallbackSupervisor?.id || null
     const siteId = manager.siteId || '3591c762-1cb9-4fd4-9be0-f15ca5514c64'
 
@@ -677,6 +679,12 @@ function AppContent() {
           onPreviewUser={handlePreviewUser}
         />
       )
+    }
+    if (activePage === 'Team' && user.role === 'manager') {
+      return <ManagerDashboard currentUser={user} users={users} />
+    }
+    if (activePage === 'Team' && user.role === 'supervisor') {
+      return <SupervisorDashboard currentUser={user} users={users} />
     }
 
     if (activePage === 'My Tasks' && user.role === 'employee') {

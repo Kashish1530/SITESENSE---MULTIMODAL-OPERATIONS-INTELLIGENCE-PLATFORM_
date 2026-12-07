@@ -22,6 +22,8 @@ class JobResponse(BaseModel):
     result_payload: Optional[Dict[str, Any]] = None
     error_message: Optional[str] = None
     created_at: Optional[datetime] = None
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)

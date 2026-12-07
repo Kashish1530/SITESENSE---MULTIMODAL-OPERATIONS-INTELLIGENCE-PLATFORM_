@@ -97,10 +97,16 @@ export default function Header({
     const headerTitle =
         isFieldSupervisor && activePage === 'My Dashboard'
             ? 'Field Supervisor Dashboard'
-            : activePage
+            : currentUser.role === 'reviewer' && activePage === 'Review Queue'
+                ? 'Compliance Review Queue'
+                : activePage
     const headerSubtitle = isFieldSupervisor
         ? 'Capture site data, upload inspections and track processing status'
-        : 'Monitor site compliance, AI inspections, and policy intelligence'
+        : currentUser.role === 'reviewer'
+            ? 'Verify flagged compliance findings, low-confidence detections, and policy extractions'
+            : currentUser.role === 'manager'
+                ? 'Monitor assigned teams, site pass rates, and inspection remediation'
+                : 'Monitor site compliance, AI inspections, and policy intelligence'
 
     const roleConfig = useMemo(() => getRoleConfig(currentUser.role), [currentUser.role])
 

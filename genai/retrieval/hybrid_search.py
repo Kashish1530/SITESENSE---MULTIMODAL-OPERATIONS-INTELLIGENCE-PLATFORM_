@@ -1,27 +1,35 @@
 
 from collections import defaultdict
+from pathlib import Path
+import sys
 from typing import Dict, List, Tuple
 import re
 import time
 
-# BM25 keyword search commented out — retrieval uses Cosine Similarity only
-# from genai.retrieval.bm25_search import BM25Search
+_BACKEND_DIR = str(Path(__file__).resolve().parents[2] / "backend")
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
+
+from app.config.settings import get_settings as _get_settings
+from agentic.tracing_bridge import trace_span
+from genai.retrieval.bm25_search import BM25Search
 from genai.retrieval.pgvector_search import semantic_search
 from genai.retrieval.reranker import CrossEncoderReranker
 from genai.retrieval.query_analyzer import QueryAnalyzer
 
 
 # ==================================================
-# CONFIGURATION
+# CONFIGURATION (defaults backed by centralized Settings)
 # ==================================================
 
-RRF_K = 60
+_SETTINGS = _get_settings()
+RRF_K = _SETTINGS.RETRIEVAL_RRF_K
 
-CANDIDATE_COUNT = 20
-KEYWORD_CANDIDATE_COUNT = 40
+CANDIDATE_COUNT = _SETTINGS.RETRIEVAL_CANDIDATE_COUNT
+KEYWORD_CANDIDATE_COUNT = _SETTINGS.RETRIEVAL_KEYWORD_CANDIDATE_COUNT
 
-DEFAULT_TOP_K = 5
-EXPANDED_MAX_VARIANTS = 3
+DEFAULT_TOP_K = _SETTINGS.RETRIEVAL_TOP_K
+EXPANDED_MAX_VARIANTS = _SETTINGS.RETRIEVAL_EXPANDED_MAX_VARIANTS
 
 
 # ==================================================
@@ -207,6 +215,10 @@ def reciprocal_rank_fusion(
 
             if chunk_id not in documents:
                 documents[chunk_id] = result.copy()
+            else:
+                for key in ("similarity", "bm25_score", "section_heading", "file_path", "document_title"):
+                    if key not in documents[chunk_id] and result.get(key) is not None:
+                        documents[chunk_id][key] = result[key]
 
     ranked_chunks = sorted(
         scores.items(),
@@ -248,10 +260,8 @@ class HybridSearch:
 
     def __init__(self):
 
-        # BM25 keyword search commented out — Cosine Similarity only
-        # print("Initializing BM25 search...")
-        # self.bm25 = BM25Search()
-        self.bm25 = None
+        print("Initializing BM25 search...")
+        self.bm25 = BM25Search()
 
         print("Initializing query analyzer...")
         self.query_analyzer = QueryAnalyzer()
@@ -262,7 +272,7 @@ class HybridSearch:
         print("Initializing cross-encoder reranker...")
         self.reranker = CrossEncoderReranker()
 
-        print("Cosine-similarity retrieval initialized.")
+        print("Hybrid retrieval initialized.")
 
     # --------------------------------------------------
     # RETRIEVE ONE QUERY
@@ -274,32 +284,46 @@ class HybridSearch:
         candidate_count: int,
         source_prefix: str = "",
     ) -> List[Tuple[str, list]]:
-        """
-        Execute dense Cosine Similarity retrieval for one query.
-        (BM25 keyword retrieval is commented out.)
-        """
+        """Execute both Dense pgvector and BM25 keyword retrieval for one query."""
 
-        dense_results = semantic_search(
-            query=query,
-            top_k=candidate_count,
-        )
+        with trace_span(
+            "retrieval",
+            "retrieval.dense_pgvector",
+            {"candidate_count": candidate_count, "prefix": source_prefix or "primary"},
+        ) as dense_span:
+            dense_results = semantic_search(
+                query=query,
+                top_k=candidate_count,
+            )
+            if dense_span is not None:
+                dense_span.set_attribute("hits", len(dense_results))
 
-        # BM25 keyword search commented out — Cosine Similarity only
-        # bm25_results = self.bm25.search(
-        #     query=query,
-        #     top_k=candidate_count,
-        # )
+        with trace_span(
+            "retrieval",
+            "retrieval.bm25",
+            {"candidate_count": candidate_count, "prefix": source_prefix or "primary"},
+        ) as bm25_span:
+            bm25_results = (
+                self.bm25.search(
+                    query=query,
+                    top_k=candidate_count,
+                )
+                if self.bm25 is not None
+                else []
+            )
+            if bm25_span is not None:
+                bm25_span.set_attribute("hits", len(bm25_results))
 
         if source_prefix:
             dense_source = f"{source_prefix}_dense"
-            # bm25_source = f"{source_prefix}_bm25"
+            bm25_source = f"{source_prefix}_bm25"
         else:
             dense_source = "dense"
-            # bm25_source = "bm25"
+            bm25_source = "bm25"
 
         return [
             (dense_source, dense_results),
-            # (bm25_source, bm25_results),
+            (bm25_source, bm25_results),
         ]
 
     # --------------------------------------------------
@@ -309,9 +333,12 @@ class HybridSearch:
     def search(
         self,
         query: str,
-        top_k: int = DEFAULT_TOP_K,
+        top_k: int | None = None,
         strategy: str = None,
     ) -> List[Dict]:
+        s = _get_settings()
+        if top_k is None:
+            top_k = s.RETRIEVAL_TOP_K
 
         if not isinstance(query, str) or not query.strip():
             raise ValueError("Query cannot be empty.")
@@ -368,7 +395,7 @@ class HybridSearch:
             ranked_lists.extend(
                 self._retrieve_one_query(
                     query=query,
-                    candidate_count=CANDIDATE_COUNT,
+                    candidate_count=s.RETRIEVAL_CANDIDATE_COUNT,
                 )
             )
 
@@ -381,7 +408,7 @@ class HybridSearch:
             ranked_lists.extend(
                 self._retrieve_one_query(
                     query=query,
-                    candidate_count=KEYWORD_CANDIDATE_COUNT,
+                    candidate_count=s.RETRIEVAL_KEYWORD_CANDIDATE_COUNT,
                     source_prefix="keyword",
                 )
             )
@@ -411,7 +438,7 @@ class HybridSearch:
                 ranked_lists.extend(
                     self._retrieve_one_query(
                         query=search_query,
-                        candidate_count=CANDIDATE_COUNT,
+                        candidate_count=s.RETRIEVAL_CANDIDATE_COUNT,
                         source_prefix=prefix,
                     )
                 )
@@ -426,20 +453,24 @@ class HybridSearch:
         # Therefore this is a safe upper bound for the
         # number of unique candidates before fusion.
 
+        candidate_count = s.RETRIEVAL_CANDIDATE_COUNT
+        keyword_candidate_count = s.RETRIEVAL_KEYWORD_CANDIDATE_COUNT
+        rrf_k = s.RETRIEVAL_RRF_K
+
         fusion_candidate_limit = (
-            CANDIDATE_COUNT * len(ranked_lists)
+            candidate_count * len(ranked_lists)
             if selected_strategy == "EXPANDED"
             else (
-                KEYWORD_CANDIDATE_COUNT * len(ranked_lists) // 2
+                keyword_candidate_count * len(ranked_lists) // 2
                 if selected_strategy == "KEYWORD_FOCUSED"
-                else CANDIDATE_COUNT
+                else candidate_count
             )
         )
 
         fused_results = reciprocal_rank_fusion(
             ranked_lists=ranked_lists,
             top_k=max(1, fusion_candidate_limit),
-            rrf_k=RRF_K,
+            rrf_k=rrf_k,
         )
 
         print("Retrieval sources:", len(ranked_lists))
@@ -449,11 +480,18 @@ class HybridSearch:
         # CROSS-ENCODER RERANKING
         # --------------------------------------------------
 
-        reranked_results = self.reranker.rerank(
-            query=query,
-            documents=fused_results,
-            top_k=top_k,
-        )
+        with trace_span(
+            "retrieval",
+            "retrieval.cross_encoder_rerank",
+            {"candidate_count": len(fused_results), "top_k": top_k},
+        ) as rerank_span:
+            reranked_results = self.reranker.rerank(
+                query=query,
+                documents=fused_results,
+                top_k=top_k,
+            )
+            if rerank_span is not None:
+                rerank_span.set_attribute("final_hits", len(reranked_results))
 
         elapsed_ms = (
             time.perf_counter() - start_time

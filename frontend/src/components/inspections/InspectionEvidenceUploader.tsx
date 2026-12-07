@@ -132,7 +132,7 @@ export default function InspectionEvidenceUploader({
                     Drag and drop evidence files here
                 </p>
                 <p className="mt-1 text-sm text-gray-500">
-                    JPEG, PNG, WebP, MP4, MOV, WebM, PDF, DOCX, XLSX and CSV
+                    JPEG, PNG, WebP, MP4, MOV, WebM, PDF, DOCX, TXT, XLSX and CSV
                 </p>
 
                 <div className="mt-4 flex flex-wrap justify-center gap-3">
@@ -142,7 +142,7 @@ export default function InspectionEvidenceUploader({
                         <input
                             type="file"
                             multiple
-                            accept="image/jpeg,image/png,image/webp,image/bmp,image/tiff,video/mp4,video/quicktime,.mov,video/webm,application/pdf,.docx,.doc,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,.xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
+                            accept="image/jpeg,image/png,image/webp,image/bmp,image/tiff,video/mp4,video/quicktime,.mov,video/x-msvideo,.avi,video/x-matroska,.mkv,video/webm,application/pdf,.docx,.doc,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,.xlsx,.xlsm,.xls,.csv,.tsv,.txt,.md,.json,.log,.rtf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,text/tab-separated-values,text/plain,text/markdown,application/json"
                             disabled={disabled}
                             onChange={handleInputChange}
                             className="sr-only"

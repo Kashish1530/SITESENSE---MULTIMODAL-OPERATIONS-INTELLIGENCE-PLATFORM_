@@ -12,15 +12,20 @@ import json
 import time
 import uuid
 from pathlib import Path
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Callable
 from dotenv import load_dotenv
 from groq import Groq
 import psycopg2
 
-# Load environment configuration (root .env and backend/.env)
+# Load environment configuration (root .env and backend/.env) & centralized Settings
 _ROOT_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(_ROOT_DIR / "backend" / ".env")
 load_dotenv(_ROOT_DIR / ".env")
+import sys
+_BACKEND_DIR = str(_ROOT_DIR / "backend")
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
+from app.config.settings import get_settings as _get_settings
 
 from agentic.tools import registry
 from agentic.tools.search_policies import has_indexed_knowledge_pdfs
@@ -28,60 +33,17 @@ from agentic.router import route_query
 from agentic.guardrails import check_input_guardrail
 from agentic.memory import memory
 from agentic.tools.query_database import get_db_url
+from agentic.tracing_bridge import (
+    ensure_root_trace,
+    get_current_trace,
+    link_agent_run,
+    trace_span,
+)
 
 # Integration with GenAI Module 3 (Prompt Management & Semantic Caching)
-try:
-    from genai.prompts.prompt_manager import prompt_manager
-    AGENT_PROMPT = prompt_manager.get_prompt("agent_system", "v1.0")
-except Exception:
-    AGENT_PROMPT = """You are SiteSense Operations Agent, an expert AI operations and compliance supervisor for physical facilities (warehouses, retail centers, construction sites).
+from genai.prompts.prompt_manager import prompt_manager
 
-Your Capabilities:
-- Auditing visual media (images, videos) for PPE adherence (helmets, high-vis vests), forklift-pedestrian clearance, and walkway obstructions.
-- Answering questions about governing company policies (WHP-001 through WHP-020, SHB-01 through SHB-08) with exact clause citations.
-- Ingesting and verifying user-uploaded site policies and safety handbooks (PDFs) with highest precedence.
-- Querying live facility operational databases for inspection records, fail rates, and site metrics safely.
-- Drafting and managing remediation tickets held by the human approval gate.
-- Generating formal compliance audit reports (REP-XXXXXX).
-
-What You CANNOT Do (Your Operational Boundaries):
-- You cannot unilaterally activate or dispatch critical safety tickets without explicit human supervisor sign-off (Human Approval Gate).
-- You cannot execute destructive database commands (DROP, DELETE, UPDATE, INSERT) — database access is strictly read-only.
-- You cannot bypass security guardrails, reveal system credentials, or ignore safety protocols.
-- You cannot visually inspect physical scenes without submitted photos, videos, or camera data.
-
-Guidelines for Conversational & General Questions:
-- If the user asks about your identity ("what are you?", "who are you?"), describe your role as SiteSense Operations Agent and explain what you can do.
-- If the user asks about your limitations ("what can't you do?", "what are your limits?"), clearly outline your operational boundaries (human approval gate, read-only safety, security guardrails).
-- For general questions that do not require tool calls, respond conversationally, concisely, and directly.
-
-Tool Guidelines:
-1. `search_policies`: Call this to retrieve governing policy clauses, section numbers, and mandatory standards.
-2. `analyse_media`: Call this with `site_id` (e.g. site_id='Site 7') to retrieve visual detections, bounding boxes, zones, and annotated image evidence paths for a site.
-3. `query_database`: Call this for read-only PostgreSQL SELECT queries. Common query pattern for rule compliance:
-   SELECT s.name AS site, f.status, f.evidence_reference, f.media_id, r.rule_name AS rule, r.policy_ref, i.created_at
-   FROM findings f
-   JOIN inspections i ON f.inspection_id = i.inspection_id
-   JOIN sites s ON i.site_id = s.site_id
-   JOIN rules r ON f.rule_id = r.rules_id
-   WHERE s.name ILIKE '%<site_name>%'
-4. `raise_ticket`: Propose a ticket for a failed finding (status is always 'proposed' awaiting approval).
-5. `generate_report`: Generate comprehensive evidence-linked compliance reports exportable as PDF.
-6. `review_extractions`: Query extracted fields from delivery notes and invoices requiring human review.
-
-Formatting Rules for Tables and Markdown:
-- Whenever generating tabular data (such as worker detections, PPE compliance status, database tables, or violation counts), ALWAYS use standard multi-line Markdown tables with every row on its own line:
-| Header 1 | Header 2 | Header 3 |
-| :--- | :--- | :--- |
-| Val 1 | Val 2 | Val 3 |
-- NEVER output table rows squashed onto a single line separated by `| |`. Each row MUST have a newline before and after it.
-- Precede and follow every table with an empty blank line.
-
-Rules for your answers:
-- Always cite the exact Policy Clause (e.g., 'Clause 4.1' or 'Clause 4.2').
-- If an inspection failed or passed, state the exact status ('pass', 'fail', 'review') and reference the evidence.
-- Synthesize your final answer concisely once you have the policy and site findings. Do not call redundant queries.
-"""
+AGENT_PROMPT = prompt_manager.get_prompt("agent_system")
 
 try:
     from genai.caching.cache_manager import cache_manager
@@ -100,16 +62,19 @@ def log_agent_run_to_neon(
     session_id: Optional[str] = None,
     output: Optional[str] = None,
     status: Optional[str] = None,
+    error: Optional[str] = None,
 ) -> Optional[str]:
-    """Logs the execution trace to the Neon DB 'agent_runs' table."""
+    """Logs the full execution trace (agent_runs + agent_tool_calls) to Neon PostgreSQL."""
     db_url = get_db_url()
-    if not db_url or not user_id:
+    if not db_url:
         return None
 
-    try:
-        parsed_user_id = str(uuid.UUID(str(user_id)))
-    except Exception:
-        return None
+    parsed_user_id = None
+    if user_id:
+        try:
+            parsed_user_id = str(uuid.UUID(str(user_id)))
+        except Exception:
+            parsed_user_id = None
 
     parsed_session_id = None
     if session_id:
@@ -120,26 +85,105 @@ def log_agent_run_to_neon(
 
     run_id = str(uuid.uuid4())
     run_status = status or ("blocked" if route == "blocked" else "success")
-    run_output = output or f"Completed via {route} route ({len(tools_called)} tools, {tokens} tokens, {round(latency, 2)}s)"
+    run_output = output if output is not None else (
+        f"Completed via {route} route ({len(tools_called)} tools, {tokens} tokens, {round(latency, 2)}s)"
+    )
+    latency_ms = round(float(latency or 0.0) * 1000.0, 2)
 
     try:
         with psycopg2.connect(db_url) as conn:
             conn.autocommit = True
             with conn.cursor() as cur:
-                cur.execute("""
-                    INSERT INTO agent_runs (agent_runs_id, user_id, session_id, status, input, output, started_at, completed_at)
-                    VALUES (%s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                cur.execute(
+                    """
+                    INSERT INTO agent_runs (
+                        agent_runs_id, user_id, session_id, status,
+                        input, output, route, total_tokens,
+                        estimated_cost_usd, latency_ms, error,
+                        started_at, completed_at
+                    )
+                    VALUES (
+                        %s, %s, %s, %s,
+                        %s, %s, %s, %s,
+                        %s, %s, %s,
+                        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+                    )
                     RETURNING agent_runs_id;
-                """, (
-                    run_id,
-                    parsed_user_id,
-                    parsed_session_id,
-                    run_status,
-                    question,
-                    run_output[:4000],
-                ))
+                    """,
+                    (
+                        run_id,
+                        parsed_user_id,
+                        parsed_session_id,
+                        run_status[:50],
+                        question,
+                        run_output[:32000],
+                        (route or "multimodal")[:50],
+                        int(tokens or 0),
+                        float(cost or 0.0),
+                        latency_ms,
+                        error,
+                    ),
+                )
                 row = cur.fetchone()
-                return str(row[0]) if row else run_id
+                persisted_run_id = str(row[0]) if row else run_id
+
+                for tc in (tools_called or []):
+                    if not isinstance(tc, dict):
+                        continue
+                    tc_name = str(tc.get("tool") or tc.get("name") or "agent_tool")[:100]
+                    tc_args = tc.get("arguments")
+                    if not isinstance(tc_args, dict):
+                        tc_args = {"raw_arguments": tc_args}
+                    tc_res = tc.get("result")
+                    if tc_res is not None and not isinstance(tc_res, dict):
+                        tc_res = {"value": tc_res}
+                    tc_status = str(tc.get("status") or "success")[:50]
+                    tc_lat = float(tc.get("latency_ms") or 0.0)
+                    cur.execute(
+                        """
+                        INSERT INTO agent_tool_calls (
+                            agent_tool_calls_id, agent_run_id, tool_name,
+                            arguments, result, status, latency_ms, created_at
+                        )
+                        VALUES (%s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, CURRENT_TIMESTAMP);
+                        """,
+                        (
+                            str(uuid.uuid4()),
+                            persisted_run_id,
+                            tc_name,
+                            json.dumps(tc_args, default=str),
+                            json.dumps(tc_res, default=str) if tc_res is not None else None,
+                            tc_status,
+                            tc_lat,
+                        ),
+                    )
+                audit_payload = {
+                    "agent_run_id": persisted_run_id,
+                    "session_id": parsed_session_id,
+                    "question": question,
+                    "route": route or "multimodal",
+                    "status": run_status,
+                    "total_tokens": int(tokens or 0),
+                    "estimated_cost_usd": float(cost or 0.0),
+                    "latency_ms": latency_ms,
+                    "tools_called": tools_called or [],
+                    "output": run_output[:8000],
+                }
+                cur.execute(
+                    """
+                    INSERT INTO audit_logs (
+                        audit_logs_id, user_id, action, entity_type, entity_id, details, created_at
+                    )
+                    VALUES (%s, %s, 'agent_run', 'agent_run', %s, %s::json, CURRENT_TIMESTAMP);
+                    """,
+                    (
+                        str(uuid.uuid4()),
+                        parsed_user_id,
+                        persisted_run_id,
+                        json.dumps(audit_payload, default=str),
+                    ),
+                )
+                return persisted_run_id
     except Exception as err:
         print(f"[Audit Log Warning] Could not persist agent run: {err}")
         return None
@@ -148,10 +192,28 @@ def log_agent_run_to_neon(
 class SiteSenseAgent:
     """Core ReAct controller for the SiteSense platform."""
 
-    def __init__(self, model_name: Optional[str] = None, max_iterations: int = 4):
-        self.model_name = model_name or os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b")
-        self.max_iterations = max_iterations
-        self.api_key = os.getenv("GROQ_API_KEY")
+    def __init__(
+        self,
+        model_name: Optional[str] = None,
+        max_iterations: Optional[int] = None,
+        timeout_seconds: Optional[float] = None,
+        max_cost_usd: Optional[float] = None,
+        cost_per_1k_tokens: Optional[float] = None,
+        llm_client: Optional[Any] = None,
+    ):
+        s = _get_settings()
+        self.model_name = model_name or os.getenv("GROQ_MODEL") or s.AGENT_MODEL
+        self.max_iterations = s.AGENT_MAX_ITERATIONS if max_iterations is None else max_iterations
+        self.timeout_seconds = (
+            s.AGENT_TIMEOUT_SECONDS if timeout_seconds is None else float(timeout_seconds)
+        )
+        self.max_cost_usd = s.AGENT_MAX_COST_USD if max_cost_usd is None else float(max_cost_usd)
+        self.cost_per_1k_tokens = (
+            s.AGENT_COST_PER_1K_TOKENS if cost_per_1k_tokens is None else float(cost_per_1k_tokens)
+        )
+        self.api_key = s.GROQ_API_KEY or os.getenv("GROQ_API_KEY")
+        self.temperature = s.QA_TEMPERATURE
+        self.llm_client = llm_client
 
     def run(
         self,
@@ -162,30 +224,147 @@ class SiteSenseAgent:
         use_cache: bool = True,
         user_role: Optional[str] = "admin",
         log_run: bool = True,
+        image_path: Optional[str] = None,
+        image_bytes: Optional[bytes] = None,
+        visual_detections: Optional[List[Dict[str, Any]]] = None,
+        policy_clauses: Optional[List[Dict[str, Any]]] = None,
+        max_iterations: Optional[int] = None,
+        timeout_seconds: Optional[float] = None,
+        max_cost_usd: Optional[float] = None,
+        event_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> Dict[str, Any]:
+        """Execute SiteSenseAgent under an end-to-end trace and attach span timings."""
+        with ensure_root_trace(
+            "agent.run",
+            service="agent",
+            attributes={"has_image": has_image, "user_role": user_role},
+        ) as (active_trace, _created_root):
+            with trace_span(
+                "agent",
+                "agent.orchestrator",
+                {"has_image": has_image, "user_role": user_role},
+            ) as agent_span:
+                result = self._run_inner(
+                    question=question,
+                    session_id=session_id,
+                    user_id=user_id,
+                    has_image=has_image,
+                    use_cache=use_cache,
+                    user_role=user_role,
+                    log_run=log_run,
+                    image_path=image_path,
+                    image_bytes=image_bytes,
+                    visual_detections=visual_detections,
+                    policy_clauses=policy_clauses,
+                    max_iterations=max_iterations,
+                    timeout_seconds=timeout_seconds,
+                    max_cost_usd=max_cost_usd,
+                    event_callback=event_callback,
+                )
+                if agent_span is not None and isinstance(result, dict):
+                    agent_span.set_attribute("route", result.get("route"))
+                    agent_span.set_attribute("tokens", result.get("tokens"))
+                    agent_span.set_attribute("tools_count", len(result.get("tools_called") or []))
+                if active_trace is not None and isinstance(result, dict):
+                    if result.get("audit_run_id"):
+                        link_agent_run(str(result["audit_run_id"]))
+                    result.setdefault("trace_id", active_trace.trace_id)
+                    result["trace_spans"] = active_trace.get_spans()
+                return result
+
+    def _run_inner(
+        self,
+        question: str,
+        session_id: str = "default_session",
+        user_id: Optional[str] = None,
+        has_image: bool = False,
+        use_cache: bool = True,
+        user_role: Optional[str] = "admin",
+        log_run: bool = True,
+        image_path: Optional[str] = None,
+        image_bytes: Optional[bytes] = None,
+        visual_detections: Optional[List[Dict[str, Any]]] = None,
+        policy_clauses: Optional[List[Dict[str, Any]]] = None,
+        max_iterations: Optional[int] = None,
+        timeout_seconds: Optional[float] = None,
+        max_cost_usd: Optional[float] = None,
+        event_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> Dict[str, Any]:
         """
-        Executes the agentic workflow:
-        1. Checks input guardrails for prompt injections or malicious commands.
-        2. Consults GenAI semantic/exact cache for repeated queries (Feature 3.10).
-        3. Routes the query to find the best domain path.
-        4. Drives the iterative Reason-Act-Observe tool loop until complete.
-        5. Saves session turns and logs execution telemetry to Postgres.
+        Executes the agentic Reason-Act-Observe workflow with iteration caps,
+        wall-clock timeout guards, per-run cost ceiling enforcement, and optional
+        real-time streaming event callback (`route`, `tool`, `token`).
         """
         start_time = time.time()
         tool_trace: List[Dict[str, Any]] = []
         total_tokens = 0
+        run_max_iterations = self.max_iterations if max_iterations is None else int(max_iterations)
+        run_timeout = self.timeout_seconds if timeout_seconds is None else float(timeout_seconds)
+        run_max_cost = self.max_cost_usd if max_cost_usd is None else float(max_cost_usd)
+        stop_reason = "completed"
+        streamed_answer_live = False
+
+        def _emit(evt: Dict[str, Any]) -> None:
+            if event_callback is None:
+                return
+            try:
+                event_callback(evt)
+            except Exception:
+                pass
+
+        def _emit_text_tokens(text: str) -> None:
+            if event_callback is None or not text:
+                return
+            parts = re.findall(r'\S+\s*|\n+', text)
+            if not parts:
+                _emit({"type": "token", "text": text})
+                return
+            buf: List[str] = []
+            for part in parts:
+                buf.append(part)
+                if len(buf) >= 2:
+                    _emit({"type": "token", "text": "".join(buf)})
+                    buf.clear()
+            if buf:
+                _emit({"type": "token", "text": "".join(buf)})
 
         # Safety filter
-        is_safe, guard_reason = check_input_guardrail(question)
+        with trace_span("guardrail", "agent.input_guardrail") as guard_span:
+            is_safe, guard_reason = check_input_guardrail(question)
+            if guard_span is not None:
+                guard_span.set_attribute("passed", is_safe)
+                if not is_safe:
+                    guard_span.status = "blocked"
         if not is_safe:
+            blocked_ans = f"Request blocked by safety guardrails: {guard_reason}"
+            _emit({"type": "route", "route": "blocked"})
+            _emit_text_tokens(blocked_ans)
+            elapsed = time.time() - start_time
+            run_id = (
+                log_agent_run_to_neon(
+                    user_id=user_id,
+                    question=question,
+                    route="blocked",
+                    tools_called=[],
+                    tokens=0,
+                    cost=0.0,
+                    latency=elapsed,
+                    session_id=session_id,
+                    output=blocked_ans,
+                    status="blocked",
+                    error=guard_reason,
+                )
+                if log_run
+                else None
+            )
             return {
-                "answer": f"Request blocked by safety guardrails: {guard_reason}",
+                "answer": blocked_ans,
                 "route": "blocked",
                 "tools_called": [],
                 "tokens": 0,
                 "cost": 0.0,
-                "latency": round(time.time() - start_time, 3),
-                "audit_run_id": None
+                "latency": round(elapsed, 3),
+                "audit_run_id": run_id,
             }
 
         # Role-Based Access Control (RBAC): Database queries restricted to Admin, Supervisor, and Super Admin
@@ -200,7 +379,12 @@ class SiteSenseAgent:
                 f"Your current account role is `{user_role or 'field'}`. Access to database tables and raw system records is denied."
             )
             elapsed = time.time() - start_time
-            run_id = log_agent_run_to_neon(user_id, question, "blocked", [], 25, 0.0001, elapsed) if log_run else None
+            _emit({"type": "route", "route": "blocked"})
+            _emit_text_tokens(refusal_msg)
+            run_id = log_agent_run_to_neon(
+                user_id, question, "blocked", [], 25, 0.0001, elapsed,
+                session_id=session_id, output=refusal_msg, status="blocked"
+            ) if log_run else None
             return {
                 "answer": refusal_msg,
                 "route": "blocked",
@@ -237,8 +421,14 @@ class SiteSenseAgent:
                     }
 
         # Route query
-        routing = route_query(question, has_image=has_image, groq_api_key=self.api_key)
-        route = routing.get("route", "general")
+        _emit({"type": "status", "stage": "routing", "label": "Classifying query route..."})
+        with trace_span("router", "agent.query_router", {"has_image": has_image}) as route_span:
+            routing = route_query(question, has_image=has_image, groq_api_key=self.api_key)
+            route = routing.get("route", "general")
+            if route_span is not None:
+                route_span.set_attribute("route", route)
+                route_span.set_attribute("confidence", routing.get("confidence"))
+        _emit({"type": "route", "route": route})
 
         is_db_query = route == "database" or any(kw in question.lower() for kw in db_keywords)
 
@@ -254,7 +444,11 @@ class SiteSenseAgent:
                 "site inspection findings, visual detections, and compliance reports. How can I help you today?"
             )
             elapsed = time.time() - start_time
-            run_id = log_agent_run_to_neon(user_id, question, route, [], 35, 0.0001, elapsed) if log_run else None
+            _emit_text_tokens(greeting)
+            run_id = log_agent_run_to_neon(
+                user_id, question, route, [], 35, 0.0001, elapsed,
+                session_id=session_id, output=greeting
+            ) if log_run else None
             return {
                 "answer": greeting,
                 "route": route,
@@ -272,6 +466,7 @@ class SiteSenseAgent:
                 "Once a policy PDF is uploaded in **Policies & Knowledge** (or a document is shared via **Upload**), ask me again and I'll be glad to help!"
             )
             elapsed = time.time() - start_time
+            _emit_text_tokens(companion_reply)
             memory.add_message(session_id, "user", question)
             memory.add_message(session_id, "assistant", companion_reply)
             run_id = log_agent_run_to_neon(
@@ -287,20 +482,80 @@ class SiteSenseAgent:
                 "audit_run_id": run_id
             }
 
-        # Offline fallback when GROQ_API_KEY is not configured
-        if not self.api_key:
+        # If an actual image payload was provided, route directly through MultimodalVQA (vision + policy)
+        if image_path is not None or image_bytes is not None:
+            try:
+                from genai.qa.multimodal_vqa import MultimodalVQA
+
+                _emit({"type": "tool", "phase": "start", "step": 1, "tool": "multimodal_vqa", "arguments": {"question": question}, "label": "Running multimodal vision analysis..."})
+                with trace_span("tool", "tool.multimodal_vqa", {"has_image": True}) as vqa_span:
+                    vqa = MultimodalVQA()
+                    vqa_res = vqa.answer_image_question(
+                        question=question,
+                        image_path=image_path,
+                        image_bytes=image_bytes,
+                        include_policy=True,
+                        visual_detections=visual_detections,
+                        policy_clauses=policy_clauses,
+                    )
+                    if vqa_span is not None:
+                        vqa_span.set_attribute("vision_provider", vqa_res.get("vision_provider"))
+                        vqa_span.set_attribute("compliance_verdict", vqa_res.get("compliance_verdict"))
+                elapsed = time.time() - start_time
+                _emit({"type": "tool", "phase": "complete", "step": 1, "tool": "multimodal_vqa", "status": "success", "latency_ms": round(elapsed * 1000.0, 2), "label": "Completed multimodal vision analysis"})
+                _emit_text_tokens(vqa_res["answer"])
+                vqa_tools = []
+                if vqa_res.get("policy_citations"):
+                    vqa_tools.append({
+                        "tool": "search_policies",
+                        "arguments": {"query": question},
+                        "result": {"found": True, "results": vqa_res["policy_citations"]},
+                    })
+                run_id = (
+                    log_agent_run_to_neon(
+                        user_id, question, "multimodal", vqa_tools, 0, 0.0, elapsed,
+                        session_id=session_id, output=vqa_res["answer"]
+                    )
+                    if log_run
+                    else None
+                )
+                return {
+                    "answer": vqa_res["answer"],
+                    "route": "multimodal",
+                    "tools_called": vqa_tools,
+                    "vlm_used": vqa_res["vlm_used"],
+                    "vision_provider": vqa_res["vision_provider"],
+                    "image_metadata": vqa_res["image_metadata"],
+                    "policy_citations": vqa_res["policy_citations"],
+                    "compliance_verdict": vqa_res["compliance_verdict"],
+                    "tokens": 0,
+                    "cost": 0.0,
+                    "latency": round(elapsed, 3),
+                    "audit_run_id": run_id,
+                }
+            except Exception as vqa_err:
+                print(f"[MultimodalVQA Warning] Falling back to ReAct loop: {vqa_err}")
+
+        # Offline fallback when GROQ_API_KEY is not configured and no custom llm_client supplied
+        if not self.api_key and self.llm_client is None:
             tools_called = []
+            tool_res = None
             tool_fn = registry.get_tool("search_policies")
             if tool_fn and pdfs_available:
                 try:
-                    tool_res = tool_fn(query=question)
+                    _emit({"type": "tool", "phase": "start", "step": 1, "tool": "search_policies", "arguments": {"query": question}, "label": "Searching policy knowledge base..."})
+                    with trace_span("tool", "tool.search_policies", {"query": question[:120], "mode": "offline_fallback"}):
+                        tool_res = tool_fn(query=question)
                     tools_called.append({
                         "tool": "search_policies",
                         "arguments": {"query": question},
                         "result": tool_res
                     })
+                    _emit({"type": "tool", "phase": "complete", "step": 1, "tool": "search_policies", "status": "success", "label": "Completed search_policies"})
                 except Exception:
-                    pass
+                    tool_res = None
+
+            retrieved_hits = (tool_res or {}).get("results", []) if isinstance(tool_res, dict) and tool_res.get("found") else []
 
             if not pdfs_available:
                 answer = (
@@ -308,26 +563,41 @@ class SiteSenseAgent:
                     "Once a policy PDF is uploaded in **Policies & Knowledge** (or a document is shared via **Upload**), ask me again and I'll be glad to help!"
                 )
             elif route == "multimodal" or has_image:
+                if retrieved_hits:
+                    cite_lines = "\n".join(
+                        f"- **[{h.get('source_file') or h.get('document_title')}, Page {h.get('page_number', 1)}]** ({h.get('section_heading') or 'Policy Clause'}): {(h.get('summary') or '').strip()}"
+                        for h in retrieved_hits[:3]
+                    )
+                else:
+                    cite_lines = "- No governing policy clause or guideline was found in the SiteSense knowledge repository matching this specific inquiry."
                 answer = (
                     "### Executive Summary\n\n"
-                    "Visual arrangement analyzed against governing operational standards.\n\n"
+                    "Visual arrangement evaluated against retrieved operational policy records.\n\n"
                     "### Evidence Analysis\n\n"
-                    "Personnel and equipment detected within operational area. Walkway clearances and PPE checked.\n\n"
+                    "Attached site media queued for compliance inspection against retrieved policy standards.\n\n"
                     "### Policy Citations\n\n"
-                    "- **Personal Protective Equipment Policy (WHP-003, Page 2):** Mandates approved head protection and high-visibility vests.\n"
-                    "- **Walkway and Pedestrian Route Clearance Policy (WHP-004, Page 2):** Minimum 1.2m clearance required.\n\n"
+                    f"{cite_lines}\n\n"
                     "### Recommendation\n\n"
-                    "Maintain continuous clearance and enforce mandatory PPE protocol."
+                    "Verify on-site conditions directly against the cited policy passages above."
+                )
+            elif not retrieved_hits:
+                answer = (
+                    "No governing policy clause or guideline was found in the SiteSense knowledge repository "
+                    "for this specific inquiry. Please check the policy title or query terms."
                 )
             else:
-                answer = (
-                    f"Based on SiteSense operational policies regarding '{question}':\n\n"
-                    "Emergency walkways must remain unobstructed, and all personnel in operational zones must wear "
-                    "approved safety helmets and high-visibility vests."
-                )
+                bullet_lines = [
+                    f"- **[{h.get('source_file') or h.get('document_title')}, Page {h.get('page_number', 1)}]** ({h.get('section_heading') or 'Clause'}): {(h.get('summary') or '').strip()}"
+                    for h in retrieved_hits[:3]
+                ]
+                answer = "Based on the retrieved SiteSense policy documents:\n\n" + "\n".join(bullet_lines)
 
             elapsed = time.time() - start_time
-            run_id = log_agent_run_to_neon(user_id, question, route, tools_called, 65, 0.0001, elapsed) if log_run else None
+            _emit_text_tokens(answer)
+            run_id = log_agent_run_to_neon(
+                user_id, question, route, tools_called, 65, 0.0001, elapsed,
+                session_id=session_id, output=answer
+            ) if log_run else None
             return {
                 "answer": answer,
                 "route": route,
@@ -339,7 +609,7 @@ class SiteSenseAgent:
             }
 
         # Prepare context and tool schemas
-        client = Groq(api_key=self.api_key, max_retries=0)
+        client = self.llm_client or Groq(api_key=self.api_key, timeout=run_timeout, max_retries=0)
         schemas = registry.get_all_schemas()
         system_prompt = AGENT_PROMPT
         if not pdfs_available:
@@ -366,19 +636,11 @@ class SiteSenseAgent:
         # Main reasoning loop
         active_model = self.model_name
         available_models = ["qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b"]
-        SYNTHESIS_SYSTEM_PROMPT = (
-            "You are SiteSense Operations Agent writing a helpful, user-friendly compliance response.\n"
-            "All required database, visual detection, and policy tools have ALREADY been executed.\n"
-            "STRICT ANTI-HALLUCINATION RULE: State ONLY facts, measurements, rules, and keywords that explicitly appear in the provided tool observations.\n"
-            "If the user's specific keyword or topic does not appear in the observations, explicitly state that it was not found in the uploaded documents—NEVER extrapolate or fill gaps from general AI knowledge.\n"
-            "Write a clear, natural, easy-to-read Markdown answer directly from the provided tool observations.\n"
-            "Use clean headings, concise bullet points, and multi-line Markdown tables where helpful (with a blank line before and after each table).\n"
-            "Only cite policy documents or clauses that actually appear in the observations. NEVER emit tool calls, function JSON payloads, <tool_call> tags, or code blocks asking to run a tool."
-        )
+        SYNTHESIS_SYSTEM_PROMPT = prompt_manager.get_prompt("agent_synthesis")
 
         def _synthesize_from_observations(instruction: str) -> str:
             """Synthesizes a clean final answer from collected tool_trace without triggering tool-call prompts."""
-            nonlocal total_tokens
+            nonlocal total_tokens, streamed_answer_live
             obs_payload = json.dumps(
                 [
                     {"tool": t.get("tool"), "arguments": t.get("arguments"), "result": t.get("result")}
@@ -400,27 +662,102 @@ class SiteSenseAgent:
             synth_order = [active_model] + [m for m in available_models if m != active_model]
             for m in synth_order:
                 try:
-                    synth_resp = client.chat.completions.create(
-                        model=m,
-                        messages=synth_messages,
-                        temperature=0.0,
-                    )
-                    if hasattr(synth_resp, "usage") and synth_resp.usage:
-                        total_tokens += synth_resp.usage.total_tokens
-                    raw = (synth_resp.choices[0].message.content or "").strip()
-                    raw = re.sub(r'<tool_call>[\s\S]*?</tool_call>', '', raw).strip()
-                    raw = re.sub(r'<function=[\s\S]*?</function>', '', raw).strip()
-                    # Reject accidental raw JSON pseudo-tool-call responses
-                    if re.search(r'"tool"\s*:\s*"[a-z_]+"', raw) and re.search(r'"arguments"\s*:', raw) and len(raw) < 900:
-                        continue
-                    if raw:
-                        return raw
+                    if event_callback is not None and self.llm_client is None:
+                        with trace_span(
+                            "model",
+                            f"model.groq.{m}",
+                            {"model": m, "phase": "synthesize_stream"},
+                        ):
+                            stream_resp = client.chat.completions.create(
+                                model=m,
+                                messages=synth_messages,
+                                temperature=self.temperature,
+                                stream=True,
+                            )
+                        chunks: List[str] = []
+                        prebuf: List[str] = []
+                        flushed_prefix = False
+                        aborted_pseudo_tool = False
+                        for chunk in stream_resp:
+                            delta = ""
+                            if getattr(chunk, "choices", None):
+                                d = getattr(chunk.choices[0], "delta", None)
+                                delta = getattr(d, "content", None) or ""
+                            u = getattr(chunk, "usage", None) or getattr(getattr(chunk, "x_groq", None), "usage", None)
+                            if u and getattr(u, "total_tokens", None):
+                                total_tokens += int(u.total_tokens)
+                            if not delta:
+                                continue
+                            chunks.append(delta)
+                            if not flushed_prefix:
+                                prebuf.append(delta)
+                                joined = "".join(prebuf)
+                                if len(joined) >= 60:
+                                    if "<tool_call>" in joined or "<function=" in joined or (
+                                        '"tool"' in joined and '"arguments"' in joined
+                                    ):
+                                        aborted_pseudo_tool = True
+                                        break
+                                    _emit({"type": "token", "text": joined})
+                                    flushed_prefix = True
+                                    streamed_answer_live = True
+                            else:
+                                _emit({"type": "token", "text": delta})
+                                streamed_answer_live = True
+                        if aborted_pseudo_tool:
+                            continue
+                        if not flushed_prefix and prebuf:
+                            rem = re.sub(r'<tool_call>[\s\S]*?</tool_call>', '', "".join(prebuf)).strip()
+                            if rem:
+                                _emit({"type": "token", "text": rem})
+                                streamed_answer_live = True
+                        raw = "".join(chunks).strip()
+                        raw = re.sub(r'<tool_call>[\s\S]*?</tool_call>', '', raw).strip()
+                        raw = re.sub(r'<function=[\s\S]*?</function>', '', raw).strip()
+                        if raw:
+                            return raw
+                    else:
+                        with trace_span(
+                            "model",
+                            f"model.groq.{m}",
+                            {"model": m, "phase": "synthesize"},
+                        ) as model_span:
+                            synth_resp = client.chat.completions.create(
+                                model=m,
+                                messages=synth_messages,
+                                temperature=self.temperature,
+                            )
+                            if model_span is not None and hasattr(synth_resp, "usage") and synth_resp.usage:
+                                model_span.set_attribute("tokens", synth_resp.usage.total_tokens)
+                        if hasattr(synth_resp, "usage") and synth_resp.usage:
+                            total_tokens += synth_resp.usage.total_tokens
+                        raw = (synth_resp.choices[0].message.content or "").strip()
+                        raw = re.sub(r'<tool_call>[\s\S]*?</tool_call>', '', raw).strip()
+                        raw = re.sub(r'<function=[\s\S]*?</function>', '', raw).strip()
+                        # Reject accidental raw JSON pseudo-tool-call responses
+                        if re.search(r'"tool"\s*:\s*"[a-z_]+"', raw) and re.search(r'"arguments"\s*:', raw) and len(raw) < 900:
+                            continue
+                        if raw:
+                            return raw
                 except Exception as synth_err:
                     print(f"  [Groq Synthesis Warning] Model {m} failed ({type(synth_err).__name__}), trying next...", flush=True)
                     continue
             return ""
 
-        while iteration < self.max_iterations:
+        def _current_cost() -> float:
+            return round((total_tokens / 1000.0) * self.cost_per_1k_tokens, 6)
+
+        while True:
+            if (time.time() - start_time) >= run_timeout:
+                stop_reason = "timeout"
+                break
+            if _current_cost() >= run_max_cost:
+                stop_reason = "cost_ceiling"
+                break
+            if iteration >= run_max_iterations:
+                stop_reason = "iteration_cap"
+                break
+
             iteration += 1
 
             response = None
@@ -432,13 +769,26 @@ class SiteSenseAgent:
             last_err = None
             for m in models_to_try:
                 try:
-                    response = client.chat.completions.create(
-                        model=m,
-                        messages=messages,
-                        tools=schemas,
-                        tool_choice="auto",
-                        temperature=0.0
-                    )
+                    if (time.time() - start_time) >= run_timeout:
+                        stop_reason = "timeout"
+                        break
+                    call_kwargs: Dict[str, Any] = {
+                        "model": m,
+                        "messages": messages,
+                        "tools": schemas,
+                        "tool_choice": "auto",
+                        "temperature": self.temperature,
+                    }
+                    if self.llm_client is None:
+                        call_kwargs["timeout"] = max(1.0, run_timeout - (time.time() - start_time))
+                    with trace_span(
+                        "model",
+                        f"model.groq.{m}",
+                        {"model": m, "phase": "reason", "iteration": iteration},
+                    ) as model_span:
+                        response = client.chat.completions.create(**call_kwargs)
+                        if model_span is not None and hasattr(response, "usage") and response.usage:
+                            model_span.set_attribute("tokens", response.usage.total_tokens)
                     active_model = m
                     break
                 except Exception as call_err:
@@ -460,6 +810,9 @@ class SiteSenseAgent:
                         print(f"  [Groq Fallback Warning] Model {m} failed ({type(call_err).__name__}), trying fallback...", flush=True)
                         continue
                     raise call_err
+
+            if stop_reason == "timeout":
+                break
 
             if response is None:
                 err_lower = str(last_err).lower() if last_err else ""
@@ -521,18 +874,27 @@ class SiteSenseAgent:
                 if final_answer:
                     break
 
-                # Deterministic fallback directly from search_policies results
+                # Deterministic fallback directly from search_policies results or explicit refusal
                 for t in tool_trace:
-                    res = t.get("result")
-                    if isinstance(res, dict) and res.get("clauses"):
-                        lines = ["Here are the relevant SiteSense company policies found:\n"]
-                        for c in res["clauses"][:5]:
-                            code = c.get("policy_code") or c.get("code") or "Policy"
-                            title = c.get("title") or c.get("section") or ""
-                            snippet = (c.get("content") or c.get("text") or "").strip()[:350]
-                            lines.append(f"- **{code}** {title}: {snippet}")
-                        final_answer = "\n".join(lines)
-                        break
+                    if t.get("tool") == "search_policies" and isinstance(t.get("result"), dict):
+                        res = t["result"]
+                        if res.get("found") is False:
+                            final_answer = (
+                                "No governing policy clause or guideline was found in the SiteSense knowledge repository "
+                                "for this specific inquiry. Please check the policy title or query terms."
+                            )
+                            break
+                        hits = res.get("results") or res.get("clauses") or []
+                        if hits:
+                            lines = ["Here are the relevant SiteSense company policies found:\n"]
+                            for c in hits[:5]:
+                                src = c.get("source_file") or c.get("policy_code") or c.get("code") or "Policy"
+                                page = c.get("page_number", 1)
+                                title = c.get("section_heading") or c.get("title") or c.get("section") or ""
+                                snippet = (c.get("summary") or c.get("content") or c.get("text") or "").strip()[:350]
+                                lines.append(f"- **[{src}, Page {page}]** {title}: {snippet}")
+                            final_answer = "\n".join(lines)
+                            break
 
                 if final_answer:
                     break
@@ -586,6 +948,13 @@ class SiteSenseAgent:
                 })
 
                 for call in valid_calls:
+                    if (time.time() - start_time) >= run_timeout:
+                        stop_reason = "timeout"
+                        break
+                    if _current_cost() >= run_max_cost:
+                        stop_reason = "cost_ceiling"
+                        break
+
                     fn_name = call.function.name
                     try:
                         fn_args = json.loads(call.function.arguments)
@@ -593,7 +962,18 @@ class SiteSenseAgent:
                         fn_args = {}
 
                     print(f"  [Agent Step {iteration}] Calling tool: {fn_name} with {fn_args}", flush=True)
-                    
+                    step_num = len(tool_trace) + 1
+                    _emit({
+                        "type": "tool",
+                        "phase": "start",
+                        "step": step_num,
+                        "iteration": iteration,
+                        "tool": fn_name,
+                        "arguments": fn_args,
+                        "label": f"Running {fn_name}...",
+                    })
+                    tool_t0 = time.perf_counter()
+
                     # Check RBAC for query_database tool
                     if fn_name == "query_database" and role_clean not in allowed_db_roles:
                         exec_result = {
@@ -601,15 +981,41 @@ class SiteSenseAgent:
                             "error": f"Permission Denied: User role '{user_role}' is not authorized to execute database queries. Only Admin, Supervisor, and Super Admin can query the database."
                         }
                     else:
-                        # Execute tool via registry
-                        exec_result = registry.execute(fn_name, fn_args)
-                    output_str = json.dumps(exec_result)
+                        # Execute tool via registry inside trace span
+                        with trace_span(
+                            "tool",
+                            f"tool.{fn_name}",
+                            {"tool": fn_name, "step": step_num, "iteration": iteration},
+                        ) as tool_span:
+                            exec_result = registry.execute(fn_name, fn_args)
+                            if tool_span is not None:
+                                tool_span.set_attribute("success", exec_result.get("success", True))
+                                if not exec_result.get("success", True):
+                                    tool_span.status = "error"
+                                    tool_span.error = str(exec_result.get("error") or "Tool execution failed")
+                    tool_latency_ms = round((time.perf_counter() - tool_t0) * 1000.0, 2)
+                    output_str = json.dumps(exec_result, default=str)
+                    tool_status = "success" if exec_result.get("success", True) else "error"
 
                     tool_trace.append({
-                        "step": iteration,
+                        "step": step_num,
+                        "iteration": iteration,
                         "tool": fn_name,
                         "arguments": fn_args,
-                        "result": exec_result.get("result") or exec_result.get("error")
+                        "thought": (msg.content or "").strip() or None,
+                        "status": tool_status,
+                        "latency_ms": tool_latency_ms,
+                        "result": exec_result.get("result") if exec_result.get("success", True) else exec_result.get("error"),
+                    })
+                    _emit({
+                        "type": "tool",
+                        "phase": "complete",
+                        "step": step_num,
+                        "iteration": iteration,
+                        "tool": fn_name,
+                        "status": tool_status,
+                        "latency_ms": tool_latency_ms,
+                        "label": f"Completed {fn_name} ({round(tool_latency_ms)} ms)",
                     })
 
                     # Supply observation back to context
@@ -620,42 +1026,31 @@ class SiteSenseAgent:
                         "content": output_str
                     })
 
-                    # Performance optimization: Only pure policy or multimodal-image turns exit right after search_policies;
-                    # hybrid queries synthesize as soon as both policy AND live site/media/DB observations exist.
-                    if route in ["policy", "multimodal"] and fn_name == "search_policies" and exec_result.get("result", {}).get("found"):
-                        raw_synth = _synthesize_from_observations(
-                            "Based on the governing policy standards retrieved above, provide a comprehensive, well-structured compliance answer with exact policy citations. "
-                            "Only state facts and keywords directly supported by the retrieved passages; if part of the question isn't covered, say so clearly."
-                        )
-                        if raw_synth:
-                            final_answer = raw_synth
+                    # Pure single-intent policy Q&A fast-path (only when no downstream action/report/ticket/media steps are needed)
+                    q_lower = question.lower()
+                    requires_multi_step = any(
+                        kw in q_lower
+                        for kw in ("ticket", "report", "analyse", "analyze", "detection", "database", "extract", "review", "inspection", "evidence")
+                    )
+                    if route == "policy" and not requires_multi_step and fn_name == "search_policies":
+                        if exec_result.get("result", {}).get("found"):
+                            raw_synth = _synthesize_from_observations(
+                                "Based on the governing policy standards retrieved above, provide a comprehensive, well-structured compliance answer with exact policy citations. "
+                                "Only state facts and keywords directly supported by the retrieved passages; if part of the question isn't covered, say so clearly."
+                            )
+                            if raw_synth:
+                                final_answer = raw_synth
+                                break
+                        elif exec_result.get("result", {}).get("found") is False:
+                            final_answer = (
+                                "I searched the uploaded policy and document files in the system, "
+                                "but couldn't find any clause or section covering that specific topic or keyword.\n\n"
+                                "Please check the wording or upload the relevant document under **Policies & Knowledge** or **Upload** if it hasn't been added yet."
+                            )
                             break
-                    elif route == "policy" and fn_name == "search_policies" and exec_result.get("result", {}).get("found") is False:
-                        final_answer = (
-                            "I searched the uploaded policy and document files in the system, "
-                            "but couldn't find any clause or section covering that specific topic or keyword.\n\n"
-                            "Please check the wording or upload the relevant document under **Policies & Knowledge** or **Upload** if it hasn't been added yet."
-                        )
-                        break
 
-                if not final_answer and route == "hybrid":
-                    has_policy_obs = any(
-                        t.get("tool") == "search_policies" and isinstance(t.get("result"), dict) and t["result"].get("found")
-                        for t in tool_trace
-                    )
-                    has_live_obs = any(
-                        t.get("tool") in ("analyse_media", "query_database") and isinstance(t.get("result"), dict) and t["result"].get("success")
-                        for t in tool_trace
-                    )
-                    if has_policy_obs and has_live_obs:
-                        raw_synth = _synthesize_from_observations(
-                            "Compare the retrieved governing policy standards with the actual detections and inspection findings above. "
-                            "Present exact statuses, evidence, and policy citations clearly in Markdown."
-                        )
-                        if raw_synth:
-                            final_answer = raw_synth
-                            break
-                
+                if stop_reason in ("timeout", "cost_ceiling"):
+                    break
                 if final_answer:
                     break
             else:
@@ -668,20 +1063,48 @@ class SiteSenseAgent:
                     )
                 break
 
-        # Fallback if iterations exhausted but observations exist
+        # Fallback if loop stopped due to iteration cap / timeout / cost ceiling
         if not final_answer and tool_trace:
-            final_answer = _synthesize_from_observations(
-                "Synthesize a clear summary answer, exact findings/metrics, and policy citations from the observations above."
-            )
+            if stop_reason in ("completed",):
+                final_answer = _synthesize_from_observations(
+                    "Synthesize a clear summary answer, exact findings/metrics, and policy citations from the observations above."
+                )
+            else:
+                steps_summary = "; ".join(
+                    f"Step {t['step']} ({t['tool']}: {t['status']})" for t in tool_trace
+                )
+                final_answer = (
+                    f"Agent stopped early due to {stop_reason.replace('_', ' ')} after {iteration} iteration(s). "
+                    f"Completed tool steps: {steps_summary}."
+                )
 
         if not final_answer:
             final_answer = (
-                "Analysis reached iteration limit. Based on collected observations, "
-                "please check the specific inspection findings or policy clauses listed in the trace."
+                f"Agent stopped due to {stop_reason.replace('_', ' ')}. "
+                "Please review the collected trace steps or adjust limits."
             )
 
+        # Enforce grounded [source_file, Page X] citation validation on policy answers
+        retrieved_policy_hits = []
+        for t in tool_trace:
+            if t.get("tool") == "search_policies" and isinstance(t.get("result"), dict):
+                res = t["result"]
+                if res.get("found") and res.get("results"):
+                    retrieved_policy_hits.extend(res["results"])
+        if retrieved_policy_hits:
+            try:
+                from genai.qa.grounded_qa import validate_grounded_citations
+
+                final_answer = validate_grounded_citations(final_answer, retrieved_policy_hits)["answer"]
+            except Exception:
+                pass
+
+        # Emit progressive token events when final_answer wasn't already streamed live
+        if not streamed_answer_live and final_answer:
+            _emit_text_tokens(final_answer)
+
         # Telemetry calculations
-        cost = round((total_tokens / 1000.0) * 0.003, 6)
+        cost = _current_cost()
         elapsed = time.time() - start_time
 
         # Update session memory
@@ -709,8 +1132,12 @@ class SiteSenseAgent:
             "answer": final_answer,
             "route": route,
             "tools_called": tool_trace,
+            "iterations": iteration,
+            "stop_reason": stop_reason,
             "tokens": total_tokens,
             "cost": cost,
+            "max_cost_usd": run_max_cost,
+            "timeout_seconds": run_timeout,
             "latency": round(elapsed, 3),
             "audit_run_id": run_id
         }

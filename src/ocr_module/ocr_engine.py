@@ -192,16 +192,47 @@ class OCREngine:
                     raise IOError(f"Cannot read image: {image_path}")
                 pre_meta = {"steps_applied": ["load_only"]}
 
-            # Stage 3 & 4: detect + recognise
-            raw_results = self._run_inference(img)
+            # Stage 3 & 4: detect + recognise (with orientation recovery on low-confidence scans)
+            if self.enable_preprocessing:
+                def _runner(arr: np.ndarray) -> dict:
+                    raw_cand = self._run_inference(arr)
+                    res_cand, txt_cand = postprocess(
+                        raw_cand["rec_texts"],
+                        raw_cand["rec_scores"],
+                        raw_cand["rec_polys"],
+                        min_confidence=self.min_confidence,
+                    )
+                    return {
+                        "results": res_cand,
+                        "text": txt_cand,
+                        "confidences": [r.confidence for r in res_cand],
+                    }
 
-            # Stage 5: post-process
-            results, full_text = postprocess(
-                raw_results["rec_texts"],
-                raw_results["rec_scores"],
-                raw_results["rec_polys"],
-                min_confidence=self.min_confidence,
-            )
+                try:
+                    from app.services.preprocessing_service import PreprocessingService
+
+                    best = PreprocessingService.ocr_array_with_orientation_fallback(img, _runner)
+                    results = best["results"]
+                    full_text = best["text"]
+                    chosen_deg = best.get("orientation_angle_applied", 0)
+                except ImportError:
+                    chosen_deg = 0
+                    best = _runner(img)
+                    results, full_text = best["results"], best["text"]
+
+                if chosen_deg:
+                    steps = list(pre_meta.get("steps_applied") or [])
+                    steps.append(f"ocr_orientation_{chosen_deg}deg")
+                    pre_meta["steps_applied"] = steps
+                    pre_meta["ocr_orientation_deg"] = chosen_deg
+            else:
+                raw_results = self._run_inference(img)
+                results, full_text = postprocess(
+                    raw_results["rec_texts"],
+                    raw_results["rec_scores"],
+                    raw_results["rec_polys"],
+                    min_confidence=self.min_confidence,
+                )
 
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
 

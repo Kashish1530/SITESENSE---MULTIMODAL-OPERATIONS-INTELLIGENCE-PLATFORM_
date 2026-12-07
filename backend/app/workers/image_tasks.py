@@ -2,6 +2,7 @@ import logging
 import uuid
 from typing import Any, Dict, List
 
+from app.config.settings import get_settings
 from app.db.session import SessionLocal
 from app.models.base import ist_now
 from app.models.inspections_media import Inspection, Job, Media
@@ -21,14 +22,31 @@ def run_single_media_pipeline(
     progress_callback=None,
 ) -> Dict[str, Any]:
     """
-    Execute the full pipeline for one uploaded image or video:
+    Execute the full pipeline for one uploaded image, video, or document:
     - Image: YOLO (best_3.pt + best_2.pt) -> annotated image -> MinIO + Neon -> OCR JSON -> 5 Neon OCR tables
-    - Video: YOLO (best_3.pt + best_2.pt) + Tracking + ZoneEngine -> annotated video (MinIO + Neon)
-             -> violation/alert evidence snapshots (MinIO) -> OCR JSON on all snapshots -> 5 Neon OCR tables
+    - Video: YOLO + Tracking + ZoneEngine -> annotated video + snapshots -> OCR JSON -> 5 Neon OCR tables
+    - Doc: Text extraction + chunking + all-MiniLM-L6-v2 embeddings -> document & document_chunks
     """
     media = db.query(Media).filter(Media.id == media_id).first()
     if not media:
         raise ValueError(f"Media {media_id} not found")
+
+    from app.services.quality_gate_service import FLAGGED_QUALITY_STATES
+
+    if (media.quality_flag or "passed") in FLAGGED_QUALITY_STATES:
+        logger.warning(
+            f"Skipping AI analysis for quality-flagged media {media.id} ({media.quality_flag}): {media.quality_reason}"
+        )
+        return {
+            "media_id": str(media.id),
+            "filename": media.filename,
+            "media_type": media.type,
+            "skipped": True,
+            "quality_flag": media.quality_flag,
+            "quality_reason": media.quality_reason,
+            "total_detections": 0,
+            "ocr_reports_count": 0,
+        }
 
     if media.type == "video":
         from app.services.video_service import VideoService
@@ -39,6 +57,28 @@ def run_single_media_pipeline(
             current_user=current_user,
             progress_callback=progress_callback,
         )
+
+    if media.type == "doc":
+        from app.services.document_ingestion_service import DocumentIngestionService
+
+        resolved_site_id = media.site_id
+        if resolved_site_id is None:
+            insp = db.query(Inspection).filter(Inspection.id == media.inspection_id).first()
+            resolved_site_id = insp.site_id if insp else None
+        doc_res = DocumentIngestionService.ingest_media_document(
+            db=db,
+            media=media,
+            site_id=resolved_site_id,
+            run_cleanup=False,
+            defer_refresh=True,
+            is_new_media=True,
+        )
+        return {
+            "media_id": str(media.id),
+            "filename": media.filename,
+            "media_type": "doc",
+            "ocr_summary": doc_res,
+        }
 
     return run_single_image_pipeline(db, media_id, current_user)
 
@@ -53,12 +93,30 @@ def run_single_image_pipeline(db, media_id: uuid.UUID, current_user: User) -> Di
     if not media:
         raise ValueError(f"Media {media_id} not found")
 
+    from app.services.quality_gate_service import FLAGGED_QUALITY_STATES
+
+    if (media.quality_flag or "passed") in FLAGGED_QUALITY_STATES:
+        logger.warning(
+            f"Skipping AI analysis for quality-flagged media {media.id} ({media.quality_flag}): {media.quality_reason}"
+        )
+        return {
+            "media_id": str(media.id),
+            "filename": media.filename,
+            "media_type": media.type,
+            "skipped": True,
+            "quality_flag": media.quality_flag,
+            "quality_reason": media.quality_reason,
+            "total_detections": 0,
+            "ocr_reports_count": 0,
+        }
+
+    active_settings = get_settings()
     det_res = DetectionService.detect_media(
         db=db,
         media_id=media.id,
         current_user=current_user,
-        conf_threshold=0.25,
-        iou_threshold=0.45,
+        conf_threshold=active_settings.YOLO_CONFIDENCE_THRESHOLD,
+        iou_threshold=active_settings.YOLO_IOU_THRESHOLD,
         save_annotated=True,
     )
     db.refresh(media)
@@ -133,6 +191,21 @@ def process_image_batch_task(self, job_id: str, media_ids: List[str], user_id: s
         errors: List[Dict[str, Any]] = []
         total_detections = 0
         total_ocr_reports = 0
+        total_doc_chunks = 0
+        any_doc_ingested = False
+
+        if media_ids:
+            media_uuids = [uuid.UUID(m) for m in media_ids]
+            has_docs = (
+                db.query(Media.id)
+                .filter(Media.id.in_(media_uuids), Media.type == "doc")
+                .first()
+                is not None
+            )
+            if has_docs:
+                from app.services.document_ingestion_service import DocumentIngestionService
+
+                DocumentIngestionService.cleanup_expired_document_chunks(db)
 
         def _update_job_progress(pct: int, stage: str) -> None:
             j = db.query(Job).filter(Job.id == job_uuid).first()
@@ -149,6 +222,11 @@ def process_image_batch_task(self, job_id: str, media_ids: List[str], user_id: s
                 if item_res.get("media_type") == "video":
                     total_detections += item_res.get("total_detections", 0)
                     total_ocr_reports += item_res.get("ocr_reports_count", 0)
+                elif item_res.get("media_type") == "doc":
+                    doc_ocr = item_res.get("ocr_summary") or {}
+                    total_doc_chunks += int(doc_ocr.get("chunks_created", 0) or 0)
+                    if doc_ocr.get("ingested"):
+                        any_doc_ingested = True
                 else:
                     total_detections += item_res.get("detection_summary", {}).get("total_detections", 0)
                     if item_res.get("ocr_summary", {}).get("report_id"):
@@ -164,25 +242,45 @@ def process_image_batch_task(self, job_id: str, media_ids: List[str], user_id: s
                 job.current_stage = f"processed_{idx}_of_{total}"
                 db.commit()
 
+        if any_doc_ingested:
+            try:
+                from agentic.tools.search_policies import refresh_hybrid_search
+
+                refresh_hybrid_search()
+            except Exception:
+                pass
+
+        is_total_failure = len(results) == 0 and total > 0
+        final_stage = "failed" if is_total_failure else (
+            "completed_with_errors" if errors else "completed"
+        )
         payload = {
+            "stage": final_stage,
             "total_images": total,
             "processed_count": len(results),
             "failed_count": len(errors),
             "total_detections": total_detections,
             "total_ocr_reports": total_ocr_reports,
+            "total_doc_chunks": total_doc_chunks,
             "items": results,
             "errors": errors,
         }
 
         job = db.query(Job).filter(Job.id == job_uuid).first()
         if job:
-            job.status = "completed" if len(results) > 0 or total == 0 else "failed"
-            job.progress = 100
-            job.current_stage = "completed"
+            job.status = "failed" if is_total_failure else "completed"
+            if not is_total_failure:
+                job.progress = 100
             job.completed_at = ist_now()
             job.result_payload = payload
-            if errors and not results:
-                job.error_message = errors[0]["error"]
+            job.current_stage = final_stage
+            if errors:
+                if len(errors) == 1 and is_total_failure:
+                    job.error_message = errors[0]["error"]
+                elif is_total_failure:
+                    job.error_message = f"{len(errors)} of {total} items failed: {errors[0]['error']}"
+                else:
+                    job.error_message = f"{len(errors)} of {total} items failed: {errors[0]['error']}"
             db.commit()
 
         return payload

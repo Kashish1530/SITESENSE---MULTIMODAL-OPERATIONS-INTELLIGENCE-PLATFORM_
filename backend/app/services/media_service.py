@@ -1,14 +1,21 @@
-from typing import Any, Dict, List, Optional
+from datetime import datetime, time as dt_time, timezone
+import inspect
+import socket
+import time
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 import uuid
 from fastapi import UploadFile
 from fastapi.responses import FileResponse
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from app.api.deps import verify_site_access
 from app.config.settings import get_settings
-from app.core.exceptions import ForbiddenError, NotFoundError
+from app.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
 from app.models.inspections_media import Inspection, Job, Media
-from app.models.users_sites import User
+from app.models.users_sites import SiteMembership, User
 from app.schemas.media import MediaBatchUploadResponse, MediaResponse
+from app.services.quality_gate_service import FLAGGED_QUALITY_STATES, QualityGateService
 from app.services.storage_service import storage_service
 
 settings = get_settings()
@@ -22,26 +29,59 @@ class MediaService:
         media: Media,
         detection_summary: Optional[Dict[str, Any]] = None,
         ocr_summary: Optional[Dict[str, Any]] = None,
+        check_annotated: bool = True,
+        fallback_site_id: Optional[uuid.UUID] = None,
     ) -> MediaResponse:
-        """Helper to construct MediaResponse with full download URL."""
+        """Helper to construct MediaResponse with full download URL and traceability fields."""
         download_url = f"{settings.API_V1_PREFIX}/media/{media.id}/download"
         metadata_dict = media.metadata_json if isinstance(media.metadata_json, dict) else {}
+        is_annotated = media.is_annotated if check_annotated else False
+        annotated_path = media.annotated_path if check_annotated else None
+        site_val = media.site_id
+        if site_val is None and metadata_dict.get("site_id"):
+            try:
+                site_val = uuid.UUID(str(metadata_dict["site_id"]))
+            except ValueError:
+                site_val = None
+        if site_val is None:
+            site_val = fallback_site_id
         return MediaResponse(
             id=media.id,
             inspection_id=media.inspection_id,
+            site_id=site_val,
+            uploaded_by=media.uploaded_by,
             type=media.type,
             path=media.path,
             filename=media.filename,
             mime_type=media.mime_type,
             file_size_bytes=media.file_size_bytes or 0,
             metadata=metadata_dict,
-            is_annotated=media.is_annotated,
-            annotated_path=media.annotated_path,
+            quality_flag=str(metadata_dict.get("quality_flag") or getattr(media, "quality_flag", None) or "passed"),
+            quality_reason=metadata_dict.get("quality_reason") or getattr(media, "quality_reason", None),
+            is_annotated=is_annotated,
+            annotated_path=annotated_path,
+            annotated_url=(
+                f"{settings.API_V1_PREFIX}/media/{media.id}/annotated"
+                if is_annotated and annotated_path
+                else None
+            ),
             download_url=download_url,
             created_at=media.created_at,
             detection_summary=detection_summary,
             ocr_summary=ocr_summary,
         )
+
+    @staticmethod
+    def _is_redis_reachable(broker_url: str, timeout: float = 0.1) -> bool:
+        """Fast TCP check so offline Redis never stalls Kombu/Celery inspection."""
+        try:
+            parsed = urlparse(broker_url or "")
+            host = parsed.hostname or "localhost"
+            port = parsed.port or 6379
+            with socket.create_connection((host, port), timeout=timeout):
+                return True
+        except OSError:
+            return False
 
     @classmethod
     def _enqueue_image_job(
@@ -55,37 +95,48 @@ class MediaService:
         if not media_ids:
             return None
 
+        job_id = uuid.uuid4()
         job = Job(
+            id=job_id,
             inspection_id=inspection_id,
             job_type="vision_ocr_batch",
             status="queued",
             progress=0,
             current_stage=f"queued_{len(media_ids)}_images_for_celery",
         )
+        setattr(job, "_cached_id", str(job_id))
+        setattr(job, "_cached_status", "queued")
         db.add(job)
         db.commit()
-        db.refresh(job)
 
         try:
             from app.workers.celery_app import celery_app
             from app.workers.image_tasks import process_image_batch_task
 
+            if not cls._is_redis_reachable(getattr(settings, "CELERY_BROKER_URL", "redis://localhost:6379/0")):
+                raise RuntimeError("Redis broker unreachable")
+
             active_workers = celery_app.control.inspect(timeout=0.5).ping()
             if not active_workers:
                 raise RuntimeError("No active Celery workers connected to Redis")
 
-            process_image_batch_task.delay(str(job.id), media_ids, user_id)
+            process_image_batch_task.delay(str(job_id), media_ids, user_id)
         except Exception as exc:
             import logging
             import threading
             from app.workers.image_tasks import process_image_batch_task
 
             logging.getLogger("app.media").warning(
-                f"Celery/Redis dispatch unavailable ({exc}); running batch job {job.id} in background thread."
+                f"Celery/Redis dispatch unavailable ({exc}); running batch job {job_id} in background thread."
             )
+
+            def _run_after_http_flush() -> None:
+                # Yield briefly so FastAPI flushes the 201 response before worker imports contend for the GIL.
+                time.sleep(0.02)
+                process_image_batch_task.run(str(job_id), media_ids, user_id)
+
             threading.Thread(
-                target=process_image_batch_task.run,
-                args=(str(job.id), media_ids, user_id),
+                target=_run_after_http_flush,
                 daemon=True,
             ).start()
 
@@ -100,8 +151,9 @@ class MediaService:
         current_user: User,
         auto_process: bool = True,
         enqueue_async: bool = False,
+        capture_metadata: Optional[Dict[str, Any]] = None,
     ) -> MediaResponse:
-        """Validate site access, stream file to storage, persist media record, and run or enqueue YOLO + OCR for images."""
+        """Validate site access, stream file to storage, persist media record with metadata, and process."""
         # 1. Verify inspection existence
         inspection = db.query(Inspection).filter(Inspection.id == inspection_id).first()
         if not inspection:
@@ -113,12 +165,41 @@ class MediaService:
         # 2. Enforce site access boundary
         verify_site_access(inspection.site_id, current_user, db)
 
-        # 3. Stream file to storage (local + MinIO)
-        saved_file = storage_service.save_file_stream(file, inspection_id)
+        merged_capture = dict(capture_metadata or {})
+        merged_capture["site_id"] = str(inspection.site_id)
+        merged_capture["uploaded_by"] = str(current_user.id)
 
-        # 4. Save metadata to DB
-        media = Media(
+        # 3. Stream file to storage (local + MinIO) with EXIF/capture metadata
+        saved_file = storage_service.save_file_stream(
+            file, inspection_id, capture_metadata=merged_capture
+        )
+
+        # 3b. Run M1.5 Quality Gate (corrupt, blurry, too_dark, duplicate)
+        abs_saved_path = storage_service.get_absolute_path(saved_file["relative_path"])
+        quality_res = QualityGateService.evaluate_uploaded_file(
+            db,
+            file_path=abs_saved_path,
+            media_type=saved_file["media_type"],
+            file_size_bytes=saved_file["file_size_bytes"] or 0,
+            sha256=saved_file["metadata"].get("sha256"),
             inspection_id=inspection_id,
+            site_id=inspection.site_id,
+        )
+        saved_file["metadata"]["quality_flag"] = quality_res["quality_flag"]
+        if quality_res["quality_reason"]:
+            saved_file["metadata"]["quality_reason"] = quality_res["quality_reason"]
+        if quality_res.get("quality_metrics"):
+            saved_file["metadata"]["quality_metrics"] = quality_res["quality_metrics"]
+        if quality_res.get("duplicate_of_media_id"):
+            saved_file["metadata"]["duplicate_of_media_id"] = quality_res["duplicate_of_media_id"]
+
+        # 4. Save Media + Job in ONE database commit when enqueue_async=True (returns <2s)
+        media_id = uuid.uuid4()
+        now_utc = datetime.now(timezone.utc)
+        media = Media(
+            id=media_id,
+            inspection_id=inspection_id,
+            site_id=inspection.site_id,
             type=saved_file["media_type"],
             path=saved_file["relative_path"],
             filename=saved_file["filename"],
@@ -126,15 +207,94 @@ class MediaService:
             file_size_bytes=saved_file["file_size_bytes"],
             uploaded_by=current_user.id,
             metadata_json=saved_file["metadata"],
+            quality_flag=quality_res["quality_flag"],
+            created_at=now_utc,
         )
         db.add(media)
-        db.commit()
-        db.refresh(media)
+        from app.services.audit_service import AuditService
+
+        AuditService.record_event(
+            db,
+            action="upload_media",
+            entity_type="media",
+            entity_id=media_id,
+            user_id=current_user.id,
+            details={
+                "inspection_id": str(inspection_id),
+                "site_id": str(inspection.site_id),
+                "filename": saved_file["filename"],
+                "media_type": saved_file["media_type"],
+                "file_size_bytes": saved_file["file_size_bytes"] or 0,
+                "quality_flag": quality_res["quality_flag"],
+                "is_flagged": bool(quality_res["is_flagged"]),
+            },
+        )
 
         detection_summary: Optional[Dict[str, Any]] = None
         ocr_summary: Optional[Dict[str, Any]] = None
 
-        # 5. Either enqueue to Redis/Celery or run inline for images, videos, or documents
+        if quality_res["is_flagged"]:
+            db.commit()
+            return MediaResponse(
+                id=media_id,
+                inspection_id=inspection_id,
+                site_id=inspection.site_id,
+                uploaded_by=current_user.id,
+                type=saved_file["media_type"],
+                path=saved_file["relative_path"],
+                filename=saved_file["filename"],
+                mime_type=saved_file["mime_type"],
+                file_size_bytes=saved_file["file_size_bytes"] or 0,
+                metadata=dict(saved_file["metadata"]),
+                quality_flag=quality_res["quality_flag"],
+                quality_reason=quality_res["quality_reason"],
+                is_annotated=False,
+                annotated_path=None,
+                download_url=f"{settings.API_V1_PREFIX}/media/{media_id}/download",
+                created_at=now_utc,
+                detection_summary=None,
+                ocr_summary=None,
+            )
+
+        if auto_process and enqueue_async:
+            job = cls._enqueue_image_job(
+                db=db,
+                inspection_id=inspection_id,
+                media_ids=[str(media_id)],
+                user_id=str(current_user.id),
+            )
+            if job:
+                job_id_str = getattr(job, "_cached_id", None) or str(job.id)
+                job_status = getattr(job, "_cached_status", None) or job.status
+                ocr_summary = {"job_id": job_id_str, "status": job_status}
+            else:
+                db.commit()
+
+            return MediaResponse(
+                id=media_id,
+                inspection_id=inspection_id,
+                site_id=inspection.site_id,
+                uploaded_by=current_user.id,
+                type=saved_file["media_type"],
+                path=saved_file["relative_path"],
+                filename=saved_file["filename"],
+                mime_type=saved_file["mime_type"],
+                file_size_bytes=saved_file["file_size_bytes"] or 0,
+                metadata=dict(saved_file["metadata"]),
+                quality_flag=quality_res["quality_flag"],
+                quality_reason=quality_res["quality_reason"],
+                is_annotated=False,
+                annotated_path=None,
+                download_url=f"{settings.API_V1_PREFIX}/media/{media_id}/download",
+                created_at=now_utc,
+                detection_summary=None,
+                ocr_summary=ocr_summary,
+            )
+
+        db.commit()
+        db.refresh(media)
+
+        # 5. Inline processing when enqueue_async=False
         if auto_process and media.type == "doc":
             try:
                 from app.services.document_ingestion_service import DocumentIngestionService
@@ -152,47 +312,38 @@ class MediaService:
                     f"Auto document ingestion failed for media {media.id}: {exc}", exc_info=True
                 )
         elif auto_process and media.type in ("image", "video"):
-            if enqueue_async:
-                job = cls._enqueue_image_job(
-                    db=db,
-                    inspection_id=inspection_id,
-                    media_ids=[str(media.id)],
-                    user_id=str(current_user.id),
-                )
-                if job:
-                    ocr_summary = {"job_id": str(job.id), "status": job.status}
-            else:
-                try:
-                    from app.workers.image_tasks import run_single_media_pipeline
+            try:
+                from app.workers.image_tasks import run_single_media_pipeline
 
-                    res = run_single_media_pipeline(db=db, media_id=media.id, current_user=current_user)
-                    db.refresh(media)
-                    detection_summary = res.get("detection_summary") or (
-                        {
-                            "model_version": "yolo_best3_best2_ensemble",
-                            "total_detections": res.get("total_detections", 0),
-                            "class_counts": res.get("class_counts", {}),
-                            "violations_detected": res.get("violations_detected", 0),
-                            "annotated_media_url": res.get("annotated_media_url"),
-                        }
-                        if media.type == "video"
-                        else None
-                    )
-                    ocr_summary = res.get("ocr_summary") or (
-                        {"ocr_reports_count": res.get("ocr_reports_count", 0)}
-                        if media.type == "video"
-                        else None
-                    )
-                except Exception as exc:
-                    import logging
-                    logging.getLogger("app.media").error(
-                        f"Auto YOLO+OCR pipeline failed for media {media.id}: {exc}", exc_info=True
-                    )
+                res = run_single_media_pipeline(db=db, media_id=media.id, current_user=current_user)
+                db.refresh(media)
+                detection_summary = res.get("detection_summary") or (
+                    {
+                        "model_version": "yolo_best3_best2_ensemble",
+                        "total_detections": res.get("total_detections", 0),
+                        "class_counts": res.get("class_counts", {}),
+                        "violations_detected": res.get("violations_detected", 0),
+                        "annotated_media_url": res.get("annotated_media_url"),
+                    }
+                    if media.type == "video"
+                    else None
+                )
+                ocr_summary = res.get("ocr_summary") or (
+                    {"ocr_reports_count": res.get("ocr_reports_count", 0)}
+                    if media.type == "video"
+                    else None
+                )
+            except Exception as exc:
+                import logging
+                logging.getLogger("app.media").error(
+                    f"Auto YOLO+OCR pipeline failed for media {media.id}: {exc}", exc_info=True
+                )
 
         return cls._build_media_response(
             media,
             detection_summary=detection_summary,
             ocr_summary=ocr_summary,
+            check_annotated=auto_process and media.type in ("image", "video"),
         )
 
     @classmethod
@@ -202,8 +353,9 @@ class MediaService:
         inspection_id: uuid.UUID,
         files: List[UploadFile],
         current_user: User,
+        capture_metadata: Optional[Dict[str, Any]] = None,
     ) -> MediaBatchUploadResponse:
-        """Batch upload up to 15-20+ media files, store originals in MinIO/Neon, and enqueue a Celery job in Redis."""
+        """Batch upload up to 15-20+ media files using a single batch DB commit and background processing."""
         inspection = db.query(Inspection).filter(Inspection.id == inspection_id).first()
         if not inspection:
             raise NotFoundError(
@@ -211,70 +363,183 @@ class MediaService:
                 detail={"inspection_id": str(inspection_id)},
             )
 
-        verify_site_access(inspection.site_id, current_user, db)
+        site_id = inspection.site_id
+        verify_site_access(site_id, current_user, db)
+
+        merged_capture = dict(capture_metadata or {})
+        merged_capture["site_id"] = str(site_id)
+        merged_capture["uploaded_by"] = str(current_user.id)
 
         uploaded: List[MediaResponse] = []
         image_media_ids: List[str] = []
+        doc_ids: List[uuid.UUID] = []
         errors: List[Dict[str, Any]] = []
+        flagged: List[Dict[str, Any]] = []
+        media_objs: List[Media] = []
+        eligible_media_ids: List[str] = []
+        site_hash_map = QualityGateService.load_site_hash_map(
+            db, site_id=site_id, inspection_id=inspection_id
+        )
+        batch_seen_hashes: Dict[str, Tuple[str, str]] = {}
+        now_utc = datetime.now(timezone.utc)
 
+        # 1. Stream, validate, and run quality gate on every file before queuing AI processing
         for file in files:
             try:
-                res = cls.upload_media(
-                    db,
-                    inspection_id,
-                    file,
-                    current_user,
-                    auto_process=False,
-                    enqueue_async=False,
+                saved_file = storage_service.save_file_stream(
+                    file, inspection_id, capture_metadata=merged_capture
                 )
-                uploaded.append(res)
-                if res.type in ("image", "video"):
-                    image_media_ids.append(str(res.id))
-                elif res.type == "doc":
-                    try:
-                        from app.services.document_ingestion_service import DocumentIngestionService
+                abs_saved_path = storage_service.get_absolute_path(saved_file["relative_path"])
+                file_sha256 = saved_file["metadata"].get("sha256")
+                quality_res = QualityGateService.evaluate_uploaded_file(
+                    db,
+                    file_path=abs_saved_path,
+                    media_type=saved_file["media_type"],
+                    file_size_bytes=saved_file["file_size_bytes"] or 0,
+                    sha256=file_sha256,
+                    inspection_id=inspection_id,
+                    site_id=site_id,
+                    batch_seen_hashes=batch_seen_hashes,
+                    preloaded_hash_map=site_hash_map,
+                )
+                saved_file["metadata"]["quality_flag"] = quality_res["quality_flag"]
+                if quality_res["quality_reason"]:
+                    saved_file["metadata"]["quality_reason"] = quality_res["quality_reason"]
+                if quality_res.get("quality_metrics"):
+                    saved_file["metadata"]["quality_metrics"] = quality_res["quality_metrics"]
+                if quality_res.get("duplicate_of_media_id"):
+                    saved_file["metadata"]["duplicate_of_media_id"] = quality_res["duplicate_of_media_id"]
 
-                        media_obj = db.query(Media).filter(Media.id == res.id).first()
-                        if media_obj is not None:
-                            doc_res = DocumentIngestionService.ingest_media_document(
-                                db=db,
-                                media=media_obj,
-                                site_id=inspection.site_id,
-                            )
-                            res.ocr_summary = doc_res
-                    except Exception as doc_exc:
-                        import logging
-                        logging.getLogger("app.media").error(
-                            f"Batch document ingestion failed for media {res.id}: {doc_exc}", exc_info=True
-                        )
-                        errors.append({
-                            "filename": file.filename,
-                            "error": f"Document ingestion failed: {doc_exc}",
-                        })
+                media_id = uuid.uuid4()
+                if (
+                    not quality_res["is_flagged"]
+                    and file_sha256
+                    and file_sha256 not in batch_seen_hashes
+                ):
+                    batch_seen_hashes[file_sha256] = (str(media_id), str(saved_file["filename"] or media_id))
+
+                media = Media(
+                    id=media_id,
+                    inspection_id=inspection_id,
+                    site_id=site_id,
+                    type=saved_file["media_type"],
+                    path=saved_file["relative_path"],
+                    filename=saved_file["filename"],
+                    mime_type=saved_file["mime_type"],
+                    file_size_bytes=saved_file["file_size_bytes"],
+                    uploaded_by=current_user.id,
+                    metadata_json=saved_file["metadata"],
+                    quality_flag=quality_res["quality_flag"],
+                    created_at=now_utc,
+                )
+                media_objs.append(media)
+                uploaded.append(
+                    MediaResponse(
+                        id=media_id,
+                        inspection_id=inspection_id,
+                        site_id=site_id,
+                        uploaded_by=current_user.id,
+                        type=saved_file["media_type"],
+                        path=saved_file["relative_path"],
+                        filename=saved_file["filename"],
+                        mime_type=saved_file["mime_type"],
+                        file_size_bytes=saved_file["file_size_bytes"] or 0,
+                        metadata=dict(saved_file["metadata"]),
+                        quality_flag=quality_res["quality_flag"],
+                        quality_reason=quality_res["quality_reason"],
+                        is_annotated=False,
+                        annotated_path=None,
+                        download_url=f"{settings.API_V1_PREFIX}/media/{media_id}/download",
+                        created_at=now_utc,
+                        detection_summary=None,
+                        ocr_summary=None,
+                    )
+                )
+                if quality_res["is_flagged"]:
+                    flagged.append({
+                        "media_id": str(media_id),
+                        "filename": saved_file["filename"],
+                        "media_type": saved_file["media_type"],
+                        "quality_flag": quality_res["quality_flag"],
+                        "quality_reason": quality_res["quality_reason"],
+                    })
+                else:
+                    eligible_media_ids.append(str(media_id))
+                    if saved_file["media_type"] in ("image", "video"):
+                        image_media_ids.append(str(media_id))
+                    elif saved_file["media_type"] == "doc":
+                        doc_ids.append(media_id)
             except Exception as e:
                 errors.append({
                     "filename": file.filename,
                     "error": str(e),
                 })
 
-        job = (
-            cls._enqueue_image_job(
-                db=db,
-                inspection_id=inspection_id,
-                media_ids=image_media_ids,
-                user_id=str(current_user.id),
+        # 2. Single atomic transaction for all Media rows + single background Job for non-flagged media
+        job = None
+        if media_objs:
+            db.add_all(media_objs)
+            from app.services.audit_service import AuditService
+
+            AuditService.record_event(
+                db,
+                action="upload_media_batch",
+                entity_type="inspection",
+                entity_id=inspection_id,
+                user_id=current_user.id,
+                details={
+                    "uploaded_count": len(media_objs),
+                    "media_ids": [str(m.id) for m in media_objs],
+                    "flagged_count": len(flagged),
+                    "error_count": len(errors),
+                },
             )
-            if image_media_ids
+            if eligible_media_ids:
+                job = cls._enqueue_image_job(
+                    db=db,
+                    inspection_id=inspection_id,
+                    media_ids=eligible_media_ids,
+                    user_id=str(current_user.id),
+                )
+            if job is None:
+                # Commit media rows cleanly when all items are flagged or _enqueue_image_job is mocked
+                db.commit()
+
+        job_id_str = (
+            getattr(job, "_cached_id", None) or str(job.id)
+            if job
             else None
+        )
+        job_status = (
+            (getattr(job, "_cached_status", None) or job.status)
+            if job
+            else ("flagged" if flagged and not eligible_media_ids else ("completed" if uploaded else "failed"))
         )
 
         return MediaBatchUploadResponse(
             uploaded=uploaded,
             total_uploaded=len(uploaded),
             errors=errors,
-            job_id=str(job.id) if job else None,
-            status=job.status if job else ("completed" if uploaded else "failed"),
+            flagged_count=len(flagged),
+            flagged=flagged,
+            job_id=job_id_str,
+            status=job_status,
         )
+
+    @staticmethod
+    def verify_media_access(db: Session, media: Media, current_user: User) -> Optional[uuid.UUID]:
+        """Enforce site-scoped RBAC on any media item via its inspection or fallback media.site_id."""
+        inspection = db.query(Inspection).filter(Inspection.id == media.inspection_id).first()
+        target_site_id = inspection.site_id if inspection else media.site_id
+        if target_site_id is not None:
+            verify_site_access(target_site_id, current_user, db)
+            return target_site_id
+        if (current_user.role or "").lower() not in ("admin", "manager", "supervisor"):
+            raise ForbiddenError(
+                message="Access denied: you are not authorized to access this media record.",
+                detail={"media_id": str(media.id), "user_id": str(current_user.id)},
+            )
+        return None
 
     @classmethod
     def get_media(
@@ -291,11 +556,8 @@ class MediaService:
                 detail={"media_id": str(media_id)},
             )
 
-        inspection = db.query(Inspection).filter(Inspection.id == media.inspection_id).first()
-        if inspection:
-            verify_site_access(inspection.site_id, current_user, db)
-
-        return cls._build_media_response(media)
+        site_val = cls.verify_media_access(db, media, current_user)
+        return cls._build_media_response(media, fallback_site_id=site_val)
 
     @classmethod
     def get_file_response(
@@ -305,7 +567,9 @@ class MediaService:
         current_user: User,
         annotated: bool = False,
     ) -> FileResponse:
-        """Stream the actual binary file from disk to the client with correct MIME type."""
+        """Stream original or annotated binary media from storage with site RBAC and accurate MIME type."""
+        from pathlib import Path
+
         media = db.query(Media).filter(Media.id == media_id).first()
         if not media:
             raise NotFoundError(
@@ -313,20 +577,34 @@ class MediaService:
                 detail={"media_id": str(media_id)},
             )
 
-        inspection = db.query(Inspection).filter(Inspection.id == media.inspection_id).first()
-        if inspection:
-            verify_site_access(inspection.site_id, current_user, db)
+        cls.verify_media_access(db, media, current_user)
 
-        target_path_str = media.annotated_path if (annotated and media.annotated_path) else media.path
-        abs_path = storage_service.get_absolute_path(target_path_str)
-
-        filename = media.filename or "media_file"
         if annotated:
-            filename = f"annotated_{filename}"
+            annotated_rel = media.annotated_path
+            if not annotated_rel:
+                raise NotFoundError(
+                    message=f"Annotated media is not available yet for media '{media_id}'.",
+                    detail={"media_id": str(media_id)},
+                )
+            target_path_str = annotated_rel
+            ext = Path(annotated_rel).suffix.lower() or ".jpg"
+            stem = Path(media.filename or str(media_id)).stem
+            filename = f"annotated_{stem}{ext}"
+            media_type = (
+                "video/mp4"
+                if ext == ".mp4"
+                else ("image/png" if ext == ".png" else "image/jpeg")
+            )
+        else:
+            target_path_str = media.path
+            filename = media.filename or "media_file"
+            media_type = media.mime_type or "application/octet-stream"
+
+        abs_path = storage_service.get_absolute_path(target_path_str)
 
         return FileResponse(
             path=str(abs_path),
-            media_type=media.mime_type or "application/octet-stream",
+            media_type=media_type,
             filename=filename,
         )
 
@@ -353,7 +631,88 @@ class MediaService:
             query = query.filter(Media.type == media_type.lower())
 
         records = query.order_by(Media.created_at.asc()).all()
-        return [cls._build_media_response(m) for m in records]
+        return [cls._build_media_response(m, fallback_site_id=inspection.site_id) for m in records]
+
+    @staticmethod
+    def _parse_date_bound(value: str, is_end: bool = False) -> datetime:
+        """Parse an ISO date (YYYY-MM-DD) or full ISO datetime string into a UTC-aware datetime."""
+        raw = (value or "").strip()
+        try:
+            if len(raw) == 10 and "T" not in raw and " " not in raw:
+                d = datetime.strptime(raw, "%Y-%m-%d").date()
+                t = dt_time.max if is_end else dt_time.min
+                return datetime.combine(d, t).replace(tzinfo=timezone.utc)
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt
+        except Exception:
+            raise BadRequestError(
+                message=f"Invalid date/datetime filter '{value}'. Expected ISO format (e.g. YYYY-MM-DD).",
+                detail={"value": value},
+            )
+
+    @classmethod
+    def list_media(
+        cls,
+        db: Session,
+        current_user: User,
+        site_id: Optional[uuid.UUID] = None,
+        inspection_id: Optional[uuid.UUID] = None,
+        uploaded_by: Optional[uuid.UUID] = None,
+        media_type: Optional[str] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> Tuple[List[MediaResponse], int]:
+        """Query media records filtered by site, date range, user, inspection, or type with RBAC."""
+        query = db.query(Media).outerjoin(Inspection, Media.inspection_id == Inspection.id)
+
+        if site_id is not None:
+            verify_site_access(site_id, current_user, db)
+            query = query.filter(or_(Media.site_id == site_id, Inspection.site_id == site_id))
+        else:
+            user_role = (current_user.role or "").lower()
+            if user_role not in ("admin", "manager", "supervisor"):
+                allowed_site_ids = [
+                    row.site_id
+                    for row in db.query(SiteMembership.site_id)
+                    .filter(SiteMembership.user_id == current_user.id)
+                    .all()
+                ]
+                if not allowed_site_ids:
+                    return [], 0
+                query = query.filter(
+                    or_(
+                        Media.site_id.in_(allowed_site_ids),
+                        Inspection.site_id.in_(allowed_site_ids),
+                    )
+                )
+
+        if inspection_id is not None:
+            query = query.filter(Media.inspection_id == inspection_id)
+        if uploaded_by is not None:
+            query = query.filter(Media.uploaded_by == uploaded_by)
+        if media_type:
+            query = query.filter(Media.type == media_type.strip().lower())
+        if start_date:
+            query = query.filter(Media.created_at >= cls._parse_date_bound(start_date, is_end=False))
+        if end_date:
+            query = query.filter(Media.created_at <= cls._parse_date_bound(end_date, is_end=True))
+
+        total = query.count()
+        rows = (
+            query.with_entities(Media, Inspection.site_id)
+            .order_by(Media.created_at.desc())
+            .offset(offset)
+            .limit(limit)
+            .all()
+        )
+        return [
+            cls._build_media_response(m, check_annotated=False, fallback_site_id=insp_site_id)
+            for m, insp_site_id in rows
+        ], total
 
     @classmethod
     def delete_media(
@@ -402,6 +761,20 @@ class MediaService:
             storage_service.delete_file(media.annotated_path)
 
         # Remove from DB (cascades to detections/extractions)
+        from app.services.audit_service import AuditService
+
+        AuditService.record_event(
+            db,
+            action="delete_media",
+            entity_type="media",
+            entity_id=media.id,
+            user_id=current_user.id,
+            details={
+                "filename": media.filename,
+                "media_type": media.type,
+                "inspection_id": str(media.inspection_id) if media.inspection_id else None,
+            },
+        )
         db.delete(media)
         db.commit()
         return True

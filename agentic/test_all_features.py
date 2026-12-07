@@ -55,9 +55,30 @@ def run_full_agentic_audit():
         print(f"    * {t}")
     assert len(tools) >= 6, "Acceptance criteria requires at least 6 tools!"
     assert len(schemas) == len(tools), "Each tool must have an OpenAI-compatible JSON schema!"
-    # Verify adding a 7th tool requires no change to agent core
-    assert "review_extractions" in tools or len(tools) >= 7
-    print("  -> PASSED: Feature 4.1 (7 tools registered with typed JSON schemas)")
+
+    # Verify argument schema validation rejects invalid/missing parameters
+    bad_missing = registry.execute("query_database", {})
+    assert bad_missing["success"] is False and "validation failed" in bad_missing["error"].lower()
+    bad_type = registry.execute("search_policies", {"query": 12345})
+    assert bad_type["success"] is False and "validation failed" in bad_type["error"].lower()
+
+    # Verify adding a new tool works cleanly without changing agent core
+    @registry.register(
+        name="_audit_probe_tool",
+        description="Temporary probe tool verifying zero agent core edits needed.",
+        parameters={"type": "object", "properties": {"ping": {"type": "string"}}, "required": ["ping"]},
+    )
+    def _audit_probe_tool(ping: str):
+        return {"pong": ping}
+
+    try:
+        assert "_audit_probe_tool" in registry.list_tool_names()
+        probe_res = registry.execute("_audit_probe_tool", {"ping": "ok"})
+        assert probe_res == {"success": True, "result": {"pong": "ok"}}
+    finally:
+        registry.unregister("_audit_probe_tool")
+
+    print("  -> PASSED: Feature 4.1 (Tools registered with typed JSON schemas, argument validation & dynamic dispatch)")
 
     # --------------------------------------------------------------------------
     # FEATURE 4.3: Query Router Accuracy
@@ -225,17 +246,21 @@ def run_full_agentic_audit():
     if run_id:
         conn = psycopg2.connect(db_url)
         cur = conn.cursor(cursor_factory=RealDictCursor)
-        cur.execute("SELECT * FROM agent_runs WHERE id::text = %s;", (run_id,))
+        cur.execute("SELECT * FROM agent_runs WHERE agent_runs_id::text = %s;", (run_id,))
         audit_record = cur.fetchone()
+        cur.execute(
+            "SELECT * FROM agent_tool_calls WHERE agent_run_id::text = %s ORDER BY created_at ASC;",
+            (run_id,),
+        )
+        reconstructed_tools = cur.fetchall()
         cur.close()
         conn.close()
 
         assert audit_record is not None
-        reconstructed_tools = json.loads(audit_record["tools_called"]) if isinstance(audit_record["tools_called"], str) else audit_record["tools_called"]
-        print(f"  - Reconstructed Question   : {audit_record['question']}")
+        print(f"  - Reconstructed Question   : {audit_record['input']}")
         print(f"  - Reconstructed Route      : {audit_record['route']}")
         print(f"  - Reconstructed Tool Trace : {len(reconstructed_tools)} tool steps logged with full args/results")
-        print(f"  - Reconstructed Latency    : {audit_record['latency']}s | Cost: ${audit_record['cost']}")
+        print(f"  - Reconstructed Latency    : {audit_record['latency_ms']}ms | Tokens: {audit_record['total_tokens']} | Cost: ${audit_record['estimated_cost_usd']}")
         print("  -> PASSED: Feature 4.11 (Past answer and reasoning fully reconstructable from audit record)")
 
     print("\n" + "=" * 85)

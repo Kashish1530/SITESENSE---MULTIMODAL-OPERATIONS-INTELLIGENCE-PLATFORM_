@@ -191,7 +191,15 @@ describe('UploadPage component', () => {
 
         expect(await screen.findByText(/indexed 5 chunk\(s\) into Neon document_chunks/i, {}, { timeout: 5000 })).toBeInTheDocument()
         expect(createSpy).toHaveBeenCalledTimes(1)
-        expect(batchSpy).toHaveBeenCalledWith(inspUuid, [pdfFile], expect.any(Function))
+        expect(batchSpy).toHaveBeenCalledWith(
+            inspUuid,
+            [pdfFile],
+            expect.any(Function),
+            expect.objectContaining({
+                deviceType: expect.any(String),
+                capturedAt: expect.any(String),
+            }),
+        )
     })
 
     it('clearly labels unauthenticated demo mode instead of claiming PostgreSQL persistence', async () => {
@@ -240,11 +248,200 @@ describe('UploadPage component', () => {
         const docx = new File(['docx'], 'checklist.docx', {
             type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         })
+        const txt = new File(['notes'], 'notes.txt', { type: 'text/plain' })
+        const xlsx = new File(['xlsx'], 'report.xlsx', {
+            type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        })
 
-        fireEvent.change(fileInput, { target: { files: [jpg, mov, pdf, docx] } })
+        fireEvent.change(fileInput, { target: { files: [jpg, mov, pdf, docx, txt, xlsx] } })
 
-        expect(await screen.findByText(/Upload & Process 4 File\(s\)/i)).toBeInTheDocument()
+        expect(await screen.findByText(/Upload & Process 6 File\(s\)/i)).toBeInTheDocument()
         expect(screen.getByText('checklist.docx')).toBeInTheDocument()
         expect(screen.getByText('walk.mov')).toBeInTheDocument()
+        expect(screen.getByText('notes.txt')).toBeInTheDocument()
+        expect(screen.getByText('report.xlsx')).toBeInTheDocument()
     })
+
+    it('polls queued background job_id via getJobStatusApi until completed and reports chunks', async () => {
+        const siteUuid = '3591c762-1cb9-4fd4-9be0-f15ca5514c64'
+        const inspUuid = 'bbf7b0ef-013e-4fbb-8f97-5749900a72e7'
+        const jobUuid = 'job-99999999-9999-4999-8999-999999999999'
+
+        vi.spyOn(apiClient, 'getStoredAccessToken').mockReturnValue('fake-jwt-token')
+        vi.spyOn(apiClient, 'getSitesApi').mockResolvedValue([
+            { id: siteUuid, name: 'Site 7 - North Warehouse', code: 'S7', timezone: 'UTC', isActive: true },
+        ] as any)
+        vi.spyOn(apiClient, 'createInspectionApi').mockResolvedValue({
+            id: inspUuid,
+            site_id: siteUuid,
+        } as any)
+        vi.spyOn(apiClient, 'batchUploadMediaApi').mockResolvedValue({
+            uploaded: [
+                {
+                    id: 'doc-1',
+                    inspection_id: inspUuid,
+                    type: 'doc',
+                    filename: 'policy.pdf',
+                    ocr_summary: null,
+                },
+            ],
+            total_uploaded: 1,
+            errors: [],
+            job_id: jobUuid,
+            status: 'queued',
+        } as any)
+
+        const pollSpy = vi
+            .spyOn(apiClient, 'getJobStatusApi')
+            .mockResolvedValueOnce({
+                id: jobUuid,
+                job_type: 'vision_ocr_batch',
+                status: 'processing',
+                progress: 60,
+            })
+            .mockResolvedValueOnce({
+                id: jobUuid,
+                job_type: 'vision_ocr_batch',
+                status: 'completed',
+                progress: 100,
+                result_payload: {
+                    total_doc_chunks: 4,
+                    items: [
+                        {
+                            media_id: 'doc-1',
+                            filename: 'policy.pdf',
+                            media_type: 'doc',
+                            ocr_summary: { ingested: true, chunks_created: 4 },
+                        },
+                    ],
+                    errors: [],
+                },
+            })
+
+        const { container } = render(
+            <UploadPage
+                currentUser={adminUser}
+                inspections={INSPECTIONS}
+                evidence={[]}
+                onInspect={vi.fn()}
+                onNavigate={vi.fn()}
+            />
+        )
+
+        const fileInput = container.querySelector('input[type="file"][multiple]') as HTMLInputElement
+        const pdfFile = new File(['%PDF-1.4\ntest content'], 'policy.pdf', { type: 'application/pdf' })
+        fireEvent.change(fileInput, { target: { files: [pdfFile] } })
+
+        const uploadBtn = await screen.findByRole('button', { name: /Upload & Process 1 File\(s\)/i })
+        fireEvent.click(uploadBtn)
+
+        expect(await screen.findByText(/indexed 4 chunk\(s\) into Neon document_chunks/i, {}, { timeout: 6000 })).toBeInTheDocument()
+        expect(pollSpy).toHaveBeenCalledWith(jobUuid)
+        expect(pollSpy).toHaveBeenCalledTimes(2)
+    })
+
+    it('uploads 15 files from a phone-sized viewport with per-file progress bars and recoverable errors', async () => {
+        const origInnerWidth = window.innerWidth
+        const origInnerHeight = window.innerHeight
+        Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 375 })
+        Object.defineProperty(window, 'innerHeight', { writable: true, configurable: true, value: 667 })
+        window.dispatchEvent(new Event('resize'))
+
+        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-15')
+        vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+
+        const siteUuid = '3591c762-1cb9-4fd4-9be0-f15ca5514c64'
+        const inspUuid = 'bbf7b0ef-013e-4fbb-8f97-5749900a72e7'
+
+        vi.spyOn(apiClient, 'getStoredAccessToken').mockReturnValue('fake-jwt-token')
+        vi.spyOn(apiClient, 'getSitesApi').mockResolvedValue([
+            { id: siteUuid, name: 'Site 7 - North Warehouse', code: 'S7', timezone: 'UTC', isActive: true },
+        ] as any)
+        const createSpy = vi.spyOn(apiClient, 'createInspectionApi').mockResolvedValue({
+            id: inspUuid,
+            site_id: siteUuid,
+        } as any)
+
+        // Chunk 1 succeeds (files 1..5), Chunk 2 fails transiently (files 6..10), Chunk 3 succeeds (files 11..15);
+        // Then retrying the 5 failed files succeeds using the same inspection_id.
+        const batchSpy = vi
+            .spyOn(apiClient, 'batchUploadMediaApi')
+            .mockImplementationOnce(async (_inspId, files, onProg) => {
+                onProg?.(100)
+                return {
+                    uploaded: files.map((f, i) => ({ id: `m1-${i}`, type: 'image', filename: f.name })),
+                    errors: [],
+                    status: 'completed',
+                }
+            })
+            .mockRejectedValueOnce(new Error('Network connection interrupted'))
+            .mockImplementationOnce(async (_inspId, files, onProg) => {
+                onProg?.(100)
+                return {
+                    uploaded: files.map((f, i) => ({ id: `m3-${i}`, type: 'image', filename: f.name })),
+                    errors: [],
+                    status: 'completed',
+                }
+            })
+            .mockImplementationOnce(async (_inspId, files, onProg) => {
+                onProg?.(100)
+                return {
+                    uploaded: files.map((f, i) => ({ id: `retry-${i}`, type: 'image', filename: f.name })),
+                    errors: [],
+                    status: 'completed',
+                }
+            })
+
+        try {
+            const { container } = render(
+                <UploadPage
+                    currentUser={adminUser}
+                    inspections={INSPECTIONS}
+                    evidence={[]}
+                    onInspect={vi.fn()}
+                    onNavigate={vi.fn()}
+                />,
+            )
+
+            // Verify phone-friendly camera capture (multiple + environment) & full-width touch buttons
+            const cameraInput = container.querySelector('input[capture="environment"]') as HTMLInputElement
+            expect(cameraInput).not.toBeNull()
+            expect(cameraInput.multiple).toBe(true)
+
+            // Mix 15 valid photos + 1 invalid file to test type validation & one-tap removal
+            const valid15 = Array.from({ length: 15 }, (_, idx) =>
+                new File([`img-${idx}`], `site-photo-${String(idx + 1).padStart(2, '0')}.jpg`, { type: 'image/jpeg' }),
+            )
+            const invalidExe = new File(['bad'], 'unsupported.exe', { type: 'application/octet-stream' })
+
+            const fileInput = container.querySelector('input[type="file"][multiple]') as HTMLInputElement
+            fireEvent.change(fileInput, { target: { files: [...valid15, invalidExe] } })
+
+            // Invalid file flagged cleanly and removable in one tap
+            expect(screen.getByText('unsupported.exe')).toBeInTheDocument()
+            const removeInvalidBtn = await screen.findByRole('button', { name: /Remove Invalid \(1\)/i })
+            fireEvent.click(removeInvalidBtn)
+            expect(screen.queryByText('unsupported.exe')).not.toBeInTheDocument()
+
+            // Verify all 15 files queued
+            expect(await screen.findByRole('button', { name: /Upload & Process 15 File\(s\)/i })).toBeInTheDocument()
+            fireEvent.click(screen.getByRole('button', { name: /Upload & Process 15 File\(s\)/i }))
+
+            // Chunk 1 & 3 succeed, Chunk 2 (5 files) remains failed & recoverable with per-file progress bars + Retry
+            const retryAllBtn = await screen.findByRole('button', { name: /Retry Failed \(5\)/i }, { timeout: 6000 })
+            expect(retryAllBtn).toBeInTheDocument()
+            expect(screen.getByRole('button', { name: 'Retry site-photo-06.jpg' })).toBeInTheDocument()
+            expect(screen.getByRole('progressbar', { name: 'Upload progress for site-photo-06.jpg' })).toBeInTheDocument()
+            expect(createSpy).toHaveBeenCalledTimes(1)
+
+            // Retry the 5 failed files cleanly
+            fireEvent.click(retryAllBtn)
+            expect(await screen.findByText(/Successfully uploaded 5 file\(s\)/i, {}, { timeout: 6000 })).toBeInTheDocument()
+            expect(batchSpy).toHaveBeenCalledTimes(4)
+            expect(createSpy).toHaveBeenCalledTimes(1)
+        } finally {
+            Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: origInnerWidth })
+            Object.defineProperty(window, 'innerHeight', { writable: true, configurable: true, value: origInnerHeight })
+        }
+    }, 15000)
 })

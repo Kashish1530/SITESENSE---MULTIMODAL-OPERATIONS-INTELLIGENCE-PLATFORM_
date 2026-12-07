@@ -136,7 +136,7 @@ export default function Sidebar({
 }: SidebarProps) {
     const roleConfig = getRoleConfig(currentUser.role)
     const isFieldSupervisor = currentUser.role === 'employee'
-    const roleLabel = isFieldSupervisor ? 'Field Supervisor' : currentUser.role
+    const roleLabel = isFieldSupervisor ? 'Field Supervisor' : roleConfig.name || currentUser.role
 
     const renderNavButton = (item: string) => {
         const Icon =

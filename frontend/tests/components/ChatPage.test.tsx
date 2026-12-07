@@ -434,4 +434,520 @@ describe('ChatPage Chat History sidebar', () => {
         const iframe = await screen.findByTitle('PDF viewer for Safety Policy')
         expect(iframe).toHaveAttribute('src', 'blob:mock-sup-pdf#page=2')
     })
+
+    it('deletes sidebar chat session cleanly across 401 refresh + 204 No Content response', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'expired-token')
+        sessionStorage.setItem('sitesense_refresh_token', 'valid-refresh-token')
+        sessionStorage.setItem('sitesense_auth_user', JSON.stringify(admin))
+
+        let deleteAttempts = 0
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+            const url = String(input)
+            const method = init?.method || 'GET'
+            if (url.includes('/chat/sessions?')) {
+                return new Response(
+                    JSON.stringify({
+                        items: [
+                            {
+                                id: 'sess-del-401',
+                                title: 'Stale Session To Delete',
+                                created_at: new Date().toISOString(),
+                                updated_at: new Date().toISOString(),
+                                message_count: 2,
+                            },
+                        ],
+                        total: 1,
+                        limit: 25,
+                        offset: 0,
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } }
+                )
+            }
+            if (url.includes('/auth/refresh') && method === 'POST') {
+                return new Response(
+                    JSON.stringify({ access_token: 'fresh-token', refresh_token: 'fresh-refresh' }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } }
+                )
+            }
+            if (url.includes('/chat/sessions/sess-del-401') && method === 'DELETE') {
+                deleteAttempts += 1
+                if (deleteAttempts === 1) {
+                    return new Response(JSON.stringify({ detail: 'Expired' }), {
+                        status: 401,
+                        headers: { 'Content-Type': 'application/json' },
+                    })
+                }
+                return new Response(null, { status: 204 })
+            }
+            return new Response(JSON.stringify({}), { status: 404 })
+        })
+
+        render(<ChatPage currentUser={admin} />)
+
+        const deleteBtn = await screen.findByRole('button', { name: 'Delete Stale Session To Delete' })
+        fireEvent.click(deleteBtn)
+
+        await waitFor(() => {
+            expect(screen.queryByText('Stale Session To Delete')).not.toBeInTheDocument()
+        })
+        expect(deleteAttempts).toBe(2)
+    })
+
+    it('opens Agent Audit Trail drawer and reconstructs past run details from /chat/agent-runs', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+
+        const runSummary = {
+            id: 'run-411-abc',
+            question: 'Did Site 7 pass the walkway clearance rule?',
+            route: 'hybrid',
+            status: 'completed',
+            output: 'Site 7 failed walkway clearance [Walkway_Policy.pdf, Page 4].',
+            total_tokens: 420,
+            estimated_cost_usd: 0.0012,
+            latency_ms: 1450.0,
+            started_at: new Date().toISOString(),
+            tool_count: 2,
+            tool_calls: [
+                {
+                    id: 'tc-1',
+                    tool_name: 'search_policies',
+                    arguments: { query: 'walkway clearance' },
+                    result: { found: true, count: 1 },
+                    status: 'success',
+                    latency_ms: 210.0,
+                },
+                {
+                    id: 'tc-2',
+                    tool_name: 'analyse_media',
+                    arguments: { site_id: 'Site 7' },
+                    result: { found: true, count: 1, annotated_output_paths: [{ annotated_output_path: 'uploads/site7/annotated_1.jpg' }] },
+                    status: 'success',
+                    latency_ms: 380.0,
+                },
+            ],
+        }
+
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+            const url = String(input)
+            if (url.includes('/chat/sessions')) {
+                return new Response(JSON.stringify({ items: [], total: 0, limit: 25, offset: 0 }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+            if (url.endsWith('/chat/agent-runs/run-411-abc')) {
+                return new Response(JSON.stringify(runSummary), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+            if (url.includes('/chat/agent-runs')) {
+                return new Response(
+                    JSON.stringify({ items: [runSummary], total: 1, limit: 30, offset: 0 }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } },
+                )
+            }
+            return new Response(JSON.stringify({}), { status: 404 })
+        })
+
+        render(<ChatPage currentUser={admin} />)
+
+        fireEvent.click(screen.getByRole('button', { name: /audit trail/i }))
+        expect(
+            await screen.findByRole('complementary', { name: 'Agent audit trail' }),
+        ).toBeInTheDocument()
+
+        const runItemBtn = await screen.findByText(/Did Site 7 pass the walkway clearance rule\?/i)
+        fireEvent.click(runItemBtn)
+
+        expect(await screen.findByText(/Run ID: run-411-abc/i)).toBeInTheDocument()
+        expect(screen.getByText('420')).toBeInTheDocument()
+        expect(screen.getByText(/1\. search_policies/i)).toBeInTheDocument()
+        expect(screen.getByText(/2\. analyse_media/i)).toBeInTheDocument()
+        expect(screen.getByText(/Site 7 failed walkway clearance/i)).toBeInTheDocument()
+    })
+
+    it('streams intermediate tool steps and tokens progressively over SSE in ChatPage', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+        const encoder = new TextEncoder()
+        let controllerRef: ReadableStreamDefaultController<Uint8Array> | null = null
+
+        const sseStream = new ReadableStream<Uint8Array>({
+            start(controller) {
+                controllerRef = controller
+            },
+        })
+
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+            const url = String(input)
+            if (url.includes('/chat/sessions') && !url.includes('/messages')) {
+                if (url.endsWith('/chat/sessions')) {
+                    return new Response(
+                        JSON.stringify({ id: 'sess-stream-1', title: 'New Conversation', message_count: 0 }),
+                        { status: 201, headers: { 'Content-Type': 'application/json' } },
+                    )
+                }
+                return new Response(JSON.stringify({ items: [], total: 0, limit: 25, offset: 0 }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+            if (url.includes('/messages/stream')) {
+                return new Response(sseStream, {
+                    status: 200,
+                    headers: { 'Content-Type': 'text/event-stream' },
+                })
+            }
+            return new Response(JSON.stringify({}), { status: 404 })
+        })
+
+        render(<ChatPage currentUser={admin} />)
+
+        const textbox = screen.getByRole('textbox')
+        fireEvent.change(textbox, { target: { value: 'What are the helmet rules?' } })
+        fireEvent.click(screen.getByRole('button', { name: /^send$/i }))
+
+        await waitFor(() => {
+            expect(controllerRef).not.toBeNull()
+        })
+
+        // Emit tool start event first and verify tool progress shows immediately before tokens finish
+        controllerRef!.enqueue(
+            encoder.encode(
+                `event: tool\ndata: ${JSON.stringify({
+                    type: 'tool',
+                    phase: 'start',
+                    step: 1,
+                    tool: 'search_policies',
+                    label: 'Running search_policies...',
+                })}\n\n`,
+            ),
+        )
+        expect(await screen.findByText(/Running search_policies\.\.\./i)).toBeInTheDocument()
+
+        // Complete tool and emit progressive tokens
+        controllerRef!.enqueue(
+            encoder.encode(
+                `event: tool\ndata: ${JSON.stringify({
+                    type: 'tool',
+                    phase: 'complete',
+                    step: 1,
+                    tool: 'search_policies',
+                    status: 'success',
+                    latency_ms: 85,
+                    label: 'Completed search_policies (85 ms)',
+                })}\n\n`,
+            ),
+        )
+        controllerRef!.enqueue(
+            encoder.encode(
+                `event: token\ndata: ${JSON.stringify({ type: 'token', text: 'Safety helmets ' })}\n\n`,
+            ),
+        )
+        expect(await screen.findByText(/Completed search_policies \(85 ms\)/i)).toBeInTheDocument()
+        expect(await screen.findByText(/Safety helmets/i)).toBeInTheDocument()
+
+        controllerRef!.enqueue(
+            encoder.encode(
+                `event: token\ndata: ${JSON.stringify({ type: 'token', text: 'are mandatory.' })}\n\n`,
+            ),
+        )
+        controllerRef!.enqueue(
+            encoder.encode(
+                `event: done\ndata: ${JSON.stringify({
+                    type: 'done',
+                    session_id: 'sess-stream-1',
+                    assistant_message: {
+                        id: 'msg-stream-done',
+                        role: 'assistant',
+                        content: 'Safety helmets are mandatory.',
+                        citations: [],
+                    },
+                    route: 'policy',
+                    citations: [],
+                    audit_run_id: 'run-stream-999',
+                    total_tokens: 90,
+                    latency_ms: 210,
+                })}\n\n`,
+            ),
+        )
+        controllerRef!.close()
+
+        expect(await screen.findByText(/Safety helmets are mandatory\./i)).toBeInTheDocument()
+        expect(await screen.findByRole('button', { name: /audit trace/i })).toBeInTheDocument()
+    })
+
+    it('submits a question with an attached image, streams an answer citing policy and visual content, shows inline thumbnails, and opens clickable citation', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-site-photo')
+        vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+
+        const encoder = new TextEncoder()
+        const citedPdfId = 'aaaa1111-2222-3333-4444-555566667777'
+        const citationItem = {
+            source_file: 'WHP-004_Walkway_Clearance.pdf',
+            document_title: 'Walkway Clearance Policy',
+            page: 3,
+            clause: 'Clause 4.2 - Walkway Clearances',
+            excerpt: 'Emergency exit walkways must remain completely unobstructed.',
+            source_type: 'policy',
+            source_id: citedPdfId,
+            file_url: `/api/v1/policies/${citedPdfId}/file`,
+        }
+
+        const sseBody = new ReadableStream<Uint8Array>({
+            start(controller) {
+                controller.enqueue(
+                    encoder.encode(
+                        `event: tool\ndata: ${JSON.stringify({
+                            type: 'tool',
+                            phase: 'complete',
+                            step: 1,
+                            tool: 'analyse_media',
+                            status: 'success',
+                            latency_ms: 95,
+                            label: 'Completed analyse_media (95 ms)',
+                        })}\n\n`,
+                    ),
+                )
+                controller.enqueue(
+                    encoder.encode(
+                        `event: token\ndata: ${JSON.stringify({
+                            type: 'token',
+                            text: 'The attached photo shows a pallet obstructing the emergency exit. This violates Walkway Clearance Policy Clause 4.2.',
+                        })}\n\n`,
+                    ),
+                )
+                controller.enqueue(
+                    encoder.encode(
+                        `event: citations\ndata: ${JSON.stringify({
+                            type: 'citations',
+                            citations: [citationItem],
+                        })}\n\n`,
+                    ),
+                )
+                controller.enqueue(
+                    encoder.encode(
+                        `event: done\ndata: ${JSON.stringify({
+                            type: 'done',
+                            session_id: 'sess-mm-64',
+                            assistant_message: {
+                                id: 'msg-mm-64',
+                                role: 'assistant',
+                                content:
+                                    'The attached photo shows a pallet obstructing the emergency exit. This violates Walkway Clearance Policy Clause 4.2.',
+                                citations: [citationItem],
+                                attachment_metadata: [
+                                    {
+                                        kind: 'violation_snapshot',
+                                        id: 'snap-64',
+                                        name: 'Violation Frame · pallet',
+                                        preview_url: '/api/v1/media/med-64/annotated',
+                                        storage_path: 'uploads/annotated_med64.jpg',
+                                        severity: 'high',
+                                        zone_name: 'Emergency Exit Walkway',
+                                        class_name: 'pallet',
+                                    },
+                                ],
+                            },
+                            route: 'multimodal',
+                            citations: [citationItem],
+                            audit_run_id: 'run-mm-64',
+                            total_tokens: 180,
+                            latency_ms: 420,
+                        })}\n\n`,
+                    ),
+                )
+                controller.close()
+            },
+        })
+
+        let streamedBodyText = ''
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+            const url = String(input)
+            if (url.includes('/messages/stream')) {
+                streamedBodyText = String(init?.body || '')
+                return new Response(sseBody, {
+                    status: 200,
+                    headers: { 'Content-Type': 'text/event-stream' },
+                })
+            }
+            if (url.includes('/chat/upload-attachment')) {
+                return new Response(
+                    JSON.stringify({
+                        id: 'att-img-64',
+                        name: 'blocked-aisle.jpg',
+                        type: 'image',
+                        mime_type: 'image/jpeg',
+                        size: 2048,
+                        path: 'chat/blocked-aisle.jpg',
+                        download_url: 'blob:mock-site-photo',
+                    }),
+                    { status: 201, headers: { 'Content-Type': 'application/json' } },
+                )
+            }
+            if (url.includes('/media/med-64/annotated')) {
+                return new Response(new Blob(['annotated-img'], { type: 'image/jpeg' }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'image/jpeg' },
+                })
+            }
+            if (url.includes(`/policies/${citedPdfId}/file`)) {
+                return new Response(new Blob(['%PDF-1.4'], { type: 'application/pdf' }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/pdf' },
+                })
+            }
+            if (url.includes('/chat/sessions') && init?.method === 'POST' && !url.includes('/messages')) {
+                return new Response(
+                    JSON.stringify({ id: 'sess-mm-64', title: 'New Conversation', message_count: 0 }),
+                    { status: 201, headers: { 'Content-Type': 'application/json' } },
+                )
+            }
+            if (url.includes('/chat/sessions')) {
+                return new Response(JSON.stringify({ items: [], total: 0, limit: 25, offset: 0 }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+            return new Response(JSON.stringify({}), { status: 404 })
+        })
+
+        render(<ChatPage currentUser={admin} />)
+
+        const fileInput = screen.getByLabelText('Choose chat files (photo, video, PDF, Excel)') as HTMLInputElement
+        const photoFile = new File(['img-bytes'], 'blocked-aisle.jpg', { type: 'image/jpeg' })
+        fireEvent.change(fileInput, { target: { files: [photoFile] } })
+
+        // Inline composer thumbnail rendered immediately
+        expect(await screen.findByAltText('blocked-aisle.jpg')).toBeInTheDocument()
+
+        const textbox = screen.getByRole('textbox')
+        fireEvent.change(textbox, {
+            target: { value: 'Is this arrangement acceptable under our policy?' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: /^send$/i }))
+
+        // Streaming answer references both the photo content and policy clause
+        expect(
+            await screen.findByText(/pallet obstructing the emergency exit/i),
+        ).toBeInTheDocument()
+        expect(screen.getAllByText(/Clause 4\.2/i).length).toBeGreaterThan(0)
+        expect(streamedBodyText).toContain('blocked-aisle.jpg')
+
+        // Inline evidence thumbnails rendered for both user photo & violation snapshot
+        expect(screen.getAllByAltText('blocked-aisle.jpg').length).toBeGreaterThan(0)
+        expect(screen.getByText(/Top 1 Violation & Alert Snapshot/i)).toBeInTheDocument()
+        expect(await screen.findByAltText('Emergency Exit Walkway')).toBeInTheDocument()
+
+        // Clickable citation opens PDF reader drawer
+        const citeBtn = await screen.findByTitle('Click to open and read PDF in right-side document viewer')
+        fireEvent.click(citeBtn)
+        expect(await screen.findByLabelText('Citation details')).toBeInTheDocument()
+        expect(await screen.findByTitle('PDF viewer for Walkway Clearance Policy')).toHaveAttribute(
+            'src',
+            'blob:mock-site-photo#page=3',
+        )
+    })
+
+    it('expands any historical or live assistant answer inline to show route, tool arguments, tool results, cost, and latency', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+
+        const sessionsPayload = {
+            items: [
+                {
+                    id: 'sess-trace-65',
+                    title: 'Site 7 Walkway Check',
+                    created_at: new Date().toISOString(),
+                    updated_at: new Date().toISOString(),
+                },
+            ],
+            total: 1,
+            limit: 30,
+            offset: 0,
+        }
+
+        const messagesPayload = {
+            items: [
+                {
+                    id: 'msg-u-65',
+                    session_id: 'sess-trace-65',
+                    role: 'user',
+                    content: 'Did Site 7 pass the walkway check?',
+                    created_at: new Date().toISOString(),
+                },
+                {
+                    id: 'msg-a-65',
+                    session_id: 'sess-trace-65',
+                    role: 'assistant',
+                    content: 'Site 7 had one pallet obstruction in Zone B.',
+                    audit_run_id: 'run-65-trace',
+                    route: 'hybrid',
+                    total_tokens: 512,
+                    estimated_cost_usd: 0.0018,
+                    latency_ms: 1340,
+                    tools_called: [
+                        {
+                            tool: 'search_policies',
+                            arguments: { query: 'walkway clearance' },
+                            result: { found: true, clause: 'Clause 4.2' },
+                            status: 'success',
+                            latency_ms: 180,
+                        },
+                        {
+                            tool: 'analyse_media',
+                            arguments: { site_id: 'Site 7' },
+                            result: { found: true, count: 1, zone: 'Zone B' },
+                            status: 'success',
+                            latency_ms: 410,
+                        },
+                    ],
+                    created_at: new Date().toISOString(),
+                },
+            ],
+            total: 2,
+            limit: 100,
+            offset: 0,
+        }
+
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+            const url = String(input)
+            if (url.includes('/chat/sessions/sess-trace-65/messages')) {
+                return new Response(JSON.stringify(messagesPayload), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+            if (url.includes('/chat/sessions')) {
+                return new Response(JSON.stringify(sessionsPayload), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+            return new Response(JSON.stringify({}), { status: 404 })
+        })
+
+        render(<ChatPage currentUser={admin} />)
+
+        fireEvent.click(await screen.findByRole('button', { name: /^site 7 walkway check/i }))
+        expect(await screen.findByText('Site 7 had one pallet obstruction in Zone B.')).toBeInTheDocument()
+
+        const traceToggle = screen.getByRole('button', { name: /agent trace/i })
+        expect(traceToggle).toHaveAttribute('aria-expanded', 'false')
+
+        fireEvent.click(traceToggle)
+        expect(traceToggle).toHaveAttribute('aria-expanded', 'true')
+
+        const tracePanel = await screen.findByRole('region', { name: 'Agent trace details' })
+        expect(tracePanel).toHaveTextContent('hybrid')
+        expect(tracePanel).toHaveTextContent('$0.0018')
+        expect(tracePanel).toHaveTextContent('1.34s (1340 ms)')
+        expect(tracePanel).toHaveTextContent('512')
+        expect(tracePanel).toHaveTextContent('Step 1: search_policies')
+        expect(tracePanel).toHaveTextContent('walkway clearance')
+        expect(tracePanel).toHaveTextContent('Clause 4.2')
+        expect(tracePanel).toHaveTextContent('Step 2: analyse_media')
+        expect(tracePanel).toHaveTextContent('Site 7')
+        expect(tracePanel).toHaveTextContent('Zone B')
+    })
 })

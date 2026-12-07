@@ -243,10 +243,12 @@ function InspectionDashboard({
             return inspections
         }
 
-        if (currentUser.role === 'supervisor') {
-            return inspections.filter(
-                inspection => inspection.siteId === currentUser.siteId,
-            )
+        if (currentUser.role === 'supervisor' || currentUser.role === 'reviewer') {
+            return currentUser.siteId
+                ? inspections.filter(
+                    inspection => inspection.siteId === currentUser.siteId,
+                )
+                : inspections
         }
 
         if (currentUser.role === 'manager') {
@@ -402,7 +404,7 @@ function InspectionDashboard({
             }
         }
 
-        if (currentUser.role === 'supervisor') {
+        if (currentUser.role === 'supervisor' || currentUser.role === 'reviewer') {
             const managers = users.filter(
                 user =>
                     user.role === 'manager' &&
@@ -498,11 +500,13 @@ function InspectionDashboard({
     const pageScope =
         currentUser.role === 'admin'
             ? 'Organisation-wide'
-            : currentUser.role === 'supervisor'
-                ? siteName ?? 'Assigned site'
-                : currentUser.role === 'manager'
-                    ? 'Your assigned team'
-                    : 'Your personal inspections'
+            : currentUser.role === 'reviewer'
+                ? siteName ?? 'Assigned compliance review queue'
+                : currentUser.role === 'supervisor'
+                    ? siteName ?? 'Assigned site'
+                    : currentUser.role === 'manager'
+                        ? 'Your assigned team'
+                        : 'Your personal inspections'
 
     const handleCreateInspection = (
         inspection: InspectionRecord,
@@ -611,19 +615,30 @@ function InspectionDashboard({
 
                     let uploadedCount = 0
                     let indexedChunksTotal = 0
+                    let queuedJobId = ''
                     let mediaErrMsg = ''
                     if (files.length > 0) {
                         try {
                             const batchRes = await batchUploadMediaApi(backendInspectionId, files)
                             uploadedCount = batchRes?.total_uploaded ?? files.length
+                            if (batchRes?.job_id && batchRes?.status !== 'completed' && batchRes?.status !== 'flagged') {
+                                queuedJobId = String(batchRes.job_id)
+                            }
                             for (const item of batchRes?.uploaded || []) {
                                 const c = item?.ocr_summary?.chunks_created
                                 if (typeof c === 'number') indexedChunksTotal += c
                             }
+                            if (Array.isArray(batchRes?.flagged) && batchRes.flagged.length > 0) {
+                                const flagMsg = batchRes.flagged
+                                    .map((f: any) => `${f.filename || 'file'} [${f.quality_flag}]: ${f.quality_reason || 'flagged'}`)
+                                    .join('; ')
+                                mediaErrMsg = mediaErrMsg ? `${mediaErrMsg}; Quality gate: ${flagMsg}` : `Quality gate flagged ${flagMsg}`
+                            }
                             if (Array.isArray(batchRes?.errors) && batchRes.errors.length > 0) {
-                                mediaErrMsg = batchRes.errors
+                                const errText = batchRes.errors
                                     .map((e: any) => `${e.filename || 'file'}: ${e.error || 'failed'}`)
                                     .join('; ')
+                                mediaErrMsg = mediaErrMsg ? `${errText}; ${mediaErrMsg}` : errText
                             }
                         } catch (mediaError: any) {
                             console.warn('Batch media upload warning:', mediaError)
@@ -651,9 +666,11 @@ function InspectionDashboard({
                         setUploadNotice(
                             indexedChunksTotal > 0
                                 ? `Inspection saved (ID: ${backendInspectionId}) with ${uploadedCount} file(s) and ${indexedChunksTotal} indexed document chunk(s).`
-                                : uploadedCount > 0
-                                  ? `Inspection successfully saved to database (ID: ${backendInspectionId}) with ${uploadedCount} evidence file(s).`
-                                  : `Inspection successfully saved to database (ID: ${backendInspectionId}).`,
+                                : queuedJobId
+                                  ? `Inspection saved (ID: ${backendInspectionId}) with ${uploadedCount} file(s). Background processing queued (Job ID: ${queuedJobId}).`
+                                  : uploadedCount > 0
+                                    ? `Inspection successfully saved to database (ID: ${backendInspectionId}) with ${uploadedCount} evidence file(s).`
+                                    : `Inspection successfully saved to database (ID: ${backendInspectionId}).`,
                         )
                     }
                 } catch (err: any) {

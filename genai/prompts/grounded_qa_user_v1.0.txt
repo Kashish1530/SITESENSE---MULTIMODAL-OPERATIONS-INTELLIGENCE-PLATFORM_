@@ -1,0 +1,7 @@
+Context Chunks:
+{context}
+
+User Question:
+{question}
+
+Answer with strict source citations:

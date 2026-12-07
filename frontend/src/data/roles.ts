@@ -1,4 +1,4 @@
-export type UserRole = 'admin' | 'supervisor' | 'manager' | 'employee'
+export type UserRole = 'admin' | 'supervisor' | 'manager' | 'reviewer' | 'employee'
 export type DemoRole = UserRole
 
 export type RoleConfig = {
@@ -63,6 +63,20 @@ export const ROLE_CONFIGS: RoleConfig[] = [
             'Intelligence Chat',
             'Report Viewer',
             'Team',
+        ],
+    },
+    {
+        id: 'reviewer',
+        name: 'Reviewer',
+        title: 'Compliance Reviewer',
+        initials: 'RV',
+        description: 'Verify flagged findings, low-confidence detections, and inspection submissions.',
+        navigation: [
+            'Review Queue',
+            'Inspections',
+            'Policies & Knowledge',
+            'Intelligence Chat',
+            'Help & Support',
         ],
     },
     {

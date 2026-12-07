@@ -5,9 +5,17 @@ Central configuration for the OCR module.
 
 from pathlib import Path
 import os
+import sys
 
 # Project paths
 PROJECT_ROOT      = Path(__file__).resolve().parent.parent
+_BACKEND_DIR      = str(Path(__file__).resolve().parents[2] / "backend")
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
+
+from app.config.settings import get_settings as _get_settings
+
+_SETTINGS         = _get_settings()
 SAMPLES_INPUT_DIR = PROJECT_ROOT / "samples" / "input"
 DATASET_TRAIN_DIR = PROJECT_ROOT / "dataset" / "ocr_data" / "Train" / "images"
 DATASET_VAL_DIR   = PROJECT_ROOT / "dataset" / "ocr_data" / "val" / "Images"
@@ -38,7 +46,7 @@ def _resolve_output_dir() -> Path:
 SAMPLES_OUTPUT_DIR = _resolve_output_dir()
 
 # Supported image extensions
-SUPPORTED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp"}
+SUPPORTED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tiff"}
 
 # PaddleOCR engine settings (PaddleOCR 3.7.0 / PP-OCRv6)
 OCR_LANG    = "en"
@@ -52,9 +60,9 @@ USE_TEXTLINE_ORIENTATION     = False
 # CRITICAL FIX: disable MKL-DNN / oneDNN so the pure-paddle CPU path is used.
 ENABLE_MKLDNN = False
 
-# Detection thresholds
-TEXT_DET_THRESH         = 0.3
-TEXT_DET_BOX_THRESH     = 0.6
+# Detection thresholds (sourced from centralized Settings)
+TEXT_DET_THRESH         = _SETTINGS.OCR_TEXT_DET_THRESH
+TEXT_DET_BOX_THRESH     = _SETTINGS.OCR_TEXT_DET_BOX_THRESH
 TEXT_DET_UNCLIP_RATIO   = 1.5
 TEXT_DET_LIMIT_SIDE_LEN = 64
 TEXT_DET_LIMIT_TYPE     = "min"
@@ -63,14 +71,14 @@ TEXT_DET_LIMIT_TYPE     = "min"
 TEXT_REC_SCORE_THRESH = 0.0
 
 # Post-processing
-MIN_CONFIDENCE   = 0.3
+MIN_CONFIDENCE   = _SETTINGS.OCR_MIN_CONFIDENCE
 STRIP_WHITESPACE = True
 
 
 # Preprocessing
 class PreprocessConfig:
     """Toggle individual preprocessing steps."""
-    max_dimension: int     = 2048
+    max_dimension: int     = _SETTINGS.PREPROCESS_IMAGE_MAX_DIMENSION
     min_dimension: int     = 960
     denoise: bool          = False
     enhance_contrast: bool = True

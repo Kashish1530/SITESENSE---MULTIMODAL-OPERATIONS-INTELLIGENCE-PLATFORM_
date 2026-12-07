@@ -38,6 +38,28 @@ export type ChatCitation = {
     fileUrl?: string
 }
 
+export type LiveToolStep = {
+    step: number
+    tool: string
+    phase: 'start' | 'complete'
+    label: string
+    status?: string
+    latencyMs?: number
+}
+
+export type TraceSpanStep = {
+    span_id: string
+    parent_span_id?: string | null
+    trace_id: string
+    service: string
+    name: string
+    start_offset_ms: number
+    duration_ms: number
+    status: string
+    error?: string | null
+    attributes?: Record<string, any>
+}
+
 export type ChatMessage = {
     id: string
     role: ChatRole
@@ -46,6 +68,16 @@ export type ChatMessage = {
     attachments?: ChatAttachment[]
     citations?: ChatCitation[]
     violationSnapshots?: ViolationSnapshot[]
+    auditRunId?: string
+    route?: string
+    totalTokens?: number
+    estimatedCostUsd?: number
+    latencyMs?: number
+    toolsCalled?: Array<Record<string, any>>
+    liveToolSteps?: LiveToolStep[]
+    traceId?: string
+    traceSpans?: TraceSpanStep[]
+    isStreamingMessage?: boolean
 }
 
 export type MockChatEvent =

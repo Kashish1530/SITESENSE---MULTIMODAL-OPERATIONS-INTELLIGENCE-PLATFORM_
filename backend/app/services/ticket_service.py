@@ -60,6 +60,24 @@ class TicketService:
             approved_at=datetime.now(timezone.utc) if not payload.proposed_by_agent else None,
         )
         db.add(ticket)
+        db.flush()
+        from app.services.audit_service import AuditService
+
+        AuditService.record_event(
+            db,
+            action="propose_ticket" if ticket.proposed_by_agent else "create_ticket",
+            entity_type="ticket",
+            entity_id=ticket.id,
+            user_id=current_user.id,
+            details={
+                "finding_id": str(ticket.finding_id),
+                "inspection_id": str(ticket.inspection_id),
+                "title": ticket.title,
+                "priority": ticket.priority,
+                "status": ticket.status,
+                "proposed_by_agent": bool(ticket.proposed_by_agent),
+            },
+        )
         db.commit()
         db.refresh(ticket)
         return TicketResponse.model_validate(ticket)
@@ -79,6 +97,7 @@ class TicketService:
         if not ticket:
             raise NotFoundError(message=f"Ticket '{ticket_id}' not found.")
 
+        previous_status = ticket.status
         ticket.status = "approved" if approved else "rejected"
         ticket.approved_by = approver.id
         ticket.approved_at = datetime.now(timezone.utc)
@@ -86,6 +105,24 @@ class TicketService:
             ticket.resolution_notes = resolution_notes
             ticket.description = f"{ticket.description}\n[Manager Notes]: {resolution_notes}"
 
+        from app.services.audit_service import AuditService
+
+        AuditService.record_event(
+            db,
+            action="approve_ticket" if approved else "reject_ticket",
+            entity_type="ticket",
+            entity_id=ticket.id,
+            user_id=approver.id,
+            details={
+                "previous_status": previous_status,
+                "new_status": ticket.status,
+                "finding_id": str(ticket.finding_id),
+                "inspection_id": str(ticket.inspection_id),
+                "title": ticket.title,
+                "proposed_by_agent": bool(ticket.proposed_by_agent),
+                "resolution_notes": resolution_notes,
+            },
+        )
         db.commit()
         db.refresh(ticket)
         return TicketResponse.model_validate(ticket)

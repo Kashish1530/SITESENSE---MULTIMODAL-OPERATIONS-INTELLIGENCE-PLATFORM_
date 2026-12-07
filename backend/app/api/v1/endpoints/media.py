@@ -1,10 +1,11 @@
 from typing import List, Optional
 import uuid
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile, status
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 from app.api.deps import get_current_user, get_db, require_field
 from app.models.users_sites import User
+from app.schemas.common import PaginatedResponse
 from app.schemas.media import (
     MediaBatchUploadResponse,
     MediaResponse,
@@ -17,20 +18,66 @@ from app.services.detection_service import DetectionService
 router = APIRouter()
 
 
+@router.get(
+    "",
+    response_model=PaginatedResponse[MediaResponse],
+    summary="List & Filter Media by Site and Date Range",
+    description="Queries uploaded media records filtered by site_id, date range (start_date..end_date), inspection_id, uploaded_by, and media_type.",
+)
+def list_media_files(
+    site_id: Optional[uuid.UUID] = Query(None, description="Filter media by site UUID"),
+    inspection_id: Optional[uuid.UUID] = Query(None, description="Filter media by inspection UUID"),
+    uploaded_by: Optional[uuid.UUID] = Query(None, description="Filter media by uploader user UUID"),
+    media_type: Optional[str] = Query(None, description="Filter by type: image | video | doc"),
+    start_date: Optional[str] = Query(None, description="Inclusive start date/datetime (YYYY-MM-DD or ISO-8601)"),
+    end_date: Optional[str] = Query(None, description="Inclusive end date/datetime (YYYY-MM-DD or ISO-8601)"),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> PaginatedResponse[MediaResponse]:
+    """List media items filtered by site and date range."""
+    items, total = MediaService.list_media(
+        db=db,
+        current_user=current_user,
+        site_id=site_id,
+        inspection_id=inspection_id,
+        uploaded_by=uploaded_by,
+        media_type=media_type,
+        start_date=start_date,
+        end_date=end_date,
+        limit=limit,
+        offset=offset,
+    )
+    return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
+
+
 @router.post(
     "/upload",
     response_model=MediaUploadResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Upload Inspection Media File",
-    description="Uploads a single photo, video, or document (delivery note, permit) to an inspection session. Validates MIME type and extracts image dimensions.",
+    description="Uploads a single photo, video, or document to an inspection session. Captures site, user, timestamp, device type, and EXIF/GPS coordinates.",
 )
 def upload_media_file(
+    request: Request,
     inspection_id: uuid.UUID = Form(..., description="ID of the inspection session"),
-    file: UploadFile = File(..., description="Binary media file (jpg, png, mp4, mov, pdf)"),
+    file: UploadFile = File(..., description="Binary media file (jpg, png, mp4, mov, pdf, docx, xlsx, txt)"),
+    device_type: Optional[str] = Form(None, description="Capture device type (e.g. Mobile Field Device, Drone, Desktop)"),
+    gps_latitude: Optional[float] = Form(None, description="Optional capture GPS latitude"),
+    gps_longitude: Optional[float] = Form(None, description="Optional capture GPS longitude"),
+    captured_at: Optional[str] = Form(None, description="Optional ISO-8601 capture timestamp"),
     current_user: User = Depends(require_field),
     db: Session = Depends(get_db),
 ) -> MediaUploadResponse:
     """Upload media file to inspection session and enqueue YOLO + OCR job."""
+    capture_meta = {
+        "device_type": device_type,
+        "gps_latitude": gps_latitude,
+        "gps_longitude": gps_longitude,
+        "captured_at": captured_at,
+        "user_agent": request.headers.get("user-agent"),
+    }
     media_res = MediaService.upload_media(
         db=db,
         inspection_id=inspection_id,
@@ -38,11 +85,16 @@ def upload_media_file(
         current_user=current_user,
         auto_process=True,
         enqueue_async=True,
+        capture_metadata=capture_meta,
     )
     job_id = (media_res.ocr_summary or {}).get("job_id")
+    if media_res.quality_flag and media_res.quality_flag != "passed":
+        msg = f"File '{media_res.filename}' flagged by quality gate ({media_res.quality_flag}): {media_res.quality_reason}"
+    else:
+        msg = f"File '{media_res.filename}' uploaded and queued for YOLO + OCR processing."
     return MediaUploadResponse(
         media=media_res,
-        message=f"File '{media_res.filename}' uploaded and queued for YOLO + OCR processing.",
+        message=msg,
         job_id=job_id,
     )
 
@@ -52,20 +104,33 @@ def upload_media_file(
     response_model=MediaBatchUploadResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Batch Upload Multiple Media Files",
-    description="Uploads multiple photos or documents in a single multipart request for high-efficiency field inspections.",
+    description="Uploads multiple photos, videos, or documents in a single multipart request with site, user, timestamp, device, and GPS metadata capture.",
 )
 def batch_upload_media_files(
+    request: Request,
     inspection_id: uuid.UUID = Form(..., description="ID of the inspection session"),
     files: List[UploadFile] = File(..., description="List of binary files to upload"),
+    device_type: Optional[str] = Form(None, description="Optional capture device type"),
+    gps_latitude: Optional[float] = Form(None, description="Optional capture GPS latitude"),
+    gps_longitude: Optional[float] = Form(None, description="Optional capture GPS longitude"),
+    captured_at: Optional[str] = Form(None, description="Optional ISO-8601 capture timestamp"),
     current_user: User = Depends(require_field),
     db: Session = Depends(get_db),
 ) -> MediaBatchUploadResponse:
     """Batch upload multiple media files."""
+    capture_meta = {
+        "device_type": device_type,
+        "gps_latitude": gps_latitude,
+        "gps_longitude": gps_longitude,
+        "captured_at": captured_at,
+        "user_agent": request.headers.get("user-agent"),
+    }
     return MediaService.upload_batch(
         db=db,
         inspection_id=inspection_id,
         files=files,
         current_user=current_user,
+        capture_metadata=capture_meta,
     )
 
 
@@ -150,7 +215,8 @@ def download_annotated_media(
 )
 async def detect_direct_image(
     file: UploadFile = File(..., description="Image to analyze"),
-    conf_threshold: float = Query(0.15, ge=0.05, le=0.95),
+    conf_threshold: Optional[float] = Query(None, ge=0.05, le=0.95),
+    _current_user: User = Depends(require_field),
 ):
     """Direct inference on uploaded image file returning real bounding boxes and base64 annotated image."""
     content = await file.read()
@@ -204,6 +270,7 @@ def run_media_ocr(
     media = db.query(Media).filter(Media.id == media_id).first()
     if not media:
         raise NotFoundError(message=f"Media {media_id} not found.")
+    MediaService.verify_media_access(db, media, current_user)
 
     target_rel = media.annotated_path or media.path
     abs_path = str(storage_service.get_absolute_path(target_rel))
@@ -228,6 +295,7 @@ def get_media_ocr(
     media = db.query(Media).filter(Media.id == media_id).first()
     if not media:
         raise NotFoundError(message=f"Media {media_id} not found.")
+    MediaService.verify_media_access(db, media, current_user)
 
     meta = media.metadata_json if isinstance(media.metadata_json, dict) else {}
     report_id = meta.get("ocr_report_id")

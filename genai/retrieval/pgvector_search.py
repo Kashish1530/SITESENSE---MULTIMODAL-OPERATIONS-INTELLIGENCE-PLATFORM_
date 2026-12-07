@@ -1,5 +1,6 @@
 
 import os
+import sys
 from pathlib import Path
 
 import psycopg2
@@ -12,11 +13,16 @@ from sentence_transformers import SentenceTransformer
 # --------------------------------------------------
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_BACKEND_DIR = str(PROJECT_ROOT / "backend")
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
+
+from app.config.settings import get_settings as _get_settings
 
 load_dotenv(PROJECT_ROOT / "backend" / ".env")
 load_dotenv(PROJECT_ROOT / ".env")
 
-MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
+MODEL_NAME = _get_settings().EMBEDDING_MODEL
 
 model = SentenceTransformer(MODEL_NAME)
 
@@ -66,13 +72,15 @@ def generate_query_embedding(query: str):
 
 def semantic_search(
     query: str,
-    top_k: int = 5,
+    top_k: int | None = None,
     document_type: str | None = None
 ):
     """
     Search vector embeddings across permanent `policy_chunks` and active (<30 days)
     Upload-section `document_chunks`.
     """
+    if top_k is None:
+        top_k = _get_settings().RETRIEVAL_TOP_K
     if not isinstance(top_k, int) or not 1 <= top_k <= 100:
         raise ValueError("top_k must be an integer between 1 and 100.")
 

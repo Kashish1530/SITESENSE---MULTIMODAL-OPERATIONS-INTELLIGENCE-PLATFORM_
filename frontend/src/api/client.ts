@@ -26,12 +26,12 @@ const REFRESH_TOKEN_KEY = 'sitesense_refresh_token'
 const AUTH_USER_KEY = 'sitesense_auth_user'
 
 export type BackendRole = 'admin' | 'manager' | 'field' | 'reviewer'
-export type FrontendRole = 'admin' | 'manager' | 'employee' | 'supervisor'
+export type FrontendRole = 'admin' | 'manager' | 'employee' | 'reviewer' | 'supervisor'
 
 /**
  * Role Mapper:
  * employee   <-> field
- * supervisor <-> reviewer
+ * reviewer   <-> reviewer
  * manager    <-> manager
  * admin      <-> admin
  */
@@ -41,6 +41,8 @@ export function toFrontendRole(backendRole: string): DemoRole {
     case 'field':
       return 'employee'
     case 'reviewer':
+      return 'reviewer'
+    case 'supervisor':
       return 'supervisor'
     case 'manager':
       return 'manager'
@@ -56,6 +58,7 @@ export function toBackendRole(frontendRole: string): BackendRole {
   switch (normalized) {
     case 'employee':
       return 'field'
+    case 'reviewer':
     case 'supervisor':
       return 'reviewer'
     case 'manager':
@@ -208,7 +211,14 @@ export async function apiFetch<T>(
             headers,
           })
           if (retryRes.ok) {
-            return (await retryRes.json()) as T
+            if (retryRes.status === 204) {
+              return undefined as unknown as T
+            }
+            const retryType = retryRes.headers.get('content-type') || ''
+            if (retryType.includes('application/json')) {
+              return (await retryRes.json()) as T
+            }
+            return (await retryRes.text()) as unknown as T
           }
         }
       } catch {
@@ -446,10 +456,82 @@ export async function batchUploadMediaApi(
   inspectionId: string,
   files: File[],
   onProgress?: (progress: number) => void,
+  captureMetadata?: {
+    deviceType?: string
+    gpsLatitude?: number
+    gpsLongitude?: number
+    capturedAt?: string
+  },
 ): Promise<any> {
   const formData = new FormData()
   formData.append('inspection_id', inspectionId)
+  if (captureMetadata?.deviceType) {
+    formData.append('device_type', captureMetadata.deviceType)
+  }
+  if (captureMetadata?.gpsLatitude !== undefined && captureMetadata?.gpsLongitude !== undefined) {
+    formData.append('gps_latitude', String(captureMetadata.gpsLatitude))
+    formData.append('gps_longitude', String(captureMetadata.gpsLongitude))
+  }
+  if (captureMetadata?.capturedAt) {
+    formData.append('captured_at', captureMetadata.capturedAt)
+  }
   files.forEach(f => formData.append('files', f, f.name))
+
+  if (onProgress) onProgress(10)
+
+  // Use XMLHttpRequest in real browsers for live upload byte progress over slow mobile links
+  const canUseXhr =
+    !isVitestEnv &&
+    typeof XMLHttpRequest !== 'undefined' &&
+    typeof window !== 'undefined' &&
+    typeof fetch !== 'undefined'
+
+  if (canUseXhr) {
+    try {
+      const token = getStoredAccessToken()
+      return await new Promise<any>((resolve, reject) => {
+        const xhr = new XMLHttpRequest()
+        xhr.open('POST', `${API_BASE_URL}/media/batch-upload`, true)
+        if (token) {
+          xhr.setRequestHeader('Authorization', `Bearer ${token}`)
+        }
+        xhr.upload.onprogress = evt => {
+          if (evt.lengthComputable && evt.total > 0 && onProgress) {
+            const pct = Math.min(95, Math.max(10, Math.round((evt.loaded / evt.total) * 95)))
+            onProgress(pct)
+          }
+        }
+        xhr.onload = () => {
+          let payload: any = {}
+          try {
+            payload = xhr.responseText ? JSON.parse(xhr.responseText) : {}
+          } catch {
+            payload = {}
+          }
+          if (xhr.status >= 200 && xhr.status < 300) {
+            if (onProgress) onProgress(100)
+            resolve(payload)
+          } else {
+            const errObj = payload?.error
+            reject(
+              new ApiException(
+                xhr.status,
+                errObj?.message || payload?.detail || `HTTP ${xhr.status} upload error`,
+                errObj?.code || 'UPLOAD_ERROR',
+                errObj?.detail,
+              ),
+            )
+          }
+        }
+        xhr.onerror = () => {
+          reject(new ApiException(0, 'Network connection interrupted during upload. Retry failed files.', 'NETWORK_ERROR'))
+        }
+        xhr.send(formData)
+      })
+    } catch (xhrErr) {
+      throw xhrErr
+    }
+  }
 
   if (onProgress) onProgress(30)
   const result = await apiFetch<any>('/media/batch-upload', {
@@ -460,26 +542,84 @@ export async function batchUploadMediaApi(
   return result
 }
 
+export interface BackendJobStatus {
+  id: string
+  inspection_id?: string | null
+  job_type: string
+  status: 'queued' | 'processing' | 'completed' | 'failed' | string
+  progress: number
+  current_stage?: string | null
+  result_payload?: {
+    total_images?: number
+    processed_count?: number
+    failed_count?: number
+    total_detections?: number
+    total_ocr_reports?: number
+    total_doc_chunks?: number
+    items?: Array<any>
+    errors?: Array<any>
+  } | null
+  error_message?: string | null
+  created_at?: string | null
+  started_at?: string | null
+  completed_at?: string | null
+  updated_at?: string | null
+}
+
+export async function getJobStatusApi(jobId: string): Promise<BackendJobStatus> {
+  return await apiFetch<BackendJobStatus>(`/jobs/${jobId}`)
+}
+
 // ==========================================
 // REVIEWS API
 // ==========================================
 
 export interface BackendReviewQueueItem {
   id: string
-  item_type: string
-  inspection_id?: string
-  site_id?: string
+  item_type: 'extraction' | 'detection' | 'finding' | string
+  inspection_id?: string | null
+  site_id?: string | null
+  site_name?: string | null
+  media_id?: string | null
+  media_filename?: string | null
+  media_type?: string | null
+  media_url?: string | null
+  annotated_media_url?: string | null
+  field_label?: string | null
+  proposed_value?: string | null
   title: string
-  description?: string
-  severity?: string
-  confidence_score?: number
-  original_payload?: any
+  description?: string | null
+  severity?: string | null
+  confidence_score?: number | null
+  original_payload?: Record<string, any>
   flagged_reason: string
-  created_at?: string
+  created_at?: string | null
 }
 
-export async function getReviewQueueApi(siteId?: string): Promise<BackendReviewQueueItem[]> {
-  const query = siteId ? `?site_id=${siteId}` : ''
+export interface BackendReviewRecord {
+  id: string
+  item_type: 'extraction' | 'detection' | 'finding' | string
+  item_id: string
+  inspection_id?: string | null
+  original_value: Record<string, any>
+  corrected_value?: Record<string, any> | null
+  action: 'accepted' | 'corrected' | 'rejected' | string
+  reviewer_id: string
+  reviewer_name?: string | null
+  reviewer_email?: string | null
+  reviewer_role?: string | null
+  reviewer_notes?: string | null
+  created_at?: string | null
+}
+
+export async function getReviewQueueApi(
+  siteId?: string,
+  itemType?: string,
+): Promise<BackendReviewQueueItem[]> {
+  const params = new URLSearchParams()
+  if (siteId) params.set('site_id', siteId)
+  if (itemType) params.set('item_type', itemType)
+  const query = params.toString() ? `?${params.toString()}` : ''
   const data = await apiFetch<any>(`/reviews/queue${query}`)
   return Array.isArray(data) ? data : (data?.items || [])
 }
@@ -488,18 +628,21 @@ export async function submitReviewDecisionApi(
   itemId: string,
   action: 'accepted' | 'corrected' | 'rejected',
   reviewerNotes?: string,
-  correctedValue?: any,
-  itemType = 'finding',
-): Promise<any> {
-  return await apiFetch<any>('/reviews', {
+  correctedValue?: Record<string, any>,
+  itemType: 'extraction' | 'detection' | 'finding' | string = 'finding',
+  inspectionId?: string | null,
+  originalValue?: Record<string, any>,
+): Promise<BackendReviewRecord> {
+  return await apiFetch<BackendReviewRecord>('/reviews', {
     method: 'POST',
     body: JSON.stringify({
       item_type: itemType,
       item_id: itemId,
+      inspection_id: inspectionId ?? undefined,
       action,
       reviewer_notes: reviewerNotes,
       corrected_value: correctedValue,
-      original_value: {},
+      original_value: originalValue ?? {},
     }),
   })
 }
@@ -527,6 +670,48 @@ export interface ChatMessageDto {
   attachment_metadata?: Array<Record<string, any>> | null
   citations?: Array<Record<string, any>> | null
   created_at?: string | null
+  audit_run_id?: string | null
+  route?: string | null
+  total_tokens?: number | null
+  estimated_cost_usd?: number | null
+  latency_ms?: number | null
+  tools_called?: Array<Record<string, any>> | null
+  trace_id?: string | null
+  trace_spans?: TraceSpanItem[]
+}
+
+export type TraceSpanItem = {
+  span_id: string
+  parent_span_id?: string | null
+  trace_id: string
+  service: string
+  name: string
+  start_offset_ms: number
+  duration_ms: number
+  status: string
+  error?: string | null
+  attributes?: Record<string, any>
+}
+
+export type RequestTraceSummary = {
+  trace_id: string
+  request_id?: string | null
+  agent_run_id?: string | null
+  user_id?: string | null
+  root_name: string
+  method?: string | null
+  path?: string | null
+  status_code?: number | null
+  status: string
+  total_duration_ms: number
+  span_count: number
+  error?: string | null
+  started_at?: string | null
+  completed_at?: string | null
+}
+
+export type RequestTraceDetail = RequestTraceSummary & {
+  spans: TraceSpanItem[]
 }
 
 export async function listChatSessionsApi(
@@ -569,6 +754,80 @@ export async function createChatSessionApi(
   })
 }
 
+export type AgentToolCallAuditItem = {
+  id: string
+  tool_name: string
+  arguments: Record<string, any>
+  result?: Record<string, any> | null
+  status: string
+  latency_ms: number
+  created_at?: string | null
+}
+
+export type AgentRunAuditRecord = {
+  id: string
+  user_id?: string | null
+  session_id?: string | null
+  question: string
+  route: string
+  status: string
+  output?: string | null
+  total_tokens: number
+  estimated_cost_usd: number
+  latency_ms: number
+  error?: string | null
+  started_at?: string | null
+  completed_at?: string | null
+  tool_count: number
+  tool_calls: AgentToolCallAuditItem[]
+  trace_id?: string | null
+  trace_spans?: TraceSpanItem[]
+}
+
+export async function getTraceDetailApi(traceId: string): Promise<RequestTraceDetail> {
+  return await apiFetch<RequestTraceDetail>(`/traces/${traceId}`)
+}
+
+export async function getTraceByAgentRunApi(agentRunId: string): Promise<RequestTraceDetail> {
+  return await apiFetch<RequestTraceDetail>(`/traces/by-agent-run/${agentRunId}`)
+}
+
+export async function listTracesApi(params?: {
+  status?: string
+  slowOnly?: boolean
+  limit?: number
+}): Promise<{ items: RequestTraceSummary[]; total: number }> {
+  const qs = new URLSearchParams()
+  if (params?.status) qs.set('status', params.status)
+  if (params?.slowOnly) qs.set('slow_only', 'true')
+  if (params?.limit != null) qs.set('limit', String(params.limit))
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return await apiFetch<{ items: RequestTraceSummary[]; total: number }>(`/traces${suffix}`)
+}
+
+export async function listAgentRunsApi(params?: {
+  sessionId?: string
+  route?: string
+  status?: string
+  limit?: number
+  offset?: number
+}): Promise<{ items: AgentRunAuditRecord[]; total: number; limit: number; offset: number }> {
+  const qs = new URLSearchParams()
+  if (params?.sessionId) qs.set('session_id', params.sessionId)
+  if (params?.route) qs.set('route', params.route)
+  if (params?.status) qs.set('status', params.status)
+  if (params?.limit != null) qs.set('limit', String(params.limit))
+  if (params?.offset != null) qs.set('offset', String(params.offset))
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return await apiFetch<{ items: AgentRunAuditRecord[]; total: number; limit: number; offset: number }>(
+    `/chat/agent-runs${suffix}`,
+  )
+}
+
+export async function getAgentRunDetailApi(runId: string): Promise<AgentRunAuditRecord> {
+  return await apiFetch<AgentRunAuditRecord>(`/chat/agent-runs/${runId}`)
+}
+
 export async function sendChatMessageApi(
   sessionId: string,
   content: string,
@@ -592,6 +851,13 @@ export async function sendChatMessageApi(
   }
   route?: string
   citations: any[]
+  audit_run_id?: string
+  total_tokens?: number
+  estimated_cost_usd?: number
+  latency_ms?: number
+  tools_called?: Array<Record<string, any>>
+  trace_id?: string
+  trace_spans?: TraceSpanItem[]
 }> {
   return await apiFetch<any>(`/chat/sessions/${sessionId}/messages`, {
     method: 'POST',
@@ -601,6 +867,216 @@ export async function sendChatMessageApi(
       attachments: attachments && attachments.length > 0 ? attachments : undefined,
     }),
   })
+}
+
+export type ChatStreamEvent =
+  | { type: 'status'; stage?: string; label?: string }
+  | { type: 'route'; route: string }
+  | {
+      type: 'tool'
+      phase: 'start' | 'complete'
+      step?: number
+      iteration?: number
+      tool: string
+      arguments?: Record<string, any>
+      status?: string
+      latency_ms?: number
+      label?: string
+    }
+  | { type: 'token'; text: string }
+  | { type: 'citations'; citations: any[] }
+  | {
+      type: 'done'
+      session_id: string
+      assistant_message: {
+        id: string
+        role: string
+        content: string
+        citations?: any[]
+        attachment_metadata?: any[]
+      }
+      route?: string
+      citations: any[]
+      audit_run_id?: string
+      total_tokens?: number
+      estimated_cost_usd?: number
+      latency_ms?: number
+      tools_called?: Array<Record<string, any>>
+      trace_id?: string
+      trace_spans?: TraceSpanItem[]
+    }
+  | { type: 'error'; error: string }
+
+export async function sendChatMessageStreamApi(
+  sessionId: string,
+  content: string,
+  attachedMediaId?: string,
+  attachments?: Array<{
+    id?: string
+    name: string
+    type: string
+    size?: number
+    preview_url?: string
+    storage_path?: string
+  }>,
+  options?: {
+    onEvent?: (event: ChatStreamEvent) => void
+    signal?: AbortSignal
+  },
+): Promise<{
+  session_id: string
+  assistant_message: {
+    id: string
+    role: string
+    content: string
+    citations?: any[]
+    attachment_metadata?: any[]
+  }
+  route?: string
+  citations: any[]
+  audit_run_id?: string
+  total_tokens?: number
+  estimated_cost_usd?: number
+  latency_ms?: number
+  tools_called?: Array<Record<string, any>>
+  trace_id?: string
+  trace_spans?: TraceSpanItem[]
+}> {
+  const url = `${API_BASE_URL}/chat/sessions/${sessionId}/messages/stream`
+  const reqBody = JSON.stringify({
+    content,
+    attached_media_id: attachedMediaId,
+    attachments: attachments && attachments.length > 0 ? attachments : undefined,
+  })
+
+  const buildHeaders = (tok: string | null) => {
+    const h = new Headers({
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+    })
+    if (tok) {
+      h.set('Authorization', `Bearer ${tok}`)
+    }
+    return h
+  }
+
+  let response = await fetch(url, {
+    method: 'POST',
+    headers: buildHeaders(getStoredAccessToken()),
+    body: reqBody,
+    signal: options?.signal,
+  })
+
+  if (response.status === 401) {
+    const refreshToken = getStoredRefreshToken()
+    if (refreshToken) {
+      try {
+        const refreshRes = await fetch(`${API_BASE_URL}/auth/refresh`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refresh_token: refreshToken }),
+        })
+        if (refreshRes.ok) {
+          const tokenData = await refreshRes.json()
+          const newAccessToken = tokenData.access_token || tokenData.token
+          const newRefreshToken = tokenData.refresh_token
+          const currentUser = getStoredAuthUser()
+          if (currentUser) {
+            setStoredSession(newAccessToken, newRefreshToken, currentUser)
+          }
+          response = await fetch(url, {
+            method: 'POST',
+            headers: buildHeaders(newAccessToken),
+            body: reqBody,
+            signal: options?.signal,
+          })
+        }
+      } catch {
+        // Ignore refresh error and handle non-ok below
+      }
+    }
+  }
+
+  if (!response.ok) {
+    throw new ApiException(
+      response.status,
+      `HTTP Error ${response.status}: ${response.statusText}`,
+      'HTTP_ERROR',
+    )
+  }
+
+  const contentType = response.headers.get('content-type') || ''
+  if (contentType.includes('application/json')) {
+    return await response.json()
+  }
+
+  if (!response.body) {
+    const fallbackText = await response.text()
+    return JSON.parse(fallbackText)
+  }
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let finalResult: any = null
+  let accumulatedText = ''
+  let latestCitations: any[] = []
+  let latestRoute = 'multimodal'
+
+  const processBlock = (block: string) => {
+    const lines = block.split(/\r?\n/)
+    const dataLines = lines
+      .filter(l => l.startsWith('data:'))
+      .map(l => l.slice(5).trimStart())
+    if (dataLines.length === 0) return
+    const rawJson = dataLines.join('\n').trim()
+    if (!rawJson) return
+    try {
+      const evt = JSON.parse(rawJson) as ChatStreamEvent
+      if (evt.type === 'route') latestRoute = evt.route
+      if (evt.type === 'token') accumulatedText += evt.text
+      if (evt.type === 'citations') latestCitations = evt.citations || []
+      if (evt.type === 'error') {
+        throw new ApiException(500, evt.error || 'Streaming error', 'STREAM_ERROR')
+      }
+      if (evt.type === 'done') {
+        finalResult = evt
+      }
+      options?.onEvent?.(evt)
+    } catch (err) {
+      if (err instanceof ApiException) throw err
+    }
+  }
+
+  while (true) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const blocks = buffer.split(/\r?\n\r?\n/)
+    buffer = blocks.pop() || ''
+    for (const blk of blocks) {
+      processBlock(blk)
+    }
+  }
+  if (buffer.trim()) {
+    processBlock(buffer)
+  }
+
+  if (finalResult) {
+    return finalResult
+  }
+
+  return {
+    session_id: sessionId,
+    assistant_message: {
+      id: `msg-${Date.now()}`,
+      role: 'assistant',
+      content: accumulatedText,
+      citations: latestCitations,
+    },
+    route: latestRoute,
+    citations: latestCitations,
+  }
 }
 
 export async function uploadChatAttachmentApi(
@@ -867,8 +1343,8 @@ export async function runInspectionDetectionApi(
   })
 }
 
-export async function getReviewHistoryApi(): Promise<any[]> {
-  const data = await apiFetch<any>('/reviews/history')
+export async function getReviewHistoryApi(limit = 50): Promise<BackendReviewRecord[]> {
+  const data = await apiFetch<any>(`/reviews/history?limit=${limit}`)
   return Array.isArray(data) ? data : (data?.items || [])
 }
 

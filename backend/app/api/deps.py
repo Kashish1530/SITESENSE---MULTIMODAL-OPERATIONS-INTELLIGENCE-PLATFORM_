@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from app.config.settings import get_settings
 from app.core.exceptions import ForbiddenError, UnauthorizedError
 from app.core.security import decode_token
+from app.core.tracing import set_trace_user
 from app.db.session import get_db
 from app.models.users_sites import SiteMembership, User
 
@@ -47,6 +48,7 @@ def get_current_user(
     if not user:
         raise UnauthorizedError(message="User not found or account removed.")
 
+    set_trace_user(str(user.id))
     return user
 
 

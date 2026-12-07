@@ -31,6 +31,7 @@ import {
     createInspectionApi,
     generateReportApi,
     getInspectionsApi,
+    getJobStatusApi,
     getReportDownloadUrl,
     getSitesApi,
     getStoredAccessToken,
@@ -109,6 +110,9 @@ type SelectedFileItem = {
     previewUrl: string
     isValid: boolean
     validationError?: string
+    progress: number
+    uploadStatus: 'pending' | 'uploading' | 'completed' | 'flagged' | 'failed'
+    uploadError?: string
 }
 
 type UploadRecordItem = {
@@ -215,10 +219,11 @@ function classifyFile(file: File): {
         }
     }
     if (
-        /\.(xlsx|xls|csv)$/i.test(ext) ||
+        /\.(xlsx?|xlsm|csv|tsv)$/i.test(ext) ||
         file.type.includes('spreadsheet') ||
         file.type.includes('excel') ||
-        file.type === 'text/csv'
+        file.type === 'text/csv' ||
+        file.type === 'text/tab-separated-values'
     ) {
         return {
             type: 'excel',
@@ -228,11 +233,13 @@ function classifyFile(file: File): {
     }
 
     if (
-        /\.(docx?|txt|md|json)$/i.test(ext) ||
+        /\.(docx?|txt|md|json|log|rtf)$/i.test(ext) ||
         file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
         file.type === 'application/msword' ||
         file.type === 'text/plain' ||
-        file.type === 'application/json'
+        file.type === 'text/markdown' ||
+        file.type === 'application/json' ||
+        file.type === 'application/rtf'
     ) {
         return {
             type: 'doc',
@@ -431,6 +438,9 @@ export default function UploadPage({
                 previewUrl,
                 isValid: classification.isValid,
                 validationError: classification.validationError,
+                progress: 0,
+                uploadStatus: classification.isValid ? 'pending' : 'failed',
+                uploadError: classification.validationError,
             }
         })
 
@@ -454,46 +464,80 @@ export default function UploadPage({
         setSuccessMessage('')
     }
 
+    const activeUploadInspectionRef = useRef<string>('')
+
+    function handleRemoveInvalidFiles() {
+        setSelectedFiles(prev => {
+            prev.filter(f => !f.isValid).forEach(f => URL.revokeObjectURL(f.previewUrl))
+            return prev.filter(f => f.isValid)
+        })
+        setErrorMessage('')
+    }
+
     // -------------------------------------------------------------------------
-    // Trigger Upload Process
+    // Trigger Upload Process (chunked with per-file progress & retry recovery)
     // -------------------------------------------------------------------------
-    async function handleStartUpload() {
+    async function handleStartUpload(targetFileIds?: string[]) {
         if (selectedFiles.length === 0) {
             setErrorMessage('Please select at least one file to upload.')
             return
         }
 
-        const invalidFiles = selectedFiles.filter(f => !f.isValid)
-        if (invalidFiles.length > 0) {
-            setErrorMessage(`Cannot upload: ${invalidFiles[0].name} - ${invalidFiles[0].validationError}`)
+        const isRetryRun = Array.isArray(targetFileIds) && targetFileIds.length > 0
+        const targetItems = isRetryRun
+            ? selectedFiles.filter(f => targetFileIds.includes(f.id) && f.isValid)
+            : selectedFiles.filter(f => f.uploadStatus !== 'completed')
+
+        if (!isRetryRun) {
+            const invalidFiles = selectedFiles.filter(f => !f.isValid)
+            if (invalidFiles.length > 0) {
+                setErrorMessage(`Cannot upload: ${invalidFiles[0].name} - ${invalidFiles[0].validationError}`)
+                return
+            }
+        }
+
+        if (targetItems.length === 0) {
+            setErrorMessage('No pending or failed files remain to upload.')
             return
         }
 
+        const targetIdSet = new Set(targetItems.map(i => i.id))
         setIsUploading(true)
         setErrorMessage('')
         setSuccessMessage('')
         setUploadProgress(10)
         setPipelineStage('streaming')
+        setSelectedFiles(prev =>
+            prev.map(item =>
+                targetIdSet.has(item.id)
+                    ? { ...item, uploadStatus: 'uploading', progress: 10, uploadError: undefined }
+                    : item,
+            ),
+        )
 
-        const filesToUpload = selectedFiles.map(item => item.file)
         const site = activeSites.find(s => s.id === selectedSiteId) || activeSites[0] || { id: '', name: 'Main Facility' }
         const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
         const matchingInspection =
             inspections.find(i => i.siteId === site.id && uuidRe.test(i.id)) ||
             inspections.find(i => uuidRe.test(i.id))
-        let targetInspectionId = matchingInspection?.id || ''
+        let targetInspectionId =
+            (isRetryRun && uuidRe.test(activeUploadInspectionRef.current) ? activeUploadInspectionRef.current : '') ||
+            matchingInspection?.id ||
+            ''
         const isTestRuntime =
             Boolean((import.meta as any).env?.VITEST) ||
             (import.meta as any).env?.MODE === 'test' ||
             Boolean((globalThis as any).process?.env?.VITEST)
 
         try {
-            // Stage 1: Upload to Backend, MinIO/Local Storage, & Neon Document Chunks
             let uploadCompleted = false
-            let uploadedCount = filesToUpload.length
+            let uploadedCount = 0
             let indexedChunksTotal = 0
             let batchErrors: Array<{ filename?: string; error?: string }> = []
             let skippedDocs: string[] = []
+            const succeededIds = new Set<string>()
+            const failedReasonById = new Map<string, string>()
+            const flaggedReasonById = new Map<string, string>()
 
             let token = getStoredAccessToken()
             if (!token && !isTestRuntime) {
@@ -513,127 +557,300 @@ export default function UploadPage({
             if (token) {
                 setPipelineStage('streaming')
 
-                const performLiveUpload = async () => {
-                    if (!uuidRe.test(targetInspectionId)) {
-                        let siteUuid = uuidRe.test(String(site.id))
-                            ? String(site.id)
-                            : activeSites.find(s => uuidRe.test(s.id))?.id
-                        if (!siteUuid && !isTestRuntime) {
-                            try {
-                                const remoteSites = await getSitesApi()
-                                siteUuid = (
-                                    remoteSites.find(s => s.name === site.name && uuidRe.test(s.id)) ||
-                                    remoteSites.find(s => uuidRe.test(s.id))
-                                )?.id
-                            } catch {
-                                // Ignore and validate below
-                            }
+                const ensureInspectionId = async () => {
+                    if (uuidRe.test(targetInspectionId)) return targetInspectionId
+                    let siteUuid = uuidRe.test(String(site.id))
+                        ? String(site.id)
+                        : activeSites.find(s => uuidRe.test(s.id))?.id
+                    if (!siteUuid && !isTestRuntime) {
+                        try {
+                            const remoteSites = await getSitesApi()
+                            siteUuid = (
+                                remoteSites.find(s => s.name === site.name && uuidRe.test(s.id)) ||
+                                remoteSites.find(s => uuidRe.test(s.id))
+                            )?.id
+                        } catch {
+                            // Ignore and validate below
                         }
-                        if (!siteUuid) {
-                            throw new Error('No registered facility site found to attach this upload to.')
-                        }
-                        const createdInsp = await createInspectionApi(
-                            siteUuid,
-                            `${inspectionName}${selectedZone ? ` (${selectedZone})` : ''}`
+                    }
+                    if (!siteUuid) {
+                        throw new Error('No registered facility site found to attach this upload to.')
+                    }
+                    const createdInsp = await createInspectionApi(
+                        siteUuid,
+                        `${inspectionName}${selectedZone ? ` (${selectedZone})` : ''}`
+                    )
+                    targetInspectionId = createdInsp.id
+                    activeUploadInspectionRef.current = targetInspectionId
+                    return targetInspectionId
+                }
+
+                // Chunk large multi-file batches (e.g. 15 files) into resilient chunks of 5 files for mobile reliability
+                const CHUNK_SIZE = targetItems.length > 6 ? 5 : targetItems.length
+                const chunks: SelectedFileItem[][] = []
+                for (let idx = 0; idx < targetItems.length; idx += CHUNK_SIZE) {
+                    chunks.push(targetItems.slice(idx, idx + CHUNK_SIZE))
+                }
+
+                const pendingJobs: string[] = []
+                const inspId = await ensureInspectionId()
+
+                for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
+                    const chunkItems = chunks[cIdx]
+                    const chunkIds = new Set(chunkItems.map(i => i.id))
+                    const chunkFiles = chunkItems.map(i => i.file)
+
+                    const runChunk = () =>
+                        batchUploadMediaApi(
+                            inspId,
+                            chunkFiles,
+                            progress => {
+                                const filePct = Math.min(85, Math.max(15, Math.round(progress * 0.85)))
+                                setSelectedFiles(prev =>
+                                    prev.map(it =>
+                                        chunkIds.has(it.id)
+                                            ? { ...it, progress: filePct, uploadStatus: 'uploading' }
+                                            : it,
+                                    ),
+                                )
+                                const overallPct = Math.min(
+                                    75,
+                                    Math.max(10, Math.round(((cIdx + progress / 100) / chunks.length) * 75)),
+                                )
+                                setUploadProgress(overallPct)
+                            },
+                            {
+                                deviceType: cameraSource,
+                                capturedAt: inspectionDate
+                                    ? `${inspectionDate}T00:00:00Z`
+                                    : new Date().toISOString(),
+                            },
                         )
-                        targetInspectionId = createdInsp.id
+
+                    let batchRes: any
+                    try {
+                        batchRes = await runChunk()
+                    } catch (uploadErr: any) {
+                        const msg = String(uploadErr?.message || '')
+                        if (!isTestRuntime && (uploadErr?.status === 401 || /unauthori|expired|credential|token/i.test(msg))) {
+                            await loginApi('admin@sitesense.io', 'SiteSense@2026')
+                            batchRes = await runChunk()
+                        } else if (chunks.length > 1) {
+                            // Isolate failing chunk so already-uploaded files stay completed and remaining items can be retried
+                            const chunkErrMsg = uploadErr?.message || 'Upload failed — check connection and retry.'
+                            chunkItems.forEach(ci => {
+                                failedReasonById.set(ci.id, chunkErrMsg)
+                                batchErrors.push({ filename: ci.name, error: chunkErrMsg })
+                            })
+                            setSelectedFiles(prev =>
+                                prev.map(it =>
+                                    chunkIds.has(it.id)
+                                        ? { ...it, uploadStatus: 'failed', progress: 0, uploadError: chunkErrMsg }
+                                        : it,
+                                ),
+                            )
+                            continue
+                        } else {
+                            chunkItems.forEach(ci => {
+                                failedReasonById.set(ci.id, msg || 'Upload failed.')
+                            })
+                            setSelectedFiles(prev =>
+                                prev.map(it =>
+                                    chunkIds.has(it.id)
+                                        ? { ...it, uploadStatus: 'failed', progress: 0, uploadError: msg || 'Upload failed.' }
+                                        : it,
+                                ),
+                            )
+                            throw uploadErr
+                        }
                     }
 
-                    return batchUploadMediaApi(targetInspectionId, filesToUpload, progress => {
-                        setUploadProgress(Math.min(75, Math.max(10, Math.round(progress * 0.75))))
+                    uploadCompleted = true
+                    const uploadedList = Array.isArray(batchRes?.uploaded) ? batchRes.uploaded : []
+                    const chunkErrList = Array.isArray(batchRes?.errors) ? batchRes.errors : []
+                    const chunkFlagList = Array.isArray(batchRes?.flagged) ? batchRes.flagged : []
+
+                    uploadedCount += uploadedList.length > 0 ? uploadedList.length : chunkFiles.length - chunkErrList.length - chunkFlagList.length
+                    batchErrors.push(...chunkErrList)
+
+                    const errByName = new Map<string, string>()
+                    for (const be of chunkErrList) {
+                        if (be?.filename) errByName.set(String(be.filename).toLowerCase(), be.error || 'Upload failed')
+                    }
+                    const flagByName = new Map<string, string>()
+                    for (const fl of chunkFlagList) {
+                        const rsn = `${fl.quality_flag || 'flagged'}: ${fl.quality_reason || 'flagged by quality gate'}`
+                        skippedDocs.push(`${fl.filename || 'media'} [${fl.quality_flag}]: ${fl.quality_reason || 'flagged by quality gate'}`)
+                        if (fl?.filename) flagByName.set(String(fl.filename).toLowerCase(), rsn)
+                    }
+                    for (const item of uploadedList) {
+                        const c = item?.ocr_summary?.chunks_created
+                        if (typeof c === 'number') indexedChunksTotal += c
+                        if (item?.type === 'doc' && item?.ocr_summary && item.ocr_summary.ingested === false) {
+                            skippedDocs.push(`${item.filename}: ${item.ocr_summary.reason || 'not ingested'}`)
+                        }
+                    }
+
+                    chunkItems.forEach(ci => {
+                        const lowName = ci.name.toLowerCase()
+                        if (errByName.has(lowName)) {
+                            failedReasonById.set(ci.id, errByName.get(lowName)!)
+                        } else if (flagByName.has(lowName)) {
+                            flaggedReasonById.set(ci.id, flagByName.get(lowName)!)
+                        } else {
+                            succeededIds.add(ci.id)
+                        }
                     })
-                }
 
-                let batchRes
-                try {
-                    batchRes = await performLiveUpload()
-                } catch (uploadErr: any) {
-                    const msg = String(uploadErr?.message || '')
-                    if (!isTestRuntime && (uploadErr?.status === 401 || /unauthori|expired|credential|token/i.test(msg))) {
-                        await loginApi('admin@sitesense.io', 'SiteSense@2026')
-                        batchRes = await performLiveUpload()
-                    } else {
-                        throw uploadErr
+                    setSelectedFiles(prev =>
+                        prev.map(it => {
+                            if (!chunkIds.has(it.id)) return it
+                            if (failedReasonById.has(it.id)) {
+                                return { ...it, uploadStatus: 'failed', progress: 0, uploadError: failedReasonById.get(it.id) }
+                            }
+                            if (flaggedReasonById.has(it.id)) {
+                                return { ...it, uploadStatus: 'flagged', progress: 100, uploadError: flaggedReasonById.get(it.id) }
+                            }
+                            return { ...it, uploadStatus: 'completed', progress: 100, uploadError: undefined }
+                        }),
+                    )
+
+                    if (batchRes?.job_id && batchRes?.status !== 'completed' && batchRes?.status !== 'flagged') {
+                        pendingJobs.push(batchRes.job_id)
                     }
                 }
 
-                uploadCompleted = true
-                uploadedCount = Array.isArray(batchRes?.uploaded) ? batchRes.uploaded.length : filesToUpload.length
-                batchErrors = Array.isArray(batchRes?.errors) ? batchRes.errors : []
-                for (const item of batchRes?.uploaded || []) {
-                    const c = item?.ocr_summary?.chunks_created
-                    if (typeof c === 'number') indexedChunksTotal += c
-                    if (item?.type === 'doc' && item?.ocr_summary && item.ocr_summary.ingested === false) {
-                        skippedDocs.push(`${item.filename}: ${item.ocr_summary.reason || 'not ingested'}`)
+                // M1.3: Poll background job status (queued -> processing -> completed/failed)
+                for (const jobId of pendingJobs) {
+                    setPipelineStage('metadata')
+                    setUploadProgress(80)
+                    const deadline = Date.now() + 60000
+                    while (Date.now() < deadline) {
+                        await new Promise(r => setTimeout(r, 600))
+                        try {
+                            const jobState = await getJobStatusApi(jobId)
+                            if (typeof jobState.progress === 'number') {
+                                setUploadProgress(Math.min(98, Math.max(80, jobState.progress)))
+                            }
+                            if (jobState.status === 'processing') {
+                                setPipelineStage('ai_inference')
+                            } else if (jobState.status === 'completed' || jobState.status === 'failed') {
+                                const payload = jobState.result_payload
+                                if (payload) {
+                                    if (typeof payload.total_doc_chunks === 'number') {
+                                        indexedChunksTotal += payload.total_doc_chunks
+                                    }
+                                    if (Array.isArray(payload.items)) {
+                                        for (const jobItem of payload.items) {
+                                            if (
+                                                jobItem?.media_type === 'doc' &&
+                                                jobItem?.ocr_summary &&
+                                                jobItem.ocr_summary.ingested === false
+                                            ) {
+                                                skippedDocs.push(
+                                                    `${jobItem.filename || 'doc'}: ${jobItem.ocr_summary.reason || 'not ingested'}`
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (Array.isArray(payload.errors) && payload.errors.length > 0) {
+                                        batchErrors = [...batchErrors, ...payload.errors]
+                                    }
+                                }
+                                if (jobState.status === 'failed' && jobState.error_message) {
+                                    batchErrors.push({ error: jobState.error_message })
+                                }
+                                break
+                            }
+                        } catch {
+                            break
+                        }
                     }
                 }
             }
 
-            if (!uploadCompleted) {
+            if (!uploadCompleted && failedReasonById.size === 0) {
                 if (!targetInspectionId) {
                     targetInspectionId = globalThis.crypto?.randomUUID?.() || 'inspection-id'
                 }
-                // Demo mode (unauthenticated): smooth simulated progress
-                for (let p = 15; p <= 75; p += 15) {
-                    await new Promise(r => setTimeout(r, 200))
-                    setUploadProgress(p)
+                // Demo mode (unauthenticated): smooth per-file simulated progress
+                for (let p = 25; p <= 100; p += 25) {
+                    await new Promise(r => setTimeout(r, 150))
+                    setUploadProgress(Math.min(75, Math.round(p * 0.75)))
+                    setSelectedFiles(prev =>
+                        prev.map(it =>
+                            targetIdSet.has(it.id)
+                                ? { ...it, progress: p, uploadStatus: p === 100 ? 'completed' : 'uploading' }
+                                : it,
+                        ),
+                    )
                 }
+                targetItems.forEach(ti => succeededIds.add(ti.id))
+                uploadedCount = targetItems.length
             }
 
             // Stage 2: Database & Metadata Registration
             setPipelineStage('metadata')
             setUploadProgress(85)
-            await new Promise(r => setTimeout(r, 400))
+            await new Promise(r => setTimeout(r, 250))
 
             // Stage 3: AI Inference (PPE & Clear Zones)
             setPipelineStage('ai_inference')
             setUploadProgress(95)
-            await new Promise(r => setTimeout(r, 600))
+            await new Promise(r => setTimeout(r, 300))
 
-            // Stage 4: Done
+            const hasRecoverableFailures = failedReasonById.size > 0 || flaggedReasonById.size > 0 || batchErrors.length > 0
             setUploadProgress(100)
-            setPipelineStage('completed')
+            setPipelineStage(hasRecoverableFailures && uploadedCount === 0 ? 'error' : 'completed')
             setIsUploading(false)
 
-            const uploadedItems: LightboxImage[] = buildUploadLightboxGallery(selectedFiles)
-
-            const newRecord: UploadRecordItem = {
-                id: `up-${Date.now()}`,
-                inspectionId: targetInspectionId,
-                inspectionName,
-                siteName: site.name,
-                zoneName: selectedZone,
-                cameraSource,
-                uploadedAt: new Date().toISOString().replace('T', ' ').slice(0, 19),
-                status: batchErrors.length > 0 && indexedChunksTotal === 0 ? 'In Review' : 'Completed',
-                fileCount: selectedFiles.length,
-                fileTypes: Array.from(new Set(selectedFiles.map(f => f.formatBadge))),
-                evidencePreview: uploadedItems.find(i => i.mediaType === 'image')?.url || uploadedItems[0]?.url,
-                evidencePreviews: uploadedItems,
+            const completedItems = targetItems.filter(ti => succeededIds.has(ti.id))
+            if (completedItems.length > 0) {
+                const uploadedImages: LightboxImage[] = buildUploadLightboxGallery(completedItems)
+                const newRecord: UploadRecordItem = {
+                    id: `up-${Date.now()}`,
+                    inspectionId: targetInspectionId,
+                    inspectionName,
+                    siteName: site.name,
+                    zoneName: selectedZone,
+                    cameraSource,
+                    uploadedAt: new Date().toISOString().replace('T', ' ').slice(0, 19),
+                    status: batchErrors.length > 0 && indexedChunksTotal === 0 ? 'In Review' : 'Completed',
+                    fileCount: completedItems.length,
+                    fileTypes: Array.from(new Set(completedItems.map(f => f.formatBadge))),
+                    evidencePreview: uploadedImages.find(i => i.mediaType === 'image')?.url || uploadedImages[0]?.url,
+                    evidencePreviews: uploadedImages,
+                }
+                setRecentUploads(prev => [newRecord, ...prev])
             }
 
-            setRecentUploads(prev => [newRecord, ...prev])
             if (batchErrors.length > 0) {
                 const errSummary = batchErrors.map(e => `${e.filename || 'file'}: ${e.error || 'failed'}`).join('; ')
                 setErrorMessage(`Some files reported issues: ${errSummary}`)
-            } else if (skippedDocs.length > 0 && indexedChunksTotal === 0) {
-                setErrorMessage(`Uploaded to media storage, but 0 document_chunks were indexed (${skippedDocs.join('; ')}).`)
+            } else if (skippedDocs.length > 0) {
+                setErrorMessage(`Quality gate / ingestion notice: ${skippedDocs.join('; ')}`)
             }
 
-            setSuccessMessage(
-                !uploadCompleted
-                    ? `Demo / offline mode: simulated upload of ${selectedFiles.length} file(s) locally — NOT saved to PostgreSQL or document_chunks.`
-                    : indexedChunksTotal > 0
-                      ? `Successfully uploaded ${uploadedCount} file(s) and indexed ${indexedChunksTotal} chunk(s) into Neon document_chunks (30-day retention).`
-                      : `Successfully uploaded ${uploadedCount} file(s) to storage and logged metadata in PostgreSQL.`
-            )
+            if (uploadedCount > 0 || !uploadCompleted) {
+                setSuccessMessage(
+                    !uploadCompleted
+                        ? `Demo / offline mode: simulated upload of ${completedItems.length} file(s) locally — NOT saved to PostgreSQL or document_chunks.`
+                        : indexedChunksTotal > 0
+                          ? `Successfully uploaded ${uploadedCount} file(s) and indexed ${indexedChunksTotal} chunk(s) into Neon document_chunks (30-day retention).`
+                          : `Successfully uploaded ${uploadedCount} file(s) to storage and logged metadata in PostgreSQL.`
+                )
+            }
 
-            // Reset selected files
-            setSelectedFiles([])
+            // Retain failed/flagged files for one-tap recovery; clear completed only when whole run succeeded cleanly
+            if (!hasRecoverableFailures) {
+                setSelectedFiles([])
+            } else {
+                setSelectedFiles(prev => prev.filter(f => !succeededIds.has(f.id)))
+            }
         } catch (err: any) {
             setIsUploading(false)
             setPipelineStage('error')
-            setErrorMessage(err.message || 'Failed to complete media upload and processing pipeline.')
+            setErrorMessage(err.message || 'Failed to complete media upload and processing pipeline. Use Retry Failed below.')
         }
     }
 
@@ -1036,7 +1253,7 @@ export default function UploadPage({
                             ref={fileInputRef}
                             type="file"
                             multiple
-                            accept="image/*,video/*,application/pdf,.docx,.doc,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,.xlsx,.xls,.csv,.txt,.md,.json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
+                            accept="image/*,video/*,application/pdf,.docx,.doc,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,.xlsx,.xlsm,.xls,.csv,.tsv,.txt,.md,.json,.log,.rtf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,text/tab-separated-values,text/plain,text/markdown,application/json"
                             className="hidden"
                             onChange={e => {
                                 handleAddFiles(e.target.files)
@@ -1048,6 +1265,7 @@ export default function UploadPage({
                             type="file"
                             accept="image/*"
                             capture="environment"
+                            multiple
                             className="hidden"
                             onChange={e => {
                                 handleAddFiles(e.target.files)
@@ -1067,7 +1285,7 @@ export default function UploadPage({
                                 setIsDragOver(false)
                                 handleAddFiles(e.dataTransfer.files)
                             }}
-                            className={`mt-4 flex flex-col items-center justify-center rounded-xl border-2 border-dashed p-8 text-center transition ${isDragOver
+                            className={`mt-4 flex flex-col items-center justify-center rounded-xl border-2 border-dashed p-5 sm:p-8 text-center transition ${isDragOver
                                 ? 'border-blue-500 bg-blue-50/50'
                                 : 'border-slate-300 bg-slate-50/50 hover:bg-slate-50'
                                 }`}
@@ -1082,11 +1300,11 @@ export default function UploadPage({
                                 Supports Photos (JPEG, PNG, WebP), Videos (MP4, MOV, WebM), Documents (PDF) & Excel Spreadsheets (.XLSX, .CSV)
                             </p>
 
-                            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                            <div className="mt-4 flex w-full flex-col items-stretch justify-center gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
                                 <button
                                     type="button"
                                     onClick={() => fileInputRef.current?.click()}
-                                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700"
+                                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 sm:w-auto"
                                 >
                                     <FileUp size={14} />
                                     Browse Files
@@ -1094,7 +1312,7 @@ export default function UploadPage({
                                 <button
                                     type="button"
                                     onClick={() => cameraInputRef.current?.click()}
-                                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50"
+                                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 sm:w-auto"
                                 >
                                     <Camera size={14} />
                                     Capture Photo
@@ -1106,113 +1324,203 @@ export default function UploadPage({
                         </div>
 
                         {/* ===================================================== */}
-                        {/* SECTION 4: Selected Files List                        */}
+                        {/* SECTION 4: Selected Files List (Per-file Progress)    */}
                         {/* ===================================================== */}
                         {selectedFiles.length > 0 && (
-                            <div className="mt-5 space-y-3">
-                                <div className="flex items-center justify-between">
+                            <div className="mt-5 space-y-3" data-testid="selected-files-list">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
                                     <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
                                         Selected Files ({selectedFiles.length})
                                     </h3>
-                                    <button
-                                        type="button"
-                                        onClick={handleClearAllFiles}
-                                        className="text-xs font-semibold text-red-600 hover:text-red-700"
-                                    >
-                                        Remove All
-                                    </button>
+                                    <div className="flex flex-wrap items-center gap-3">
+                                        {selectedFiles.some(f => !f.isValid) && (
+                                            <button
+                                                type="button"
+                                                onClick={handleRemoveInvalidFiles}
+                                                disabled={isUploading}
+                                                className="text-xs font-semibold text-amber-700 hover:text-amber-800"
+                                            >
+                                                Remove Invalid ({selectedFiles.filter(f => !f.isValid).length})
+                                            </button>
+                                        )}
+                                        {!isUploading && selectedFiles.some(f => f.uploadStatus === 'failed' && f.isValid) && (
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    handleStartUpload(
+                                                        selectedFiles
+                                                            .filter(f => f.uploadStatus === 'failed' && f.isValid)
+                                                            .map(f => f.id),
+                                                    )
+                                                }
+                                                className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-200"
+                                            >
+                                                <RefreshCw size={12} />
+                                                Retry Failed ({selectedFiles.filter(f => f.uploadStatus === 'failed' && f.isValid).length})
+                                            </button>
+                                        )}
+                                        <button
+                                            type="button"
+                                            onClick={handleClearAllFiles}
+                                            className="text-xs font-semibold text-red-600 hover:text-red-700"
+                                        >
+                                            Remove All
+                                        </button>
+                                    </div>
                                 </div>
 
-                                <div className="max-h-60 space-y-2 overflow-y-auto pr-1">
+                                <div className="max-h-[28rem] space-y-2 overflow-y-auto pr-1">
                                     {selectedFiles.map(item => (
                                         <div
                                             key={item.id}
-                                            className={`flex items-center justify-between rounded-xl border p-2.5 transition ${item.isValid
-                                                ? 'border-slate-200 bg-white'
-                                                : 'border-red-200 bg-red-50/50'
+                                            data-testid={`file-row-${item.name}`}
+                                            className={`flex flex-col gap-2 rounded-xl border p-2.5 transition ${item.uploadStatus === 'failed' || !item.isValid
+                                                ? 'border-red-200 bg-red-50/50'
+                                                : item.uploadStatus === 'flagged'
+                                                    ? 'border-amber-200 bg-amber-50/60'
+                                                    : item.uploadStatus === 'completed'
+                                                        ? 'border-emerald-200 bg-emerald-50/40'
+                                                        : 'border-slate-200 bg-white'
                                                 }`}
                                         >
-                                            <div className="flex items-center gap-3 min-w-0">
-                                                {/* Thumbnail / Icon */}
-                                                <div className="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-slate-100">
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => {
-                                                            const gallery = buildUploadLightboxGallery(selectedFiles)
-                                                            const clickedIdx = Math.max(
-                                                                0,
-                                                                selectedFiles.findIndex(f => f.id === item.id),
-                                                            )
-                                                            if (gallery.length > 0) {
-                                                                setLightboxState({
-                                                                    images: gallery,
-                                                                    index: clickedIdx,
-                                                                })
-                                                            }
-                                                        }}
-                                                        aria-label={`Enlarge ${item.name}`}
-                                                        title={`Click to view and swap ${item.name}`}
-                                                        className="group relative flex h-full w-full cursor-zoom-in items-center justify-center overflow-hidden"
-                                                    >
-                                                        {item.type === 'photo' ? (
-                                                            <img
-                                                                src={item.previewUrl}
-                                                                alt={item.name}
-                                                                className="h-full w-full object-cover transition duration-200 group-hover:scale-110"
-                                                            />
-                                                        ) : item.type === 'video' ? (
-                                                            <div className="flex h-full w-full items-center justify-center bg-slate-900 text-white">
-                                                                <Film size={18} />
-                                                            </div>
-                                                        ) : item.type === 'pdf' ? (
-                                                            <div className="flex h-full w-full items-center justify-center bg-red-50 text-red-600">
-                                                                <FileText size={20} />
-                                                            </div>
-                                                        ) : item.type === 'excel' ? (
-                                                            <div className="flex h-full w-full items-center justify-center bg-emerald-50 text-emerald-600">
-                                                                <FileSpreadsheet size={20} />
-                                                            </div>
-                                                        ) : (
-                                                            <FileText size={18} className="text-slate-500" />
-                                                        )}
-                                                        <span className="absolute inset-0 flex items-center justify-center bg-slate-900/40 text-white opacity-0 transition group-hover:opacity-100">
-                                                            <Maximize2 size={12} />
-                                                        </span>
-                                                    </button>
+                                            <div className="flex items-center justify-between gap-2">
+                                                <div className="flex min-w-0 flex-1 items-center gap-3">
+                                                    {/* Thumbnail / Icon */}
+                                                    <div className="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-slate-100">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                const gallery = buildUploadLightboxGallery(selectedFiles)
+                                                                const clickedIdx = Math.max(
+                                                                    0,
+                                                                    selectedFiles.findIndex(f => f.id === item.id),
+                                                                )
+                                                                if (gallery.length > 0) {
+                                                                    setLightboxState({
+                                                                        images: gallery,
+                                                                        index: clickedIdx,
+                                                                    })
+                                                                }
+                                                            }}
+                                                            aria-label={`Enlarge ${item.name}`}
+                                                            title={`Click to view and swap ${item.name}`}
+                                                            className="group relative flex h-full w-full cursor-zoom-in items-center justify-center overflow-hidden"
+                                                        >
+                                                            {item.type === 'photo' ? (
+                                                                <img
+                                                                    src={item.previewUrl}
+                                                                    alt={item.name}
+                                                                    className="h-full w-full object-cover transition duration-200 group-hover:scale-110"
+                                                                />
+                                                            ) : item.type === 'video' ? (
+                                                                <div className="flex h-full w-full items-center justify-center bg-slate-900 text-white">
+                                                                    <Film size={18} />
+                                                                </div>
+                                                            ) : item.type === 'pdf' ? (
+                                                                <div className="flex h-full w-full items-center justify-center bg-red-50 text-red-600">
+                                                                    <FileText size={20} />
+                                                                </div>
+                                                            ) : item.type === 'excel' ? (
+                                                                <div className="flex h-full w-full items-center justify-center bg-emerald-50 text-emerald-600">
+                                                                    <FileSpreadsheet size={20} />
+                                                                </div>
+                                                            ) : (
+                                                                <FileText size={18} className="text-slate-500" />
+                                                            )}
+                                                            <span className="absolute inset-0 flex items-center justify-center bg-slate-900/40 text-white opacity-0 transition group-hover:opacity-100">
+                                                                <Maximize2 size={12} />
+                                                            </span>
+                                                        </button>
+                                                    </div>
+
+                                                    <div className="min-w-0 flex-1">
+                                                        <p className="truncate text-xs font-semibold text-slate-800" title={item.name}>
+                                                            {item.name}
+                                                        </p>
+                                                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500">
+                                                            <span>{item.sizeLabel}</span>
+                                                            <span>•</span>
+                                                            <span className="rounded bg-slate-100 px-1 py-0.2 font-mono text-[10px] uppercase text-slate-700">
+                                                                {item.formatBadge}
+                                                            </span>
+                                                            <span>•</span>
+                                                            {!item.isValid ? (
+                                                                <span className="font-medium text-red-600">
+                                                                    {item.validationError}
+                                                                </span>
+                                                            ) : item.uploadStatus === 'uploading' ? (
+                                                                <span className="font-semibold text-blue-600">
+                                                                    Uploading {item.progress}%
+                                                                </span>
+                                                            ) : item.uploadStatus === 'completed' ? (
+                                                                <span className="flex items-center gap-0.5 font-medium text-emerald-600">
+                                                                    <CheckCircle2 size={11} /> Uploaded {item.progress}%
+                                                                </span>
+                                                            ) : item.uploadStatus === 'flagged' ? (
+                                                                <span className="font-medium text-amber-700">
+                                                                    Flagged: {item.uploadError}
+                                                                </span>
+                                                            ) : item.uploadStatus === 'failed' ? (
+                                                                <span className="font-medium text-red-600">
+                                                                    Failed: {item.uploadError || 'Upload error'}
+                                                                </span>
+                                                            ) : (
+                                                                <span className="flex items-center gap-0.5 font-medium text-emerald-600">
+                                                                    <CheckCircle2 size={11} /> Validated
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    </div>
                                                 </div>
 
-                                                <div className="min-w-0">
-                                                    <p className="truncate text-xs font-semibold text-slate-800" title={item.name}>
-                                                        {item.name}
-                                                    </p>
-                                                    <div className="mt-0.5 flex items-center gap-2 text-[11px] text-slate-500">
-                                                        <span>{item.sizeLabel}</span>
-                                                        <span>•</span>
-                                                        <span className="rounded bg-slate-100 px-1 py-0.2 font-mono text-[10px] uppercase text-slate-700">
-                                                            {item.formatBadge}
-                                                        </span>
-                                                        <span>•</span>
-                                                        {item.isValid ? (
-                                                            <span className="flex items-center gap-0.5 text-emerald-600 font-medium">
-                                                                <CheckCircle2 size={11} /> Validated
-                                                            </span>
-                                                        ) : (
-                                                            <span className="text-red-600 font-medium">
-                                                                {item.validationError}
-                                                            </span>
-                                                        )}
-                                                    </div>
+                                                <div className="flex shrink-0 items-center gap-1">
+                                                    {!isUploading && item.uploadStatus === 'failed' && item.isValid && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleStartUpload([item.id])}
+                                                            aria-label={`Retry ${item.name}`}
+                                                            className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
+                                                        >
+                                                            <RefreshCw size={11} />
+                                                            Retry
+                                                        </button>
+                                                    )}
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleRemoveFile(item.id)}
+                                                        className="min-h-[32px] min-w-[32px] rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600"
+                                                        aria-label={`Remove ${item.name}`}
+                                                    >
+                                                        <X size={16} />
+                                                    </button>
                                                 </div>
                                             </div>
 
-                                            <button
-                                                type="button"
-                                                onClick={() => handleRemoveFile(item.id)}
-                                                className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600"
-                                                aria-label={`Remove ${item.name}`}
-                                            >
-                                                <X size={16} />
-                                            </button>
+                                            {/* Per-file progress bar */}
+                                            {(item.uploadStatus !== 'pending' || item.progress > 0) && item.isValid && (
+                                                <div className="w-full">
+                                                    <div
+                                                        role="progressbar"
+                                                        aria-label={`Upload progress for ${item.name}`}
+                                                        aria-valuemin={0}
+                                                        aria-valuemax={100}
+                                                        aria-valuenow={item.progress}
+                                                        className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200"
+                                                    >
+                                                        <div
+                                                            className={`h-full transition-all duration-200 ${item.uploadStatus === 'failed'
+                                                                ? 'bg-red-500'
+                                                                : item.uploadStatus === 'flagged'
+                                                                    ? 'bg-amber-500'
+                                                                    : item.uploadStatus === 'completed'
+                                                                        ? 'bg-emerald-500'
+                                                                        : 'bg-blue-600'
+                                                                }`}
+                                                            style={{ width: `${item.progress}%` }}
+                                                        />
+                                                    </div>
+                                                </div>
+                                            )}
                                         </div>
                                     ))}
                                 </div>
@@ -1221,9 +1529,9 @@ export default function UploadPage({
                                 <div className="pt-2">
                                     <button
                                         type="button"
-                                        onClick={handleStartUpload}
+                                        onClick={() => handleStartUpload()}
                                         disabled={isUploading || selectedFiles.length === 0}
-                                        className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                                        className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
                                     >
                                         {isUploading ? (
                                             <>

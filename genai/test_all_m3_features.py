@@ -77,19 +77,35 @@ def run_full_m3_audit():
     # FEATURE 3.3: Grounded Q&A with Citations & Refusal
     # --------------------------------------------------------------------------
     print("\n[FEATURE 3.3] Grounded Q&A with Citations & Refusal Gating")
-    # Valid question
-    res_valid = answer_policy_question("What are the safety rules for forklift operators?")
-    assert res_valid["found"] is True, "Valid policy query must return grounded answer"
-    assert len(res_valid["citations"]) > 0, "Must cite exact policy sources"
-    print(f"  - Valid Policy Query: Answered with {len(res_valid['citations'])} citations.")
-    print(f"    Top citation: [{res_valid['citations'][0]['document_id']}, Page {res_valid['citations'][0]['page_number']}]")
+    # Valid policy questions
+    for valid_q in [
+        "What are the mandatory PPE rules for warehouse operational zones?",
+        "What is the required emergency exit walkway clearance width and height?",
+        "What are the safety rules for forklift operators and speed limits?",
+    ]:
+        res_valid = answer_policy_question(valid_q)
+        assert res_valid["found"] is True, f"Valid policy query must return grounded answer: {valid_q}"
+        assert len(res_valid["citations"]) > 0, "Must cite exact policy sources"
+        assert len(res_valid.get("cited_sources", [])) > 0, "Answer text must contain resolved citations"
+        assert not res_valid.get("invalid_citations"), f"Found unverified citations: {res_valid.get('invalid_citations')}"
+        top_cit = res_valid["citations"][0]
+        print(f"  - Valid Policy Query: Answered with {len(res_valid['citations'])} citations. Top: [{top_cit['source_file']}, Page {top_cit['page_number']}]")
 
-    # Unanswerable question (must refuse)
-    res_refusal = answer_policy_question("Explain quantum gravity string theory supersymmetry in subatomic particles.")
-    assert res_refusal["found"] is False, "Unanswerable query must be refused"
-    assert "No governing policy clause" in res_refusal["answer"]
-    print(f"  - Unanswerable Query: Correctly refused without hallucinating -> \"{res_refusal['answer']}\"")
-    print("  -> PASSED: Feature 3.3 (Strict grounding with exact citations + explicit refusal gating)")
+    # Five unanswerable questions (all 5 must be refused)
+    unanswerable_queries = [
+        "What was the exact temperature in Warehouse 17 yesterday?",
+        "What is the daily meal reimbursement limit for forklift drivers on business travel?",
+        "What is the Wi-Fi password for Site 3?",
+        "Explain quantum gravity string theory supersymmetry in subatomic particles.",
+        "What is the Chief Executive Officer personal cell phone number?",
+    ]
+    for idx, uq in enumerate(unanswerable_queries, 1):
+        res_refusal = answer_policy_question(uq)
+        assert res_refusal["found"] is False, f"Unanswerable query #{idx} must be refused: {uq}"
+        assert "no governing policy clause" in res_refusal["answer"].lower()
+        assert res_refusal["citations"] == []
+        print(f"  - Unanswerable #{idx}/5 Correctly Refused -> \"{res_refusal['answer'][:90]}...\"")
+    print("  -> PASSED: Feature 3.3 (Grounded Q&A with page-verified citations + 5/5 unanswerable refusals)")
 
     # --------------------------------------------------------------------------
     # FEATURE 3.4 & 3.5: Structured Document Extraction & Review Queue

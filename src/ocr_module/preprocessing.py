@@ -39,17 +39,9 @@ def preprocess_image(
     cfg=None,
 ) -> Tuple[np.ndarray, dict]:
     """
-    Load and preprocess an image file.
-
-    Parameters
-    ----------
-    image_path : path to the image file
-    cfg        : PreprocessConfig instance (defaults to config.PREPROCESS)
-
-    Returns
-    -------
-    img  : preprocessed BGR uint8 ndarray
-    meta : dict with original shape, final shape, and applied steps
+    Load and preprocess an image file, delegating to the centralized backend
+    PreprocessingService when available so EXIF transpose, orientation alignment,
+    deskew, and resizing follow one shared implementation.
     """
     if cfg is None:
         cfg = PREPROCESS
@@ -57,9 +49,55 @@ def preprocess_image(
     path = Path(image_path)
     _validate_path(path)
 
+    try:
+        from app.services.preprocessing_service import PreprocessingService
+
+        res = PreprocessingService.preprocess_image(
+            path,
+            max_dimension=cfg.max_dimension,
+            min_dimension=cfg.min_dimension,
+            correct_document_orientation_flag=True,
+            enable_deskew=True,
+            enhance_for_ocr_flag=bool(cfg.enhance_contrast),
+            denoise=bool(cfg.denoise),
+        )
+        img = res["image"]
+        applied = list(res["steps_applied"])
+        if cfg.to_grayscale:
+            img = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+            applied.append("grayscale")
+        if cfg.threshold:
+            img = _threshold(img)
+            applied.append("threshold")
+        meta = {
+            "original_shape": res["original_shape"],
+            "final_shape": img.shape[:2],
+            "exif_transposed": res["exif_transposed"],
+            "rotated_90_aligned": res["rotated_90_aligned"],
+            "deskew_angle": res["deskew_angle"],
+            "steps_applied": applied,
+        }
+        logger.debug("Centralized OCR preprocessing done: %s", meta)
+        return img, meta
+    except ImportError:
+        pass
+
     img = _load_image(path)
     original_shape = img.shape[:2]  # (H, W)
-    applied: list[str] = ["load"]
+    applied = ["load"]
+
+    try:
+        from PIL import Image, ImageOps
+
+        with Image.open(path) as pil_img:
+            exif = pil_img.getexif()
+            if exif and exif.get(274) not in (None, 1):
+                transposed = ImageOps.exif_transpose(pil_img).convert("RGB")
+                img = cv2.cvtColor(np.array(transposed), cv2.COLOR_RGB2BGR)
+                applied.append("exif_transpose")
+    except Exception:
+        pass
 
     img = _resize(img, cfg.max_dimension, cfg.min_dimension)
     applied.append("resize")

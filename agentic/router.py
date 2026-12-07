@@ -11,28 +11,23 @@ Classifies incoming questions to pick the best execution pathway:
 """
 
 import os
+import sys
 import json
 from pathlib import Path
 from typing import Dict, Any, Optional
 from dotenv import load_dotenv
 from groq import Groq
 
-# Load environment configuration
-load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+# Load environment configuration & centralized Settings
+_ROOT_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(_ROOT_DIR / ".env")
+_BACKEND_DIR = str(_ROOT_DIR / "backend")
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
+from app.config.settings import get_settings as _get_settings
+from genai.prompts.prompt_manager import prompt_manager
 
-ROUTER_PROMPT = """You are the query router for the SiteSense facility compliance platform.
-Analyze the user's question and categorize it into one of these routes:
-
-1. 'multimodal': An image is attached to the request, asking if what is shown is compliant or acceptable.
-2. 'vision': Questions about what was seen, detected, filmed, photographed, or placed at a physical site (e.g. 'what was detected at Site 7?', 'is there a pallet in the walkway?', 'show me the detection photo').
-3. 'policy': Questions about company compliance handbook, safety rules, workplace hazards (spills, fire exits, chemicals, PPE standards, clearance thresholds), uploaded documents, or citations (e.g. 'what is the walkway clearance rule?', 'what does Clause 2.1 say?', 'tell me about spill in warehouse').
-4. 'database': Quantitative, cross-site, aggregate, or historical data questions (e.g. 'how many sites failed last month?', 'list all inspections for Site 7', 'which rule fails most frequently?').
-5. 'hybrid': Questions that combine policy/compliance rules with actual site observations, inspection results, or detections, OR requests to create a remediation ticket or compliance report from site findings (e.g. 'Did Site 7 pass the walkway clearance rule this week, and show me the evidence?', 'Compare PPE requirements with actual detections', 'Create a remediation ticket for the walkway violation').
-6. 'general': Simple greetings, conversational pleasantries, identity/capability questions, or queries that need no tools.
-
-Respond ONLY with valid JSON in this exact shape:
-{"route": "<one of: vision, policy, database, multimodal, hybrid, general>", "confidence": <float between 0 and 1>, "reasoning": "<brief explanation>"}
-"""
+ROUTER_PROMPT = prompt_manager.get_prompt("query_router")
 
 
 def route_query(question: str, has_image: bool = False, groq_api_key: Optional[str] = None) -> Dict[str, Any]:
@@ -91,25 +86,30 @@ def route_query(question: str, has_image: bool = False, groq_api_key: Optional[s
         return {"route": "policy", "confidence": 0.98, "reasoning": "Fast-path heuristic: pure safety policy/standard question."}
     if has_db and not has_policy:
         return {"route": "database", "confidence": 0.95, "reasoning": "Fast-path heuristic: cross-site statistical query."}
+    if has_site and not has_policy and not has_db and any(
+        w in q for w in ["detected", "detections", "bounding box", "bounding boxes", "camera", "cameras", "zone "]
+    ):
+        return {"route": "vision", "confidence": 0.95, "reasoning": "Fast-path heuristic: visual detections or camera evidence query."}
 
-    api_key = groq_api_key or os.getenv("GROQ_API_KEY")
+    s = _get_settings()
+    api_key = groq_api_key or s.GROQ_API_KEY or os.getenv("GROQ_API_KEY")
     if not api_key:
         if has_policy:
             return {"route": "policy", "confidence": 0.88, "reasoning": "Heuristic match: policy question."}
-        if any(w in q for w in ["detected", "seen", "camera", "photo", "pallet", "box", "spill", "zone", "walkway"]):
+        if any(w in q for w in ["detected", "detections", "bounding box", "seen", "camera", "photo", "pallet", "box", "spill", "zone", "walkway"]):
             return {"route": "vision", "confidence": 0.85, "reasoning": "Heuristic match: vision detections query."}
         return {"route": "general", "confidence": 0.70, "reasoning": "Default heuristic route."}
 
     # Model classification for complex/ambiguous queries using fast available Groq models
     router_models = []
-    env_model = os.getenv("GROQ_ROUTER_MODEL")
+    env_model = s.GROQ_ROUTER_MODEL or os.getenv("GROQ_ROUTER_MODEL")
     if env_model:
         router_models.append(env_model)
-    for m in ["qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b"]:
-        if m not in router_models:
+    for m in [s.AGENT_MODEL, "openai/gpt-oss-20b", s.GROQ_MODEL]:
+        if m and m not in router_models:
             router_models.append(m)
 
-    client = Groq(api_key=api_key, max_retries=0)
+    client = Groq(api_key=api_key, timeout=10.0, max_retries=0)
     last_err = None
     for model in router_models:
         try:
@@ -120,7 +120,7 @@ def route_query(question: str, has_image: bool = False, groq_api_key: Optional[s
                 ],
                 model=model,
                 response_format={"type": "json_object"},
-                temperature=0.0
+                temperature=s.QA_TEMPERATURE
             )
             parsed = json.loads(resp.choices[0].message.content)
             route_val = str(parsed.get("route", "hybrid")).strip().lower()

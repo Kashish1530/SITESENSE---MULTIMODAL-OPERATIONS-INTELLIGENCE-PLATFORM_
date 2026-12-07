@@ -174,19 +174,27 @@ class AdminService:
         *,
         user_id: Optional[uuid.UUID] = None,
         action: Optional[str] = None,
+        entity_type: Optional[str] = None,
+        entity_id: Optional[uuid.UUID] = None,
+        since=None,
+        until=None,
         limit: int = 50,
         offset: int = 0,
     ) -> Tuple[List[AuditLogResponse], int]:
         """Retrieve system audit logs."""
-        query = db.query(AuditLog)
-        if user_id:
-            query = query.filter(AuditLog.user_id == user_id)
-        if action:
-            query = query.filter(AuditLog.action == action.strip().lower())
+        from app.services.audit_service import AuditService
 
-        total = query.count()
-        logs = query.order_by(AuditLog.created_at.desc()).offset(offset).limit(limit).all()
-        return [AuditLogResponse.model_validate(log) for log in logs], total
+        return AuditService.list_logs(
+            db,
+            user_id=user_id,
+            action=action,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            since=since,
+            until=until,
+            limit=limit,
+            offset=offset,
+        )
 
     @classmethod
     def get_system_stats(cls, db: Session) -> AdminStatsResponse:

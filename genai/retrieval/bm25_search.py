@@ -19,8 +19,17 @@ CHUNKS_FILE = (
 
 
 def tokenize(text: str):
-    """Basic lowercase word tokenizer."""
-    return re.findall(r"[a-z0-9]+", text.lower())
+    """Lowercase tokenizer preserving both exact code/clause identifiers and component tokens."""
+    low = (text or "").lower()
+    raw_tokens = re.findall(r"[a-z0-9]+(?:[-_.][a-z0-9]+)*", low)
+    tokens: List[str] = []
+    for tok in raw_tokens:
+        tokens.append(tok)
+        if "-" in tok or "_" in tok or "." in tok:
+            for part in re.findall(r"[a-z0-9]+", tok):
+                if part and part != tok:
+                    tokens.append(part)
+    return tokens
 
 
 def load_chunks():
@@ -150,18 +159,27 @@ class BM25Search:
             return []
 
         query_tokens = tokenize(query)
+        if not query_tokens:
+            return []
+        q_set = set(query_tokens)
 
         scores = self.bm25.get_scores(query_tokens)
 
         ranked_indices = sorted(
             range(len(scores)),
-            key=lambda index: scores[index],
-            reverse=True
+            key=lambda index: (scores[index], len(q_set & set(self.tokenized_corpus[index]))),
+            reverse=True,
         )
 
+        small_corpus = len(self.chunks) < 5
         results = []
 
-        for index in ranked_indices[:top_k]:
+        for index in ranked_indices:
+            overlap_count = len(q_set & set(self.tokenized_corpus[index]))
+            if overlap_count == 0:
+                continue
+            if not small_corpus and scores[index] <= 0.0:
+                continue
 
             chunk = self.chunks[index]
 
@@ -176,8 +194,10 @@ class BM25Search:
                 "page_number": chunk["page_number"],
                 "section_heading": chunk.get("section_heading"),
                 "text": chunk["text"],
-                "bm25_score": float(scores[index])
+                "bm25_score": float(scores[index] if scores[index] > 0.0 else float(overlap_count)),
             })
+            if len(results) >= top_k:
+                break
 
         return results
 

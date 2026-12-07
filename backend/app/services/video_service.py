@@ -18,6 +18,7 @@ from app.models.knowledge_compliance import Finding
 from app.models.users_sites import User
 from app.services.detection_service import DetectionService
 from app.services.ocr_service import OCRService
+from app.services.preprocessing_service import PreprocessingService
 from app.services.storage_service import storage_service
 
 logger = logging.getLogger("app.video")
@@ -167,8 +168,8 @@ class VideoService:
         db: Session,
         media_id: uuid.UUID,
         current_user: User,
-        conf_threshold: float = 0.25,
-        iou_threshold: float = 0.45,
+        conf_threshold: Optional[float] = None,
+        iou_threshold: Optional[float] = None,
         sample_stride: Optional[int] = None,
         max_ocr_snapshots: int = 5,
         progress_callback=None,
@@ -177,6 +178,11 @@ class VideoService:
         import torch
         from annotator import VisualAnnotator
         from zone_engine import ZoneEngine
+        active_settings = get_settings()
+        if conf_threshold is None:
+            conf_threshold = active_settings.YOLO_CONFIDENCE_THRESHOLD
+        if iou_threshold is None:
+            iou_threshold = active_settings.YOLO_IOU_THRESHOLD
 
         t0 = time.time()
         media = db.query(Media).filter(Media.id == media_id).first()
@@ -202,11 +208,18 @@ class VideoService:
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 640)
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 480)
 
-        # Adaptive stride (~5 detections/sec) & smaller imgsz on CPU for 3x faster inference
+        # Use centralized frame sampling rate (PREPROCESS_VIDEO_SAMPLE_FPS or explicit stride)
         use_cuda = torch.cuda.is_available()
         infer_imgsz = 640 if use_cuda else 480
-        if sample_stride is None:
-            sample_stride = 2 if use_cuda else max(4, int(round(fps / 5.0)))
+        sample_plan = PreprocessingService.compute_video_sample_indices(
+            total_frames=total_frames_est,
+            source_fps=fps,
+            sample_fps=settings.PREPROCESS_VIDEO_SAMPLE_FPS if sample_stride is None else None,
+            sample_stride=sample_stride,
+        )
+        sampled_indices = set(sample_plan["indices"])
+        snapshot_persist_step = max(1, len(sample_plan["indices"]) // 12)
+        sampled_counter = 0
 
         video_dir = os.path.dirname(abs_video_path)
         annotated_video_name = f"annotated_{media.id}.mp4"
@@ -227,7 +240,10 @@ class VideoService:
 
         site_zones = db.query(ZoneConfig).filter(ZoneConfig.site_id == inspection.site_id).all()
         zone_engine = ZoneEngine(config_source=cls._build_zone_config_dict(site_zones))
-        tracker = _SimpleIoUTracker(iou_threshold=0.30, max_missed=15)
+        tracker = _SimpleIoUTracker(
+            iou_threshold=active_settings.VIDEO_TRACKER_IOU_THRESHOLD,
+            max_missed=active_settings.VIDEO_TRACKER_MAX_MISSED,
+        )
 
         # Clear any prior detections / tracking for idempotency
         db.query(Detection).filter(Detection.media_id == media.id).delete()
@@ -255,13 +271,18 @@ class VideoService:
 
                 timestamp = frame_idx / fps
 
-                if frame_idx % max(1, sample_stride) == 0 and models:
+                if frame_idx in sampled_indices and models:
+                    sampled_counter += 1
                     raw_all: List[Dict[str, Any]] = []
+                    std_frame = PreprocessingService.standardize_video_frame(frame)
+                    sh, sw = std_frame.shape[:2]
+                    scale_x = float(width) / float(sw) if sw else 1.0
+                    scale_y = float(height) / float(sh) if sh else 1.0
                     active_name, active_model = next(iter(models.items()))
                     try:
                         with torch.inference_mode():
                             results = active_model(
-                                frame,
+                                std_frame,
                                 conf=conf_threshold,
                                 iou=iou_threshold,
                                 imgsz=infer_imgsz,
@@ -275,7 +296,7 @@ class VideoService:
                             active_name, active_model = next(iter(models.items()))
                             with torch.inference_mode():
                                 results = active_model(
-                                    frame,
+                                    std_frame,
                                     conf=conf_threshold,
                                     iou=iou_threshold,
                                     imgsz=infer_imgsz,
@@ -287,11 +308,17 @@ class VideoService:
                     if results and len(results) > 0:
                         for box in results[0].boxes:
                             xyxy = box.xyxy[0].tolist()
+                            scaled_xyxy = [
+                                round(xyxy[0] * scale_x, 1),
+                                round(xyxy[1] * scale_y, 1),
+                                round(xyxy[2] * scale_x, 1),
+                                round(xyxy[3] * scale_y, 1),
+                            ]
                             conf = float(box.conf[0].item())
                             cls_id = int(box.cls[0].item())
                             cname = active_model.names.get(cls_id, f"class_{cls_id}")
                             raw_all.append({
-                                "bbox": [round(c, 1) for c in xyxy],
+                                "bbox": scaled_xyxy,
                                 "confidence": round(conf, 4),
                                 "class_id": cls_id,
                                 "class_name": cname,
@@ -311,7 +338,7 @@ class VideoService:
                             all_tracks_history[tid] = dict(tracker.tracks[tid])
 
                         # Persist sampled detection row
-                        if frame_idx % (max(1, sample_stride) * 5) == 0:
+                        if sampled_counter % snapshot_persist_step == 0:
                             db.add(
                                 Detection(
                                     media_id=media.id,
@@ -489,10 +516,11 @@ class VideoService:
                     Finding(
                         inspection_id=inspection.id,
                         rule_id=rule_video.id,
+                        media_id=media.id,
                         status="fail",
                         severity=str(v.get("severity", "high")).lower(),
                         reasoning=f"Video alert in {v.get('zone_name', 'Site Zone')} (Track {v.get('track_id')}, class={v.get('class_name')}).",
-                        evidence_ids=[s["relative_path"] for s in evidence_snapshots],
+                        evidence_ids=[s["relative_path"] for s in evidence_snapshots] or [str(media.id)],
                     )
                 )
 
@@ -561,6 +589,8 @@ class VideoService:
             "annotated_path": media.annotated_path,
             "annotated_media_url": f"{settings.API_V1_PREFIX}/media/{media.id}/annotated",
             "frames_processed": frame_idx,
+            "sampled_frames_count": len(sampled_indices),
+            "configured_sample_fps": sample_plan["sample_fps"],
             "unique_tracks": len(all_tracks_history),
             "total_detections": total_detections_count,
             "class_counts": class_counts,

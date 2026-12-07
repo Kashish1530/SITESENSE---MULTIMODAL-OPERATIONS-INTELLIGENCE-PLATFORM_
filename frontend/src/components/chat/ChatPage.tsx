@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
+    Activity,
     BookOpen,
     Camera,
     Check,
@@ -32,16 +33,22 @@ import {
     getChatMessagesApi,
     deleteChatSessionApi,
     sendChatMessageApi,
+    sendChatMessageStreamApi,
     uploadChatAttachmentApi,
+    listAgentRunsApi,
+    getAgentRunDetailApi,
     getStoredAccessToken,
     clearStoredSession,
     getPoliciesApi,
     loginApi,
     approveTicketApi,
     rejectTicketApi,
+    type AgentRunAuditRecord,
     type ChatMessageDto,
     type ChatSessionSummary,
 } from '../../api/client'
+import AgentAuditTrailDrawer from './AgentAuditTrailDrawer'
+import AgentTracePanel from './AgentTracePanel'
 import type {
     AttachmentType,
     ChatAttachment,
@@ -95,10 +102,11 @@ function detectFileType(file: File): AttachmentType {
         return 'pdf'
     }
     if (
-        /\.(xlsx|xls|csv)$/i.test(ext) ||
+        /\.(xlsx?|xlsm|csv|tsv)$/i.test(ext) ||
         file.type.includes('spreadsheet') ||
         file.type.includes('excel') ||
-        file.type === 'text/csv'
+        file.type === 'text/csv' ||
+        file.type === 'text/tab-separated-values'
     ) {
         return 'excel'
     }
@@ -767,6 +775,12 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
     const [citationPdfError, setCitationPdfError] = useState('')
     const [citationAccessNotice, setCitationAccessNotice] = useState('')
     const [citationFallbackText, setCitationFallbackText] = useState<string>('')
+    const [showAuditTrail, setShowAuditTrail] = useState(false)
+    const [auditRuns, setAuditRuns] = useState<AgentRunAuditRecord[]>([])
+    const [selectedAuditRun, setSelectedAuditRun] = useState<AgentRunAuditRecord | null>(null)
+    const [auditLoading, setAuditLoading] = useState(false)
+    const [auditDetailLoading, setAuditDetailLoading] = useState(false)
+    const [auditError, setAuditError] = useState('')
     const [lightboxState, setLightboxState] = useState<{
         images: LightboxImage[]
         index: number
@@ -793,7 +807,10 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
     const [isLoadingHistory, setIsLoadingHistory] = useState(false)
     const [historyOffline, setHistoryOffline] = useState(false)
     const [isLoadingSessionMessages, setIsLoadingSessionMessages] = useState(false)
+    const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null)
     const isRefreshingHistoryRef = useRef(false)
+    const isDeletingSessionRef = useRef(false)
+    const deletedSessionIdsRef = useRef<Set<string>>(new Set())
     const hasRestoredActiveSessionRef = useRef(false)
     const [ticketState, setTicketState] = useState<Record<string, { status: 'approved' | 'rejected', loading: boolean, approver?: string, time?: string }>>({})
 
@@ -1027,7 +1044,9 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
             try {
                 const res = await listChatSessionsApi(25, 0, controller.signal)
                 const nonEmpty = (res.items || []).filter(
-                    s => s.message_count === undefined || s.message_count > 0 || s.id === backendSessionId.current,
+                    s =>
+                        !deletedSessionIdsRef.current.has(s.id) &&
+                        (s.message_count === undefined || s.message_count > 0 || s.id === backendSessionId.current),
                 )
                 setChatSessions(nonEmpty)
                 setHistoryOffline(false)
@@ -1053,7 +1072,9 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                         await loginApi(emailHint, 'SiteSense@2026')
                         const retryRes = await listChatSessionsApi(25, 0, controller.signal)
                         const nonEmpty = (retryRes.items || []).filter(
-                            s => s.message_count === undefined || s.message_count > 0 || s.id === backendSessionId.current,
+                            s =>
+                                !deletedSessionIdsRef.current.has(s.id) &&
+                                (s.message_count === undefined || s.message_count > 0 || s.id === backendSessionId.current),
                         )
                         setChatSessions(nonEmpty)
                         setHistoryOffline(false)
@@ -1075,7 +1096,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
     useEffect(() => {
         void refreshChatSessions()
         const onAuthChanged = () => {
-            if (!isRefreshingHistoryRef.current) {
+            if (!isRefreshingHistoryRef.current && !isDeletingSessionRef.current) {
                 void refreshChatSessions()
             }
         }
@@ -1124,6 +1145,14 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
             attachments: userAttachments.length > 0 ? userAttachments : undefined,
             citations: mappedCitations.length > 0 ? mappedCitations : undefined,
             violationSnapshots: isAssistant ? mapViolationSnapshots(rawMeta) : undefined,
+            auditRunId: dto.audit_run_id ?? undefined,
+            route: dto.route ?? undefined,
+            totalTokens: dto.total_tokens ?? undefined,
+            estimatedCostUsd: dto.estimated_cost_usd ?? undefined,
+            latencyMs: dto.latency_ms ?? undefined,
+            toolsCalled: Array.isArray(dto.tools_called) ? dto.tools_called : undefined,
+            traceId: dto.trace_id ?? undefined,
+            traceSpans: Array.isArray(dto.trace_spans) ? dto.trace_spans : undefined,
         }
     }
 
@@ -1169,10 +1198,38 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
         sessionId: string,
     ) {
         event.stopPropagation()
-        if (isStreaming) return
+        if (isStreaming || deletingSessionId === sessionId) return
+        isDeletingSessionRef.current = true
+        setDeletingSessionId(sessionId)
+        setAttachmentError('')
+
+        const getEmailHint = () =>
+            currentUser?.email && !currentUser.email.endsWith('.demo')
+                ? currentUser.email
+                : 'admin@sitesense.io'
 
         try {
-            await deleteChatSessionApi(sessionId)
+            if (!getStoredAccessToken() && !isTestRuntime) {
+                try {
+                    await loginApi(getEmailHint(), 'SiteSense@2026')
+                } catch {
+                    await loginApi('admin@sitesense.io', 'SiteSense@2026')
+                }
+            }
+
+            try {
+                await deleteChatSessionApi(sessionId)
+            } catch (err: any) {
+                const msg = String(err?.message || '')
+                if (!isTestRuntime && (err?.status === 401 || /unauthori|expired|credential|token/i.test(msg))) {
+                    await loginApi(getEmailHint(), 'SiteSense@2026')
+                    await deleteChatSessionApi(sessionId)
+                } else if (err?.status !== 404) {
+                    throw err
+                }
+            }
+
+            deletedSessionIdsRef.current.add(sessionId)
             setChatSessions(prev => {
                 const next = prev.filter(s => s.id !== sessionId)
                 persistSessionsCache(next)
@@ -1181,8 +1238,12 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
             if (activeSessionId === sessionId) {
                 startNewChat()
             }
-        } catch (err) {
+        } catch (err: any) {
             console.warn('Failed to delete chat session:', err)
+            setAttachmentError(err?.message || 'Failed to delete conversation from server.')
+        } finally {
+            isDeletingSessionRef.current = false
+            setDeletingSessionId(null)
         }
     }
 
@@ -1202,11 +1263,17 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                 file.type.includes('spreadsheet') ||
                 file.type.includes('excel') ||
                 file.type === 'text/csv' ||
-                /\.(jpe?g|png|webp|bmp|tiff|mp4|mov|avi|webm|mkv|pdf|xlsx|xls|csv)$/i.test(ext)
+                file.type === 'text/tab-separated-values' ||
+                file.type === 'text/plain' ||
+                file.type === 'text/markdown' ||
+                file.type === 'application/json' ||
+                file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+                file.type === 'application/msword' ||
+                /\.(jpe?g|png|webp|bmp|tiff|mp4|mov|avi|webm|mkv|pdf|docx?|xlsx?|xlsm|csv|tsv|txt|md|json|log|rtf)$/i.test(ext)
 
             if (!isAllowed) {
                 setAttachmentError(
-                    'Unsupported file format. Please upload photos, videos, PDFs, or Excel sheets (.xlsx, .xls, .csv).'
+                    'Unsupported file format. Please upload photos, videos, PDFs, Word (.docx), text (.txt/.md/.json), or Excel (.xlsx, .xls, .csv).'
                 )
                 return false
             }
@@ -1281,6 +1348,8 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
             role: 'assistant',
             content: '',
             createdAt: new Date().toISOString(),
+            liveToolSteps: [],
+            isStreamingMessage: true,
         }
 
         setMessages(previous => [
@@ -1380,12 +1449,92 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                         }
                     }
 
-                    const result = await sendChatMessageApi(
-                        backendSessionId.current,
-                        question || 'Review attached media files',
-                        undefined,
-                        uploadedAttachmentMetadata,
-                    )
+                    let result: Awaited<ReturnType<typeof sendChatMessageApi>>
+                    try {
+                        result = await sendChatMessageStreamApi(
+                            backendSessionId.current,
+                            question || 'Review attached media files',
+                            undefined,
+                            uploadedAttachmentMetadata,
+                            {
+                                onEvent: evt => {
+                                    if (evt.type === 'route') {
+                                        setMessages(previous =>
+                                            previous.map(message =>
+                                                message.id === assistantId
+                                                    ? { ...message, route: evt.route }
+                                                    : message,
+                                            ),
+                                        )
+                                    } else if (evt.type === 'tool') {
+                                        const stepNo = evt.step || 1
+                                        setMessages(previous =>
+                                            previous.map(message => {
+                                                if (message.id !== assistantId) return message
+                                                const prevSteps = message.liveToolSteps || []
+                                                const idx = prevSteps.findIndex(
+                                                    s => s.step === stepNo && s.tool === evt.tool,
+                                                )
+                                                const updatedStep = {
+                                                    step: stepNo,
+                                                    tool: evt.tool,
+                                                    phase: evt.phase,
+                                                    label:
+                                                        evt.label ||
+                                                        (evt.phase === 'complete'
+                                                            ? `Completed ${evt.tool}`
+                                                            : `Running ${evt.tool}...`),
+                                                    status: evt.status,
+                                                    latencyMs: evt.latency_ms,
+                                                }
+                                                const nextSteps =
+                                                    idx >= 0
+                                                        ? prevSteps.map((s, i) =>
+                                                              i === idx ? updatedStep : s,
+                                                          )
+                                                        : [...prevSteps, updatedStep]
+                                                return { ...message, liveToolSteps: nextSteps }
+                                            }),
+                                        )
+                                    } else if (evt.type === 'token') {
+                                        setMessages(previous =>
+                                            previous.map(message =>
+                                                message.id === assistantId
+                                                    ? {
+                                                          ...message,
+                                                          content: `${message.content || ''}${evt.text}`,
+                                                      }
+                                                    : message,
+                                            ),
+                                        )
+                                    } else if (evt.type === 'citations' && Array.isArray(evt.citations)) {
+                                        const liveMapped = mapRawCitations(evt.citations)
+                                        setMessages(previous =>
+                                            previous.map(message =>
+                                                message.id === assistantId
+                                                    ? { ...message, citations: liveMapped }
+                                                    : message,
+                                            ),
+                                        )
+                                    }
+                                },
+                            },
+                        )
+                    } catch (streamErr: any) {
+                        if (
+                            streamErr instanceof ApiException &&
+                            (streamErr.status === 404 || streamErr.status === 405)
+                        ) {
+                            result = await sendChatMessageApi(
+                                backendSessionId.current,
+                                question || 'Review attached media files',
+                                undefined,
+                                uploadedAttachmentMetadata,
+                            )
+                        } else {
+                            throw streamErr
+                        }
+                    }
 
                     if (result?.assistant_message) {
                         const rawCitations = result.citations || result.assistant_message.citations || []
@@ -1403,6 +1552,15 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                         content: result.assistant_message.content,
                                         citations: mappedCitations,
                                         violationSnapshots,
+                                        auditRunId: result.audit_run_id,
+                                        route: result.route,
+                                        totalTokens: result.total_tokens,
+                                        estimatedCostUsd: result.estimated_cost_usd,
+                                        latencyMs: result.latency_ms,
+                                        toolsCalled: result.tools_called,
+                                        traceId: result.trace_id,
+                                        traceSpans: result.trace_spans,
+                                        isStreamingMessage: false,
                                     }
                                     : message,
                             ),
@@ -1484,14 +1642,50 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
         setAttachmentError('')
     }
 
+    async function refreshAuditRuns() {
+        setAuditLoading(true)
+        setAuditError('')
+        try {
+            const res = await listAgentRunsApi({ limit: 30 })
+            setAuditRuns(res.items || [])
+        } catch (err: any) {
+            setAuditError(err?.message || 'Could not load agent audit runs.')
+        } finally {
+            setAuditLoading(false)
+        }
+    }
+
+    async function openAuditRun(runId?: string) {
+        setSelectedCitation(null)
+        setShowAuditTrail(true)
+        if (!auditRuns.length) {
+            void refreshAuditRuns()
+        }
+        if (!runId) {
+            setSelectedAuditRun(null)
+            return
+        }
+        setAuditDetailLoading(true)
+        setAuditError('')
+        try {
+            const detail = await getAgentRunDetailApi(runId)
+            setSelectedAuditRun(detail)
+        } catch (err: any) {
+            setAuditError(err?.message || 'Could not reconstruct selected audit run.')
+        } finally {
+            setAuditDetailLoading(false)
+        }
+    }
+
     const firstName = (currentUser?.name || 'there').split(' ')[0]
     const showGeminiHero = messages.length <= 1 && activeSessionId === null
+    const hasRightDrawer = Boolean((selectedCitation && canOpenCitedPdf) || showAuditTrail)
 
     return (
         <div>
             <div
                 className={`grid h-[calc(100vh-132px)] min-h-[620px] grid-cols-1 gap-3 ${
-                    selectedCitation
+                    hasRightDrawer
                         ? 'xl:grid-cols-[270px_minmax(0,1fr)_440px] 2xl:grid-cols-[270px_minmax(0,1fr)_500px]'
                         : 'xl:grid-cols-[270px_minmax(0,1fr)]'
                 }`}
@@ -1601,8 +1795,8 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                                 aria-label={`Delete ${displayTitle}`}
                                                 title="Delete conversation"
                                                 onClick={e => void handleDeleteSession(e, session.id)}
-                                                disabled={isStreaming}
-                                                className="shrink-0 rounded-full p-1 text-slate-500 opacity-0 transition hover:bg-red-100 hover:text-red-600 group-hover:opacity-100 focus:opacity-100 disabled:opacity-0"
+                                                disabled={isStreaming || deletingSessionId === session.id}
+                                                className="shrink-0 rounded-full p-1 text-slate-500 opacity-65 transition hover:bg-red-100 hover:text-red-600 group-hover:opacity-100 focus:opacity-100 disabled:opacity-40"
                                             >
                                                 <Trash2 size={13} />
                                             </button>
@@ -1631,16 +1825,39 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                             </div>
                         </div>
 
-                        {isLiveConnected ? (
-                            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F0F4F9] px-3 py-1 text-xs font-medium text-slate-600">
-                                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                                Live ReAct Agent
-                            </span>
-                        ) : (
-                            <span className="rounded-full bg-amber-50 px-3 py-1 text-xs font-medium text-amber-700">
-                                Simulation
-                            </span>
-                        )}
+                        <div className="flex items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    if (showAuditTrail) {
+                                        setShowAuditTrail(false)
+                                    } else {
+                                        setSelectedCitation(null)
+                                        setSelectedAuditRun(null)
+                                        setShowAuditTrail(true)
+                                        void refreshAuditRuns()
+                                    }
+                                }}
+                                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition ${
+                                    showAuditTrail
+                                        ? 'border-blue-500 bg-blue-50 text-blue-700'
+                                        : 'border-slate-200 bg-white text-slate-600 hover:bg-[#F0F4F9]'
+                                }`}
+                            >
+                                <Activity size={13} />
+                                Audit Trail
+                            </button>
+                            {isLiveConnected ? (
+                                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F0F4F9] px-3 py-1 text-xs font-medium text-slate-600">
+                                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                                    Live ReAct Agent
+                                </span>
+                            ) : (
+                                <span className="rounded-full bg-amber-50 px-3 py-1 text-xs font-medium text-amber-700">
+                                    Simulation
+                                </span>
+                            )}
+                        </div>
                     </div>
 
                     <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-8">
@@ -1732,6 +1949,35 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                                     : 'max-w-[82%] rounded-3xl bg-[#E8EFF7] px-5 py-3 text-slate-900'
                                             }`}
                                         >
+                                    {message.role === 'assistant' &&
+                                        message.liveToolSteps &&
+                                        message.liveToolSteps.length > 0 && (
+                                            <div
+                                                aria-label="Live agent tool steps"
+                                                className="mb-2.5 flex flex-wrap gap-1.5"
+                                            >
+                                                {message.liveToolSteps.map(step => (
+                                                    <span
+                                                        key={`${step.step}-${step.tool}`}
+                                                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                                                            step.phase === 'complete'
+                                                                ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                                                : 'border-blue-200 bg-blue-50 text-blue-700'
+                                                        }`}
+                                                    >
+                                                        {step.phase === 'complete' ? (
+                                                            <CheckCircle2 size={11} />
+                                                        ) : (
+                                                            <LoaderCircle
+                                                                size={11}
+                                                                className="animate-spin"
+                                                            />
+                                                        )}
+                                                        {step.label}
+                                                    </span>
+                                                ))}
+                                            </div>
+                                        )}
                                     {message.content && (
                                         message.role === 'assistant' ? (
                                             <FormattedMessage content={message.content} />
@@ -1904,6 +2150,31 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                                     {citationAccessNotice}
                                                 </p>
                                             )}
+                                        </div>
+                                    )}
+
+                                    {message.role === 'assistant' &&
+                                        !message.isStreamingMessage &&
+                                        Boolean(message.content) && (
+                                            <AgentTracePanel
+                                                message={message}
+                                                onOpenAuditDrawer={runId => void openAuditRun(runId)}
+                                            />
+                                        )}
+
+                                    {message.role === 'assistant' && message.auditRunId && (
+                                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                                            <button
+                                                type="button"
+                                                onClick={() => void openAuditRun(message.auditRunId)}
+                                                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+                                            >
+                                                <Activity size={12} />
+                                                Audit Trace
+                                                {message.route ? ` · ${message.route}` : ''}
+                                                {message.totalTokens ? ` · ${message.totalTokens} tok` : ''}
+                                                {message.latencyMs ? ` · ${Math.round(message.latencyMs)}ms` : ''}
+                                            </button>
                                         </div>
                                     )}
 
@@ -2136,7 +2407,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                         <input
                                             ref={fileInputRef}
                                             type="file"
-                                            accept="image/*,video/*,application/pdf,.xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
+                                            accept="image/*,video/*,application/pdf,.docx,.doc,.xlsx,.xlsm,.xls,.csv,.tsv,.txt,.md,.json,.log,.rtf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,text/tab-separated-values,text/plain,text/markdown,application/json"
                                             multiple
                                             className="hidden"
                                             aria-label="Choose chat files (photo, video, PDF, Excel)"
@@ -2204,7 +2475,19 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                 </section>
 
                 {/* Right-side Retrieved Document & PDF Reader (only rendered when Supervisor/Admin clicks a citation PDF) */}
-                {selectedCitation && canOpenCitedPdf && (
+                {showAuditTrail ? (
+                    <AgentAuditTrailDrawer
+                        runs={auditRuns}
+                        selectedRun={selectedAuditRun}
+                        loading={auditLoading}
+                        detailLoading={auditDetailLoading}
+                        error={auditError}
+                        onRefresh={() => void refreshAuditRuns()}
+                        onSelectRun={runId => void openAuditRun(runId)}
+                        onBackToList={() => setSelectedAuditRun(null)}
+                        onClose={() => setShowAuditTrail(false)}
+                    />
+                ) : selectedCitation && canOpenCitedPdf && (
                     <aside
                         aria-label="Citation details"
                         className="flex min-h-[520px] xl:min-h-0 flex-col overflow-hidden rounded-3xl border border-slate-200/80 bg-white shadow-xs"

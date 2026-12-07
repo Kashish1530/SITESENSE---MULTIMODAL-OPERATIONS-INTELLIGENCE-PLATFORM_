@@ -16,6 +16,7 @@ import {
     getStoredAccessToken,
     loginApi,
     sendChatMessageApi,
+    sendChatMessageStreamApi,
     uploadChatAttachmentApi,
 } from '../../api/client'
 import type { ChatAttachment, ChatCitation, ChatMessage } from '../../chat/types'
@@ -53,6 +54,7 @@ export default function FieldAgentChatWidget({
     const [input, setInput] = useState('')
     const [attachments, setAttachments] = useState<ChatAttachment[]>([])
     const [isStreaming, setIsStreaming] = useState(false)
+    const [activeCite, setActiveCite] = useState<ChatCitation | null>(null)
     const [messages, setMessages] = useState<ChatMessage[]>([
         {
             id: createId(),
@@ -210,12 +212,39 @@ export default function FieldAgentChatWidget({
                         }
                     }
 
-                    const result = await sendChatMessageApi(
-                        backendSessionId.current,
-                        question || 'Review attached site media files',
-                        undefined,
-                        uploadedMeta,
-                    )
+                    let result: Awaited<ReturnType<typeof sendChatMessageApi>>
+                    try {
+                        result = await sendChatMessageStreamApi(
+                            backendSessionId.current,
+                            question || 'Review attached site media files',
+                            undefined,
+                            uploadedMeta,
+                            {
+                                onEvent: evt => {
+                                    if (evt.type === 'token') {
+                                        setMessages(prev =>
+                                            prev.map(m =>
+                                                m.id === assistantId
+                                                    ? { ...m, content: `${m.content || ''}${evt.text}` }
+                                                    : m,
+                                            ),
+                                        )
+                                    }
+                                },
+                            },
+                        )
+                    } catch (streamErr: any) {
+                        if (streamErr?.status === 404 || streamErr?.status === 405) {
+                            result = await sendChatMessageApi(
+                                backendSessionId.current,
+                                question || 'Review attached site media files',
+                                undefined,
+                                uploadedMeta,
+                            )
+                        } else {
+                            throw streamErr
+                        }
+                    }
 
                     if (result?.assistant_message) {
                         const rawCitations =
@@ -385,14 +414,23 @@ export default function FieldAgentChatWidget({
 
                                     {msg.attachments && msg.attachments.length > 0 && (
                                         <div className="mt-2 flex flex-wrap gap-1.5">
-                                            {msg.attachments.map(att => (
-                                                <span
-                                                    key={att.id}
-                                                    className="rounded-md bg-black/20 px-2 py-0.5 text-[10px] font-medium"
-                                                >
-                                                    {att.name}
-                                                </span>
-                                            ))}
+                                            {msg.attachments.map(att =>
+                                                att.type === 'image' && att.previewUrl ? (
+                                                    <img
+                                                        key={att.id}
+                                                        src={att.previewUrl}
+                                                        alt={att.name}
+                                                        className="h-14 w-14 rounded-lg border border-white/30 object-cover"
+                                                    />
+                                                ) : (
+                                                    <span
+                                                        key={att.id}
+                                                        className="rounded-md bg-black/20 px-2 py-0.5 text-[10px] font-medium"
+                                                    >
+                                                        {att.name}
+                                                    </span>
+                                                ),
+                                            )}
                                         </div>
                                     )}
 
@@ -404,16 +442,35 @@ export default function FieldAgentChatWidget({
                                     )}
 
                                     {msg.citations && msg.citations.length > 0 && (
-                                        <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-slate-200 pt-2">
-                                            {msg.citations.slice(0, 3).map(cite => (
-                                                <span
-                                                    key={cite.id}
-                                                    className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800"
-                                                >
-                                                    <BookOpen size={10} />
-                                                    {cite.title}
-                                                </span>
-                                            ))}
+                                        <div className="mt-2.5 space-y-1.5 border-t border-slate-200 pt-2">
+                                            <div className="flex flex-wrap gap-1.5">
+                                                {msg.citations.slice(0, 3).map(cite => (
+                                                    <button
+                                                        key={cite.id}
+                                                        type="button"
+                                                        onClick={() =>
+                                                            setActiveCite(prev =>
+                                                                prev?.id === cite.id ? null : cite,
+                                                            )
+                                                        }
+                                                        className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                                                    >
+                                                        <BookOpen size={10} />
+                                                        {cite.title}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                            {activeCite &&
+                                                msg.citations.some(c => c.id === activeCite.id) && (
+                                                    <div className="rounded-lg border border-emerald-200 bg-white p-2 text-[10px] text-slate-700">
+                                                        <p className="font-semibold text-emerald-900">
+                                                            {activeCite.source}
+                                                        </p>
+                                                        <p className="mt-0.5 italic">
+                                                            "{activeCite.excerpt || 'Policy requirement cited.'}"
+                                                        </p>
+                                                    </div>
+                                                )}
                                         </div>
                                     )}
                                 </div>

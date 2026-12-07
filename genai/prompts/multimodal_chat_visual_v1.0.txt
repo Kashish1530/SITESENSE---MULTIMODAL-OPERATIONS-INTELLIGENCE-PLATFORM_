@@ -1,0 +1,17 @@
+User Question: '{user_query}'
+
+{cv_evidence_text}
+
+Instructions:
+1. Base your compliance evaluation strictly on the visual evidence analysis above.
+2. Explicitly list the detected object classes found in the footage.
+3. If any worker is missing a safety helmet or vest, or if vehicles/pallets present hazards, state clearly that Compliance Status is FAIL with the specific violations found.
+4. If every worker is verified compliant with no hazards, state Compliance Status is PASS.
+5. Structure your response with clean Markdown headers on separate lines:
+
+### Executive Summary
+
+### Evidence Analysis
+
+{policy_section}
+### Recommendation

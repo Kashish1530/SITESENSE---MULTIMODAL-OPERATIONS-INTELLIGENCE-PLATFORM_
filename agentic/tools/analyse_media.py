@@ -1,108 +1,559 @@
 """
 Media analysis tool for the SiteSense agent.
 
-Fetches visual detections, YOLO bounding boxes, spatial zones,
-and annotated image evidence paths from the database.
+Runs or retrieves full vision pipeline outputs for a given inspection, site,
+or image/video:
+- Object detections (class, confidence, bounding box, zone, frame/track ID)
+- Spatial zone evaluations and rule compliance findings
+- Temporal tracking results (dwell time, frame span, line crossings)
+- Annotated output image/video paths and evidence URLs
 """
 
-from typing import Dict, Any, Optional
+import os
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 import psycopg2
 from psycopg2.extras import RealDictCursor
 
 from agentic.tools.registry import registry
 from agentic.tools.query_database import get_db_url
+from agentic.tracing_bridge import trace_span
+
+
+_WEEKDAY_TO_PG_DOW = {
+    "sunday": 0,
+    "sun": 0,
+    "monday": 1,
+    "mon": 1,
+    "tuesday": 2,
+    "tue": 2,
+    "tues": 2,
+    "wednesday": 3,
+    "wed": 3,
+    "thursday": 4,
+    "thu": 4,
+    "thur": 4,
+    "thurs": 4,
+    "friday": 5,
+    "fri": 5,
+    "saturday": 6,
+    "sat": 6,
+}
+
+
+def _resolve_annotated_output_path(
+    media_path: Optional[str],
+    media_id: Optional[str],
+    media_type: Optional[str] = "image",
+) -> Optional[str]:
+    """Derive the canonical annotated output path for a media record."""
+    if not media_id:
+        return None
+    ext = ".mp4" if (media_type or "").lower() == "video" else ".jpg"
+    rel_dir = os.path.dirname(media_path or "").replace("\\", "/")
+    candidate = f"{rel_dir}/annotated_{media_id}{ext}" if rel_dir else f"annotated_{media_id}{ext}"
+
+    # Prefer verifying local storage path if available, otherwise return canonical path
+    try:
+        from app.services.storage_service import storage_service
+
+        abs_p = storage_service.resolve_safe_path(candidate)
+        if abs_p.exists() and abs_p.is_file():
+            return candidate
+    except Exception:
+        pass
+    return candidate
+
+
+def _build_date_filter_sql(
+    date_filter: Optional[str],
+    ts_expr: str,
+) -> Tuple[str, List[Any]]:
+    """Build a parameterized SQL clause for weekday names, relative days, or YYYY-MM-DD dates."""
+    if not date_filter or not date_filter.strip():
+        return "", []
+
+    cleaned = date_filter.strip().lower()
+    for prefix in ("on ", "last ", "this "):
+        if cleaned.startswith(prefix):
+            cleaned = cleaned[len(prefix) :].strip()
+
+    if cleaned in _WEEKDAY_TO_PG_DOW:
+        return f" AND EXTRACT(DOW FROM {ts_expr}) = %s", [_WEEKDAY_TO_PG_DOW[cleaned]]
+
+    now_utc = datetime.now(timezone.utc).date()
+    if cleaned == "today":
+        return f" AND DATE({ts_expr}) = %s", [now_utc.isoformat()]
+    if cleaned == "yesterday":
+        return f" AND DATE({ts_expr}) = %s", [(now_utc - timedelta(days=1)).isoformat()]
+
+    try:
+        parsed = datetime.strptime(cleaned[:10], "%Y-%m-%d").date()
+        return f" AND DATE({ts_expr}) = %s", [parsed.isoformat()]
+    except ValueError:
+        return "", []
+
+
+def _run_direct_image_analysis(image_path: str) -> Dict[str, Any]:
+    """Run YOLO inference + annotation directly on a local image file."""
+    from app.services.detection_service import DetectionService
+    from app.services.preprocessing_service import PreprocessingService
+
+    resolved = Path(image_path)
+    if not resolved.exists():
+        try:
+            from app.services.storage_service import storage_service
+
+            resolved = storage_service.resolve_safe_path(image_path)
+        except Exception:
+            pass
+
+    if not resolved.exists() or not resolved.is_file():
+        return {
+            "success": False,
+            "error": f"Image file not found: {image_path}",
+        }
+
+    prep = PreprocessingService.prepare_image_for_inference(str(resolved))
+    infer_path = prep["path"]
+    try:
+        raw_dets, latency_ms = DetectionService.run_inference_on_file(infer_path)
+        annotated_path = str(resolved.with_name(f"annotated_{resolved.stem}.jpg"))
+        annotated_ok = DetectionService.annotate_and_save_image(infer_path, annotated_path, raw_dets)
+    finally:
+        if prep.get("cleanup_required") and infer_path != str(resolved):
+            try:
+                os.remove(infer_path)
+            except OSError:
+                pass
+
+    formatted_dets = []
+    zone_counts: Dict[str, int] = {}
+    for idx, det in enumerate(raw_dets, 1):
+        zone_name = det.get("zone") or "Active Work Zone"
+        zone_counts[zone_name] = zone_counts.get(zone_name, 0) + 1
+        formatted_dets.append({
+            "detection_id": f"direct-{idx}",
+            "class_name": det.get("class_name"),
+            "confidence": round(float(det.get("confidence", 0.0)), 4),
+            "zone": zone_name,
+            "bbox_xyxy": det.get("bbox"),
+            "media_path": str(resolved),
+            "annotated_output_path": annotated_path if annotated_ok else None,
+            "annotated_evidence_url": annotated_path if annotated_ok else None,
+        })
+
+    zone_evaluations = [
+        {
+            "zone": zone_name,
+            "detection_count": count,
+            "status": "observed",
+        }
+        for zone_name, count in zone_counts.items()
+    ]
+
+    return {
+        "success": True,
+        "found": bool(formatted_dets),
+        "analysis_source": "executed",
+        "count": len(formatted_dets),
+        "detections": formatted_dets,
+        "zone_evaluations": zone_evaluations,
+        "tracking_results": [],
+        "annotated_output_paths": (
+            [
+                {
+                    "media_path": str(resolved),
+                    "annotated_output_path": annotated_path,
+                    "annotated_evidence_url": annotated_path,
+                }
+            ]
+            if annotated_ok
+            else []
+        ),
+        "inference_time_ms": round(float(latency_ms), 2),
+    }
 
 
 @registry.register(
     name="analyse_media",
-    description="Retrieve visual findings, object detections, bounding boxes, zones, and annotated image paths for a site or inspection.",
+    description=(
+        "Run or retrieve full vision analysis for a site, inspection, media ID, or image path: "
+        "returns object detections, spatial zone evaluations, tracking results, and annotated output paths."
+    ),
     parameters={
         "type": "object",
         "properties": {
             "site_id": {
                 "type": ["string", "null"],
-                "description": "Optional UUID or site name (e.g. 'Site 7') to retrieve media findings for."
+                "description": "Optional UUID or site name (e.g. 'Site 7') to retrieve media findings for.",
             },
             "inspection_id": {
                 "type": ["string", "null"],
-                "description": "Optional inspection UUID."
+                "description": "Optional inspection UUID.",
+            },
+            "media_id": {
+                "type": ["string", "null"],
+                "description": "Optional media UUID for a specific image or video.",
+            },
+            "image_path": {
+                "type": ["string", "null"],
+                "description": "Optional path to an image file to run or retrieve vision analysis on.",
             },
             "class_name": {
                 "type": ["string", "null"],
-                "description": "Optional object class to filter (e.g. 'pallet', 'person', 'safety_helmet', 'spill', 'fire_extinguisher')."
-            }
-        }
-    }
+                "description": "Optional object class to filter (e.g. 'pallet', 'person', 'safety_helmet', 'spill', 'fire_extinguisher').",
+            },
+            "date_filter": {
+                "type": ["string", "null"],
+                "description": "Optional day or date filter (e.g. 'Tuesday', 'today', 'yesterday', or 'YYYY-MM-DD').",
+            },
+            "run_if_missing": {
+                "type": ["boolean", "null"],
+                "description": "If true (default), run vision inference when a matching local image has no stored detections yet.",
+            },
+        },
+    },
 )
-def analyse_media(site_id: Optional[str] = None, inspection_id: Optional[str] = None, class_name: Optional[str] = None) -> Dict[str, Any]:
-    """Queries detection records and links them to media files and inspection context."""
+def analyse_media(
+    site_id: Optional[str] = None,
+    inspection_id: Optional[str] = None,
+    media_id: Optional[str] = None,
+    image_path: Optional[str] = None,
+    class_name: Optional[str] = None,
+    date_filter: Optional[str] = None,
+    run_if_missing: bool = True,
+) -> Dict[str, Any]:
+    """Runs or retrieves vision analysis: detections, zone evaluations, tracking results, and annotated output paths."""
+    with trace_span(
+        "database",
+        "database.analyse_media_query",
+        {
+            "site_id": site_id,
+            "inspection_id": inspection_id,
+            "media_id": media_id,
+            "class_name": class_name,
+        },
+    ):
+        return _execute_analyse_media(
+            site_id=site_id,
+            inspection_id=inspection_id,
+            media_id=media_id,
+            image_path=image_path,
+            class_name=class_name,
+            date_filter=date_filter,
+            run_if_missing=run_if_missing,
+        )
+
+
+def _execute_analyse_media(
+    site_id: Optional[str] = None,
+    inspection_id: Optional[str] = None,
+    media_id: Optional[str] = None,
+    image_path: Optional[str] = None,
+    class_name: Optional[str] = None,
+    date_filter: Optional[str] = None,
+    run_if_missing: bool = True,
+) -> Dict[str, Any]:
+    if image_path and not any([site_id, inspection_id, media_id]):
+        return _run_direct_image_analysis(image_path)
+
     db_url = get_db_url()
     if not db_url:
+        if image_path:
+            return _run_direct_image_analysis(image_path)
         return {"success": False, "error": "DATABASE_URL not configured."}
 
     try:
         with psycopg2.connect(db_url) as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                query = """
-                    SELECT 
+                # 1. Retrieve object detections
+                det_query = """
+                    SELECT
+                        s.site_id::text AS site_id,
                         s.name AS site_name,
-                        i.inspection_id AS inspection_id,
+                        i.inspection_id::text AS inspection_id,
                         i.status AS inspection_status,
-                        m.media_id AS media_id,
+                        i.created_at AS inspection_created_at,
+                        m.media_id::text AS media_id,
                         m.media_type AS media_type,
                         m.file_path AS media_path,
-                        d.id AS detection_id,
+                        m.created_at AS media_created_at,
+                        d.id::text AS detection_id,
                         d.class_name,
                         d.bounding_box AS bbox,
                         d.confidence,
-                        d.zone
+                        d.zone,
+                        d.frame_no,
+                        d.track_id,
+                        d.created_at AS detected_at
                     FROM detections d
                     JOIN media m ON d.media_id = m.media_id
                     JOIN inspections i ON m.inspection_id = i.inspection_id
                     JOIN sites s ON i.site_id = s.site_id
                     WHERE 1=1
                 """
-                params = []
+                det_params: List[Any] = []
                 if site_id:
-                    query += " AND (s.site_id::text = %s OR s.name ILIKE %s)"
-                    params.extend([site_id, f"%{site_id}%"])
+                    det_query += " AND (s.site_id::text = %s OR s.name ILIKE %s)"
+                    det_params.extend([site_id, f"%{site_id}%"])
                 if inspection_id:
-                    query += " AND i.inspection_id::text = %s"
-                    params.append(inspection_id)
+                    det_query += " AND i.inspection_id::text = %s"
+                    det_params.append(inspection_id)
+                if media_id:
+                    det_query += " AND m.media_id::text = %s"
+                    det_params.append(media_id)
+                if image_path:
+                    det_query += " AND m.file_path ILIKE %s"
+                    det_params.append(f"%{image_path}%")
                 if class_name:
-                    query += " AND d.class_name ILIKE %s"
-                    params.append(f"%{class_name}%")
+                    det_query += " AND d.class_name ILIKE %s"
+                    det_params.append(f"%{class_name}%")
 
-                query += " ORDER BY d.created_at DESC LIMIT 15;"
+                det_date_sql, det_date_params = _build_date_filter_sql(
+                    date_filter, "COALESCE(d.created_at, m.created_at, i.created_at)"
+                )
+                det_query += det_date_sql
+                det_params.extend(det_date_params)
+                det_query += " ORDER BY d.created_at DESC LIMIT 25;"
 
-                cur.execute(query, params)
+                cur.execute(det_query, det_params)
                 detections = cur.fetchall()
 
-        if not detections:
+                # 2. Retrieve spatial zone evaluations / findings for matching inspections/sites
+                zone_eval_query = """
+                    SELECT
+                        f.findings_id::text AS finding_id,
+                        f.inspection_id::text AS inspection_id,
+                        s.name AS site_name,
+                        r.rule_name,
+                        r.rule_type,
+                        r.policy_ref,
+                        f.status,
+                        f.severity,
+                        f.reasoning,
+                        f.evidence_ids,
+                        f.created_at
+                    FROM findings f
+                    JOIN rules r ON f.rule_id = r.rules_id
+                    JOIN inspections i ON f.inspection_id = i.inspection_id
+                    JOIN sites s ON i.site_id = s.site_id
+                    WHERE 1=1
+                """
+                ze_params: List[Any] = []
+                if site_id:
+                    zone_eval_query += " AND (s.site_id::text = %s OR s.name ILIKE %s)"
+                    ze_params.extend([site_id, f"%{site_id}%"])
+                if inspection_id:
+                    zone_eval_query += " AND i.inspection_id::text = %s"
+                    ze_params.append(inspection_id)
+                ze_date_sql, ze_date_params = _build_date_filter_sql(
+                    date_filter, "COALESCE(f.created_at, i.created_at)"
+                )
+                zone_eval_query += ze_date_sql
+                ze_params.extend(ze_date_params)
+                zone_eval_query += " ORDER BY f.created_at DESC LIMIT 20;"
+                cur.execute(zone_eval_query, ze_params)
+                finding_rows = cur.fetchall()
+
+                # 3. Retrieve temporal tracking results (for video / multi-frame media)
+                track_query = """
+                    SELECT
+                        tr.id::text AS tracking_id,
+                        tr.media_id::text AS media_id,
+                        tr.track_id,
+                        tr.class_name,
+                        tr.start_frame,
+                        tr.end_frame,
+                        tr.dwell_time_seconds,
+                        tr.counting_line_crossed,
+                        tr.created_at,
+                        m.file_path AS media_path,
+                        m.media_type,
+                        s.name AS site_name,
+                        i.inspection_id::text AS inspection_id
+                    FROM tracking_results tr
+                    JOIN media m ON tr.media_id = m.media_id
+                    JOIN inspections i ON m.inspection_id = i.inspection_id
+                    JOIN sites s ON i.site_id = s.site_id
+                    WHERE 1=1
+                """
+                tr_params: List[Any] = []
+                if site_id:
+                    track_query += " AND (s.site_id::text = %s OR s.name ILIKE %s)"
+                    tr_params.extend([site_id, f"%{site_id}%"])
+                if inspection_id:
+                    track_query += " AND i.inspection_id::text = %s"
+                    tr_params.append(inspection_id)
+                if media_id:
+                    track_query += " AND m.media_id::text = %s"
+                    tr_params.append(media_id)
+                if class_name:
+                    track_query += " AND tr.class_name ILIKE %s"
+                    tr_params.append(f"%{class_name}%")
+                tr_date_sql, tr_date_params = _build_date_filter_sql(
+                    date_filter, "COALESCE(tr.created_at, m.created_at, i.created_at)"
+                )
+                track_query += tr_date_sql
+                tr_params.extend(tr_date_params)
+                track_query += " ORDER BY tr.created_at DESC LIMIT 20;"
+                cur.execute(track_query, tr_params)
+                tracking_rows = cur.fetchall()
+
+                # 4. If no detections exist yet for a matching local media item and run_if_missing=True, run inference on-demand
+                executed_media: Optional[Dict[str, Any]] = None
+                if not detections and run_if_missing and (media_id or inspection_id or image_path):
+                    media_lookup = """
+                        SELECT m.media_id::text AS media_id, m.file_path, m.media_type, s.name AS site_name, i.inspection_id::text AS inspection_id
+                        FROM media m
+                        JOIN inspections i ON m.inspection_id = i.inspection_id
+                        JOIN sites s ON i.site_id = s.site_id
+                        WHERE m.media_type IN ('image', 'video')
+                    """
+                    ml_params: List[Any] = []
+                    if media_id:
+                        media_lookup += " AND m.media_id::text = %s"
+                        ml_params.append(media_id)
+                    if inspection_id:
+                        media_lookup += " AND i.inspection_id::text = %s"
+                        ml_params.append(inspection_id)
+                    if image_path:
+                        media_lookup += " AND m.file_path ILIKE %s"
+                        ml_params.append(f"%{image_path}%")
+                    media_lookup += " ORDER BY m.created_at DESC LIMIT 1;"
+                    cur.execute(media_lookup, ml_params)
+                    pending_media = cur.fetchone()
+                    if pending_media and pending_media.get("file_path"):
+                        executed_media = _run_direct_image_analysis(pending_media["file_path"])
+                        if executed_media.get("success") and executed_media.get("detections"):
+                            for d in executed_media["detections"]:
+                                d["media_id"] = pending_media["media_id"]
+                                d["inspection_id"] = pending_media["inspection_id"]
+                                d["site"] = pending_media["site_name"]
+                                d["annotated_evidence_url"] = f"/api/v1/media/{pending_media['media_id']}/annotated"
+                            return executed_media
+
+        if image_path and not detections:
+            return _run_direct_image_analysis(image_path)
+
+        formatted_detections: List[Dict[str, Any]] = []
+        annotated_map: Dict[str, Dict[str, Any]] = {}
+        zone_summary: Dict[str, Dict[str, Any]] = {}
+
+        for d in detections:
+            m_id = str(d["media_id"])
+            m_path = d["media_path"]
+            m_type = d.get("media_type") or "image"
+            annotated_out = _resolve_annotated_output_path(m_path, m_id, m_type)
+            annotated_url = f"/api/v1/media/{m_id}/annotated"
+            zone_name = d["zone"] or "Unassigned Zone"
+
+            if m_id not in annotated_map:
+                annotated_map[m_id] = {
+                    "media_id": m_id,
+                    "media_path": m_path,
+                    "annotated_output_path": annotated_out,
+                    "annotated_evidence_url": annotated_url,
+                }
+
+            if zone_name not in zone_summary:
+                zone_summary[zone_name] = {
+                    "zone": zone_name,
+                    "detection_count": 0,
+                    "classes": [],
+                }
+            zone_summary[zone_name]["detection_count"] += 1
+            if d["class_name"] not in zone_summary[zone_name]["classes"]:
+                zone_summary[zone_name]["classes"].append(d["class_name"])
+
+            formatted_detections.append({
+                "detection_id": str(d["detection_id"]),
+                "media_id": m_id,
+                "inspection_id": str(d["inspection_id"]),
+                "site": d["site_name"],
+                "class_name": d["class_name"],
+                "confidence": round(float(d["confidence"]), 4),
+                "zone": d["zone"],
+                "bbox_xyxy": d["bbox"],
+                "frame_no": d.get("frame_no"),
+                "track_id": d.get("track_id"),
+                "detected_at": d["detected_at"].isoformat() if d.get("detected_at") else None,
+                "media_path": m_path,
+                "annotated_output_path": annotated_out,
+                "annotated_evidence_url": annotated_url,
+            })
+
+        zone_evaluations: List[Dict[str, Any]] = []
+        for f in finding_rows:
+            zone_evaluations.append({
+                "finding_id": str(f["finding_id"]),
+                "inspection_id": str(f["inspection_id"]),
+                "site": f["site_name"],
+                "rule_name": f["rule_name"],
+                "rule_type": f["rule_type"],
+                "policy_ref": f["policy_ref"],
+                "status": f["status"],
+                "severity": f["severity"],
+                "reasoning": f["reasoning"],
+                "evidence_ids": f.get("evidence_ids") or [],
+            })
+        for z in zone_summary.values():
+            zone_evaluations.append({
+                "zone": z["zone"],
+                "detection_count": z["detection_count"],
+                "classes_detected": z["classes"],
+                "status": "observed",
+            })
+
+        formatted_tracking: List[Dict[str, Any]] = []
+        for tr in tracking_rows:
+            m_id = str(tr["media_id"])
+            if m_id not in annotated_map:
+                annotated_map[m_id] = {
+                    "media_id": m_id,
+                    "media_path": tr["media_path"],
+                    "annotated_output_path": _resolve_annotated_output_path(
+                        tr["media_path"], m_id, tr.get("media_type")
+                    ),
+                    "annotated_evidence_url": f"/api/v1/media/{m_id}/annotated",
+                }
+            formatted_tracking.append({
+                "tracking_id": str(tr["tracking_id"]),
+                "media_id": m_id,
+                "inspection_id": str(tr["inspection_id"]),
+                "site": tr["site_name"],
+                "track_id": tr["track_id"],
+                "class_name": tr["class_name"],
+                "start_frame": tr["start_frame"],
+                "end_frame": tr["end_frame"],
+                "dwell_time_seconds": round(float(tr["dwell_time_seconds"]), 2),
+                "counting_line_crossed": bool(tr["counting_line_crossed"]),
+            })
+
+        has_any = bool(formatted_detections or zone_evaluations or formatted_tracking)
+        if not has_any:
             return {
                 "success": True,
                 "found": False,
-                "message": "No visual detections found matching the given criteria."
+                "analysis_source": "retrieved",
+                "count": 0,
+                "detections": [],
+                "zone_evaluations": [],
+                "tracking_results": [],
+                "annotated_output_paths": [],
+                "message": "No visual detections, zone evaluations, or tracking results found matching the given criteria.",
             }
-
-        formatted = []
-        for d in detections:
-            formatted.append({
-                "site": d["site_name"],
-                "class_name": d["class_name"],
-                "confidence": float(d["confidence"]),
-                "zone": d["zone"],
-                "bbox_xyxy": d["bbox"],
-                "media_path": d["media_path"],
-                "annotated_evidence_url": f"/media/{d['media_id']}?annotated=true",
-                "detection_id": str(d["detection_id"])
-            })
 
         return {
             "success": True,
             "found": True,
-            "count": len(formatted),
-            "detections": formatted
+            "analysis_source": "retrieved",
+            "count": len(formatted_detections),
+            "detections": formatted_detections,
+            "zone_evaluations": zone_evaluations,
+            "tracking_results": formatted_tracking,
+            "annotated_output_paths": list(annotated_map.values()),
         }
     except Exception as err:
         return {"success": False, "error": str(err)}

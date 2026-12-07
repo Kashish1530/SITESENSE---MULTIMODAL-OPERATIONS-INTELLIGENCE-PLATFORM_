@@ -37,7 +37,6 @@ vi.mock('../src/components/layout/AppLayout', () => ({
 
             <button onClick={() => onNavigate('Overview')}>Overview</button>
             <button onClick={() => onNavigate('Team')}>Team</button>
-            <button onClick={() => onNavigate('Search')}>Search</button>
             <button onClick={() => onNavigate('Inspections')}>Inspections</button>
             <button onClick={() => onNavigate('Settings')}>Settings</button>
             <button onClick={() => onNavigate('Sites & Zones')}>Sites & Zones</button>
@@ -74,10 +73,6 @@ vi.mock('../src/components/dashboard/EmployeeDashboard', () => ({
     default: () => (
         <div data-testid="employee-dashboard">Employee Dashboard</div>
     ),
-}))
-
-vi.mock('../src/components/search/EmployeeSearch', () => ({
-    default: () => <div data-testid="employee-search">Employee Search</div>,
 }))
 
 vi.mock('../src/components/inspections/InspectionDashboard', () => ({
@@ -365,15 +360,13 @@ describe('App integration', () => {
         expect(screen.queryByTestId('team-management')).not.toBeInTheDocument()
     })
 
-    it('navigates to the employee search workspace', () => {
+    it('does not include or render the removed dedicated Search page', () => {
         sessionStorage.setItem('sitesense_demo_session', admin.id)
 
         render(<App />)
 
-        fireEvent.click(screen.getByRole('button', { name: 'Search' }))
-
-        expect(screen.getByTestId('employee-search')).toBeInTheDocument()
-        expect(screen.getByTestId('active-page')).toHaveTextContent('Search')
+        expect(screen.queryByRole('button', { name: 'Search' })).not.toBeInTheDocument()
+        expect(screen.queryByTestId('employee-search')).not.toBeInTheDocument()
     })
 
     it('opens the inspection workspace with the authenticated user', () => {
@@ -449,5 +442,23 @@ describe('App integration', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Intelligence Chat' }))
 
         expect(screen.getByTestId('active-page')).toHaveTextContent('Intelligence Chat')
+    })
+
+    it('preserves active Intelligence Chat state when switching between tabs', () => {
+        sessionStorage.setItem('sitesense_demo_session', admin.id)
+
+        render(<App />)
+
+        fireEvent.click(screen.getByRole('button', { name: 'Intelligence Chat' }))
+        const chatBox = screen.getByPlaceholderText(/Ask about an inspection/i) as HTMLTextAreaElement
+        fireEvent.change(chatBox, { target: { value: 'Ongoing safety check' } })
+        expect(chatBox.value).toBe('Ongoing safety check')
+
+        // Switch away to Inspections and back
+        fireEvent.click(screen.getByRole('button', { name: 'Inspections' }))
+        expect(screen.getByTestId('inspection-dashboard')).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Intelligence Chat' }))
+        expect((screen.getByPlaceholderText(/Ask about an inspection/i) as HTMLTextAreaElement).value).toBe('Ongoing safety check')
     })
 })

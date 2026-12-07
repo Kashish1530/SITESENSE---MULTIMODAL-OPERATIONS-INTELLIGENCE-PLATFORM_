@@ -5,11 +5,19 @@ Queries structured fields extracted from delivery notes, invoices, and permits,
 identifying low-confidence items flagged for the review queue.
 """
 
+from pathlib import Path
+import sys
 from typing import Dict, Any
 import psycopg2
 from psycopg2.extras import RealDictCursor
 from agentic.tools.registry import registry
 from agentic.tools.query_database import get_db_url
+
+_BACKEND_DIR = str(Path(__file__).resolve().parents[2] / "backend")
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
+
+from app.config.settings import get_settings as _get_settings
 
 @registry.register(
     name="review_extractions",
@@ -18,7 +26,7 @@ from agentic.tools.query_database import get_db_url
         "type": "object",
         "properties": {
             "media_id": {
-                "type": "string",
+                "type": ["string", "null"],
                 "description": "Optional UUID of the document media record."
             },
             "low_confidence_only": {
@@ -43,12 +51,14 @@ def review_extractions(media_id: str = None, low_confidence_only: bool = False) 
             JOIN media m ON e.media_id = m.media_id
             WHERE 1=1
         """
+        threshold = float(_get_settings().EXTRACTION_REVIEW_THRESHOLD)
         params = []
         if media_id:
             query += " AND e.media_id::text = %s"
             params.append(media_id)
         if low_confidence_only:
-            query += " AND e.confidence < 0.85"
+            query += " AND (e.confidence < %s OR e.status = 'pending_review')"
+            params.append(threshold)
 
         query += " ORDER BY e.created_at DESC LIMIT 20;"
 
@@ -64,7 +74,7 @@ def review_extractions(media_id: str = None, low_confidence_only: bool = False) 
                 "field_name": e["field_name"],
                 "value": e["value"],
                 "confidence": float(e["confidence"]),
-                "needs_human_review": float(e["confidence"]) < 0.85,
+                "needs_human_review": float(e["confidence"]) < threshold,
                 "reviewed": e["reviewed_by"] is not None,
                 "document_path": e["source_doc"]
             })

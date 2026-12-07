@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import verify_site_access
 from app.config.settings import get_settings
 from app.core.exceptions import InternalServerError, NotFoundError
+from app.core.tracing import trace_span
 from app.models.computer_vision import Detection, ZoneConfig
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Finding, Rule
@@ -94,16 +95,31 @@ class DetectionService:
         weights_dir = os.path.abspath(os.path.join(service_dir, "..", "weights"))
 
         resolved: Dict[str, str] = {}
-        for model_name in ("best_3.pt", "best_2.pt"):
-            candidates = [
-                os.path.join(repo_root, "models", model_name),
-                os.path.join(weights_dir, model_name),
-                os.path.abspath(os.path.join(os.getcwd(), "models", model_name)),
-                os.path.abspath(os.path.join(os.getcwd(), "..", "..", "models", model_name)),
-            ]
+        active_settings = get_settings()
+        primary_cfg = active_settings.YOLO_MODEL_PATH
+        secondary_cfg = active_settings.YOLO_SECONDARY_MODEL_PATH
+        model_candidates = {
+            "best_3.pt": [
+                primary_cfg,
+                os.path.join(repo_root, primary_cfg.lstrip("./")),
+                os.path.join(repo_root, "models", "best_3.pt"),
+                os.path.join(weights_dir, "best_3.pt"),
+                os.path.abspath(os.path.join(os.getcwd(), "models", "best_3.pt")),
+                os.path.abspath(os.path.join(os.getcwd(), "..", "..", "models", "best_3.pt")),
+            ],
+            "best_2.pt": [
+                secondary_cfg,
+                os.path.join(repo_root, secondary_cfg.lstrip("./")),
+                os.path.join(repo_root, "models", "best_2.pt"),
+                os.path.join(weights_dir, "best_2.pt"),
+                os.path.abspath(os.path.join(os.getcwd(), "models", "best_2.pt")),
+                os.path.abspath(os.path.join(os.getcwd(), "..", "..", "models", "best_2.pt")),
+            ],
+        }
+        for model_name, candidates in model_candidates.items():
             for p in candidates:
-                if os.path.exists(p):
-                    resolved[model_name] = p
+                if p and os.path.exists(p):
+                    resolved[model_name] = os.path.abspath(p)
                     break
 
         cls._weights_paths = resolved
@@ -176,9 +192,11 @@ class DetectionService:
 
     @classmethod
     def _merge_detections_nms(
-        cls, detections: List[Dict[str, Any]], iou_threshold: float = 0.50
+        cls, detections: List[Dict[str, Any]], iou_threshold: Optional[float] = None
     ) -> List[Dict[str, Any]]:
         """Merge detections from best_3.pt and best_2.pt using per-class NMS."""
+        if iou_threshold is None:
+            iou_threshold = get_settings().YOLO_NMS_MERGE_IOU_THRESHOLD
         ordered = sorted(detections, key=lambda d: d["confidence"], reverse=True)
         kept: List[Dict[str, Any]] = []
         for det in ordered:
@@ -194,64 +212,88 @@ class DetectionService:
     def run_inference_on_file(
         cls,
         file_path: str,
-        conf_threshold: float = 0.25,
-        iou_threshold: float = 0.45,
+        conf_threshold: Optional[float] = None,
+        iou_threshold: Optional[float] = None,
     ) -> Tuple[List[Dict[str, Any]], float]:
         """Run primary best_3.pt inference on an image file, falling back to best_2.pt if primary fails."""
-        start_time = time.time()
-        models = cls.load_models()
+        with trace_span(
+            "cv",
+            "cv.yolo_inference",
+            {"file": os.path.basename(file_path)},
+        ) as span:
+            active_settings = get_settings()
+            if conf_threshold is None:
+                conf_threshold = active_settings.YOLO_CONFIDENCE_THRESHOLD
+            if iou_threshold is None:
+                iou_threshold = active_settings.YOLO_IOU_THRESHOLD
+            start_time = time.time()
+            models = cls.load_models()
 
-        if not models or not os.path.exists(file_path):
-            latency = (time.time() - start_time) * 1000
-            return [], latency
+            if not models or not os.path.exists(file_path):
+                latency = (time.time() - start_time) * 1000
+                if span is not None:
+                    span.set_attribute("detection_count", 0)
+                    span.set_attribute("weights_loaded", bool(models))
+                return [], latency
 
-        def _predict_with(model_dict: Dict[str, Any]) -> List[Dict[str, Any]]:
-            out: List[Dict[str, Any]] = []
-            for model_name, model in model_dict.items():
-                results = model(file_path, conf=conf_threshold, iou=iou_threshold, verbose=False)
-                if results and len(results) > 0:
-                    for box in results[0].boxes:
-                        xyxy = box.xyxy[0].tolist()
-                        conf = float(box.conf[0].item())
-                        cls_id = int(box.cls[0].item())
-                        class_name = MODEL_CLASSES.get(cls_id, model.names.get(cls_id, f"class_{cls_id}"))
-                        out.append({
-                            "bbox": [round(coord, 1) for coord in xyxy],
-                            "confidence": round(conf, 4),
-                            "class_id": cls_id,
-                            "class_name": class_name,
-                            "source_model": model_name,
-                        })
-                break
-            return out
+            def _predict_with(model_dict: Dict[str, Any]) -> List[Dict[str, Any]]:
+                out: List[Dict[str, Any]] = []
+                for model_name, model in model_dict.items():
+                    results = model(file_path, conf=conf_threshold, iou=iou_threshold, verbose=False)
+                    if results and len(results) > 0:
+                        for box in results[0].boxes:
+                            xyxy = box.xyxy[0].tolist()
+                            conf = float(box.conf[0].item())
+                            cls_id = int(box.cls[0].item())
+                            class_name = MODEL_CLASSES.get(cls_id, model.names.get(cls_id, f"class_{cls_id}"))
+                            out.append({
+                                "bbox": [round(coord, 1) for coord in xyxy],
+                                "confidence": round(conf, 4),
+                                "class_id": cls_id,
+                                "class_name": class_name,
+                                "source_model": model_name,
+                            })
+                    break
+                return out
 
-        try:
-            parsed = _predict_with(models)
-            latency = (time.time() - start_time) * 1000
-            return parsed, latency
-        except Exception as e:
-            logger.warning(f"Primary model inference failed on {file_path} ({e}); falling back to best_2.pt...")
-            fallback = cls.get_fallback_models()
-            if fallback:
-                try:
-                    parsed = _predict_with(fallback)
-                    latency = (time.time() - start_time) * 1000
-                    return parsed, latency
-                except Exception as e2:
-                    logger.error(f"Fallback model best_2.pt also failed: {e2}")
-            latency = (time.time() - start_time) * 1000
-            return [], latency
+            try:
+                parsed = _predict_with(models)
+                latency = (time.time() - start_time) * 1000
+                if span is not None:
+                    span.set_attribute("detection_count", len(parsed))
+                    span.set_attribute("weights_loaded", True)
+                return parsed, latency
+            except Exception as e:
+                logger.warning(f"Primary model inference failed on {file_path} ({e}); falling back to best_2.pt...")
+                fallback = cls.get_fallback_models()
+                if fallback:
+                    try:
+                        parsed = _predict_with(fallback)
+                        latency = (time.time() - start_time) * 1000
+                        if span is not None:
+                            span.set_attribute("detection_count", len(parsed))
+                            span.set_attribute("fallback_model", "best_2.pt")
+                        return parsed, latency
+                    except Exception as e2:
+                        logger.error(f"Fallback model best_2.pt also failed: {e2}")
+                latency = (time.time() - start_time) * 1000
+                return [], latency
 
     @classmethod
     def detect_direct_file(
         cls,
         file_bytes: bytes,
         filename: str,
-        conf_threshold: float = 0.25,
-        iou_threshold: float = 0.45,
+        conf_threshold: Optional[float] = None,
+        iou_threshold: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Runs best_3.pt and best_2.pt directly on uploaded file bytes and returns merged detections + base64 annotated image."""
         import tempfile, base64
+        active_settings = get_settings()
+        if conf_threshold is None:
+            conf_threshold = active_settings.YOLO_DIRECT_CONFIDENCE_THRESHOLD
+        if iou_threshold is None:
+            iou_threshold = active_settings.YOLO_IOU_THRESHOLD
 
         ext = os.path.splitext(filename)[1] or ".jpg"
         with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
@@ -259,11 +301,15 @@ class DetectionService:
             tmp_path = tmp.name
 
         try:
-            with Image.open(tmp_path) as img:
+            from app.services.preprocessing_service import PreprocessingService
+
+            prep = PreprocessingService.prepare_image_for_inference(tmp_path)
+            infer_path = prep["path"]
+            with Image.open(infer_path) as img:
                 orig_w, orig_h = img.size
 
             merged, latency = cls.run_inference_on_file(
-                tmp_path, conf_threshold=conf_threshold, iou_threshold=iou_threshold
+                infer_path, conf_threshold=conf_threshold, iou_threshold=iou_threshold
             )
 
             class_counts: Dict[str, int] = {}
@@ -281,14 +327,21 @@ class DetectionService:
 
             annotated_tmp = tmp_path + "_annotated.jpg"
             annotated_data_url = ""
-            if cls.annotate_and_save_image(tmp_path, annotated_tmp, merged):
-                with open(annotated_tmp, "rb") as f:
-                    b64_str = base64.b64encode(f.read()).decode("utf-8")
-                annotated_data_url = f"data:image/jpeg;base64,{b64_str}"
-                try:
-                    os.remove(annotated_tmp)
-                except OSError:
-                    pass
+            try:
+                if cls.annotate_and_save_image(infer_path, annotated_tmp, merged):
+                    with open(annotated_tmp, "rb") as f:
+                        b64_str = base64.b64encode(f.read()).decode("utf-8")
+                    annotated_data_url = f"data:image/jpeg;base64,{b64_str}"
+                    try:
+                        os.remove(annotated_tmp)
+                    except OSError:
+                        pass
+            finally:
+                if prep.get("cleanup_required") and infer_path != tmp_path:
+                    try:
+                        os.remove(infer_path)
+                    except OSError:
+                        pass
 
             return {
                 "image_width": orig_w,
@@ -471,8 +524,9 @@ class DetectionService:
         db: Session,
         inspection: Inspection,
         detections: List[Dict[str, Any]],
+        media_id: Optional[uuid.UUID] = None,
     ) -> List[Finding]:
-        """Evaluates compliance rules based on detected objects (PPE, Machinery, Fire, Spill)."""
+        """Evaluates compliance rules based on detected objects and binds every Finding to its source media."""
         findings: List[Finding] = []
         rules = db.query(Rule).filter(Rule.is_active == True).all()
         rule_map = {r.name: r for r in rules}
@@ -507,19 +561,22 @@ class DetectionService:
                 f = Finding(
                     inspection_id=inspection.id,
                     rule_id=rule_ppe1.id,
+                    media_id=media_id,
                     status="fail",
                     severity="critical",
                     reasoning=f"{unhelmeted_persons} of {len(persons)} detected worker(s) observed without mandatory safety helmet.",
-                    evidence_ids=[str(p.get("id", "")) for p in persons],
+                    evidence_ids=[str(p["id"]) for p in persons if p.get("id")] or ([str(media_id)] if media_id else []),
                 )
                 findings.append(f)
             else:
                 f = Finding(
                     inspection_id=inspection.id,
                     rule_id=rule_ppe1.id,
+                    media_id=media_id,
                     status="pass",
                     severity="critical",
                     reasoning=f"All {len(persons)} detected worker(s) are compliant with safety helmets.",
+                    evidence_ids=[str(media_id)] if media_id else [],
                 )
                 findings.append(f)
 
@@ -532,18 +589,22 @@ class DetectionService:
             findings.append(Finding(
                 inspection_id=inspection.id,
                 rule_id=rule_hazard.id,
+                media_id=media_id,
                 status="fail",
                 severity="critical",
                 reasoning="CRITICAL SAFETY HAZARD: Active fire detected in camera field of view.",
+                evidence_ids=[str(f["id"]) for f in fires if f.get("id")] or ([str(media_id)] if media_id else []),
             ))
 
         if spills:
             findings.append(Finding(
                 inspection_id=inspection.id,
                 rule_id=rule_hazard.id,
+                media_id=media_id,
                 status="fail",
                 severity="high",
                 reasoning="Slip and fall hazard: Industrial liquid spill detected on surface.",
+                evidence_ids=[str(s["id"]) for s in spills if s.get("id")] or ([str(media_id)] if media_id else []),
             ))
 
         # 3. Machinery in pedestrian clear corridors
@@ -557,9 +618,11 @@ class DetectionService:
                 findings.append(Finding(
                     inspection_id=inspection.id,
                     rule_id=rule_clear_zone.id,
+                    media_id=media_id,
                     status="fail",
                     severity="high",
                     reasoning=f"Spatial clear zone violation: {fl['class_name']} detected operating inside {fl['zone']}.",
+                    evidence_ids=[str(fl["id"])] if fl.get("id") else ([str(media_id)] if media_id else []),
                 ))
 
         return findings
@@ -570,11 +633,17 @@ class DetectionService:
         db: Session,
         media_id: uuid.UUID,
         current_user: User,
-        conf_threshold: float = 0.25,
-        iou_threshold: float = 0.45,
+        conf_threshold: Optional[float] = None,
+        iou_threshold: Optional[float] = None,
         save_annotated: bool = True,
+        allow_flagged: bool = False,
     ) -> Dict[str, Any]:
         """Executes full detection workflow on a single media file."""
+        active_settings = get_settings()
+        if conf_threshold is None:
+            conf_threshold = active_settings.YOLO_CONFIDENCE_THRESHOLD
+        if iou_threshold is None:
+            iou_threshold = active_settings.YOLO_IOU_THRESHOLD
         media = db.query(Media).filter(Media.id == media_id).first()
         if not media:
             raise NotFoundError(message=f"Media {media_id} not found.")
@@ -585,73 +654,130 @@ class DetectionService:
 
         verify_site_access(inspection.site_id, current_user, db)
 
+        from app.services.quality_gate_service import FLAGGED_QUALITY_STATES
+
+        if not allow_flagged and (media.quality_flag or "passed") in FLAGGED_QUALITY_STATES:
+            existing_meta = dict(media.metadata_json) if isinstance(media.metadata_json, dict) else {}
+            return {
+                "media_id": media.id,
+                "inspection_id": inspection.id,
+                "model_version": "quality_gate_blocked",
+                "total_detections": 0,
+                "detections": [],
+                "class_counts": {},
+                "violations_detected": 0,
+                "annotated_media_url": None,
+                "annotated_abs_path": None,
+                "inference_time_ms": 0.0,
+                "skipped_by_quality_gate": True,
+                "quality_flag": media.quality_flag,
+                "quality_reason": media.quality_reason,
+                "media_metadata": existing_meta,
+            }
+
         # Resolve storage path (supports MinIO retrieval if missing locally)
+        from app.services.preprocessing_service import PreprocessingService
         from app.services.storage_service import storage_service
         abs_media_path = str(storage_service.get_absolute_path(media.path))
         storage_root = str(storage_service.base_dir)
 
-        # 1. Run YOLO inference
-        raw_detections, latency_ms = cls.run_inference_on_file(
-            abs_media_path,
-            conf_threshold=conf_threshold,
-            iou_threshold=iou_threshold,
-        )
+        prep = PreprocessingService.prepare_image_for_inference(abs_media_path) if os.path.exists(abs_media_path) else {
+            "path": abs_media_path,
+            "cleanup_required": False,
+            "steps_applied": [],
+        }
+        infer_path = prep["path"]
 
-        # 2. Fetch site spatial zones & evaluate
-        zones = db.query(ZoneConfig).filter(ZoneConfig.site_id == inspection.site_id).all()
-        evaluated_dets = cls.evaluate_spatial_zones(raw_detections, zones)
-
-        # 3. Clean up existing detections for this media
-        db.query(Detection).filter(Detection.media_id == media_id).delete()
-
-        # 4. Save new detections to DB
-        created_items: List[DetectionItem] = []
-        class_counts: Dict[str, int] = {}
-
-        for det in evaluated_dets:
-            cname = det["class_name"]
-            class_counts[cname] = class_counts.get(cname, 0) + 1
-
-            record = Detection(
-                media_id=media.id,
-                class_name=cname,
-                bbox=det["bbox"],
-                confidence=det["confidence"],
-                zone=det["zone"],
-                model_version="yolo11s_sitesense_best3",
+        try:
+            # 1. Run YOLO inference on centrally normalized/oriented image
+            raw_detections, latency_ms = cls.run_inference_on_file(
+                infer_path,
+                conf_threshold=conf_threshold,
+                iou_threshold=iou_threshold,
             )
-            db.add(record)
-            db.flush()
 
-            created_items.append(DetectionItem(
-                id=record.id,
-                media_id=record.media_id,
-                class_name=record.class_name,
-                bbox=record.bbox,
-                confidence=record.confidence,
-                zone=record.zone,
-                frame_no=record.frame_no,
-            ))
+            # 2. Fetch site spatial zones & evaluate
+            zones = db.query(ZoneConfig).filter(ZoneConfig.site_id == inspection.site_id).all()
+            evaluated_dets = cls.evaluate_spatial_zones(raw_detections, zones)
 
-        # 5. Visual annotation (save locally + upload to MinIO)
-        annotated_url = None
-        annotated_abs_path = None
-        if save_annotated and os.path.exists(abs_media_path):
-            dir_name = os.path.dirname(abs_media_path)
-            annotated_abs_path = os.path.join(dir_name, f"annotated_{media.id}.jpg")
-            if cls.annotate_and_save_image(abs_media_path, annotated_abs_path, evaluated_dets):
-                rel_annotated = os.path.relpath(annotated_abs_path, storage_root).replace("\\", "/")
-                media.annotated_path = rel_annotated
-                media.is_annotated = True
-                storage_service.upload_local_file(annotated_abs_path, rel_annotated, content_type="image/jpeg")
-                annotated_url = f"{settings.API_V1_PREFIX}/media/{media.id}/annotated"
+            # 3. Clean up existing detections for this media
+            db.query(Detection).filter(Detection.media_id == media_id).delete()
 
-        # 6. Evaluate findings & update pass rate
-        findings = cls.evaluate_ppe_and_safety_rules(db, inspection, evaluated_dets)
+            # 4. Save new detections to DB
+            created_items: List[DetectionItem] = []
+            class_counts: Dict[str, int] = {}
+
+            for det in evaluated_dets:
+                cname = det["class_name"]
+                class_counts[cname] = class_counts.get(cname, 0) + 1
+
+                record = Detection(
+                    media_id=media.id,
+                    class_name=cname,
+                    bbox=det["bbox"],
+                    confidence=det["confidence"],
+                    zone=det["zone"],
+                    model_version="yolo11s_sitesense_best3",
+                )
+                db.add(record)
+                db.flush()
+                det["id"] = str(record.id)
+
+                created_items.append(DetectionItem(
+                    id=record.id,
+                    media_id=record.media_id,
+                    class_name=record.class_name,
+                    bbox=record.bbox,
+                    confidence=record.confidence,
+                    zone=record.zone,
+                    frame_no=record.frame_no,
+                ))
+
+            # 5. Visual annotation (save locally + upload to MinIO) using the same oriented frame
+            annotated_url = None
+            annotated_abs_path = None
+            if save_annotated and os.path.exists(infer_path):
+                dir_name = os.path.dirname(abs_media_path)
+                annotated_abs_path = os.path.join(dir_name, f"annotated_{media.id}.jpg")
+                if cls.annotate_and_save_image(infer_path, annotated_abs_path, evaluated_dets):
+                    rel_annotated = os.path.relpath(annotated_abs_path, storage_root).replace("\\", "/")
+                    media.annotated_path = rel_annotated
+                    media.is_annotated = True
+                    storage_service.upload_local_file(annotated_abs_path, rel_annotated, content_type="image/jpeg")
+                    annotated_url = f"{settings.API_V1_PREFIX}/media/{media.id}/annotated"
+        finally:
+            if prep.get("cleanup_required") and infer_path != abs_media_path:
+                try:
+                    os.remove(infer_path)
+                except OSError:
+                    pass
+
+        # 6. Evaluate findings & propagate capture metadata through the pipeline
+        findings = cls.evaluate_ppe_and_safety_rules(
+            db, inspection, evaluated_dets, media_id=media.id
+        )
         for f in findings:
             db.add(f)
 
+        existing_meta = dict(media.metadata_json) if isinstance(media.metadata_json, dict) else {}
+        media_provenance = {
+            "media_id": str(media.id),
+            "site_id": str(media.site_id or inspection.site_id),
+            "uploaded_by": str(media.uploaded_by) if media.uploaded_by else None,
+            "captured_at": existing_meta.get("captured_at") or (
+                media.created_at.isoformat() if media.created_at else None
+            ),
+            "uploaded_at": existing_meta.get("uploaded_at") or (
+                media.created_at.isoformat() if media.created_at else None
+            ),
+            "device_type": existing_meta.get("device_type"),
+            "gps": existing_meta.get("gps"),
+        }
         violations_count = sum(1 for f in findings if f.status == "fail")
+        existing_meta["total_detections"] = len(created_items)
+        existing_meta["violations_detected"] = violations_count
+        media.metadata_json = existing_meta
+
         total_evals = len(findings)
         if total_evals > 0:
             pass_rate = round(((total_evals - violations_count) / total_evals) * 100.0, 1)
@@ -671,6 +797,7 @@ class DetectionService:
             "annotated_media_url": annotated_url,
             "annotated_abs_path": annotated_abs_path,
             "inference_time_ms": round(latency_ms, 2),
+            "media_metadata": media_provenance,
         }
 
     @classmethod
@@ -679,10 +806,15 @@ class DetectionService:
         db: Session,
         inspection_id: uuid.UUID,
         current_user: User,
-        conf_threshold: float = 0.25,
-        iou_threshold: float = 0.45,
+        conf_threshold: Optional[float] = None,
+        iou_threshold: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Runs best_3.pt detection across all images and videos belonging to an inspection."""
+        active_settings = get_settings()
+        if conf_threshold is None:
+            conf_threshold = active_settings.YOLO_CONFIDENCE_THRESHOLD
+        if iou_threshold is None:
+            iou_threshold = active_settings.YOLO_IOU_THRESHOLD
         inspection = db.query(Inspection).filter(Inspection.id == inspection_id).first()
         if not inspection:
             raise NotFoundError(message=f"Inspection {inspection_id} not found.")

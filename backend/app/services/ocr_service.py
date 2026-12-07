@@ -239,11 +239,24 @@ class OCRService:
                 )
             )
 
+        existing_meta = dict(media.metadata_json) if isinstance(media.metadata_json, dict) else {}
+        media_provenance = {
+            "media_id": str(media.id),
+            "site_id": str(media.site_id or resolved_site_id),
+            "uploaded_by": str(media.uploaded_by) if media.uploaded_by else None,
+            "captured_at": existing_meta.get("captured_at") or (
+                media.created_at.isoformat() if media.created_at else None
+            ),
+            "device_type": existing_meta.get("device_type"),
+            "gps": existing_meta.get("gps"),
+        }
+
         genai_ctx = intel_report.genai_context or {}
         prompt_text = genai_ctx.get("prompt_ready_context") or f"OCR Report for {media_label}: {intel_report.full_text}"
         context_metadata = {
             "structured_evidence": genai_ctx.get("structured_evidence", {}),
             "suggested_llm_actions": genai_ctx.get("suggested_llm_actions", []),
+            "media_metadata": media_provenance,
             "ocr_json": report_json,
         }
         db.add(
@@ -256,7 +269,6 @@ class OCRService:
         )
 
         # Link OCR report back on the Media metadata_json
-        existing_meta = dict(media.metadata_json) if isinstance(media.metadata_json, dict) else {}
         existing_meta["ocr_report_id"] = str(report_row.report_id)
         existing_meta["ocr_json_path"] = rel_json_path
         media.metadata_json = existing_meta
@@ -278,6 +290,7 @@ class OCRService:
             "media_id": str(media.id),
             "inspection_id": str(media.inspection_id),
             "site_id": resolved_site_id,
+            "media_metadata": media_provenance,
             "json_path": rel_json_path,
             "full_text": raw_full_text,
             "translated_text": translated_text,

@@ -4,6 +4,18 @@
     "question": "What is our company policy on safety helmets in warehouse operational zones?",
     "expected_clause_id": "Clause W6.1",
     "expected_policy": "Warehouse Storage & Distribution Center Policy",
+    "expected_sources": [
+      {
+        "source_file": "Personal_Protective_Equipment_Selection_and_Use_Policy.pdf",
+        "section_heading": "2. Head, eye and face protection",
+        "page_number": 3
+      },
+      {
+        "source_file": "Warehouse_Traffic_Management_and_Pedestrian_Segregation_Policy.pdf",
+        "section_heading": "4. Forklift operating zones and exclusion areas",
+        "page_number": 5
+      }
+    ],
     "expected_rule_type": "required_object_present",
     "severity": "Critical",
     "target_class": "safety-helmet"
@@ -13,6 +25,18 @@
     "question": "What is the mandatory clear width required for primary pedestrian walkways?",
     "expected_clause_id": "Clause W2.1",
     "expected_policy": "Warehouse Storage & Distribution Center Policy",
+    "expected_sources": [
+      {
+        "source_file": "Warehouse_Traffic_Management_and_Pedestrian_Segregation_Policy.pdf",
+        "section_heading": "2. Pedestrian walkways and crossing points",
+        "page_number": 3
+      },
+      {
+        "source_file": "Warehouse_Racking_Storage_and_Material_Stacking_Policy.pdf",
+        "section_heading": "4. Aisle width and access clearance",
+        "page_number": 5
+      }
+    ],
     "expected_threshold": "1.2 meters (4.0 feet)",
     "target_class": "pallets"
   },
@@ -21,6 +45,18 @@
     "question": "What distance must forklifts maintain from pedestrians in the warehouse?",
     "expected_clause_id": "Clause W1.1",
     "expected_policy": "Warehouse Storage & Distribution Center Policy",
+    "expected_sources": [
+      {
+        "source_file": "Forklift_and_Powered_Industrial_Truck_Safety_Policy.pdf",
+        "section_heading": "5. Pedestrian proximity and right-of-way",
+        "page_number": 6
+      },
+      {
+        "source_file": "Warehouse_Traffic_Management_and_Pedestrian_Segregation_Policy.pdf",
+        "section_heading": "4. Forklift operating zones and exclusion areas",
+        "page_number": 5
+      }
+    ],
     "expected_threshold": "2.5 meters (8.0 feet)",
     "target_class": "forklift"
   },
@@ -29,6 +65,13 @@
     "question": "What is the policy when an empty shelf is observed in retail bays?",
     "expected_clause_id": "Clause W3.1",
     "expected_policy": "Warehouse Storage & Distribution Center Policy",
+    "expected_sources": [
+      {
+        "source_file": "Warehouse_Racking_Storage_and_Material_Stacking_Policy.pdf",
+        "section_heading": "2. Safe working load and load notices",
+        "page_number": 3
+      }
+    ],
     "expected_threshold": "15% max empty area, restock within 2 hours",
     "target_class": "empty-shelf"
   },
@@ -37,6 +80,13 @@
     "question": "What is the maximum allowable height for freestanding pallet stacks?",
     "expected_clause_id": "Clause W2.2",
     "expected_policy": "Warehouse Storage & Distribution Center Policy",
+    "expected_sources": [
+      {
+        "source_file": "Warehouse_Racking_Storage_and_Material_Stacking_Policy.pdf",
+        "section_heading": "3. Pallet quality, shrink-wrapping and stability",
+        "page_number": 4
+      }
+    ],
     "expected_threshold": "2.4 meters (8.0 feet) or 3 tiers",
     "target_class": "pallets"
   },
@@ -45,6 +95,13 @@
     "question": "How quickly must a liquid spill be cordoned off with safety cones?",
     "expected_clause_id": "Clause W5.1",
     "expected_policy": "Warehouse Storage & Distribution Center Policy",
+    "expected_sources": [
+      {
+        "source_file": "Hazardous_Substances_and_Chemical_Storage_Policy.pdf",
+        "section_heading": "7. Spill response and emergency equipment",
+        "page_number": 8
+      }
+    ],
     "expected_threshold": "within 15 minutes, at least 2 safety cones",
     "target_class": "spill"
   },
@@ -53,6 +110,13 @@
     "question": "What clearance must be maintained around fire extinguishers?",
     "expected_clause_id": "Clause W4.1",
     "expected_policy": "Warehouse Storage & Distribution Center Policy",
+    "expected_sources": [
+      {
+        "source_file": "Fire_Prevention_Hot_Work_and_Fire_Protection_Policy.pdf",
+        "section_heading": "1. Fire risk assessment and ignition control",
+        "page_number": 2
+      }
+    ],
     "expected_threshold": "1.0 meter radial clearance",
     "target_class": "safet--fire-extinguisher"
   },
@@ -61,6 +125,18 @@
     "question": "What are the rules regarding machinery safety perimeters and who needs a permit?",
     "expected_clause_id": "Clause S2.1",
     "expected_policy": "Site Safety & Field Operations Policy",
+    "expected_sources": [
+      {
+        "source_file": "Electrical_Safety_Isolation_and_Lockout_Tagout_Policy.pdf",
+        "section_heading": "1. Electrical work authorization",
+        "page_number": 2
+      },
+      {
+        "source_file": "Electrical_Safety_Isolation_and_Lockout_Tagout_Policy.pdf",
+        "section_heading": "4. Isolation and lock application",
+        "page_number": 5
+      }
+    ],
     "expected_permit": "Lockout/Tagout (LOTO) permit",
     "target_class": "machinery"
   },
@@ -69,6 +145,18 @@
     "question": "What is the yard speed limit for heavy transport trucks?",
     "expected_clause_id": "Clause S1.1",
     "expected_policy": "Site Safety & Field Operations Policy",
+    "expected_sources": [
+      {
+        "source_file": "Construction_Plant_Mobile_Equipment_and_Site_Traffic_Policy.pdf",
+        "section_heading": "4. Reversing and visibility controls",
+        "page_number": 5
+      },
+      {
+        "source_file": "Loading_Bay_Dock_Leveller_and_Trailer_Safety_Policy.pdf",
+        "section_heading": "1. Vehicle booking and arrival controls",
+        "page_number": 2
+      }
+    ],
     "expected_threshold": "15 km/h",
     "target_class": "vehicle/truck"
   },
@@ -77,7 +165,80 @@
     "question": "What clearance must be maintained in front of fire hose reel stations?",
     "expected_clause_id": "Clause W4.2",
     "expected_policy": "Warehouse Storage & Distribution Center Policy",
+    "expected_sources": [
+      {
+        "source_file": "Fire_Prevention_Hot_Work_and_Fire_Protection_Policy.pdf",
+        "section_heading": "1. Fire risk assessment and ignition control",
+        "page_number": 2
+      }
+    ],
     "expected_threshold": "1.5 meters",
     "target_class": "fire-hose"
+  },
+  {
+    "id": "Q11",
+    "question": "What procedures are required before leaving a forklift unattended?",
+    "expected_clause_id": "Section 4",
+    "expected_policy": "Forklift and Powered Industrial Truck Safety Policy",
+    "expected_sources": [
+      {
+        "source_file": "Forklift_and_Powered_Industrial_Truck_Safety_Policy.pdf",
+        "section_heading": "4. Stability triangle and safe load handling",
+        "page_number": 5
+      }
+    ],
+    "expected_key_facts": ["lower forks", "apply parking brake", "neutralize controls", "switch off", "control keys"],
+    "target_class": "forklift"
+  },
+  {
+    "id": "Q12",
+    "question": "What prove-dead and lockout verification steps apply to electrical isolation?",
+    "expected_clause_id": "Section 5",
+    "expected_policy": "Electrical Safety, Isolation and Lockout/Tagout Policy",
+    "expected_sources": [
+      {
+        "source_file": "Electrical_Safety_Isolation_and_Lockout_Tagout_Policy.pdf",
+        "section_heading": "5. Prove-dead and verification",
+        "page_number": 6
+      }
+    ],
+    "expected_key_facts": ["isolate energy sources", "lock application", "prove-dead verification"],
+    "target_class": "machinery"
+  },
+  {
+    "id": "Q13",
+    "question": "What controls govern loading bay dock leveller and trailer wheel chocking?",
+    "expected_clause_id": "Section 1",
+    "expected_policy": "Loading Bay, Dock Leveller and Trailer Safety Policy",
+    "expected_sources": [
+      {
+        "source_file": "Loading_Bay_Dock_Leveller_and_Trailer_Safety_Policy.pdf",
+        "section_heading": "1. Vehicle booking and arrival controls",
+        "page_number": 2
+      }
+    ],
+    "target_class": "vehicle/truck"
+  },
+  {
+    "id": "Q14",
+    "question": "How must hazardous substances and safety data sheets be labelled and stored?",
+    "expected_clause_id": "Section 2",
+    "expected_policy": "Hazardous Substances and Chemical Storage Policy",
+    "expected_sources": [
+      {
+        "source_file": "Hazardous_Substances_and_Chemical_Storage_Policy.pdf",
+        "section_heading": "2. Safety data sheets and labels",
+        "page_number": 3
+      }
+    ],
+    "target_class": "spill"
+  },
+  {
+    "id": "Q15",
+    "question": "What is the Wi-Fi password for Site 3?",
+    "expected_clause_id": null,
+    "expected_policy": null,
+    "expected_sources": [],
+    "should_refuse": true
   }
 ]

@@ -23,12 +23,13 @@ def list_findings(
     severity: Optional[str] = Query(None, description="Filter by severity (low, medium, high, critical)"),
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
-    _user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[FindingResponse]:
     """List compliance findings with pagination and filters."""
     items, total = FindingService.list_findings(
         db,
+        current_user=current_user,
         inspection_id=inspection_id,
         status=status,
         severity=severity,
@@ -46,11 +47,11 @@ def list_findings(
 )
 def get_finding(
     finding_id: uuid.UUID,
-    _user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> FindingResponse:
     """Retrieve finding details by UUID."""
-    return FindingService.get_finding(db, finding_id)
+    return FindingService.get_finding(db, finding_id, current_user=current_user)
 
 
 @router.post(
@@ -62,11 +63,11 @@ def get_finding(
 )
 def create_finding(
     payload: FindingCreate,
-    _user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> FindingResponse:
     """Create a new compliance finding."""
-    return FindingService.create_finding(db, payload)
+    return FindingService.create_finding(db, payload, current_user=current_user)
 
 
 @router.patch(

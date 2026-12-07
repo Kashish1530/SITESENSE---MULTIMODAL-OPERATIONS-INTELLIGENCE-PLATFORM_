@@ -16,9 +16,17 @@ def get_health() -> HealthResponse:
     """Check backend operational health and database connection."""
     health_data = HealthService.check_health()
     if not health_data.database.connected:
+        payload = health_data.model_dump(mode="json")
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            content=health_data.model_dump(mode="json"),
+            content={
+                "error": {
+                    "code": "SERVICE_UNAVAILABLE",
+                    "message": "Database connection unavailable",
+                    "detail": payload,
+                },
+                **payload,
+            },
         )
     return health_data
 
@@ -42,7 +50,15 @@ def get_readiness() -> dict:
     if not health_data.database.connected:
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            content={"status": "not_ready", "reason": "Database connection unavailable"},
+            content={
+                "error": {
+                    "code": "SERVICE_UNAVAILABLE",
+                    "message": "Database connection unavailable",
+                    "detail": {"status": "not_ready"},
+                },
+                "status": "not_ready",
+                "reason": "Database connection unavailable",
+            },
         )
     return {
         "status": "ready",

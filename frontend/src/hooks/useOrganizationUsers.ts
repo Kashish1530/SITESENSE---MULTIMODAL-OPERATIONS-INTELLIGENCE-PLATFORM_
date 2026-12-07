@@ -15,7 +15,7 @@ function isDemoUser(value: unknown): value is DemoUser {
         typeof user.name === 'string' &&
         typeof user.email === 'string' &&
         typeof user.password === 'string' &&
-        ['admin', 'supervisor', 'manager', 'employee'].includes(
+        ['admin', 'supervisor', 'manager', 'reviewer', 'employee'].includes(
             String(user.role),
         ) &&
         (typeof user.siteId === 'string' || user.siteId === null) &&

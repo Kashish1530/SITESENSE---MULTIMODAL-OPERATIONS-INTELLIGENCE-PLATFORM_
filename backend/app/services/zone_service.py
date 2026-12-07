@@ -1,4 +1,4 @@
-from typing import List
+from typing import List, Optional
 import uuid
 from sqlalchemy.orm import Session
 from app.core.exceptions import NotFoundError
@@ -25,7 +25,12 @@ class ZoneService:
         return SiteZonesSummary(site_id=site_id, zones=zones, lines=lines)
 
     @classmethod
-    def save_zone(cls, db: Session, payload: ZoneConfigCreate) -> ZoneConfigResponse:
+    def save_zone(
+        cls,
+        db: Session,
+        payload: ZoneConfigCreate,
+        actor_user_id: Optional[uuid.UUID] = None,
+    ) -> ZoneConfigResponse:
         """Save a new polygon zone or counting line (Admin only)."""
         site = db.query(Site).filter(Site.id == payload.site_id).first()
         if not site:
@@ -42,6 +47,23 @@ class ZoneService:
             is_active=payload.is_active,
         )
         db.add(zone)
+        db.flush()
+        from app.services.audit_service import AuditService
+
+        AuditService.record_event(
+            db,
+            action="create_zone",
+            entity_type="zone_config",
+            entity_id=zone.id,
+            user_id=actor_user_id,
+            details={
+                "site_id": str(zone.site_id),
+                "zone_name": zone.name,
+                "zone_type": zone.zone_type,
+                "applicable_classes": zone.applicable_classes,
+                "is_active": zone.is_active,
+            },
+        )
         db.commit()
         db.refresh(zone)
         return ZoneConfigResponse.model_validate(zone)

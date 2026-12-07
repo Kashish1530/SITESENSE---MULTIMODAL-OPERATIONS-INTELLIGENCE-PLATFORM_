@@ -27,13 +27,22 @@ class AuthService:
     """Authentication and Role-Based Access Control Service."""
 
     @staticmethod
-    def seed_default_passwords_if_needed(db: Session, default_password: str = "SiteSense@2026") -> int:
-        """Seed default password for initial seed users who currently have null password_hash."""
+    def seed_default_passwords_if_needed(
+        db: Session, default_password: Optional[str] = None
+    ) -> int:
+        """Seed bootstrap password for initial dev seed users who currently have null password_hash."""
+        resolved_password = (
+            default_password
+            if default_password is not None
+            else get_settings().DEFAULT_DEMO_PASSWORD
+        )
+        if not resolved_password:
+            return 0
         users_without_pwd = db.query(User).filter(User.password_hash.is_(None)).all()
         if not users_without_pwd:
             return 0
 
-        hashed = hash_password(default_password)
+        hashed = hash_password(resolved_password)
         for u in users_without_pwd:
             u.password_hash = hashed
             logger.info(f"Initialized default password for seed user: {u.email} ({u.role})")

@@ -6,11 +6,18 @@ Tracks before/after metrics to report measured cost & latency reduction.
 """
 
 import hashlib
+import sys
 import time
 import json
 from pathlib import Path
 from typing import Dict, Any, Optional, Tuple, List
 import numpy as np
+
+_BACKEND_DIR = str(Path(__file__).resolve().parents[2] / "backend")
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
+
+from app.config.settings import get_settings as _get_settings
 
 # Cache storage directory
 CACHE_DIR = Path("storage/cache")
@@ -20,8 +27,12 @@ CACHE_DIR.mkdir(parents=True, exist_ok=True)
 class SemanticCacheManager:
     """Multi-tiered exact and semantic similarity cache for SiteSense."""
 
-    def __init__(self, semantic_threshold: float = 0.95):
-        self.semantic_threshold = semantic_threshold
+    def __init__(self, semantic_threshold: Optional[float] = None):
+        self.semantic_threshold = (
+            _get_settings().SEMANTIC_CACHE_THRESHOLD
+            if semantic_threshold is None
+            else float(semantic_threshold)
+        )
         self.exact_cache: Dict[str, Dict[str, Any]] = {}
         self.semantic_entries: List[Dict[str, Any]] = []
 

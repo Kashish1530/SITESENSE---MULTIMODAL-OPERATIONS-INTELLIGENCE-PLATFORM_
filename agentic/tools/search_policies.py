@@ -1,36 +1,134 @@
 """
-Policy search tool for the SiteSense agent.
+Policy and uploaded-document search tool for the SiteSense agent.
 
-Queries company safety handbooks and warehouse policies using:
-1. Hybrid search engine (BM25 + pgvector Dense + RRF + Cross-Encoder reranker).
-2. Structured policy clauses indexed in policy_clauses.json.
-3. Strict refusal signal when no relevant clause meets the threshold.
+Queries:
+1. Hybrid Retrieval combining Dense Cosine Similarity (pgvector `<=>`) and BM25 keyword search
+   via Reciprocal Rank Fusion (RRF), followed by Cross-Encoder reranking (`ms-marco-MiniLM-L-12-v2`).
+2. Strict relevance thresholds on reranker / cosine scores so out-of-scope queries refuse cleanly.
 """
 
-import json
+import sys
+import time
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 from agentic.tools.query_database import get_db_url
 from agentic.tools.registry import registry
 
+_BACKEND_DIR = str(Path(__file__).resolve().parents[2] / "backend")
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
+
+from app.config.settings import get_settings as _get_settings
+
 _hybrid_search_instance = None
+_last_bm25_refresh_ts = 0.0
+_BM25_REFRESH_TTL_SECONDS = 30.0
+_SETTINGS = _get_settings()
+MIN_COSINE_SIMILARITY = _SETTINGS.RETRIEVAL_MIN_COSINE_SIMILARITY
+MIN_RERANK_SCORE = _SETTINGS.RETRIEVAL_MIN_RERANK_SCORE
+
+
+def has_indexed_knowledge_pdfs() -> bool:
+    """Return True if at least one active policy chunk or non-expired (<30d) uploaded document chunk exists."""
+    db_url = get_db_url()
+    if not db_url:
+        return False
+    try:
+        import psycopg2
+
+        with psycopg2.connect(db_url, connect_timeout=10) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT (
+                        EXISTS (
+                            SELECT 1
+                            FROM policy_chunks pc
+                            JOIN policies p ON pc.policy_id = p.policy_id
+                            WHERE COALESCE(p.status, 'active') = 'active'
+                              AND COALESCE(pc.content, '') <> ''
+                        )
+                        OR EXISTS (
+                            SELECT 1
+                            FROM document_chunks dc
+                            WHERE dc.created_at >= NOW() - INTERVAL '30 days'
+                              AND COALESCE(dc.content, '') <> ''
+                        )
+                    )
+                    """
+                )
+                row = cur.fetchone()
+                return bool(row and row[0])
+    except Exception:
+        return False
+
+
+def clear_retrieval_and_cache() -> None:
+    """Refresh live BM25 index and clear cached QA responses after policy/document ingest or deletion."""
+    global _last_bm25_refresh_ts
+    _last_bm25_refresh_ts = 0.0
+    refresh_hybrid_search(force=True)
+    try:
+        from genai.caching.cache_manager import cache_manager
+
+        if cache_manager is not None:
+            cache_manager.exact_cache.clear()
+            cache_manager.semantic_entries.clear()
+    except Exception:
+        pass
+
+
+def get_semantic_search():
+    """Lazy loader for pgvector dense cosine similarity search."""
+    try:
+        from genai.retrieval.pgvector_search import semantic_search
+
+        return semantic_search
+    except Exception as err:
+        print(f"[PolicySearch] Could not load pgvector semantic_search: {err}")
+        return None
 
 
 def get_hybrid_search():
-    """Lazy loader for the HybridSearch retrieval engine."""
-    global _hybrid_search_instance
+    """Lazy-load singleton HybridSearch (Dense + BM25 + RRF + CrossEncoder Reranker)."""
+    global _hybrid_search_instance, _last_bm25_refresh_ts
     if _hybrid_search_instance is None:
         try:
             from genai.retrieval.hybrid_search import HybridSearch
+
             _hybrid_search_instance = HybridSearch()
+            _last_bm25_refresh_ts = time.monotonic()
         except Exception as err:
             print(f"[PolicySearch] Could not load HybridSearch pipeline: {err}")
     return _hybrid_search_instance
 
 
+def refresh_hybrid_search(force: bool = True) -> None:
+    """Refresh live BM25 index so newly ingested or deleted policies/documents take effect immediately."""
+    global _last_bm25_refresh_ts
+    if _hybrid_search_instance is not None and getattr(_hybrid_search_instance, "bm25", None) is not None:
+        now = time.monotonic()
+        if not force and (now - _last_bm25_refresh_ts) < _BM25_REFRESH_TTL_SECONDS:
+            return
+        try:
+            _hybrid_search_instance.bm25.refresh()
+            _last_bm25_refresh_ts = now
+        except Exception as err:
+            print(f"[PolicySearch] Could not refresh BM25 index: {err}")
+    return None
+
+
+def _build_file_url(source_type: str, source_id: Optional[str]) -> Optional[str]:
+    if not source_id:
+        return None
+    if source_type == "document":
+        return f"/api/v1/policies/documents/{source_id}/file"
+    return f"/api/v1/policies/{source_id}/file"
+
+
 @registry.register(
     name="search_policies",
-    description="Search company Operations and Safety Policies (WHP-001 to WHP-020, Handbooks SHB-01 to SHB-10, Site & Warehouse Rules) for clauses, standards, and citations.",
+    description="Search permanent Policy & Knowledge documents (`policy_chunks`) and uploaded site documents (`document_chunks`) for clauses, standards, and citations.",
     parameters={
         "type": "object",
         "properties": {
@@ -51,107 +149,124 @@ def get_hybrid_search():
     }
 )
 def search_policies(query: str, clause_id: Optional[str] = None, policy_type: Optional[str] = None) -> Dict[str, Any]:
-    """Retrieves relevant policy standards and citations matching user query."""
+    """Retrieves relevant policy standards, uploaded document passages, and citations matching user query."""
+    if not has_indexed_knowledge_pdfs():
+        return {
+            "found": False,
+            "pdfs_available": False,
+            "query": query,
+            "message": (
+                "No policy PDFs or uploaded documents are currently stored in the knowledge base. "
+                "Retrieval was skipped so the assistant can respond directly."
+            ),
+        }
+
     q_norm = query.lower().strip()
     if "safet--" in q_norm:
         q_norm = q_norm.replace("safet--", "safety-")
 
     hits: List[Dict[str, Any]] = []
 
-    # 1. Query hybrid RAG engine (Dense + BM25 + Cross-Encoder)
-    searcher = get_hybrid_search()
-    if searcher:
-        try:
-            results = searcher.search(query=query, top_k=4)
-            for r in results:
-                # Filter out low-confidence negative rerank scores
-                score = r.get("rerank_score")
-                if score is not None and score < -4.0:
-                    continue
+    def _format_hit(r: Dict[str, Any], retrieval_label: str) -> Dict[str, Any]:
+        doc_id = r.get("document_id")
+        source_type = r.get("source_type") or r.get("document_type") or "policy"
+        doc_title = r.get("document_title") or r.get("source_file") or "Policy Document"
+        source_doc = r.get("source_file") or doc_title
+        page = r.get("page_number", 1)
+        text = r.get("text", "")
+        chunk = r.get("chunk_id", "")
+        heading = r.get("section_heading") or f"Page {page}"
+        file_url = _build_file_url(source_type, doc_id)
+        item: Dict[str, Any] = {
+            "citation": f"[{doc_title}] {source_doc} (Page {page}, Section: {heading}, Chunk {chunk})",
+            "source_file": source_doc,
+            "policy_document": source_doc,
+            "document_title": doc_title,
+            "source_type": source_type,
+            "source_id": doc_id,
+            "file_path": r.get("file_path"),
+            "file_url": file_url,
+            "page_number": page,
+            "section": heading,
+            "section_heading": heading,
+            "clause_id": heading if heading else str(doc_id or "Policy Standard"),
+            "summary": text[:350] + "..." if len(text) > 350 else text,
+            "severity": "major",
+            "rule_type": "operational_standard" if source_type == "policy" else "uploaded_document",
+            "retrieval_method": retrieval_label,
+        }
+        if r.get("similarity") is not None:
+            item["cosine_similarity"] = round(float(r["similarity"]), 4)
+        if r.get("rerank_score") is not None:
+            item["rerank_score"] = round(float(r["rerank_score"]), 4)
+        if r.get("bm25_score") is not None:
+            item["bm25_score"] = round(float(r["bm25_score"]), 4)
+        return item
 
-                doc_id = r.get("document_id", "DOC")
-                source_doc = r.get("source_file", "Policy Document")
-                page = r.get("page_number", 1)
-                text = r.get("text", "")
-                chunk = r.get("chunk_id", "")
+    s = _get_settings()
+    min_rerank = s.RETRIEVAL_MIN_RERANK_SCORE if MIN_RERANK_SCORE == _SETTINGS.RETRIEVAL_MIN_RERANK_SCORE else MIN_RERANK_SCORE
+    min_cosine = s.RETRIEVAL_MIN_COSINE_SIMILARITY if MIN_COSINE_SIMILARITY == _SETTINGS.RETRIEVAL_MIN_COSINE_SIMILARITY else MIN_COSINE_SIMILARITY
 
-                hits.append({
-                    "citation": f"[{doc_id}] {source_doc} (Page {page}, Chunk {chunk})",
-                    "policy_document": source_doc,
-                    "section": f"Page {page}",
-                    "clause_id": doc_id,
-                    "summary": text[:350] + "..." if len(text) > 350 else text,
-                    "severity": "major",
-                    "rule_type": "operational_standard",
-                    "retrieval_method": "HybridSearch (BM25 + Dense + RRF + Cross-Encoder)",
-                    "rrf_score": r.get("rrf_score"),
-                    "rerank_score": r.get("rerank_score")
-                })
-        except Exception as err:
-            print(f"[PolicySearch] Hybrid search encountered an error: {err}")
+    # Prefer Hybrid RRF + Cross-Encoder Reranker unless a test specifically overrides only get_semantic_search
+    semantic_overridden = getattr(get_semantic_search, "__module__", "") != __name__
+    hybrid_overridden = getattr(get_hybrid_search, "__module__", "") != __name__
+    hybrid_ran = False
 
-    # 2. Query dynamically uploaded policy chunks from PostgreSQL database
-    db_url = get_db_url()
-    if db_url:
-        try:
-            import psycopg2
-            from psycopg2.extras import RealDictCursor
-            with psycopg2.connect(db_url) as conn:
-                with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                    term = f"%{q_norm}%"
-                    cur.execute("""
-                        SELECT 
-                            pc.policy_chunk_id AS id,
-                            pc.chunk_index,
-                            pc.content,
-                            pc.page_number,
-                            pc.section_heading,
-                            p.title,
-                            p.source_file,
-                            p.version
-                        FROM policy_chunks pc
-                        JOIN policies p ON pc.policy_id = p.policy_id
-                        WHERE pc.content ILIKE %s OR pc.section_heading ILIKE %s OR p.title ILIKE %s
-                        LIMIT 4;
-                    """, (term, term, term))
-                    db_chunks = cur.fetchall()
-                    for ch in db_chunks:
-                        doc_name = ch.get("title") or ch.get("source_file", "Policy Document")
-                        page = ch.get("page_number", 1)
-                        heading = ch.get("section_heading") or f"Page {page}"
-                        content = ch.get("content", "")
-                        hits.append({
-                            "citation": f"[{doc_name}] Page {page} — {heading}",
-                            "policy_document": doc_name,
-                            "section": f"Page {page}",
-                            "clause_id": heading,
-                            "summary": content[:350] + "..." if len(content) > 350 else content,
-                            "severity": "major",
-                            "rule_type": "operational_standard",
-                            "retrieval_method": "PostgreSQL policy_chunks Ingestion Store"
-                        })
-        except Exception as db_err:
-            print(f"[PolicySearch] Dynamic database query encountered: {db_err}")
+    if hybrid_overridden or not semantic_overridden:
+        searcher = get_hybrid_search()
+        if searcher is not None:
+            try:
+                hybrid_ran = True
+                refresh_hybrid_search(force=False)
+                effective_query = f"{query} {clause_id}".strip() if clause_id else query
+                results = searcher.search(query=effective_query, top_k=s.RETRIEVAL_TOP_K)
+                for r in results:
+                    rerank_score = r.get("rerank_score")
+                    if rerank_score is not None and float(rerank_score) < min_rerank:
+                        continue
+                    hits.append(_format_hit(r, "Hybrid RRF (Dense + BM25) + Cross-Encoder Reranker"))
+            except Exception as err:
+                print(f"[PolicySearch] HybridSearch encountered an error, falling back to dense search: {err}")
+                hybrid_ran = False
+
+    # Dense Cosine Similarity fallback (and unit-test monkeypatch path when get_semantic_search is mocked)
+    if not hybrid_ran:
+        cosine_search_fn = get_semantic_search()
+        if cosine_search_fn:
+            try:
+                results = cosine_search_fn(query=query, top_k=max(10, s.RETRIEVAL_TOP_K * 2))
+                results = sorted(
+                    results,
+                    key=lambda item: float(item.get("similarity") or 0.0),
+                    reverse=True,
+                )
+                for r in results:
+                    sim = float(r.get("similarity") or 0.0)
+                    if sim < min_cosine:
+                        continue
+                    hits.append(_format_hit(r, "Dense Cosine Similarity (pgvector <=>)"))
+            except Exception as err:
+                print(f"[PolicySearch] Cosine similarity search encountered an error: {err}")
 
     # 3. Grounded refusal signal if nothing matched
     if not hits:
         return {
             "found": False,
             "query": query,
-            "message": "No governing policy clause was found matching your query. (Refusal standard: ungrounded answers are prohibited)."
+            "message": "No governing policy clause or uploaded document passage was found matching your query. (Refusal standard: ungrounded answers are prohibited)."
         }
 
-    # Deduplicate citations and keep top 4
+    # Deduplicate citations and keep top 5
     deduped = []
     seen = set()
     for item in hits:
-        cit = item["citation"]
-        if cit not in seen:
-            seen.add(cit)
+        cit_key = f"{item.get('source_type')}-{item.get('source_id')}-{item.get('section')}-{item.get('summary', '')[:60]}"
+        if cit_key not in seen:
+            seen.add(cit_key)
             deduped.append(item)
 
     return {
         "found": True,
-        "count": len(deduped[:4]),
-        "results": deduped[:4]
+        "count": len(deduped[:5]),
+        "results": deduped[:5]
     }

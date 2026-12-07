@@ -1,7 +1,14 @@
 
+import sys
 from pathlib import Path
 
 from sentence_transformers import CrossEncoder
+
+_BACKEND_DIR = str(Path(__file__).resolve().parents[2] / "backend")
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
+
+from app.config.settings import get_settings as _get_settings
 
 
 class CrossEncoderReranker:
@@ -16,14 +23,18 @@ class CrossEncoderReranker:
 
     def __init__(
         self,
-        model_name="cross-encoder/ms-marco-MiniLM-L-12-v2",
+        model_name: str | None = None,
+        max_length: int | None = None,
     ):
+        s = _get_settings()
+        resolved_model = model_name or s.RERANKER_MODEL
+        resolved_max_len = s.RERANKER_MAX_LENGTH if max_length is None else max_length
 
         print("Loading cross-encoder model...")
 
         self.model = CrossEncoder(
-            model_name,
-            max_length=512,
+            resolved_model,
+            max_length=resolved_max_len,
         )
 
         print("Cross-encoder initialized.")
@@ -36,6 +47,7 @@ class CrossEncoderReranker:
         source_file = document.get("source_file", "Unknown")
 
         page_number = document.get("page_number", "Unknown")
+        section_heading = document.get("section_heading") or f"Page {page_number}"
 
         # Convert filename into readable document title.
         source_title = Path(source_file).stem.replace("_", " ")
@@ -46,6 +58,7 @@ class CrossEncoderReranker:
             f"Document ID: {document_id}\n"
             f"Document title: {source_title}\n"
             f"Page number: {page_number}\n"
+            f"Section: {section_heading}\n"
             f"Document content:\n{content}"
         )
 
@@ -53,8 +66,10 @@ class CrossEncoderReranker:
         self,
         query: str,
         documents: list,
-        top_k: int = 5,
+        top_k: int | None = None,
     ):
+        if top_k is None:
+            top_k = _get_settings().RETRIEVAL_TOP_K
 
         if not query or not query.strip():
             raise ValueError("Query cannot be empty.")

@@ -213,3 +213,63 @@ class InspectionService:
             pass_rate=inspection.pass_rate,
             created_at=inspection.created_at,
         )
+
+    @classmethod
+    def delete_inspection(cls, db: Session, inspection_id: uuid.UUID) -> dict:
+        """Permanently delete an inspection, its media, document chunks, storage/MinIO files, and caches."""
+        from sqlalchemy import inspect, text
+        from app.models.agent_review import Ticket
+        from app.services.storage_service import storage_service
+
+        inspection = db.query(Inspection).filter(Inspection.id == inspection_id).first()
+        if not inspection:
+            raise NotFoundError(message=f"Inspection '{inspection_id}' not found.")
+
+        media_rows = db.query(Media).filter(Media.inspection_id == inspection_id).all()
+        paths_to_delete: List[str] = []
+        doc_ids: List[str] = []
+        for m in media_rows:
+            if m.path:
+                paths_to_delete.append(m.path)
+            if m.annotated_path:
+                paths_to_delete.append(m.annotated_path)
+            doc_ids.append(str(m.id))
+
+        # Remove uploaded document chunks & document rows linked to this inspection's media
+        cleared_doc_chunks = False
+        bind = db.get_bind()
+        inspector = inspect(bind)
+        if doc_ids and inspector.has_table("document_chunks"):
+            for did in doc_ids:
+                res = db.execute(text("DELETE FROM document_chunks WHERE doc_id = :d"), {"d": did})
+                if res.rowcount:
+                    cleared_doc_chunks = True
+        if doc_ids and inspector.has_table("document"):
+            for did in doc_ids:
+                db.execute(text("DELETE FROM document WHERE doc_id = :d"), {"d": did})
+
+        # Clean up dependent tickets referencing this inspection
+        db.query(Ticket).filter(Ticket.inspection_id == inspection_id).delete(synchronize_session=False)
+
+        db.delete(inspection)
+        db.commit()
+
+        for rel in set(p for p in paths_to_delete if p):
+            try:
+                storage_service.delete_file(rel)
+            except Exception:
+                pass
+
+        if cleared_doc_chunks:
+            try:
+                from agentic.tools.search_policies import clear_retrieval_and_cache
+
+                clear_retrieval_and_cache()
+            except Exception:
+                pass
+
+        return {
+            "success": True,
+            "deleted_id": str(inspection_id),
+            "message": f"Inspection '{inspection_id}' and all associated media/records were permanently deleted.",
+        }

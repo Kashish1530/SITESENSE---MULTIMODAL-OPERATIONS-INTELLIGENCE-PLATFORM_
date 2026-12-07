@@ -56,6 +56,7 @@ from app.models.system import (
     AuditLog,
     Notification,
     Report,
+    RequestTraceRecord,
 )
 
 # Group G: Site Text Intelligence (OCR + Intelligence)
@@ -101,6 +102,7 @@ __all__ = [
     "Report",
     "Notification",
     "AuditLog",
+    "RequestTraceRecord",
     # Group G: Site Text Intelligence
     "SiteTextReport",
     "SiteTextEntity",

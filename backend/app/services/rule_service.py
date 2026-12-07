@@ -36,7 +36,9 @@ class RuleService:
         return RuleResponse.model_validate(rule)
 
     @classmethod
-    def create_rule(cls, db: Session, payload: RuleCreate) -> RuleResponse:
+    def create_rule(
+        cls, db: Session, payload: RuleCreate, actor_user_id: Optional[uuid.UUID] = None
+    ) -> RuleResponse:
         """Register a new compliance rule (Admin only)."""
         existing = db.query(Rule).filter(Rule.name == payload.name.strip()).first()
         if existing:
@@ -53,12 +55,35 @@ class RuleService:
             policy_id=payload.policy_id,
         )
         db.add(rule)
+        db.flush()
+        from app.services.audit_service import AuditService
+
+        AuditService.record_event(
+            db,
+            action="create_rule",
+            entity_type="rule",
+            entity_id=rule.id,
+            user_id=actor_user_id,
+            details={
+                "rule_name": rule.name,
+                "rule_type": rule.rule_type,
+                "policy_ref": rule.policy_ref,
+                "severity": rule.severity,
+                "is_active": rule.is_active,
+            },
+        )
         db.commit()
         db.refresh(rule)
         return RuleResponse.model_validate(rule)
 
     @classmethod
-    def update_rule(cls, db: Session, rule_id: uuid.UUID, payload: RuleUpdate) -> RuleResponse:
+    def update_rule(
+        cls,
+        db: Session,
+        rule_id: uuid.UUID,
+        payload: RuleUpdate,
+        actor_user_id: Optional[uuid.UUID] = None,
+    ) -> RuleResponse:
         """Update existing compliance rule configuration."""
         rule = db.query(Rule).filter(Rule.id == rule_id).first()
         if not rule:
@@ -81,6 +106,19 @@ class RuleService:
         if payload.policy_id is not None:
             rule.policy_id = payload.policy_id
 
+        from app.services.audit_service import AuditService
+
+        AuditService.record_event(
+            db,
+            action="update_rule",
+            entity_type="rule",
+            entity_id=rule.id,
+            user_id=actor_user_id,
+            details={
+                "rule_name": rule.name,
+                "updated_fields": payload.model_dump(exclude_unset=True, mode="json"),
+            },
+        )
         db.commit()
         db.refresh(rule)
         return RuleResponse.model_validate(rule)

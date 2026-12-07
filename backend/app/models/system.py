@@ -1,10 +1,11 @@
 import os
 import uuid
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from sqlalchemy import (
     DateTime,
     FetchedValue,
+    Float,
     ForeignKey,
     Integer,
     JSON,
@@ -249,3 +250,45 @@ class AuditLog(Base):
 
     # Relationships
     user: Mapped[Optional["User"]] = relationship("User", back_populates="audit_logs")
+
+
+class RequestTraceRecord(Base):
+    """Persisted end-to-end request traces across API, agent, tools, models, and storage."""
+
+    __tablename__ = "request_traces"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        "trace_record_id",
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        nullable=False,
+    )
+    trace_id: Mapped[str] = mapped_column(
+        String(64), unique=True, index=True, nullable=False
+    )
+    request_id: Mapped[Optional[str]] = mapped_column(
+        String(64), index=True, nullable=True
+    )
+    agent_run_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), index=True, nullable=True
+    )
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), index=True, nullable=True
+    )
+    root_name: Mapped[str] = mapped_column(
+        String(255), nullable=False
+    )
+    method: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    path: Mapped[Optional[str]] = mapped_column(String(512), index=True, nullable=True)
+    status_code: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="ok", nullable=False, index=True)
+    total_duration_ms: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    span_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    spans: Mapped[List[Dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
+    started_at: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    completed_at: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=datetime.utcnow, nullable=False, index=True
+    )

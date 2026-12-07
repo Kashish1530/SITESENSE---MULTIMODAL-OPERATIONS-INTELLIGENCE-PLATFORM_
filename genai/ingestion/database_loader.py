@@ -147,6 +147,7 @@ def insert_embeddings(connection, records):
             doc_index,
             content,
             page_number,
+            section_heading,
             embeddings,
             embedding_id
         )
@@ -184,6 +185,7 @@ def insert_embeddings(connection, records):
                     record["chunk_index"],
                     record["text"],
                     record["page_number"],
+                    record.get("section_heading") or f"Page {record['page_number']}",
                     "[" + ",".join(
                         str(float(value))
                         for value in record["embedding"]
@@ -197,7 +199,7 @@ def insert_embeddings(connection, records):
                 cursor,
                 chunk_query,
                 values,
-                template="(%s, %s, %s, %s, %s::vector, %s)",
+                template="(%s, %s, %s, %s, %s, %s::vector, %s)",
                 page_size=BATCH_SIZE,
             )
 

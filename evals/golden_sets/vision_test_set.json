@@ -20,7 +20,7 @@
     "safety-cone"
   ],
   "benchmark_metrics_target": {
-    "mAP50_minimum": 0.70,
+    "mAP50_minimum": 0.7,
     "mAP50_95_minimum": 0.45,
     "inference_fps_gpu": 30,
     "inference_latency_p95_ms": 35.0
@@ -32,5 +32,2546 @@
     "loading_bay",
     "racking_aisle",
     "machinery_zone"
+  ],
+  "dataset_yaml": "data/processed/data.yaml",
+  "split": "test",
+  "total_labelled_images_in_split": 458,
+  "images": [
+    {
+      "id": "V_IMG_001",
+      "image_path": "data/processed/test/images/000001_1_jpg.rf.d2cf78427fc80e41938da50fd1871e80.jpg",
+      "label_path": "data/processed/test/labels/000001_1_jpg.rf.d2cf78427fc80e41938da50fd1871e80.txt",
+      "classes_present": [
+        "fire_extinguisher"
+      ],
+      "annotations": [
+        {
+          "class_id": 3,
+          "class_name": "fire_extinguisher",
+          "bbox_yolo": [
+            0.421607,
+            0.310766,
+            0.48416,
+            0.61998
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_002",
+      "image_path": "data/processed/test/images/000006_jpg.rf.add46fe2ef05bd96707170b02697b849.jpg",
+      "label_path": "data/processed/test/labels/000006_jpg.rf.add46fe2ef05bd96707170b02697b849.txt",
+      "classes_present": [
+        "fire_extinguisher"
+      ],
+      "annotations": [
+        {
+          "class_id": 3,
+          "class_name": "fire_extinguisher",
+          "bbox_yolo": [
+            0.384516,
+            0.470565,
+            0.548515,
+            0.748681
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_003",
+      "image_path": "data/processed/test/images/0000100_jpg.rf.1ff318569f73a588969b494ebecf6b7f.jpg",
+      "label_path": "data/processed/test/labels/0000100_jpg.rf.1ff318569f73a588969b494ebecf6b7f.txt",
+      "classes_present": [
+        "machinery"
+      ],
+      "annotations": [
+        {
+          "class_id": 14,
+          "class_name": "machinery",
+          "bbox_yolo": [
+            0.492188,
+            0.573438,
+            0.896875,
+            0.571875
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_004",
+      "image_path": "data/processed/test/images/000010_1_jpg.rf.eae41754c606de9232dc9808d5bc772a.jpg",
+      "label_path": "data/processed/test/labels/000010_1_jpg.rf.eae41754c606de9232dc9808d5bc772a.txt",
+      "classes_present": [
+        "fire_extinguisher",
+        "safety_helmet"
+      ],
+      "annotations": [
+        {
+          "class_id": 1,
+          "class_name": "safety_helmet",
+          "bbox_yolo": [
+            0.132429,
+            0.428585,
+            0.049249,
+            0.035131
+          ]
+        },
+        {
+          "class_id": 3,
+          "class_name": "fire_extinguisher",
+          "bbox_yolo": [
+            0.667012,
+            0.494095,
+            0.121419,
+            0.172887
+          ]
+        },
+        {
+          "class_id": 1,
+          "class_name": "safety_helmet",
+          "bbox_yolo": [
+            0.841043,
+            0.447886,
+            0.055314,
+            0.023514
+          ]
+        },
+        {
+          "class_id": 1,
+          "class_name": "safety_helmet",
+          "bbox_yolo": [
+            0.777431,
+            0.452571,
+            0.050496,
+            0.036034
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_005",
+      "image_path": "data/processed/test/images/000010_jpg.rf.3052f5e8b3028293e8a424403247da76.jpg",
+      "label_path": "data/processed/test/labels/000010_jpg.rf.3052f5e8b3028293e8a424403247da76.txt",
+      "classes_present": [
+        "fire_extinguisher"
+      ],
+      "annotations": [
+        {
+          "class_id": 3,
+          "class_name": "fire_extinguisher",
+          "bbox_yolo": [
+            0.510266,
+            0.755179,
+            0.196002,
+            0.250898
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_006",
+      "image_path": "data/processed/test/images/0000171_jpg.rf.6165c5a7e7a2644ce275aab1add9f630.jpg",
+      "label_path": "data/processed/test/labels/0000171_jpg.rf.6165c5a7e7a2644ce275aab1add9f630.txt",
+      "classes_present": [
+        "machinery",
+        "vehicle"
+      ],
+      "annotations": [
+        {
+          "class_id": 14,
+          "class_name": "machinery",
+          "bbox_yolo": [
+            0.527344,
+            0.692187,
+            0.114063,
+            0.1125
+          ]
+        },
+        {
+          "class_id": 12,
+          "class_name": "vehicle",
+          "bbox_yolo": [
+            0.435156,
+            0.572656,
+            0.867188,
+            0.854688
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_007",
+      "image_path": "data/processed/test/images/00001839_jpg.rf.138915edcda5fc0ca7051e076ec79627.jpg",
+      "label_path": "data/processed/test/labels/00001839_jpg.rf.138915edcda5fc0ca7051e076ec79627.txt",
+      "classes_present": [
+        "pallet"
+      ],
+      "annotations": [
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.581731,
+            0.03125,
+            0.096154,
+            0.060096
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.704327,
+            0.023438,
+            0.134615,
+            0.046875
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.461538,
+            0.151442,
+            0.153846,
+            0.103365
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.65024,
+            0.180288,
+            0.204327,
+            0.120192
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_008",
+      "image_path": "data/processed/test/images/000026_1_jpg.rf.b616104cd301c6d2bb82f5a3128aec18.jpg",
+      "label_path": "data/processed/test/labels/000026_1_jpg.rf.b616104cd301c6d2bb82f5a3128aec18.txt",
+      "classes_present": [
+        "safety_helmet"
+      ],
+      "annotations": [
+        {
+          "class_id": 1,
+          "class_name": "safety_helmet",
+          "bbox_yolo": [
+            0.468309,
+            0.517991,
+            0.163595,
+            0.117143
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_009",
+      "image_path": "data/processed/test/images/000030_1_jpg.rf.5e3a936b43a765a84c526df67b079c64.jpg",
+      "label_path": "data/processed/test/labels/000030_1_jpg.rf.5e3a936b43a765a84c526df67b079c64.txt",
+      "classes_present": [
+        "safety_helmet"
+      ],
+      "annotations": [
+        {
+          "class_id": 1,
+          "class_name": "safety_helmet",
+          "bbox_yolo": [
+            0.232143,
+            0.253596,
+            0.125661,
+            0.095486
+          ]
+        },
+        {
+          "class_id": 1,
+          "class_name": "safety_helmet",
+          "bbox_yolo": [
+            0.350529,
+            0.254092,
+            0.126323,
+            0.089534
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_010",
+      "image_path": "data/processed/test/images/000030_jpg.rf.89d2c1e4ec4b47d933d527207ac72cee.jpg",
+      "label_path": "data/processed/test/labels/000030_jpg.rf.89d2c1e4ec4b47d933d527207ac72cee.txt",
+      "classes_present": [
+        "person"
+      ],
+      "annotations": [
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.0578,
+            0.659063,
+            0.07544,
+            0.45426
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.09817,
+            0.548308,
+            0.04994,
+            0.213474
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.13858,
+            0.716042,
+            0.09876,
+            0.561813
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.23365,
+            0.704819,
+            0.08926,
+            0.542568
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.27723,
+            0.690378,
+            0.06162,
+            0.475136
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.31602,
+            0.674305,
+            0.0712,
+            0.404502
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.37021,
+            0.666299,
+            0.09246,
+            0.423776
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.46318,
+            0.677523,
+            0.11264,
+            0.471903
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.57161,
+            0.647024,
+            0.08282,
+            0.420574
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.64492,
+            0.670302,
+            0.09984,
+            0.505619
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_011",
+      "image_path": "data/processed/test/images/0000397_jpg.rf.7c0da893c56e2bc8120d3ecd2be63dcc.jpg",
+      "label_path": "data/processed/test/labels/0000397_jpg.rf.7c0da893c56e2bc8120d3ecd2be63dcc.txt",
+      "classes_present": [
+        "pallet"
+      ],
+      "annotations": [
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.626803,
+            0.577524,
+            0.746394,
+            0.842548
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_012",
+      "image_path": "data/processed/test/images/0000397_jpg.rf.7e35b977ef7238ac96afda2859f1ef02.jpg",
+      "label_path": "data/processed/test/labels/0000397_jpg.rf.7e35b977ef7238ac96afda2859f1ef02.txt",
+      "classes_present": [
+        "machinery"
+      ],
+      "annotations": [
+        {
+          "class_id": 14,
+          "class_name": "machinery",
+          "bbox_yolo": [
+            0.311719,
+            0.184375,
+            0.160938,
+            0.36875
+          ]
+        },
+        {
+          "class_id": 14,
+          "class_name": "machinery",
+          "bbox_yolo": [
+            0.178125,
+            0.129688,
+            0.040625,
+            0.071875
+          ]
+        },
+        {
+          "class_id": 14,
+          "class_name": "machinery",
+          "bbox_yolo": [
+            0.41875,
+            0.209375,
+            0.04375,
+            0.08125
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_013",
+      "image_path": "data/processed/test/images/0000440_jpg.rf.4d91bb96f3a7ccf329149534264d1024.jpg",
+      "label_path": "data/processed/test/labels/0000440_jpg.rf.4d91bb96f3a7ccf329149534264d1024.txt",
+      "classes_present": [
+        "pallet"
+      ],
+      "annotations": [
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.457662,
+            0.235488,
+            0.795726,
+            0.470977
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_014",
+      "image_path": "data/processed/test/images/0000948_jpg.rf.f21d2fcc5d85171cb6aad6d00c87a197.jpg",
+      "label_path": "data/processed/test/labels/0000948_jpg.rf.f21d2fcc5d85171cb6aad6d00c87a197.txt",
+      "classes_present": [
+        "vehicle"
+      ],
+      "annotations": [
+        {
+          "class_id": 12,
+          "class_name": "vehicle",
+          "bbox_yolo": [
+            0.938281,
+            0.653125,
+            0.123437,
+            0.203125
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_015",
+      "image_path": "data/processed/test/images/000111_1_jpg.rf.363cbfba306d6e7057481a1d98b5ffc2.jpg",
+      "label_path": "data/processed/test/labels/000111_1_jpg.rf.363cbfba306d6e7057481a1d98b5ffc2.txt",
+      "classes_present": [
+        "safety_vest"
+      ],
+      "annotations": [
+        {
+          "class_id": 2,
+          "class_name": "safety_vest",
+          "bbox_yolo": [
+            0.459775,
+            0.380139,
+            0.156465,
+            0.090454
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_016",
+      "image_path": "data/processed/test/images/000113_1_jpg.rf.32d5c0ed41325f9cffe217d609ebfd7b.jpg",
+      "label_path": "data/processed/test/labels/000113_1_jpg.rf.32d5c0ed41325f9cffe217d609ebfd7b.txt",
+      "classes_present": [
+        "safety_vest"
+      ],
+      "annotations": [
+        {
+          "class_id": 2,
+          "class_name": "safety_vest",
+          "bbox_yolo": [
+            0.513861,
+            0.401182,
+            0.041289,
+            0.029277
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_017",
+      "image_path": "data/processed/test/images/0001221_jpg.rf.a613fe58adca33c1e52283e83cab10e8.jpg",
+      "label_path": "data/processed/test/labels/0001221_jpg.rf.a613fe58adca33c1e52283e83cab10e8.txt",
+      "classes_present": [
+        "machinery",
+        "vehicle"
+      ],
+      "annotations": [
+        {
+          "class_id": 12,
+          "class_name": "vehicle",
+          "bbox_yolo": [
+            0.232813,
+            0.480469,
+            0.3375,
+            0.242188
+          ]
+        },
+        {
+          "class_id": 14,
+          "class_name": "machinery",
+          "bbox_yolo": [
+            0.692969,
+            0.54375,
+            0.464063,
+            0.328125
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_018",
+      "image_path": "data/processed/test/images/0001527_jpg.rf.595ff1f7381cd4b98c34daa99d838024.jpg",
+      "label_path": "data/processed/test/labels/0001527_jpg.rf.595ff1f7381cd4b98c34daa99d838024.txt",
+      "classes_present": [
+        "machinery",
+        "vehicle"
+      ],
+      "annotations": [
+        {
+          "class_id": 12,
+          "class_name": "vehicle",
+          "bbox_yolo": [
+            0.207813,
+            0.633594,
+            0.271875,
+            0.245312
+          ]
+        },
+        {
+          "class_id": 14,
+          "class_name": "machinery",
+          "bbox_yolo": [
+            0.78125,
+            0.519531,
+            0.390625,
+            0.560937
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_019",
+      "image_path": "data/processed/test/images/000158_1_jpg.rf.2a1e5105e02c51a9317d67057a0d3652.jpg",
+      "label_path": "data/processed/test/labels/000158_1_jpg.rf.2a1e5105e02c51a9317d67057a0d3652.txt",
+      "classes_present": [
+        "safety_vest"
+      ],
+      "annotations": [
+        {
+          "class_id": 2,
+          "class_name": "safety_vest",
+          "bbox_yolo": [
+            0.494437,
+            0.351396,
+            0.052754,
+            0.040742
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_020",
+      "image_path": "data/processed/test/images/000528_jpg.rf.793d82b3b2be53f29d3d91f5f8f9d035.jpg",
+      "label_path": "data/processed/test/labels/000528_jpg.rf.793d82b3b2be53f29d3d91f5f8f9d035.txt",
+      "classes_present": [
+        "person"
+      ],
+      "annotations": [
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.700489,
+            0.6536,
+            0.124133,
+            0.6822
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.096933,
+            0.632733,
+            0.111289,
+            0.720733
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.207689,
+            0.643967,
+            0.144444,
+            0.646867
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.2735,
+            0.626317,
+            0.085622,
+            0.5923
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.402456,
+            0.599017,
+            0.120911,
+            0.505633
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.596144,
+            0.621483,
+            0.127356,
+            0.569833
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.700489,
+            0.6536,
+            0.124133,
+            0.6822
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.820822,
+            0.671267,
+            0.127422,
+            0.618
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.920922,
+            0.675267,
+            0.104867,
+            0.600333
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.096933,
+            0.632733,
+            0.111289,
+            0.720733
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.207689,
+            0.643967,
+            0.144444,
+            0.646867
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.2735,
+            0.626317,
+            0.085622,
+            0.5923
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.402456,
+            0.599017,
+            0.120911,
+            0.505633
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.596144,
+            0.621483,
+            0.127356,
+            0.569833
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.820822,
+            0.671267,
+            0.127422,
+            0.618
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_021",
+      "image_path": "data/processed/test/images/000791_jpg.rf.99a94ce51f95e58c8445189b04b287fc.jpg",
+      "label_path": "data/processed/test/labels/000791_jpg.rf.99a94ce51f95e58c8445189b04b287fc.txt",
+      "classes_present": [
+        "person"
+      ],
+      "annotations": [
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.87865,
+            0.668717,
+            0.2017,
+            0.651711
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.71956,
+            0.680749,
+            0.15728,
+            0.627647
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.52325,
+            0.679144,
+            0.1537,
+            0.634064
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.36296,
+            0.662286,
+            0.15968,
+            0.536123
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.26571,
+            0.655882,
+            0.11886,
+            0.471925
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.15705,
+            0.651858,
+            0.10326,
+            0.435
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.06579,
+            0.645441,
+            0.09846,
+            0.351524
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_022",
+      "image_path": "data/processed/test/images/1_jpg.rf.d6b98651ae9cd5482cd5ae0db3b11ad7.jpg",
+      "label_path": "data/processed/test/labels/1_jpg.rf.d6b98651ae9cd5482cd5ae0db3b11ad7.txt",
+      "classes_present": [
+        "fire_hose"
+      ],
+      "annotations": [
+        {
+          "class_id": 4,
+          "class_name": "fire_hose",
+          "bbox_yolo": [
+            0.22168,
+            0.310547,
+            0.15332,
+            0.408203
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_023",
+      "image_path": "data/processed/test/images/360_F_1330842169_XkMgDkHbOBNc4QNTgWPsxTkLs6XAAlaP_jpg.rf.21992dda1e78a923779bd403f01b48f7.jpg",
+      "label_path": "data/processed/test/labels/360_F_1330842169_XkMgDkHbOBNc4QNTgWPsxTkLs6XAAlaP_jpg.rf.21992dda1e78a923779bd403f01b48f7.txt",
+      "classes_present": [
+        "fire"
+      ],
+      "annotations": [
+        {
+          "class_id": 6,
+          "class_name": "fire",
+          "bbox_yolo": [
+            0.719531,
+            0.260937,
+            0.334375,
+            0.329688
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_024",
+      "image_path": "data/processed/test/images/360_F_1330842169_XkMgDkHbOBNc4QNTgWPsxTkLs6XAAlaP_jpg.rf.47ec5697bc4ceee4c92146ddb24cfbe9.jpg",
+      "label_path": "data/processed/test/labels/360_F_1330842169_XkMgDkHbOBNc4QNTgWPsxTkLs6XAAlaP_jpg.rf.47ec5697bc4ceee4c92146ddb24cfbe9.txt",
+      "classes_present": [
+        "fire"
+      ],
+      "annotations": [
+        {
+          "class_id": 6,
+          "class_name": "fire",
+          "bbox_yolo": [
+            0.719531,
+            0.260937,
+            0.334375,
+            0.329688
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_025",
+      "image_path": "data/processed/test/images/360_F_1330842169_XkMgDkHbOBNc4QNTgWPsxTkLs6XAAlaP_jpg.rf.5878c946e4be0a0dab2a106cd678622f.jpg",
+      "label_path": "data/processed/test/labels/360_F_1330842169_XkMgDkHbOBNc4QNTgWPsxTkLs6XAAlaP_jpg.rf.5878c946e4be0a0dab2a106cd678622f.txt",
+      "classes_present": [
+        "fire"
+      ],
+      "annotations": [
+        {
+          "class_id": 6,
+          "class_name": "fire",
+          "bbox_yolo": [
+            0.719531,
+            0.260937,
+            0.334375,
+            0.329688
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_026",
+      "image_path": "data/processed/test/images/exit_114_jpg.rf.dcabb2696a98ffe6c708c6ed23ad203c.jpg",
+      "label_path": "data/processed/test/labels/exit_114_jpg.rf.dcabb2696a98ffe6c708c6ed23ad203c.txt",
+      "classes_present": [
+        "exit_sign"
+      ],
+      "annotations": [
+        {
+          "class_id": 9,
+          "class_name": "exit_sign",
+          "bbox_yolo": [
+            0.496094,
+            0.492969,
+            0.992188,
+            0.685937
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_027",
+      "image_path": "data/processed/test/images/Exit_138_png.rf.221804e4c52b3ddafcad36cdc01f6ee5.jpg",
+      "label_path": "data/processed/test/labels/Exit_138_png.rf.221804e4c52b3ddafcad36cdc01f6ee5.txt",
+      "classes_present": [
+        "exit_sign"
+      ],
+      "annotations": [
+        {
+          "class_id": 9,
+          "class_name": "exit_sign",
+          "bbox_yolo": [
+            0.492188,
+            0.485938,
+            0.982031,
+            0.967969
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_028",
+      "image_path": "data/processed/test/images/Exit_170_jpeg.rf.2fd4ec0b9ee6d42a508b3de4cf306bf1.jpg",
+      "label_path": "data/processed/test/labels/Exit_170_jpeg.rf.2fd4ec0b9ee6d42a508b3de4cf306bf1.txt",
+      "classes_present": [
+        "exit_sign"
+      ],
+      "annotations": [
+        {
+          "class_id": 9,
+          "class_name": "exit_sign",
+          "bbox_yolo": [
+            0.490625,
+            0.496094,
+            0.291406,
+            0.975
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_029",
+      "image_path": "data/processed/test/images/forklift_0020.jpg",
+      "label_path": "data/processed/test/labels/forklift_0020.txt",
+      "classes_present": [
+        "empty_shelf",
+        "forklift",
+        "pallet",
+        "person",
+        "safety_signage",
+        "safety_vest"
+      ],
+      "annotations": [
+        {
+          "class_id": 11,
+          "class_name": "forklift",
+          "bbox_yolo": [
+            0.377124,
+            0.67211,
+            0.321787,
+            0.382785
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.578843,
+            0.762723,
+            0.076807,
+            0.207338
+          ]
+        },
+        {
+          "class_id": 2,
+          "class_name": "safety_vest",
+          "bbox_yolo": [
+            0.31042,
+            0.624991,
+            0.042852,
+            0.102942
+          ]
+        },
+        {
+          "class_id": 8,
+          "class_name": "safety_signage",
+          "bbox_yolo": [
+            0.301528,
+            0.429238,
+            0.071963,
+            0.12324
+          ]
+        },
+        {
+          "class_id": 10,
+          "class_name": "empty_shelf",
+          "bbox_yolo": [
+            0.33791,
+            0.325578,
+            0.075195,
+            0.052207
+          ]
+        },
+        {
+          "class_id": 10,
+          "class_name": "empty_shelf",
+          "bbox_yolo": [
+            0.874751,
+            0.804046,
+            0.206162,
+            0.368266
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.193433,
+            0.578879,
+            0.059014,
+            0.100035
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.118647,
+            0.686173,
+            0.082471,
+            0.134834
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.675298,
+            0.345438,
+            0.070342,
+            0.044956
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.328208,
+            0.63803,
+            0.10915,
+            0.210245
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_030",
+      "image_path": "data/processed/test/images/forklift_0039.jpg",
+      "label_path": "data/processed/test/labels/forklift_0039.txt",
+      "classes_present": [
+        "empty_shelf",
+        "forklift",
+        "person",
+        "safety_signage",
+        "safety_vest"
+      ],
+      "annotations": [
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.513193,
+            0.619475,
+            0.071152,
+            0.12035
+          ]
+        },
+        {
+          "class_id": 2,
+          "class_name": "safety_vest",
+          "bbox_yolo": [
+            0.50834,
+            0.631795,
+            0.046895,
+            0.060893
+          ]
+        },
+        {
+          "class_id": 11,
+          "class_name": "forklift",
+          "bbox_yolo": [
+            0.505508,
+            0.665876,
+            0.13502,
+            0.508914
+          ]
+        },
+        {
+          "class_id": 8,
+          "class_name": "safety_signage",
+          "bbox_yolo": [
+            0.663169,
+            0.543354,
+            0.052549,
+            0.098581
+          ]
+        },
+        {
+          "class_id": 10,
+          "class_name": "empty_shelf",
+          "bbox_yolo": [
+            0.054775,
+            0.850009,
+            0.101875,
+            0.285622
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_031",
+      "image_path": "data/processed/test/images/forklift_0047.jpg",
+      "label_path": "data/processed/test/labels/forklift_0047.txt",
+      "classes_present": [
+        "forklift",
+        "person",
+        "safety_helmet",
+        "safety_vest"
+      ],
+      "annotations": [
+        {
+          "class_id": 2,
+          "class_name": "safety_vest",
+          "bbox_yolo": [
+            0.507935,
+            0.691243,
+            0.044463,
+            0.110193
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.513193,
+            0.683266,
+            0.071152,
+            0.178336
+          ]
+        },
+        {
+          "class_id": 11,
+          "class_name": "forklift",
+          "bbox_yolo": [
+            0.530171,
+            0.616576,
+            0.211826,
+            0.703205
+          ]
+        },
+        {
+          "class_id": 1,
+          "class_name": "safety_helmet",
+          "bbox_yolo": [
+            0.499448,
+            0.612951,
+            0.025869,
+            0.037706
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_032",
+      "image_path": "data/processed/test/images/Image112--2-_jpg.rf.9b991214b922fe3a905a07bc98a1f32d.jpg",
+      "label_path": "data/processed/test/labels/Image112--2-_jpg.rf.9b991214b922fe3a905a07bc98a1f32d.txt",
+      "classes_present": [
+        "safety_signage"
+      ],
+      "annotations": [
+        {
+          "class_id": 8,
+          "class_name": "safety_signage",
+          "bbox_yolo": [
+            0.413802,
+            0.575926,
+            0.378646,
+            0.518519
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_033",
+      "image_path": "data/processed/test/images/Image114_jpg.rf.149778a6be9a553c85b614a4e098746c.jpg",
+      "label_path": "data/processed/test/labels/Image114_jpg.rf.149778a6be9a553c85b614a4e098746c.txt",
+      "classes_present": [
+        "safety_signage"
+      ],
+      "annotations": [
+        {
+          "class_id": 8,
+          "class_name": "safety_signage",
+          "bbox_yolo": [
+            0.5375,
+            0.524074,
+            0.438542,
+            0.548148
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_034",
+      "image_path": "data/processed/test/images/Image114_jpg.rf.50b99b63337014f660a1a38b50bd36fb.jpg",
+      "label_path": "data/processed/test/labels/Image114_jpg.rf.50b99b63337014f660a1a38b50bd36fb.txt",
+      "classes_present": [
+        "safety_signage"
+      ],
+      "annotations": [
+        {
+          "class_id": 8,
+          "class_name": "safety_signage",
+          "bbox_yolo": [
+            0.5375,
+            0.524074,
+            0.438542,
+            0.548148
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_035",
+      "image_path": "data/processed/test/images/obstacle_0003.jpg",
+      "label_path": "data/processed/test/labels/obstacle_0003.txt",
+      "classes_present": [
+        "empty_shelf",
+        "forklift",
+        "obstacle",
+        "pallet"
+      ],
+      "annotations": [
+        {
+          "class_id": 11,
+          "class_name": "forklift",
+          "bbox_yolo": [
+            0.518564,
+            0.50796,
+            0.119941,
+            0.154098
+          ]
+        },
+        {
+          "class_id": 13,
+          "class_name": "obstacle",
+          "bbox_yolo": [
+            0.548101,
+            0.732688,
+            0.3079,
+            0.353152
+          ]
+        },
+        {
+          "class_id": 10,
+          "class_name": "empty_shelf",
+          "bbox_yolo": [
+            0.353872,
+            0.344194,
+            0.094873,
+            0.041804
+          ]
+        },
+        {
+          "class_id": 10,
+          "class_name": "empty_shelf",
+          "bbox_yolo": [
+            0.876592,
+            0.858695,
+            0.234512,
+            0.274483
+          ]
+        },
+        {
+          "class_id": 10,
+          "class_name": "empty_shelf",
+          "bbox_yolo": [
+            0.19186,
+            0.781646,
+            0.1271,
+            0.13324
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.126968,
+            0.674098,
+            0.097568,
+            0.13965
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.202603,
+            0.582609,
+            0.082354,
+            0.110753
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.97103,
+            0.808126,
+            0.043857,
+            0.112364
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.902104,
+            0.698179,
+            0.108311,
+            0.178179
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.818418,
+            0.585009,
+            0.084141,
+            0.102732
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_036",
+      "image_path": "data/processed/test/images/obstacle_0009.jpg",
+      "label_path": "data/processed/test/labels/obstacle_0009.txt",
+      "classes_present": [
+        "forklift",
+        "obstacle",
+        "pallet"
+      ],
+      "annotations": [
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.286743,
+            0.411655,
+            0.116357,
+            0.057776
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.288979,
+            0.539264,
+            0.102939,
+            0.049772
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.288979,
+            0.665271,
+            0.110088,
+            0.073835
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.28853,
+            0.77282,
+            0.105615,
+            0.057793
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.725327,
+            0.768004,
+            0.098467,
+            0.064203
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.74502,
+            0.656445,
+            0.128887,
+            0.05296
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.74144,
+            0.544886,
+            0.112783,
+            0.067426
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.740991,
+            0.406033,
+            0.12083,
+            0.059387
+          ]
+        },
+        {
+          "class_id": 13,
+          "class_name": "obstacle",
+          "bbox_yolo": [
+            0.518564,
+            0.766392,
+            0.281055,
+            0.243993
+          ]
+        },
+        {
+          "class_id": 11,
+          "class_name": "forklift",
+          "bbox_yolo": [
+            0.510532,
+            0.596278,
+            0.139678,
+            0.157356
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_037",
+      "image_path": "data/processed/test/images/obstacle_0011.jpg",
+      "label_path": "data/processed/test/labels/obstacle_0011.txt",
+      "classes_present": [
+        "forklift",
+        "obstacle",
+        "pallet"
+      ],
+      "annotations": [
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.772319,
+            0.735096,
+            0.154854,
+            0.078669
+          ]
+        },
+        {
+          "class_id": 11,
+          "class_name": "forklift",
+          "bbox_yolo": [
+            0.524834,
+            0.644405,
+            0.161113,
+            0.186217
+          ]
+        },
+        {
+          "class_id": 13,
+          "class_name": "obstacle",
+          "bbox_yolo": [
+            0.491714,
+            0.83542,
+            0.238096,
+            0.243975
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.26123,
+            0.432513,
+            0.149473,
+            0.060998
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.258096,
+            0.581804,
+            0.125312,
+            0.048161
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.267051,
+            0.723056,
+            0.152168,
+            0.057776
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.263022,
+            0.841839,
+            0.136943,
+            0.067426
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.274209,
+            0.926909,
+            0.128887,
+            0.060998
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.745918,
+            0.927723,
+            0.125313,
+            0.075447
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.758892,
+            0.846655,
+            0.117256,
+            0.064203
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.772319,
+            0.58662,
+            0.119053,
+            0.064203
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.778135,
+            0.447767,
+            0.145,
+            0.069019
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_038",
+      "image_path": "data/processed/test/images/obstacle_0021.jpg",
+      "label_path": "data/processed/test/labels/obstacle_0021.txt",
+      "classes_present": [
+        "empty_shelf",
+        "forklift",
+        "pallet"
+      ],
+      "annotations": [
+        {
+          "class_id": 10,
+          "class_name": "empty_shelf",
+          "bbox_yolo": [
+            0.907031,
+            0.719851,
+            0.177227,
+            0.301769
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.719062,
+            0.609089,
+            0.062656,
+            0.096322
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.301509,
+            0.437338,
+            0.056396,
+            0.054571
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.757993,
+            0.711016,
+            0.0546,
+            0.113975
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.771426,
+            0.516786,
+            0.068926,
+            0.088284
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.736069,
+            0.456594,
+            0.075186,
+            0.07704
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.168589,
+            0.533651,
+            0.196924,
+            0.060998
+          ]
+        },
+        {
+          "class_id": 11,
+          "class_name": "forklift",
+          "bbox_yolo": [
+            0.536914,
+            0.689343,
+            0.174531,
+            0.237566
+          ]
+        },
+        {
+          "class_id": 10,
+          "class_name": "empty_shelf",
+          "bbox_yolo": [
+            0.126519,
+            0.736708,
+            0.24167,
+            0.335482
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_039",
+      "image_path": "data/processed/test/images/obstacle_0035.jpg",
+      "label_path": "data/processed/test/labels/obstacle_0035.txt",
+      "classes_present": [
+        "empty_shelf",
+        "obstacle",
+        "pallet"
+      ],
+      "annotations": [
+        {
+          "class_id": 10,
+          "class_name": "empty_shelf",
+          "bbox_yolo": [
+            0.926719,
+            0.828196,
+            0.141426,
+            0.31944
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.486792,
+            0.332198,
+            0.079658,
+            0.043345
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.561973,
+            0.336208,
+            0.083242,
+            0.041734
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.486792,
+            0.437329,
+            0.079658,
+            0.032102
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.544971,
+            0.437338,
+            0.074297,
+            0.038529
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.80499,
+            0.551305,
+            0.09666,
+            0.109159
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.734277,
+            0.468643,
+            0.046543,
+            0.069019
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.118018,
+            0.593835,
+            0.201387,
+            0.094711
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.230352,
+            0.547285,
+            0.112773,
+            0.120385
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.796484,
+            0.760779,
+            0.097559,
+            0.174974
+          ]
+        },
+        {
+          "class_id": 13,
+          "class_name": "obstacle",
+          "bbox_yolo": [
+            0.540942,
+            0.789676,
+            0.363408,
+            0.39007
+          ]
+        },
+        {
+          "class_id": 10,
+          "class_name": "empty_shelf",
+          "bbox_yolo": [
+            0.10146,
+            0.839431,
+            0.196924,
+            0.30979
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_040",
+      "image_path": "data/processed/test/images/obstacle_0050.jpg",
+      "label_path": "data/processed/test/labels/obstacle_0050.txt",
+      "classes_present": [
+        "empty_shelf",
+        "obstacle",
+        "person",
+        "safety_helmet",
+        "safety_vest"
+      ],
+      "annotations": [
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.522593,
+            0.255149,
+            0.070713,
+            0.181401
+          ]
+        },
+        {
+          "class_id": 10,
+          "class_name": "empty_shelf",
+          "bbox_yolo": [
+            0.134556,
+            0.144422,
+            0.266768,
+            0.207128
+          ]
+        },
+        {
+          "class_id": 1,
+          "class_name": "safety_helmet",
+          "bbox_yolo": [
+            0.512749,
+            0.198967,
+            0.02417,
+            0.027285
+          ]
+        },
+        {
+          "class_id": 13,
+          "class_name": "obstacle",
+          "bbox_yolo": [
+            0.500215,
+            0.650823,
+            0.298066,
+            0.337093
+          ]
+        },
+        {
+          "class_id": 2,
+          "class_name": "safety_vest",
+          "bbox_yolo": [
+            0.5123,
+            0.237487,
+            0.028643,
+            0.052977
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_041",
+      "image_path": "data/processed/test/images/raw_0_000006_jpg.rf.eb188a64ebaa7869e0728f1193ad7c29.jpg",
+      "label_path": "data/processed/test/labels/raw_0_000006_jpg.rf.eb188a64ebaa7869e0728f1193ad7c29.txt",
+      "classes_present": [
+        "fire_hose"
+      ],
+      "annotations": [
+        {
+          "class_id": 4,
+          "class_name": "fire_hose",
+          "bbox_yolo": [
+            0.504883,
+            0.503906,
+            0.849609,
+            0.541016
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_042",
+      "image_path": "data/processed/test/images/raw_1_000012_jpg.rf.04e932b400f7d0af4c081fa652495819.jpg",
+      "label_path": "data/processed/test/labels/raw_1_000012_jpg.rf.04e932b400f7d0af4c081fa652495819.txt",
+      "classes_present": [
+        "fire_hose"
+      ],
+      "annotations": [
+        {
+          "class_id": 4,
+          "class_name": "fire_hose",
+          "bbox_yolo": [
+            0.496094,
+            0.496094,
+            0.719727,
+            0.629883
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_043",
+      "image_path": "data/processed/test/images/safe_0008.jpg",
+      "label_path": "data/processed/test/labels/safe_0008.txt",
+      "classes_present": [
+        "empty_shelf",
+        "forklift",
+        "pallet",
+        "spill"
+      ],
+      "annotations": [
+        {
+          "class_id": 10,
+          "class_name": "empty_shelf",
+          "bbox_yolo": [
+            0.024546,
+            0.409159,
+            0.045635,
+            0.095727
+          ]
+        },
+        {
+          "class_id": 11,
+          "class_name": "forklift",
+          "bbox_yolo": [
+            0.516147,
+            0.746988,
+            0.19499,
+            0.235832
+          ]
+        },
+        {
+          "class_id": 10,
+          "class_name": "empty_shelf",
+          "bbox_yolo": [
+            0.168433,
+            0.502811,
+            0.21583,
+            0.135954
+          ]
+        },
+        {
+          "class_id": 7,
+          "class_name": "spill",
+          "bbox_yolo": [
+            0.50959,
+            0.923161,
+            0.353535,
+            0.108214
+          ]
+        },
+        {
+          "class_id": 7,
+          "class_name": "spill",
+          "bbox_yolo": [
+            0.520034,
+            0.567356,
+            0.170186,
+            0.076217
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.88208,
+            0.764335,
+            0.16084,
+            0.054063
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.736641,
+            0.475061,
+            0.027852,
+            0.052715
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.775708,
+            0.527776,
+            0.041006,
+            0.074921
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.704917,
+            0.583984,
+            0.024736,
+            0.048529
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.74167,
+            0.640158,
+            0.039453,
+            0.063818
+          ]
+        },
+        {
+          "class_id": 5,
+          "class_name": "pallet",
+          "bbox_yolo": [
+            0.768745,
+            0.708827,
+            0.036357,
+            0.070753
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_044",
+      "image_path": "data/processed/test/images/safe_0131.jpg",
+      "label_path": "data/processed/test/labels/safe_0131.txt",
+      "classes_present": [
+        "person",
+        "safety_helmet",
+        "safety_vest",
+        "spill"
+      ],
+      "annotations": [
+        {
+          "class_id": 2,
+          "class_name": "safety_vest",
+          "bbox_yolo": [
+            0.524487,
+            0.382066,
+            0.014834,
+            0.054097
+          ]
+        },
+        {
+          "class_id": 1,
+          "class_name": "safety_helmet",
+          "bbox_yolo": [
+            0.522539,
+            0.341832,
+            0.020293,
+            0.020816
+          ]
+        },
+        {
+          "class_id": 7,
+          "class_name": "spill",
+          "bbox_yolo": [
+            0.567017,
+            0.863464,
+            0.081162,
+            0.106823
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.528779,
+            0.389002,
+            0.040586,
+            0.162309
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_045",
+      "image_path": "data/processed/test/images/site_image_116.jpg",
+      "label_path": "data/processed/test/labels/site_image_116.txt",
+      "classes_present": [
+        "machinery",
+        "person",
+        "safety_cone",
+        "safety_helmet",
+        "safety_vest",
+        "vehicle"
+      ],
+      "annotations": [
+        {
+          "class_id": 15,
+          "class_name": "safety_cone",
+          "bbox_yolo": [
+            0.264323,
+            0.734861,
+            0.040469,
+            0.118892
+          ]
+        },
+        {
+          "class_id": 15,
+          "class_name": "safety_cone",
+          "bbox_yolo": [
+            0.315286,
+            0.751537,
+            0.061458,
+            0.137733
+          ]
+        },
+        {
+          "class_id": 15,
+          "class_name": "safety_cone",
+          "bbox_yolo": [
+            0.37819,
+            0.776171,
+            0.073568,
+            0.172544
+          ]
+        },
+        {
+          "class_id": 15,
+          "class_name": "safety_cone",
+          "bbox_yolo": [
+            0.472682,
+            0.800101,
+            0.115417,
+            0.185592
+          ]
+        },
+        {
+          "class_id": 15,
+          "class_name": "safety_cone",
+          "bbox_yolo": [
+            0.696029,
+            0.84505,
+            0.21138,
+            0.281285
+          ]
+        },
+        {
+          "class_id": 15,
+          "class_name": "safety_cone",
+          "bbox_yolo": [
+            0.944115,
+            0.791398,
+            0.095937,
+            0.220378
+          ]
+        },
+        {
+          "class_id": 15,
+          "class_name": "safety_cone",
+          "bbox_yolo": [
+            0.535638,
+            0.750088,
+            0.064453,
+            0.114534
+          ]
+        },
+        {
+          "class_id": 15,
+          "class_name": "safety_cone",
+          "bbox_yolo": [
+            0.160885,
+            0.710932,
+            0.02849,
+            0.094257
+          ]
+        },
+        {
+          "class_id": 2,
+          "class_name": "safety_vest",
+          "bbox_yolo": [
+            0.096432,
+            0.621033,
+            0.088437,
+            0.13194
+          ]
+        },
+        {
+          "class_id": 1,
+          "class_name": "safety_helmet",
+          "bbox_yolo": [
+            0.112174,
+            0.515919,
+            0.056953,
+            0.034811
+          ]
+        },
+        {
+          "class_id": 15,
+          "class_name": "safety_cone",
+          "bbox_yolo": [
+            0.19237,
+            0.71529,
+            0.040469,
+            0.085542
+          ]
+        },
+        {
+          "class_id": 15,
+          "class_name": "safety_cone",
+          "bbox_yolo": [
+            0.223854,
+            0.723262,
+            0.034479,
+            0.101486
+          ]
+        },
+        {
+          "class_id": 0,
+          "class_name": "person",
+          "bbox_yolo": [
+            0.109167,
+            0.668879,
+            0.155885,
+            0.361033
+          ]
+        },
+        {
+          "class_id": 14,
+          "class_name": "machinery",
+          "bbox_yolo": [
+            0.289049,
+            0.407179,
+            0.278828,
+            0.637985
+          ]
+        },
+        {
+          "class_id": 12,
+          "class_name": "vehicle",
+          "bbox_yolo": [
+            0.563372,
+            0.573199,
+            0.56362,
+            0.297229
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_046",
+      "image_path": "data/processed/test/images/site_image_236.jpg",
+      "label_path": "data/processed/test/labels/site_image_236.txt",
+      "classes_present": [
+        "safety_cone"
+      ],
+      "annotations": [
+        {
+          "class_id": 15,
+          "class_name": "safety_cone",
+          "bbox_yolo": [
+            0.262854,
+            0.479248,
+            0.13146,
+            0.332035
+          ]
+        },
+        {
+          "class_id": 15,
+          "class_name": "safety_cone",
+          "bbox_yolo": [
+            0.627264,
+            0.695996,
+            0.204912,
+            0.481372
+          ]
+        },
+        {
+          "class_id": 15,
+          "class_name": "safety_cone",
+          "bbox_yolo": [
+            0.13236,
+            0.244358,
+            0.154661,
+            0.430619
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_047",
+      "image_path": "data/processed/test/images/site_image_239.jpg",
+      "label_path": "data/processed/test/labels/site_image_239.txt",
+      "classes_present": [
+        "machinery",
+        "safety_cone"
+      ],
+      "annotations": [
+        {
+          "class_id": 14,
+          "class_name": "machinery",
+          "bbox_yolo": [
+            0.489621,
+            0.632983,
+            0.065881,
+            0.140652
+          ]
+        },
+        {
+          "class_id": 15,
+          "class_name": "safety_cone",
+          "bbox_yolo": [
+            0.721443,
+            0.635882,
+            0.197629,
+            0.523406
+          ]
+        },
+        {
+          "class_id": 14,
+          "class_name": "machinery",
+          "bbox_yolo": [
+            0.18624,
+            0.559758,
+            0.218794,
+            0.327681
+          ]
+        },
+        {
+          "class_id": 14,
+          "class_name": "machinery",
+          "bbox_yolo": [
+            0.341585,
+            0.627186,
+            0.104932,
+            0.187029
+          ]
+        },
+        {
+          "class_id": 14,
+          "class_name": "machinery",
+          "bbox_yolo": [
+            0.406247,
+            0.640954,
+            0.053686,
+            0.156594
+          ]
+        },
+        {
+          "class_id": 14,
+          "class_name": "machinery",
+          "bbox_yolo": [
+            0.551843,
+            0.611969,
+            0.061816,
+            0.176884
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V_IMG_048",
+      "image_path": "data/processed/test/images/spill_0002.jpg",
+      "label_path": "data/processed/test/labels/spill_0002.txt",
+      "classes_present": [
+        "empty_shelf",
+        "forklift",
+        "spill"
+      ],
+      "annotations": [
+        {
+          "class_id": 11,
+          "class_name": "forklift",
+          "bbox_yolo": [
+            0.5146,
+            0.506926,
+            0.125293,
+            0.166567
+          ]
+        },
+        {
+          "class_id": 10,
+          "class_name": "empty_shelf",
+          "bbox_yolo": [
+            0.879536,
+            0.828389,
+            0.192959,
+            0.287741
+          ]
+        },
+        {
+          "class_id": 7,
+          "class_name": "spill",
+          "bbox_yolo": [
+            0.526333,
+            0.764667,
+            0.230947,
+            0.274869
+          ]
+        },
+        {
+          "class_id": 10,
+          "class_name": "empty_shelf",
+          "bbox_yolo": [
+            0.205181,
+            0.735193,
+            0.089736,
+            0.129019
+          ]
+        }
+      ]
+    }
+  ],
+  "videos": [
+    {
+      "id": "V_VID_001",
+      "video_path": "data/sample_videos/warehouse1.mp4",
+      "scene": "warehouse_interior",
+      "expected_classes": [
+        "person",
+        "pallets",
+        "forklift"
+      ],
+      "ground_truth_unique_persons": 7,
+      "notes": "Primary unique-person ByteTrack benchmark clip (manual ground truth = 7)."
+    },
+    {
+      "id": "V_VID_002",
+      "video_path": "data/sample_videos/warehouse2.mp4",
+      "scene": "warehouse_loading_aisle",
+      "expected_classes": [
+        "person",
+        "pallets",
+        "safety_vest"
+      ],
+      "notes": "Multi-person warehouse aisle movement and pallet staging."
+    },
+    {
+      "id": "V_VID_003",
+      "video_path": "data/sample_videos/constructionsite1.mp4",
+      "scene": "construction_site_active",
+      "expected_classes": [
+        "person",
+        "safety_helmet",
+        "safety_vest",
+        "machinery"
+      ],
+      "notes": "Active PPE and heavy machinery monitoring."
+    },
+    {
+      "id": "V_VID_004",
+      "video_path": "data/sample_videos/constructionsite2.mp4",
+      "scene": "construction_site_perimeter",
+      "expected_classes": [
+        "person",
+        "safety_helmet",
+        "vehicle"
+      ],
+      "notes": "Site perimeter and vehicle traffic safety."
+    },
+    {
+      "id": "V_VID_005",
+      "video_path": "data/sample_videos/constructionsite3.mp4",
+      "scene": "construction_site_work_zone",
+      "expected_classes": [
+        "person",
+        "safety_helmet",
+        "safety_vest",
+        "obstacle"
+      ],
+      "notes": "Work-zone PPE compliance and walkway obstruction check."
+    },
+    {
+      "id": "V_VID_006",
+      "video_path": "data/sample_videos/constructionsite4.mp4",
+      "scene": "construction_site_equipment",
+      "expected_classes": [
+        "person",
+        "machinery",
+        "safety_cone"
+      ],
+      "notes": "Equipment exclusion zone and perimeter cone safety."
+    }
   ]
 }

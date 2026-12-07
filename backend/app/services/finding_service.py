@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import NotFoundError
 from app.models.inspections_media import Inspection
 from app.models.knowledge_compliance import Finding, Rule
+from app.models.users_sites import SiteMembership, User
 from app.schemas.findings import FindingCreate, FindingResponse, FindingUpdate
 
 
@@ -11,11 +12,19 @@ class FindingService:
     """Service handling compliance findings and defect outcomes."""
 
     @classmethod
-    def get_finding(cls, db: Session, finding_id: uuid.UUID) -> FindingResponse:
-        """Fetch a specific compliance finding by UUID."""
+    def get_finding(
+        cls, db: Session, finding_id: uuid.UUID, current_user: Optional[User] = None
+    ) -> FindingResponse:
+        """Fetch a specific compliance finding by UUID with site access verification."""
         finding = db.query(Finding).filter(Finding.id == finding_id).first()
         if not finding:
             raise NotFoundError(message=f"Finding '{finding_id}' not found.")
+        if current_user is not None:
+            from app.api.deps import verify_site_access
+
+            inspection = db.query(Inspection).filter(Inspection.id == finding.inspection_id).first()
+            if inspection is not None:
+                verify_site_access(inspection.site_id, current_user, db)
         return FindingResponse.model_validate(finding)
 
     @classmethod
@@ -23,14 +32,25 @@ class FindingService:
         cls,
         db: Session,
         *,
+        current_user: Optional[User] = None,
         inspection_id: Optional[uuid.UUID] = None,
         status: Optional[str] = None,
         severity: Optional[str] = None,
         limit: int = 50,
         offset: int = 0,
     ) -> Tuple[List[FindingResponse], int]:
-        """List compliance findings with optional filters."""
+        """List compliance findings scoped by site access for non-privileged roles."""
         query = db.query(Finding)
+        if current_user is not None and (current_user.role or "").lower() not in ("admin", "manager", "supervisor"):
+            member_site_ids = [
+                row[0]
+                for row in db.query(SiteMembership.site_id)
+                .filter(SiteMembership.user_id == current_user.id)
+                .all()
+            ]
+            query = query.join(Inspection, Finding.inspection_id == Inspection.id).filter(
+                Inspection.site_id.in_(member_site_ids) if member_site_ids else False
+            )
         if inspection_id:
             query = query.filter(Finding.inspection_id == inspection_id)
         if status:
@@ -43,11 +63,17 @@ class FindingService:
         return [FindingResponse.model_validate(f) for f in findings], total
 
     @classmethod
-    def create_finding(cls, db: Session, payload: FindingCreate) -> FindingResponse:
-        """Create a new finding linked to an inspection and rule."""
+    def create_finding(
+        cls, db: Session, payload: FindingCreate, current_user: Optional[User] = None
+    ) -> FindingResponse:
+        """Create a new finding linked to an inspection and rule after verifying site access."""
         inspection = db.query(Inspection).filter(Inspection.id == payload.inspection_id).first()
         if not inspection:
             raise NotFoundError(message=f"Inspection '{payload.inspection_id}' not found.")
+        if current_user is not None:
+            from app.api.deps import verify_site_access
+
+            verify_site_access(inspection.site_id, current_user, db)
 
         rule = db.query(Rule).filter(Rule.id == payload.rule_id).first()
         if not rule:

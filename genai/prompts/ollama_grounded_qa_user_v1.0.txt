@@ -1,0 +1,10 @@
+USER QUESTION:
+{question}
+
+RETRIEVED DOCUMENT PASSAGES:
+{context}
+
+Answer the question using only the passages above.
+
+Cite factual claims using the supplied source labels.
+If the evidence is insufficient, say so explicitly.

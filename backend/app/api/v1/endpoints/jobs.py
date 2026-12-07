@@ -22,12 +22,13 @@ def list_jobs(
     status: Optional[str] = Query(None, description="Filter by status (queued, processing, completed, failed)"),
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
-    _user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[JobResponse]:
     """List asynchronous processing jobs."""
     items, total = JobService.list_jobs(
         db,
+        current_user=current_user,
         inspection_id=inspection_id,
         status=status,
         limit=limit,
@@ -44,11 +45,11 @@ def list_jobs(
 )
 def get_job_status(
     job_id: uuid.UUID,
-    _user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> JobResponse:
     """Retrieve job progress and status by UUID."""
-    return JobService.get_job(db, job_id)
+    return JobService.get_job(db, job_id, current_user=current_user)
 
 
 @router.post(
@@ -60,8 +61,8 @@ def get_job_status(
 )
 def enqueue_job(
     payload: JobCreate,
-    _user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> JobResponse:
     """Trigger an async processing job."""
-    return JobService.create_job(db, payload)
+    return JobService.create_job(db, payload, current_user=current_user)

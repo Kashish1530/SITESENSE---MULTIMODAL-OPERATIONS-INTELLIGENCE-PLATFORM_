@@ -66,6 +66,40 @@ export type InspectionEvidence = {
     uploadedByUserId: string
     uploadedAt: string
     previewUrl?: string
+    annotatedPreviewUrl?: string
+    isAnnotated?: boolean
+}
+
+export type InspectionDetectionItem = {
+    id: string
+    mediaId: string
+    className: string
+    bbox: number[]
+    confidence: number
+    zone?: string | null
+    frameNo?: number | null
+}
+
+export type InspectionExtractionItem = {
+    id: string
+    mediaId: string
+    fieldName: string
+    value: string
+    confidence: number
+    status?: string
+    reviewedBy?: string | null
+}
+
+export type InspectionReportData = {
+    id: string
+    inspectionId: string
+    title?: string
+    summary: string
+    passRate?: number | null
+    status?: string
+    fileUrl?: string
+    filePath?: string
+    generatedAt?: string
 }
 
 export type InspectionObservation = {
@@ -81,6 +115,10 @@ export type InspectionFinding = {
     id: string
     inspectionId: string
     questionId?: string
+    ruleId?: string
+    ruleName?: string
+    ruleStatus?: 'pass' | 'fail' | 'review' | string
+    evidenceIds?: string[]
     title: string
     description: string
     location: string

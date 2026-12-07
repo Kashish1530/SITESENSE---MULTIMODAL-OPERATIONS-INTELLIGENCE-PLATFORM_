@@ -2,6 +2,7 @@
 
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -10,6 +11,20 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).resolve().parent
 BACKEND_DIR = ROOT_DIR / "backend"
 FRONTEND_DIR = ROOT_DIR / "frontend"
+
+
+def _wait_for_port(host: str, port: int, proc: subprocess.Popen, timeout_s: float = 45.0) -> bool:
+    """Wait until TCP port accepts connections or backend exits."""
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            return False
+        try:
+            with socket.create_connection((host, port), timeout=0.5):
+                return True
+        except OSError:
+            time.sleep(0.25)
+    return False
 
 
 def main() -> int:
@@ -22,6 +37,13 @@ def main() -> int:
     print("Press Ctrl+C to stop both services.\n")
 
     backend_proc = subprocess.Popen(backend_cmd, cwd=str(BACKEND_DIR))
+    print("Waiting for backend API on http://localhost:8000 before starting frontend...")
+    ready = _wait_for_port("127.0.0.1", 8000, backend_proc, timeout_s=45.0)
+    if backend_proc.poll() is not None:
+        print(f"Backend exited with code {backend_proc.returncode} during startup.")
+        return backend_proc.returncode or 1
+    if not ready:
+        print("Warning: Backend port 8000 not open yet; starting frontend anyway.")
     frontend_proc = subprocess.Popen(frontend_cmd, cwd=str(FRONTEND_DIR))
 
     def shutdown(*_args) -> None:

@@ -67,7 +67,12 @@ class SiteService:
         )
 
     @classmethod
-    def create_site(cls, db: Session, payload: SiteCreate) -> SiteResponse:
+    def create_site(
+        cls,
+        db: Session,
+        payload: SiteCreate,
+        actor_user_id: Optional[uuid.UUID] = None,
+    ) -> SiteResponse:
         """Create a new physical site (Admin only)."""
         existing = db.query(Site).filter(Site.name == payload.name.strip()).first()
         if existing:
@@ -81,12 +86,34 @@ class SiteService:
             metadata_json=payload.metadata_json,
         )
         db.add(site)
+        db.flush()
+        from app.services.audit_service import AuditService
+
+        AuditService.record_event(
+            db,
+            action="create_site",
+            entity_type="site",
+            entity_id=site.id,
+            user_id=actor_user_id,
+            details={
+                "name": site.name,
+                "type": site.type,
+                "location": site.location,
+                "active": site.active,
+            },
+        )
         db.commit()
         db.refresh(site)
         return SiteResponse.model_validate(site)
 
     @classmethod
-    def update_site(cls, db: Session, site_id: uuid.UUID, payload: SiteUpdate) -> SiteResponse:
+    def update_site(
+        cls,
+        db: Session,
+        site_id: uuid.UUID,
+        payload: SiteUpdate,
+        actor_user_id: Optional[uuid.UUID] = None,
+    ) -> SiteResponse:
         """Update existing site details."""
         site = db.query(Site).filter(Site.id == site_id).first()
         if not site:
@@ -103,6 +130,19 @@ class SiteService:
         if payload.metadata_json is not None:
             site.metadata_json = payload.metadata_json
 
+        from app.services.audit_service import AuditService
+
+        AuditService.record_event(
+            db,
+            action="update_site",
+            entity_type="site",
+            entity_id=site.id,
+            user_id=actor_user_id,
+            details={
+                "name": site.name,
+                "updated_fields": payload.model_dump(exclude_unset=True, mode="json"),
+            },
+        )
         db.commit()
         db.refresh(site)
         return SiteResponse.model_validate(site)

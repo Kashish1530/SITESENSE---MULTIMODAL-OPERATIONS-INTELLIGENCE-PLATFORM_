@@ -1,5 +1,6 @@
 
 import os
+import sys
 from pathlib import Path
 
 import psycopg2
@@ -12,11 +13,16 @@ from sentence_transformers import SentenceTransformer
 # --------------------------------------------------
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_BACKEND_DIR = str(PROJECT_ROOT / "backend")
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
+
+from app.config.settings import get_settings as _get_settings
 
 load_dotenv(PROJECT_ROOT / "backend" / ".env")
 load_dotenv(PROJECT_ROOT / ".env")
 
-MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
+MODEL_NAME = _get_settings().EMBEDDING_MODEL
 
 model = SentenceTransformer(MODEL_NAME)
 
@@ -29,7 +35,10 @@ model = SentenceTransformer(MODEL_NAME)
 def get_connection():
     db_url = os.getenv("DATABASE_URL")
     if db_url and not os.getenv("DB_HOST"):
-        return psycopg2.connect(db_url, connect_timeout=15)
+        return psycopg2.connect(
+            db_url.replace("postgresql+psycopg2", "postgresql"),
+            connect_timeout=15,
+        )
     return psycopg2.connect(
         host=os.getenv("DB_HOST"),
         port=os.getenv("DB_PORT", "5432"),
@@ -63,12 +72,22 @@ def generate_query_embedding(query: str):
 
 def semantic_search(
     query: str,
-    top_k: int = 5,
+    top_k: int | None = None,
     document_type: str | None = None
 ):
-
+    """
+    Search vector embeddings across permanent `policy_chunks` and active (<30 days)
+    Upload-section `document_chunks`.
+    """
+    if top_k is None:
+        top_k = _get_settings().RETRIEVAL_TOP_K
     if not isinstance(top_k, int) or not 1 <= top_k <= 100:
         raise ValueError("top_k must be an integer between 1 and 100.")
+
+    if document_type is not None and document_type not in ("policy", "handbook", "document"):
+        raise ValueError(
+            "document_type must be 'policy', 'handbook', 'document', or None."
+        )
 
     query_vector = generate_query_embedding(query)
 
@@ -76,39 +95,81 @@ def semantic_search(
         "[" + ",".join(str(float(x)) for x in query_vector) + "]"
     )
 
-    sql = """
+    policy_select = """
         SELECT
-            dc.doc_chunk_id::text,
-            dc.doc_id,
-            CASE WHEN dc.doc_id ILIKE 'SHB-%%' THEN 'handbook' ELSE 'policy' END AS document_type,
+            pc.policy_chunk_id::text AS chunk_id,
+            pc.policy_id::text AS document_id,
+            'policy'::text AS source_type,
+            'policy'::text AS document_type,
+            p.title AS document_title,
+            p.source_file AS source_file,
+            p.file_path AS file_path,
+            pc.page_number AS page_number,
+            pc.chunk_index AS chunk_index,
+            pc.section_heading AS section_heading,
+            pc.content AS content,
+            (pc.embeddings <=> %s::vector) AS distance,
+            1 - (pc.embeddings <=> %s::vector) AS similarity
+        FROM policy_chunks pc
+        JOIN policies p ON pc.policy_id = p.policy_id
+        WHERE pc.embeddings IS NOT NULL
+          AND COALESCE(p.status, 'active') = 'active'
+    """
+
+    document_select = """
+        SELECT
+            dc.doc_chunk_id::text AS chunk_id,
+            dc.doc_id AS document_id,
+            'document'::text AS source_type,
+            'document'::text AS document_type,
+            COALESCE(d.title, dc.doc_id) AS document_title,
             COALESCE(d.source_file, dc.doc_id) AS source_file,
-            dc.page_number,
-            dc.doc_index,
-            dc.content,
+            d.file_path AS file_path,
+            dc.page_number AS page_number,
+            dc.doc_index AS chunk_index,
+            dc.section_heading AS section_heading,
+            dc.content AS content,
+            (dc.embeddings <=> %s::vector) AS distance,
             1 - (dc.embeddings <=> %s::vector) AS similarity
         FROM document_chunks dc
         LEFT JOIN document d ON dc.doc_id = d.doc_id
+        WHERE dc.embeddings IS NOT NULL
+          AND dc.created_at >= NOW() - INTERVAL '30 days'
     """
 
-    params = [vector_string]
+    if document_type == "policy":
+        inner_sql = policy_select
+        params = [vector_string, vector_string, top_k]
+    elif document_type == "document":
+        inner_sql = document_select
+        params = [vector_string, vector_string, top_k]
+    elif document_type == "handbook":
+        inner_sql = document_select + " AND dc.doc_id ILIKE 'SHB-%%'"
+        params = [vector_string, vector_string, top_k]
+    else:
+        inner_sql = f"{policy_select}\n        UNION ALL\n        {document_select}"
+        params = [vector_string, vector_string, vector_string, vector_string, top_k]
 
-    if document_type is not None:
-        if document_type not in ("policy", "handbook"):
-            raise ValueError(
-                "document_type must be 'policy', 'handbook', or None."
-            )
-
-        if document_type == "handbook":
-            sql += " WHERE dc.doc_id ILIKE 'SHB-%%'"
-        else:
-            sql += " WHERE dc.doc_id NOT ILIKE 'SHB-%%'"
-
-    sql += """
-        ORDER BY dc.embeddings <=> %s::vector
+    sql = f"""
+        SELECT
+            chunk_id,
+            document_id,
+            source_type,
+            document_type,
+            document_title,
+            source_file,
+            file_path,
+            page_number,
+            chunk_index,
+            section_heading,
+            content,
+            similarity
+        FROM (
+            {inner_sql}
+        ) combined
+        ORDER BY distance ASC
         LIMIT %s;
     """
-
-    params.extend([vector_string, top_k])
 
     connection = None
 
@@ -129,12 +190,16 @@ def semantic_search(
             results.append({
                 "chunk_id": row[0],
                 "document_id": row[1],
-                "document_type": row[2],
-                "source_file": row[3],
-                "page_number": row[4],
-                "chunk_index": row[5],
-                "text": row[6],
-                "similarity": float(row[7]),
+                "source_type": row[2],
+                "document_type": row[3],
+                "document_title": row[4],
+                "source_file": row[5],
+                "file_path": row[6],
+                "page_number": row[7],
+                "chunk_index": row[8],
+                "section_heading": row[9],
+                "text": row[10],
+                "similarity": float(row[11]),
             })
 
         return results

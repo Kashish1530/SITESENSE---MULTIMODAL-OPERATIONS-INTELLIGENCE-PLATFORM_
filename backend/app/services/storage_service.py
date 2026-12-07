@@ -1,13 +1,15 @@
+from datetime import datetime, timezone
 import hashlib
 import logging
 import os
 from pathlib import Path
 import re
+import socket
 import time
 from typing import Any, Callable, Dict, Optional, Tuple, TypeVar
 import uuid
 from fastapi import UploadFile
-from PIL import Image
+from PIL import ExifTags, Image
 from app.config.settings import get_settings
 from app.core.exceptions import BadRequestError, InternalServerError
 
@@ -18,7 +20,7 @@ T = TypeVar("T")
 
 # Allowed extensions and classification
 ALLOWED_EXTENSIONS: Dict[str, str] = {
-    # Images
+    # Images & scanned images
     ".jpg": "image",
     ".jpeg": "image",
     ".png": "image",
@@ -33,11 +35,18 @@ ALLOWED_EXTENSIONS: Dict[str, str] = {
     ".webm": "video",
     # Documents & Spreadsheets
     ".pdf": "doc",
+    ".docx": "doc",
+    ".doc": "doc",
     ".xlsx": "doc",
+    ".xlsm": "doc",
     ".xls": "doc",
     ".csv": "doc",
+    ".tsv": "doc",
     ".json": "doc",
     ".txt": "doc",
+    ".md": "doc",
+    ".log": "doc",
+    ".rtf": "doc",
 }
 
 # Default MIME type mapping fallback
@@ -47,15 +56,25 @@ MIME_TYPE_MAPPING: Dict[str, str] = {
     ".png": "image/png",
     ".webp": "image/webp",
     ".bmp": "image/bmp",
+    ".tiff": "image/tiff",
     ".mp4": "video/mp4",
     ".mov": "video/quicktime",
     ".avi": "video/x-msvideo",
+    ".mkv": "video/x-matroska",
+    ".webm": "video/webm",
     ".pdf": "application/pdf",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".doc": "application/msword",
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".xlsm": "application/vnd.ms-excel.sheet.macroEnabled.12",
     ".xls": "application/vnd.ms-excel",
     ".csv": "text/csv",
+    ".tsv": "text/tab-separated-values",
     ".json": "application/json",
     ".txt": "text/plain",
+    ".md": "text/markdown",
+    ".log": "text/plain",
+    ".rtf": "application/rtf",
 }
 
 
@@ -68,7 +87,7 @@ class StorageService:
         self.max_size_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
         self.minio_bucket = settings.MINIO_BUCKET_NAME
         self._last_minio_attempt_ts: float = 0.0
-        self._minio_retry_cooldown_s: float = 5.0
+        self._minio_retry_cooldown_s: float = 30.0
 
         # MinIO S3 Object Storage Client (lazy-reconnectable so startup ordering never disables MinIO permanently)
         self.minio_client = None
@@ -88,6 +107,16 @@ class StorageService:
 
         self._last_minio_attempt_ts = now
         try:
+            endpoint_clean = re.sub(r"^https?://", "", str(settings.MINIO_ENDPOINT or "localhost:9000")).split("/")[0]
+            if ":" in endpoint_clean:
+                host, port_str = endpoint_clean.rsplit(":", 1)
+                port = int(port_str)
+            else:
+                host = endpoint_clean
+                port = 443 if settings.MINIO_SECURE else 9000
+            with socket.create_connection((host, port), timeout=0.3):
+                pass
+
             from minio import Minio
 
             client = Minio(
@@ -103,6 +132,12 @@ class StorageService:
                 f"Connected to MinIO at {settings.MINIO_ENDPOINT}, bucket: '{self.minio_bucket}'"
             )
             return self.minio_client
+        except OSError:
+            logger.info(
+                f"MinIO not running at {settings.MINIO_ENDPOINT}; using local storage fallback."
+            )
+            self.minio_client = None
+            return None
         except Exception as e:
             logger.warning(
                 f"Could not connect to MinIO ({e}). Falling back to local storage for now; will retry."
@@ -133,9 +168,9 @@ class StorageService:
 
     @staticmethod
     def _to_minio_key(relative_path: str) -> str:
-        """Map a relative storage path to its MinIO object key, preserving chat/ vs inspections/ prefixes."""
+        """Map a relative storage path to its MinIO object key, preserving chat/, policies/, and inspections/ prefixes."""
         clean_key = relative_path.replace("\\", "/").lstrip("/")
-        if clean_key.startswith(("inspections/", "chat/")):
+        if clean_key.startswith(("inspections/", "chat/", "policies/")):
             return clean_key
         return f"inspections/{clean_key}"
 
@@ -172,12 +207,134 @@ class StorageService:
             )
         return target
 
+    @staticmethod
+    def _to_float(val: Any) -> Optional[float]:
+        """Convert EXIF IFDRational / tuple / numeric values safely to float."""
+        try:
+            if isinstance(val, tuple) and len(val) == 2 and val[1]:
+                return float(val[0]) / float(val[1])
+            return float(val)
+        except Exception:
+            return None
+
+    @classmethod
+    def _dms_to_decimal(cls, coords: Any, ref: Any) -> Optional[float]:
+        """Convert EXIF GPS DMS (deg, min, sec) + hemisphere ref (N/S/E/W) into signed decimal degrees."""
+        if not coords or len(coords) < 3:
+            return None
+        d = cls._to_float(coords[0])
+        m = cls._to_float(coords[1])
+        s = cls._to_float(coords[2])
+        if d is None or m is None or s is None:
+            return None
+        dec = d + (m / 60.0) + (s / 3600.0)
+        ref_str = str(ref or "").strip().upper()
+        if ref_str in ("S", "W"):
+            dec = -abs(dec)
+        return round(dec, 6)
+
+    @classmethod
+    def _extract_image_exif(cls, img: Image.Image) -> Dict[str, Any]:
+        """Extract device Make/Model, captured_at timestamp, and GPS coordinates from image EXIF tags."""
+        extracted: Dict[str, Any] = {}
+        try:
+            exif = img.getexif()
+            if not exif:
+                return extracted
+
+            tag_map = {ExifTags.TAGS.get(k, k): v for k, v in exif.items()}
+            make = str(tag_map.get("Make") or "").strip()
+            model = str(tag_map.get("Model") or "").strip()
+            software = str(tag_map.get("Software") or "").strip()
+
+            if make:
+                extracted["device_make"] = make
+            if model:
+                extracted["device_model"] = model
+            if software:
+                extracted["device_software"] = software
+            if model or make:
+                if make and model and make.lower() not in model.lower():
+                    extracted["exif_device"] = f"{make} {model}".strip()
+                else:
+                    extracted["exif_device"] = model or make
+
+            # EXIF IFD (tag 0x8769) holds DateTimeOriginal / DateTimeDigitized
+            dt_str = tag_map.get("DateTime")
+            try:
+                exif_ifd = exif.get_ifd(0x8769)
+                if exif_ifd:
+                    sub_map = {ExifTags.TAGS.get(k, k): v for k, v in exif_ifd.items()}
+                    dt_str = sub_map.get("DateTimeOriginal") or sub_map.get("DateTimeDigitized") or dt_str
+            except Exception:
+                pass
+            if dt_str:
+                raw_dt = str(dt_str).strip()
+                try:
+                    parsed_dt = datetime.strptime(raw_dt, "%Y:%m:%d %H:%M:%S").replace(tzinfo=timezone.utc)
+                    extracted["exif_captured_at"] = parsed_dt.isoformat()
+                except ValueError:
+                    extracted["exif_captured_at"] = raw_dt
+
+            # GPS IFD (tag 0x8825)
+            gps_raw = None
+            try:
+                gps_raw = exif.get_ifd(0x8825)
+            except Exception:
+                gps_raw = tag_map.get("GPSInfo")
+
+            if isinstance(gps_raw, dict) and gps_raw:
+                gps_tags = {ExifTags.GPSTAGS.get(k, k): v for k, v in gps_raw.items()}
+                lat = cls._dms_to_decimal(gps_tags.get("GPSLatitude"), gps_tags.get("GPSLatitudeRef"))
+                lng = cls._dms_to_decimal(gps_tags.get("GPSLongitude"), gps_tags.get("GPSLongitudeRef"))
+                alt = cls._to_float(gps_tags.get("GPSAltitude"))
+                if lat is not None and lng is not None:
+                    gps_obj: Dict[str, Any] = {
+                        "latitude": lat,
+                        "longitude": lng,
+                        "source": "exif",
+                    }
+                    if alt is not None:
+                        alt_ref = gps_tags.get("GPSAltitudeRef")
+                        gps_obj["altitude_m"] = round(-abs(alt) if alt_ref in (1, b"\x01") else alt, 2)
+                    extracted["gps"] = gps_obj
+                    extracted["gps_latitude"] = lat
+                    extracted["gps_longitude"] = lng
+        except Exception:
+            pass
+        return extracted
+
+    @staticmethod
+    def _infer_device_type(
+        explicit_device: Optional[str],
+        exif_info: Dict[str, Any],
+        user_agent: Optional[str],
+    ) -> str:
+        """Resolve canonical device_type from explicit form value, EXIF camera tags, or HTTP User-Agent."""
+        if explicit_device and str(explicit_device).strip():
+            return str(explicit_device).strip()
+        if exif_info.get("exif_device"):
+            return str(exif_info["exif_device"])
+        ua = (user_agent or "").lower()
+        if "iphone" in ua or "ipad" in ua or "ios" in ua:
+            return "mobile_ios"
+        if "android" in ua:
+            return "mobile_android"
+        if "mobile" in ua:
+            return "mobile_device"
+        if any(tok in ua for tok in ("mozilla/", "chrome/", "safari/", "edg/", "firefox/")):
+            return "desktop_browser"
+        if ua:
+            return "api_client"
+        return "unknown"
+
     def save_file_stream(
         self,
         file: UploadFile,
         inspection_id: uuid.UUID,
+        capture_metadata: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Stream an uploaded file to disk with size checks, hashing, and metadata extraction."""
+        """Stream an uploaded file to disk with size checks, hashing, EXIF GPS/device & capture metadata extraction."""
         original_name = file.filename or "upload"
         sanitized = self.sanitize_filename(original_name)
         media_type, mime_type = self.validate_file_metadata(sanitized, file.content_type)
@@ -227,12 +384,20 @@ class StorageService:
                 detail={"error": str(e)},
             )
 
+        capture_info = capture_metadata or {}
+        now_iso = datetime.now(timezone.utc).isoformat()
         metadata: Dict[str, Any] = {
             "sha256": hasher.hexdigest(),
             "original_filename": original_name,
+            "uploaded_at": now_iso,
         }
+        if capture_info.get("site_id"):
+            metadata["site_id"] = str(capture_info["site_id"])
+        if capture_info.get("uploaded_by"):
+            metadata["uploaded_by"] = str(capture_info["uploaded_by"])
 
-        # Extract image dimensions if image
+        # Extract image dimensions, EXIF GPS coordinates, camera/device, and capture timestamp
+        exif_info: Dict[str, Any] = {}
         if media_type == "image":
             try:
                 with Image.open(target_path) as img:
@@ -240,8 +405,38 @@ class StorageService:
                     metadata["height"] = img.height
                     metadata["format"] = img.format
                     metadata["color_mode"] = img.mode
+                    exif_info = self._extract_image_exif(img)
+                    metadata.update(exif_info)
             except Exception:
                 # If Pillow cannot parse metadata, continue without crashing
+                pass
+
+        # Resolve device_type, captured_at, and GPS coordinates (explicit capture params override EXIF)
+        metadata["device_type"] = self._infer_device_type(
+            capture_info.get("device_type"),
+            exif_info,
+            capture_info.get("user_agent"),
+        )
+        metadata["captured_at"] = (
+            capture_info.get("captured_at")
+            or exif_info.get("exif_captured_at")
+            or now_iso
+        )
+
+        req_lat = capture_info.get("gps_latitude")
+        req_lng = capture_info.get("gps_longitude")
+        if req_lat is not None and req_lng is not None:
+            try:
+                lat_val = round(float(req_lat), 6)
+                lng_val = round(float(req_lng), 6)
+                metadata["gps_latitude"] = lat_val
+                metadata["gps_longitude"] = lng_val
+                metadata["gps"] = {
+                    "latitude": lat_val,
+                    "longitude": lng_val,
+                    "source": "client",
+                }
+            except (TypeError, ValueError):
                 pass
 
         # Stream binary object into MinIO

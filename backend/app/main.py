@@ -1,3 +1,4 @@
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncGenerator
@@ -9,10 +10,77 @@ from app.config.settings import get_settings
 from app.core.handlers import register_exception_handlers
 from app.core.logging import get_logger, setup_logging
 from app.core.middleware import RequestLoggingMiddleware
-from app.db.session import check_database_connection
+from app.core.openapi import configure_openapi
+from app.db.session import SessionLocal, check_database_connection, engine
+from sqlalchemy import inspect as sa_inspect, text
 
 settings = get_settings()
 logger = get_logger("app.main")
+
+
+def _run_document_retention_cleanup() -> None:
+    """Purge expired (>30 days) rows from document_chunks and orphaned document records."""
+    db = SessionLocal()
+    try:
+        from app.services.document_ingestion_service import DocumentIngestionService
+
+        DocumentIngestionService.cleanup_expired_document_chunks(db)
+    except Exception as exc:
+        logger.warning(f"Document retention cleanup skipped: {exc}")
+    finally:
+        db.close()
+
+
+def _ensure_media_columns() -> None:
+    """Idempotently ensure `media.metadata` and `media.site_id` (plus backfill/index) exist in older DBs."""
+    try:
+        inspector = sa_inspect(engine)
+        if not inspector.has_table("media"):
+            return
+        cols = {c["name"] for c in inspector.get_columns("media")}
+        is_pg = "postgres" in engine.dialect.name.lower()
+
+        with engine.begin() as conn:
+            if "metadata" not in cols:
+                conn.execute(text(
+                    "ALTER TABLE media ADD COLUMN IF NOT EXISTS metadata JSONB DEFAULT '{}'::jsonb"
+                    if is_pg
+                    else "ALTER TABLE media ADD COLUMN metadata JSON"
+                ))
+                logger.info("Added missing `media.metadata` column.")
+
+            if "site_id" not in cols:
+                conn.execute(text(
+                    "ALTER TABLE media ADD COLUMN IF NOT EXISTS site_id UUID REFERENCES sites(site_id) ON DELETE CASCADE"
+                    if is_pg
+                    else "ALTER TABLE media ADD COLUMN site_id CHAR(36)"
+                ))
+                if is_pg:
+                    conn.execute(text(
+                        """
+                        UPDATE media m
+                        SET site_id = i.site_id
+                        FROM inspections i
+                        WHERE m.inspection_id = i.inspection_id
+                          AND m.site_id IS NULL
+                        """
+                    ))
+                    conn.execute(text(
+                        "CREATE INDEX IF NOT EXISTS ix_media_site_created ON media (site_id, created_at)"
+                    ))
+                else:
+                    conn.execute(text(
+                        """
+                        UPDATE media
+                        SET site_id = (
+                            SELECT i.site_id FROM inspections i WHERE i.inspection_id = media.inspection_id
+                        )
+                        WHERE site_id IS NULL
+                        """
+                    ))
+                logger.info("Added and backfilled missing `media.site_id` column.")
+    except Exception as exc:
+        logger.warning(f"Media schema check skipped: {exc}")
 
 
 @asynccontextmanager
@@ -28,8 +96,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.info(
             f"Database connected successfully: {db_status['dialect']} (latency: {db_status['latency_ms']}ms)"
         )
+        _ensure_media_columns()
     else:
         logger.error(f"Database connection failed on startup: {db_status.get('error')}")
+
+    stop_event = threading.Event()
+
+    def _retention_loop() -> None:
+        if db_status.get("connected"):
+            _run_document_retention_cleanup()
+        while not stop_event.wait(6 * 3600):
+            _run_document_retention_cleanup()
+
+    threading.Thread(target=_retention_loop, daemon=True, name="doc-retention-cleanup").start()
 
     logger.info(f"API v1 endpoints mounted under {settings.API_V1_PREFIX}")
     logger.info(f"Swagger Documentation available at /docs")
@@ -37,6 +116,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     yield
 
     # Shutdown
+    stop_event.set()
     logger.info("Shutting down SiteSense backend...")
 
 
@@ -151,9 +231,15 @@ The backend serves as the **central integration and orchestration layer** connec
     # Mount API v1 router
     app.include_router(api_router, prefix=settings.API_V1_PREFIX)
 
-    # Serve agent-generated PDF reports at /reports/{filename} as well
+    # Enrich OpenAPI schema with request/response examples and uniform ErrorResponse docs
+    configure_openapi(app)
+
+    # Serve agent-generated PDF reports at /reports/{filename} with auth required
+    from fastapi import Depends
+    from app.api.v1.endpoints.reports import _resolve_download_user
+
     @app.get("/reports/{filename}", include_in_schema=False)
-    def serve_agent_report(filename: str):
+    def serve_agent_report(filename: str, _user=Depends(_resolve_download_user)):
         from fastapi.responses import FileResponse
         from app.core.exceptions import NotFoundError
         safe_name = Path(filename).name

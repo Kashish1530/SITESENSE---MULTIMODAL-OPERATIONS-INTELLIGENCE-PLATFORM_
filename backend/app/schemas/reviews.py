@@ -29,6 +29,9 @@ class ReviewResponse(BaseModel):
     corrected_value: Optional[Dict[str, Any]] = None
     action: str
     reviewer_id: uuid.UUID
+    reviewer_name: Optional[str] = None
+    reviewer_email: Optional[str] = None
+    reviewer_role: Optional[str] = None
     reviewer_notes: Optional[str] = None
     created_at: Optional[datetime] = None
 
@@ -40,6 +43,14 @@ class ReviewQueueItem(BaseModel):
     item_type: str = Field(..., description="extraction | detection | finding")
     inspection_id: Optional[uuid.UUID] = None
     site_id: Optional[uuid.UUID] = None
+    site_name: Optional[str] = None
+    media_id: Optional[uuid.UUID] = None
+    media_filename: Optional[str] = None
+    media_type: Optional[str] = None
+    media_url: Optional[str] = None
+    annotated_media_url: Optional[str] = None
+    field_label: Optional[str] = None
+    proposed_value: Optional[str] = None
     title: str
     description: Optional[str] = None
     severity: Optional[str] = None

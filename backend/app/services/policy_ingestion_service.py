@@ -96,11 +96,22 @@ class PolicyIngestionService:
                 if source.read(5) != b"%PDF-":
                     raise ValueError("The uploaded file is not a valid PDF.")
 
-            # Extract page-level text using the existing project extractor.
+            # Extract page-level text using the existing project extractor; fall back to scanned PDF OCR.
             pages = extract_pdf_text(saved_path)
             if not pages or not any(page.get("has_text") for page in pages):
+                try:
+                    from app.services.preprocessing_service import PreprocessingService
+
+                    pages = PreprocessingService.extract_scanned_pdf_pages_via_ocr(
+                        saved_path, existing_pages=pages
+                    )
+                except Exception as ocr_exc:
+                    raise ValueError(
+                        f"No readable text was found and scanned-PDF OCR fallback failed: {ocr_exc}"
+                    )
+            if not pages or not any(page.get("has_text") for page in pages):
                 raise ValueError(
-                    "No readable text was found. Scanned PDFs need OCR support."
+                    "No readable text was found even after scanned-PDF OCR preprocessing."
                 )
 
             policy_id = uuid4()
@@ -127,6 +138,17 @@ class PolicyIngestionService:
                 Path("policies") / str(site_id) / stored_name
             ).replace("\\", "/")
 
+            try:
+                from app.services.storage_service import storage_service
+
+                storage_service.upload_local_file(
+                    saved_path,
+                    relative_path,
+                    content_type="application/pdf",
+                )
+            except Exception:
+                pass
+
             policy = Policy(
                 id=policy_id,
                 site_id=site_id,
@@ -144,25 +166,52 @@ class PolicyIngestionService:
 
             policy_chunks = []
             for chunk, record in zip(chunks, records):
+                heading = chunk.get("section_heading") or f"Page {chunk['page_number']}"
                 policy_chunks.append(
                     PolicyChunk(
                         policy_id=policy_id,
                         chunk_index=chunk["chunk_index"],
                         content=chunk["text"],
                         page_number=chunk["page_number"],
+                        section_heading=heading,
                         embedding=record["embedding"],
                         embedding_id=chunk["chunk_id"],
                         metadata_json={
                             "document_id": str(policy_id),
                             "document_type": "policy",
                             "source_file": original_name,
+                            "page_number": chunk["page_number"],
+                            "section_heading": heading,
                             "character_count": chunk["character_count"],
                         },
                     )
                 )
 
             db.add_all(policy_chunks)
+            from app.services.audit_service import AuditService
+
+            AuditService.record_event(
+                db,
+                action="upload_policy",
+                entity_type="policy",
+                entity_id=policy_id,
+                user_id=current_user.id if current_user else None,
+                details={
+                    "title": title.strip(),
+                    "version": version.strip(),
+                    "source_file": original_name,
+                    "site_id": str(site_id) if site_id else None,
+                    "chunks_created": len(policy_chunks),
+                },
+            )
             db.commit()
+
+            try:
+                from agentic.tools.search_policies import clear_retrieval_and_cache
+
+                clear_retrieval_and_cache()
+            except Exception:
+                pass
 
             return {
                 "policy_id": str(policy_id),

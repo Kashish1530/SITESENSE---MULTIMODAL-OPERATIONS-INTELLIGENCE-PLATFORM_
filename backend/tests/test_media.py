@@ -204,7 +204,14 @@ def test_batch_upload_media_files(client: TestClient, media_test_setup):
 
 def test_nested_inspection_media_routes(client: TestClient, media_test_setup):
     token = get_token(client, media_test_setup["manager_email"])
-    pdf_bytes = b"%PDF-1.4 mock compliance delivery ticket document content"
+    from pypdf import PdfWriter
+
+    pdf_writer = PdfWriter()
+    pdf_writer.add_blank_page(width=612, height=792)
+
+    pdf_buffer = io.BytesIO()
+    pdf_writer.write(pdf_buffer)
+    pdf_bytes = pdf_buffer.getvalue()
     inspection_id = media_test_setup["inspection_id"]
 
     # Direct nested upload: POST /api/v1/inspections/{id}/media

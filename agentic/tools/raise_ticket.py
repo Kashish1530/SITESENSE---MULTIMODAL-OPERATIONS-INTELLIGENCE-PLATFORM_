@@ -8,6 +8,7 @@ Tickets require explicit human sign-off via approve_ticket() before activation.
 from typing import Dict, Any, Optional
 import psycopg2
 from psycopg2.extras import RealDictCursor
+from agentic.security import authorization_error, get_tool_context
 from agentic.tools.registry import registry
 from agentic.tools.query_database import get_db_url
 
@@ -34,6 +35,11 @@ def raise_ticket(finding_id: str, description: str) -> Dict[str, Any]:
     Agent tool: proposes a ticket.
     Strictly holds ticket in 'proposed' status to enforce human-in-the-loop approval.
     """
+    ctx = get_tool_context()
+    denial = authorization_error("raise_ticket", ctx)
+    if denial:
+        return denial
+
     db_url = get_db_url()
     if not db_url:
         return {"success": False, "error": "DATABASE_URL not configured."}
@@ -43,13 +49,27 @@ def raise_ticket(finding_id: str, description: str) -> Dict[str, Any]:
         conn.autocommit = True
         cur = conn.cursor(cursor_factory=RealDictCursor)
 
-        # Check if finding exists
-        cur.execute("SELECT findings_id AS id, inspection_id, status, rule_id FROM findings WHERE findings_id::text = %s;", (finding_id,))
+        # Check that the finding exists and resolve its site for authorization.
+        cur.execute("""
+            SELECT f.findings_id AS id, f.inspection_id, f.status, f.rule_id, i.site_id AS site_id
+            FROM findings f
+            JOIN inspections i ON f.inspection_id = i.inspection_id
+            WHERE f.findings_id::text = %s;
+        """, (finding_id,))
         finding = cur.fetchone()
         if not finding:
             cur.close()
             conn.close()
             return {"success": False, "error": f"Finding with ID '{finding_id}' not found."}
+
+        if not ctx.can_access_site(finding.get("site_id")):
+            cur.close()
+            conn.close()
+            return {
+                "success": False,
+                "authorization_denied": True,
+                "error": "Access denied: finding belongs to a site outside your authorized scope.",
+            }
 
         # Insert ticket strictly in 'proposed' status (Human Approval Gate)
         cur.execute("""

@@ -130,9 +130,18 @@ def upload_chat_attachment(
     file: UploadFile = File(..., description="Binary media file (photo, video, PDF, Excel sheet)"),
     session_id: Optional[uuid.UUID] = Form(None, description="Optional chat session ID"),
     current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> ChatAttachmentUploadResponse:
     """Stream chat attachment to disk and MinIO bucket 'sitesense-media'."""
-    res = storage_service.save_chat_attachment(file=file, session_id=session_id)
+    if session_id is not None:
+        # Never allow uploads into a session the caller does not own.
+        ChatService.require_attachment_session(db, session_id, current_user)
+
+    res = storage_service.save_chat_attachment(
+        file=file,
+        session_id=session_id,
+        owner_id=current_user.id,
+    )
     return ChatAttachmentUploadResponse(
         id=str(res["id"]),
         name=res["filename"],
@@ -140,7 +149,7 @@ def upload_chat_attachment(
         mime_type=res["mime_type"],
         size=res["file_size_bytes"],
         path=res["path"],
-        download_url=f"/api/v1/chat/attachments/{res['id']}?path={res['path']}",
+        download_url=f"/api/v1/chat/attachments/{res['id']}",
     )
 
 
@@ -151,13 +160,24 @@ def upload_chat_attachment(
 )
 def download_chat_attachment(
     attachment_id: uuid.UUID,
-    path: str = Query(..., description="Storage path"),
+    path: Optional[str] = Query(
+        None,
+        description="Deprecated and ignored; retained only for legacy URL compatibility.",
+        include_in_schema=False,
+    ),
     current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> FileResponse:
-    """Stream chat attachment."""
+    """Stream a chat attachment after verifying persisted ownership."""
     try:
-        safe_path = storage_service.get_absolute_path(path)
-    except Exception:
+        record, safe_path = ChatService.resolve_authorized_attachment(
+            db, current_user, attachment_id
+        )
+    except NotFoundError:
         raise NotFoundError(message="Chat attachment not found.")
-    _, mime_type = storage_service.validate_file_metadata(safe_path.name)
+
+    mime_type = record.get("mime_type")
+    if not mime_type:
+        _, mime_type = storage_service.validate_file_metadata(safe_path.name)
+
     return FileResponse(path=str(safe_path), media_type=mime_type, filename=safe_path.name)

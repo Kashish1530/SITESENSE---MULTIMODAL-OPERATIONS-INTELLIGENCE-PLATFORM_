@@ -10,6 +10,8 @@ F. System management (Report, Notification, AuditLog)
 
 from app.models.base import Base, TimestampMixin, UUIDMixin
 
+from app.models.account_setup import AccountSetupToken
+
 # Group A: User and site management
 from app.models.users_sites import (
     RefreshToken,
@@ -76,6 +78,7 @@ __all__ = [
     "Site",
     "SiteMembership",
     "RefreshToken",
+    "AccountSetupToken",
     # Group B
     "Inspection",
     "Media",

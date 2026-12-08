@@ -3,17 +3,22 @@ Document extraction and review tool for the SiteSense agent.
 
 Queries structured fields extracted from delivery notes, invoices, and permits,
 identifying low-confidence items flagged for the review queue.
+
+Access is limited to review-capable roles and to documents belonging to sites
+in the caller's authorized scope.
 """
 
 from typing import Dict, Any
 import psycopg2
 from psycopg2.extras import RealDictCursor
+from agentic.security import authorization_error, get_tool_context
 from agentic.tools.registry import registry
 from agentic.tools.query_database import get_db_url
 
+
 @registry.register(
     name="review_extractions",
-    description="Query structured fields extracted from uploaded documents (delivery notes, permits, invoices) and identify low-confidence fields requiring human review.",
+    description="Query structured fields extracted from uploaded documents (delivery notes, permits, invoices) and identify low-confidence fields requiring human review. Restricted to review-capable roles and authorized sites.",
     parameters={
         "type": "object",
         "properties": {
@@ -29,6 +34,19 @@ from agentic.tools.query_database import get_db_url
     }
 )
 def review_extractions(media_id: str = None, low_confidence_only: bool = False) -> Dict[str, Any]:
+    ctx = get_tool_context()
+    denial = authorization_error("review_extractions", ctx)
+    if denial:
+        return denial
+
+    if not ctx.all_sites and not ctx.site_ids:
+        return {
+            "success": True,
+            "total_extracted_fields": 0,
+            "extractions": [],
+            "message": "No sites are assigned to your account.",
+        }
+
     db_url = get_db_url()
     if not db_url:
         return {"success": False, "error": "DATABASE_URL not configured."}
@@ -41,9 +59,13 @@ def review_extractions(media_id: str = None, low_confidence_only: bool = False) 
             SELECT e.id, e.media_id, e.field_name, e.value, e.confidence, e.reviewed_by, m.file_path AS source_doc
             FROM extractions e
             JOIN media m ON e.media_id = m.media_id
+            JOIN inspections i ON m.inspection_id = i.inspection_id
             WHERE 1=1
         """
         params = []
+        if not ctx.all_sites:
+            query += " AND i.site_id::text = ANY(%s)"
+            params.append(sorted(ctx.site_ids))
         if media_id:
             query += " AND e.media_id::text = %s"
             params.append(media_id)
@@ -76,4 +98,3 @@ def review_extractions(media_id: str = None, low_confidence_only: bool = False) 
         }
     except Exception as e:
         return {"success": False, "error": str(e)}
-

@@ -6,9 +6,9 @@ from typing import Any, Dict, List, Optional, Tuple
 import uuid
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
 from app.models.agent_review import AgentRun, AgentToolCall, ChatMessage, ChatSession
-from app.models.users_sites import User
+from app.models.users_sites import Site, SiteMembership, User
 from app.schemas.chat import (
     ChatMessageCreate,
     ChatMessageResponse,
@@ -42,6 +42,33 @@ class ChatService:
     @classmethod
     def create_session(cls, db: Session, user: User, payload: ChatSessionCreate) -> ChatSessionResponse:
         """Create a new chat conversation thread."""
+        # Session-scoped site context is a privilege, not a client default: it
+        # may only be attached when the authenticated user already has access
+        # to the requested site, and the site must exist.
+        if payload.site_id is not None:
+            site = db.query(Site).filter(Site.id == payload.site_id).first()
+            if not site:
+                raise NotFoundError(message=f"Site '{payload.site_id}' not found.")
+
+            user_role = (user.role or "").lower()
+            unrestricted = user_role in ("admin", "super_admin", "manager", "supervisor")
+            permitted_via_primary_or_membership = unrestricted or (
+                getattr(user, "site_id", None) == payload.site_id
+            ) or (
+                db.query(SiteMembership)
+                .filter(
+                    SiteMembership.site_id == payload.site_id,
+                    SiteMembership.user_id == user.id,
+                )
+                .first()
+                is not None
+            )
+            if not permitted_via_primary_or_membership:
+                raise ForbiddenError(
+                    message="Access denied: you are not assigned to this site.",
+                    detail={"site_id": str(payload.site_id), "user_id": str(user.id)},
+                )
+
         session = ChatSession(
             user_id=user.id,
             site_id=payload.site_id,
@@ -432,139 +459,127 @@ class ChatService:
         )
 
     @classmethod
-    def _get_or_create_chat_inspection(
-        cls,
-        db: Session,
-        session_obj: ChatSessionResponse,
-        user: User,
-    ):
-        """Find or create a chat-scoped Inspection record respecting the user's site membership."""
-        from app.models.inspections_media import Inspection
-        from app.models.users_sites import Site, SiteMembership
 
-        marker = f"Chat Session {session_obj.id}"
-        existing = (
-            db.query(Inspection)
-            .filter(Inspection.summary == marker, Inspection.user_id == user.id)
+    @classmethod
+    def require_attachment_session(
+        cls, db: Session, session_id: uuid.UUID, user: User
+    ) -> ChatSession:
+        """Return a chat session only when it is owned by the given user."""
+        session = (
+            db.query(ChatSession)
+            .filter(ChatSession.id == session_id, ChatSession.user_id == user.id)
             .first()
         )
-        if existing:
-            return existing
+        if not session:
+            raise NotFoundError(message=f"Chat session '{session_id}' not found.")
+        return session
 
-        resolved_site_id = session_obj.site_id
-        if not resolved_site_id:
-            membership = (
-                db.query(SiteMembership)
-                .filter(SiteMembership.user_id == user.id)
+    @classmethod
+    def resolve_authorized_attachment(
+        cls,
+        db: Session,
+        user: User,
+        attachment_id: uuid.UUID,
+        session_id: Optional[uuid.UUID] = None,
+    ) -> Tuple[Dict[str, Any], Any]:
+        """Resolve an attachment only when persisted ownership permits access."""
+        record = storage_service.load_chat_attachment_record(attachment_id)
+        if not record:
+            raise NotFoundError(message="Chat attachment not found.")
+
+        if str(record.get("owner_id")) != str(user.id):
+            raise NotFoundError(message="Chat attachment not found.")
+
+        bound_session_raw = record.get("session_id")
+        if bound_session_raw:
+            try:
+                bound_session_id = uuid.UUID(str(bound_session_raw))
+            except (ValueError, TypeError):
+                raise NotFoundError(message="Chat attachment not found.")
+
+            bound_session = (
+                db.query(ChatSession)
+                .filter(
+                    ChatSession.id == bound_session_id,
+                    ChatSession.user_id == user.id,
+                )
                 .first()
             )
-            if membership:
-                resolved_site_id = membership.site_id
+            if not bound_session:
+                raise NotFoundError(message="Chat attachment not found.")
+            if session_id is not None and bound_session.id != session_id:
+                raise NotFoundError(message="Chat attachment not found.")
 
-        if not resolved_site_id:
-            site_row = db.query(Site).first()
-            if site_row:
-                resolved_site_id = site_row.id
+        if session_id is not None:
+            cls.require_attachment_session(db, session_id, user)
 
-        if not resolved_site_id:
-            return None
+        try:
+            resolved_path = storage_service.get_chat_attachment_path(record["path"])
+        except Exception:
+            raise NotFoundError(message="Chat attachment not found.")
 
-        insp = Inspection(
-            site_id=resolved_site_id,
-            user_id=user.id,
-            status="processing",
-            summary=marker,
-        )
-        db.add(insp)
-        db.flush()
-        return insp
+        return record, resolved_path
 
     @classmethod
-    def _run_inspection_pipeline_for_chat_media(
-        cls,
-        db: Session,
-        session_obj: ChatSessionResponse,
-        user: User,
-        att: Dict[str, Any],
-        att_path: str,
-        att_name: str,
-        media_type: str = "image",
-    ) -> Optional[Dict[str, Any]]:
-        """
-        Execute the full Inspection upload pipeline (Media DB -> YOLO/Video Detection -> Annotated media
-        & violation snapshots in MinIO chat/ -> PaddleOCR + SiteIntelligence -> OCR JSON in MinIO chat/ + 5 Neon OCR tables).
-        """
-        from app.models.inspections_media import Media
-        from app.workers.image_tasks import run_single_media_pipeline
+    def _validate_attached_media_ids(
+        cls, db: Session, user: User, payload: ChatMessageCreate
+    ) -> None:
+        """Reject inspection media references the caller cannot access."""
+        media_ids = []
+        if payload.attached_media_id is not None:
+            media_ids.append(payload.attached_media_id)
+        media_ids.extend(payload.attached_media_ids or [])
 
-        local_path = storage_service.get_absolute_path(att_path)
-        if not local_path.exists():
-            return None
+        if not media_ids:
+            return
 
-        # Ensure raw file is also stored under chat/ in MinIO
-        minio_key = storage_service._to_minio_key(att_path)
-        detected_media_type, mime_type = storage_service.validate_file_metadata(local_path.name)
-        effective_type = media_type or detected_media_type
-        storage_service.upload_local_file(local_path, att_path, content_type=mime_type)
+        from app.services.media_service import MediaService
 
-        chat_inspection = cls._get_or_create_chat_inspection(db, session_obj, user)
-        if chat_inspection is None:
-            return None
-
-        file_size = local_path.stat().st_size
-        media_record = Media(
-            inspection_id=chat_inspection.id,
-            type=effective_type,
-            path=att_path,
-            filename=att_name,
-            mime_type=mime_type,
-            file_size_bytes=file_size,
-            metadata_json={
-                "storage_backend": "minio" if storage_service._get_minio_client() else "local",
-                "minio_bucket": storage_service.minio_bucket,
-                "minio_object_key": minio_key,
-                "original_filename": att_name,
-                "source": "intelligence_chat",
-                "chat_session_id": str(session_obj.id),
-            },
-            is_annotated=False,
-        )
-        db.add(media_record)
-        db.commit()
-        db.refresh(media_record)
-
-        pipeline_res = run_single_media_pipeline(db, media_record.id, user)
-        db.refresh(media_record)
-        return {
-            "inspection_id": str(chat_inspection.id),
-            "media_id": str(media_record.id),
-            "annotated_path": media_record.annotated_path,
-            "detection_summary": pipeline_res.get("detection_summary", {}),
-            "ocr_summary": pipeline_res.get("ocr_summary", {}),
-            "video_result": pipeline_res if effective_type == "video" else None,
-            "local_path": str(local_path),
-        }
+        for media_id in media_ids:
+            MediaService.get_media(db=db, media_id=media_id, current_user=user)
 
     @classmethod
-    def _run_inspection_pipeline_for_chat_image(
+    def _normalize_attachment_metadata(
         cls,
         db: Session,
-        session_obj: ChatSessionResponse,
         user: User,
-        att: Dict[str, Any],
-        att_path: str,
-        att_name: str,
-    ) -> Optional[Dict[str, Any]]:
-        """Backwards-compatible helper for image chat attachments."""
-        return cls._run_inspection_pipeline_for_chat_media(
-            db=db,
-            session_obj=session_obj,
-            user=user,
-            att=att,
-            att_path=att_path,
-            att_name=att_name,
-            media_type="image",
-        )
+        session_id: uuid.UUID,
+        payload: ChatMessageCreate,
+    ) -> List[Dict[str, Any]]:
+        """Replace client-supplied attachment paths with stored server metadata."""
+        normalized: List[Dict[str, Any]] = []
+
+        for att in payload.attachments or []:
+            if not att.id:
+                # Inert metadata is allowed, but never accept a client-supplied path.
+                if att.storage_path:
+                    raise BadRequestError(
+                        message="Attachment paths are not accepted. Upload the file and supply its attachment id."
+                    )
+                normalized.append(att.model_dump())
+                continue
+
+            try:
+                attachment_id = uuid.UUID(str(att.id))
+            except (ValueError, TypeError):
+                raise BadRequestError(message="Invalid chat attachment id.")
+
+            record, _ = cls.resolve_authorized_attachment(
+                db, user, attachment_id, session_id=session_id
+            )
+            normalized.append(
+                {
+                    "id": record["id"],
+                    "name": record.get("filename") or att.name,
+                    "type": record.get("type") or att.type,
+                    "size": record.get("size", att.size),
+                    "storage_path": record["path"],
+                    "mime_type": record.get("mime_type") or att.mime_type,
+                    "preview_url": f"/api/v1/chat/attachments/{record['id']}",
+                }
+            )
+
+        return normalized
 
     @classmethod
     def send_message(
@@ -572,11 +587,12 @@ class ChatService:
     ) -> ChatQueryResponse:
         """Send a user message, perform grounded query processing, and save assistant reply."""
         session_obj = cls.get_session(db, session_id, user)
+        cls._validate_attached_media_ids(db, user, payload)
 
-        # 1. Prepare turn record with user prompt & attachment metadata
-        attachments_meta: List[Dict[str, Any]] = []
-        if payload.attachments:
-            attachments_meta.extend([a.model_dump() for a in payload.attachments])
+        # 1. Prepare turn record with validated attachment metadata
+        attachments_meta = cls._normalize_attachment_metadata(
+            db, user, session_id, payload
+        )
 
         user_prompt_text = payload.content or (
             "Review attachments" if attachments_meta or payload.attached_media_id else ""
@@ -757,14 +773,28 @@ class ChatService:
                                     if not snap_rel:
                                         continue
                                     alert = snap.get("alert") or {}
-                                    snap_id = str(uuid.uuid4())
+                                    snap_id = uuid.uuid4()
+                                    try:
+                                        storage.register_chat_attachment(
+                                            relative_path=snap_rel,
+                                            owner_id=user.id,
+                                            session_id=session_obj.id,
+                                            filename=os.path.basename(snap_rel),
+                                            media_type="image",
+                                            attachment_id=snap_id,
+                                        )
+                                    except Exception as reg_err:
+                                        logger.warning(
+                                            "Could not register violation snapshot attachment: %s",
+                                            reg_err,
+                                        )
                                     violation_snapshots_meta.append({
-                                        "id": snap_id,
+                                        "id": str(snap_id),
                                         "kind": "violation_snapshot",
                                         "name": os.path.basename(snap_rel),
                                         "type": "image",
                                         "storage_path": snap_rel,
-                                        "preview_url": f"/api/v1/chat/attachments/{snap_id}?path={snap_rel}",
+                                        "preview_url": f"/api/v1/chat/attachments/{snap_id}",
                                         "frame_no": snap.get("frame_no", 0),
                                         "timestamp_sec": snap.get("timestamp_sec", 0.0),
                                         "severity": str(alert.get("severity", "HIGH")).upper(),
@@ -1001,12 +1031,17 @@ class ChatService:
                     if str(ROOT_DIR) not in sys.path:
                         sys.path.insert(0, str(ROOT_DIR))
                     from agentic.core import SiteSenseAgent
+                    from agentic.security import ToolContext
                     agent = SiteSenseAgent()
+                    tool_context = ToolContext.from_user(
+                        user, session_site_id=getattr(session_obj, "site_id", None)
+                    )
                     agent_result = agent.run(
                         question=multimodal_agent_prompt,
                         session_id=str(session_id),
                         user_id=str(user.id),
                         user_role=user.role,
+                        tool_context=tool_context,
                         has_image=True
                     )
                     if agent_result and agent_result.get("answer"):
@@ -1090,12 +1125,17 @@ class ChatService:
                 if str(ROOT_DIR) not in sys.path:
                     sys.path.insert(0, str(ROOT_DIR))
                 from agentic.core import SiteSenseAgent
+                from agentic.security import ToolContext
                 agent = SiteSenseAgent()
+                tool_context = ToolContext.from_user(
+                    user, session_site_id=getattr(session_obj, "site_id", None)
+                )
                 agent_result = agent.run(
                     question=payload.content,
                     session_id=str(session_id),
                     user_id=str(user.id),
-                    user_role=user.role
+                    user_role=user.role,
+                    tool_context=tool_context
                 )
                 if not agent_result or not agent_result.get("answer"):
                     raise RuntimeError("Live policy agent failed to generate a response.")

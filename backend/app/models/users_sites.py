@@ -61,6 +61,9 @@ class User(Base, TimestampMixin):
     password_hash: Mapped[Optional[str]] = mapped_column(
         "hashed_password", String(255), nullable=True, doc="Bcrypt / Argon2 hashed password"
     )
+    token_version: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
     role: Mapped[str] = mapped_column(
         String(50),
         default="field",

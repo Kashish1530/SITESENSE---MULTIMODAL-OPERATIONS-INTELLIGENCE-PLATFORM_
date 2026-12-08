@@ -6,6 +6,7 @@ import time
 
 from genai.retrieval.bm25_search import BM25Search
 from genai.retrieval.pgvector_search import semantic_search
+from genai.retrieval.policy_scope import filter_authorized_chunks
 from genai.retrieval.reranker import CrossEncoderReranker
 from genai.retrieval.query_analyzer import QueryAnalyzer
 
@@ -270,6 +271,9 @@ class HybridSearch:
         query: str,
         candidate_count: int,
         source_prefix: str = "",
+        all_sites: bool = False,
+        allowed_site_ids=None,
+        require_explicit_site: bool = False,
     ) -> List[Tuple[str, list]]:
         """
         Execute dense and BM25 retrieval for one query.
@@ -279,6 +283,9 @@ class HybridSearch:
             bm25
 
         Other strategies use unique source names.
+
+        Candidate lists are authorization-filtered before ranking so an
+        inaccessible site chunk can never influence fusion or reranking.
         """
 
         dense_results = semantic_search(
@@ -289,6 +296,20 @@ class HybridSearch:
         bm25_results = self.bm25.search(
             query=query,
             top_k=candidate_count,
+        )
+
+        scope_kwargs = {
+            "all_sites": all_sites,
+            "allowed_site_ids": allowed_site_ids,
+            "require_explicit_site": require_explicit_site,
+        }
+        dense_results = filter_authorized_chunks(
+            dense_results,
+            **scope_kwargs,
+        )
+        bm25_results = filter_authorized_chunks(
+            bm25_results,
+            **scope_kwargs,
         )
 
         if source_prefix:
@@ -315,6 +336,10 @@ class HybridSearch:
         query: str,
         top_k: int = DEFAULT_TOP_K,
         strategy: str = None,
+        *,
+        all_sites: bool = False,
+        allowed_site_ids=None,
+        require_explicit_site: bool = False,
     ) -> List[Dict]:
 
         if not isinstance(query, str) or not query.strip():
@@ -373,6 +398,9 @@ class HybridSearch:
                 self._retrieve_one_query(
                     query=query,
                     candidate_count=CANDIDATE_COUNT,
+                    all_sites=all_sites,
+                    allowed_site_ids=allowed_site_ids,
+                    require_explicit_site=require_explicit_site,
                 )
             )
 
@@ -387,6 +415,9 @@ class HybridSearch:
                     query=query,
                     candidate_count=KEYWORD_CANDIDATE_COUNT,
                     source_prefix="keyword",
+                    all_sites=all_sites,
+                    allowed_site_ids=allowed_site_ids,
+                    require_explicit_site=require_explicit_site,
                 )
             )
 
@@ -417,6 +448,9 @@ class HybridSearch:
                         query=search_query,
                         candidate_count=CANDIDATE_COUNT,
                         source_prefix=prefix,
+                        all_sites=all_sites,
+                        allowed_site_ids=allowed_site_ids,
+                        require_explicit_site=require_explicit_site,
                     )
                 )
 
@@ -457,6 +491,14 @@ class HybridSearch:
             query=query,
             documents=fused_results,
             top_k=top_k,
+        )
+
+        # Final authorization gate before returning results to callers.
+        reranked_results = filter_authorized_chunks(
+            reranked_results,
+            all_sites=all_sites,
+            allowed_site_ids=allowed_site_ids,
+            require_explicit_site=require_explicit_site,
         )
 
         elapsed_ms = (

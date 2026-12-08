@@ -3,19 +3,32 @@ Media analysis tool for the SiteSense agent.
 
 Fetches visual detections, YOLO bounding boxes, spatial zones,
 and annotated image evidence paths from the database.
+
+Results are always restricted to the trusted caller's site scope. A caller
+without an authenticated context is rejected before any database access.
 """
 
+import uuid
 from typing import Dict, Any, Optional
 import psycopg2
 from psycopg2.extras import RealDictCursor
 
+from agentic.security import authorization_error, get_tool_context
 from agentic.tools.registry import registry
 from agentic.tools.query_database import get_db_url
 
 
+def _is_uuid(value: Any) -> bool:
+    try:
+        uuid.UUID(str(value))
+        return True
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
 @registry.register(
     name="analyse_media",
-    description="Retrieve visual findings, object detections, bounding boxes, zones, and annotated image paths for a site or inspection.",
+    description="Retrieve visual findings, object detections, bounding boxes, zones, and annotated image paths for a site or inspection. Results are limited to sites the caller is authorized to access.",
     parameters={
         "type": "object",
         "properties": {
@@ -36,6 +49,29 @@ from agentic.tools.query_database import get_db_url
 )
 def analyse_media(site_id: Optional[str] = None, inspection_id: Optional[str] = None, class_name: Optional[str] = None) -> Dict[str, Any]:
     """Queries detection records and links them to media files and inspection context."""
+    ctx = get_tool_context()
+    denial = authorization_error("analyse_media", ctx)
+    if denial:
+        return denial
+
+    if not ctx.all_sites:
+        # Never query for a site the caller cannot access, even before the SQL
+        # scope predicate is applied.
+        if site_id and _is_uuid(site_id) and not ctx.can_access_site(site_id):
+            return {
+                "success": False,
+                "authorization_denied": True,
+                "error": "Access denied: requested site is outside your authorized scope.",
+            }
+        if not ctx.site_ids:
+            return {
+                "success": True,
+                "found": False,
+                "count": 0,
+                "detections": [],
+                "message": "No sites are assigned to your account.",
+            }
+
     db_url = get_db_url()
     if not db_url:
         return {"success": False, "error": "DATABASE_URL not configured."}
@@ -63,6 +99,9 @@ def analyse_media(site_id: Optional[str] = None, inspection_id: Optional[str] = 
                     WHERE 1=1
                 """
                 params = []
+                if not ctx.all_sites:
+                    query += " AND s.site_id::text = ANY(%s)"
+                    params.append(sorted(ctx.site_ids))
                 if site_id:
                     query += " AND (s.site_id::text = %s OR s.name ILIKE %s)"
                     params.extend([site_id, f"%{site_id}%"])

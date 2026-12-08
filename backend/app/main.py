@@ -1,15 +1,18 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncGenerator
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse, RedirectResponse
+from app.api.deps import get_download_user
 from app.api.v1.router import api_router
+from app.models.users_sites import User
 from app.config.settings import get_settings
 from app.core.handlers import register_exception_handlers
 from app.core.logging import get_logger, setup_logging
 from app.core.middleware import RequestLoggingMiddleware
 from app.db.session import check_database_connection
+from app.services.login_rate_limiter import LoginRateLimiter
 
 settings = get_settings()
 logger = get_logger("app.main")
@@ -34,10 +37,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info(f"API v1 endpoints mounted under {settings.API_V1_PREFIX}")
     logger.info(f"Swagger Documentation available at /docs")
 
-    yield
-
-    # Shutdown
-    logger.info("Shutting down SiteSense backend...")
+    try:
+        yield
+    finally:
+        await app.state.login_rate_limiter.aclose()
+        logger.info("Shutting down SiteSense backend...")
 
 
 def create_application() -> FastAPI:
@@ -131,6 +135,12 @@ The backend serves as the **central integration and orchestration layer** connec
             },
         ],
     )
+    app.state.login_rate_limiter = LoginRateLimiter(
+        settings.REDIS_URL,
+        max_ip_attempts=settings.LOGIN_RATE_LIMIT_IP_MAX_ATTEMPTS,
+        max_account_attempts=settings.LOGIN_RATE_LIMIT_ACCOUNT_MAX_ATTEMPTS,
+        window_seconds=settings.LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+    )
 
     # Configure CORS
     app.add_middleware(
@@ -153,18 +163,24 @@ The backend serves as the **central integration and orchestration layer** connec
 
     # Serve agent-generated PDF reports at /reports/{filename} as well
     @app.get("/reports/{filename}", include_in_schema=False)
-    def serve_agent_report(filename: str):
+    def serve_agent_report(
+        filename: str,
+        _user: User = Depends(get_download_user),
+    ):
         from fastapi.responses import FileResponse
+        from app.api.v1.endpoints.reports import resolve_agent_report_path
         from app.core.exceptions import NotFoundError
         safe_name = Path(filename).name
-        for base in [
-            Path(__file__).resolve().parent.parent.parent / "storage" / "reports",
-            Path(__file__).resolve().parent.parent / "storage" / "reports",
-        ]:
-            target = base / safe_name
-            if target.is_file():
-                media_type = "application/pdf" if target.suffix.lower() == ".pdf" else "application/octet-stream"
-                return FileResponse(path=str(target), filename=safe_name, media_type=media_type)
+        target = resolve_agent_report_path(filename)
+        if target is not None:
+            media_type = (
+                "application/pdf"
+                if target.suffix.lower() == ".pdf"
+                else "application/octet-stream"
+            )
+            return FileResponse(
+                path=str(target), filename=safe_name, media_type=media_type
+            )
         raise NotFoundError(message=f"Report '{safe_name}' not found.")
 
     # Home API page — Default opening page

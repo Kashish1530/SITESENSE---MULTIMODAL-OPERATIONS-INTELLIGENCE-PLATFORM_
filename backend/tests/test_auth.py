@@ -1,10 +1,160 @@
 import uuid
 import pytest
+import jwt
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
-from app.core.security import hash_password, verify_password
+from app.core.security import (
+    create_access_token,
+    decode_token,
+    hash_password,
+    settings,
+    verify_password,
+)
 from app.db.session import SessionLocal
 from app.models.users_sites import User
+
+
+@pytest.fixture
+def token_version_test_user():
+    """Create an isolated user for token-version dependency tests."""
+    email = f"token-version-{uuid.uuid4()}@sitesense.test"
+    session: Session = SessionLocal()
+    user = User(
+        name="Token Version Test",
+        email=email,
+        role="field",
+        password_hash=hash_password("TokenVersionTest123!"),
+    )
+    session.add(user)
+    session.commit()
+    user_id = user.id
+    session.close()
+
+    yield user_id, email
+
+    cleanup = SessionLocal()
+    cleanup.query(User).filter(User.id == user_id).delete()
+    cleanup.commit()
+    cleanup.close()
+
+
+def _token_without_version(user_id, email):
+    token = create_access_token(user_id, email, "field")
+    payload = decode_token(token)
+    payload.pop("token_version")
+    return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+
+
+def _me_response(client, token):
+    return client.get(
+        "/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"}
+    )
+
+
+def test_legacy_access_token_accepted_for_version_zero(
+    client: TestClient, token_version_test_user
+):
+    user_id, email = token_version_test_user
+    response = _me_response(client, _token_without_version(user_id, email))
+
+    assert response.status_code == 200
+    assert response.json()["email"] == email
+
+
+def test_legacy_access_token_rejected_for_nonzero_version(
+    client: TestClient, token_version_test_user
+):
+    user_id, email = token_version_test_user
+    session: Session = SessionLocal()
+    session.query(User).filter(User.id == user_id).update({"token_version": 1})
+    session.commit()
+    session.close()
+
+    response = _me_response(client, _token_without_version(user_id, email))
+
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize("invalid_version", [True, False, "0", None])
+def test_invalid_access_token_version_claim_rejected(
+    client: TestClient, token_version_test_user, invalid_version
+):
+    user_id, email = token_version_test_user
+    token = create_access_token(
+        user_id, email, "field", token_version=invalid_version
+    )
+
+    response = _me_response(client, token)
+
+    assert response.status_code == 401
+
+
+def test_mismatched_integer_access_token_version_rejected(
+    client: TestClient, token_version_test_user
+):
+    user_id, email = token_version_test_user
+    token = create_access_token(user_id, email, "field", token_version=1)
+
+    response = _me_response(client, token)
+
+    assert response.status_code == 401
+
+
+def _set_user_active(user_id, is_active):
+    session: Session = SessionLocal()
+    session.query(User).filter(User.id == user_id).update({"is_active": is_active})
+    session.commit()
+    session.close()
+
+
+def test_inactive_user_cannot_login(client: TestClient, token_version_test_user):
+    user_id, email = token_version_test_user
+    _set_user_active(user_id, False)
+
+    response = client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": "TokenVersionTest123!"},
+    )
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "UNAUTHORIZED"
+
+
+def test_inactive_user_access_token_is_rejected(
+    client: TestClient, token_version_test_user
+):
+    user_id, email = token_version_test_user
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": "TokenVersionTest123!"},
+    )
+    assert login.status_code == 200
+    access_token = login.json()["access_token"]
+    _set_user_active(user_id, False)
+
+    response = _me_response(client, access_token)
+
+    assert response.status_code == 401
+
+
+def test_inactive_user_refresh_token_cannot_rotate(
+    client: TestClient, token_version_test_user
+):
+    user_id, email = token_version_test_user
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": "TokenVersionTest123!"},
+    )
+    assert login.status_code == 200
+    refresh_token = login.json()["refresh_token"]
+    _set_user_active(user_id, False)
+
+    response = client.post(
+        "/api/v1/auth/refresh", json={"refresh_token": refresh_token}
+    )
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "UNAUTHORIZED"
 
 
 @pytest.fixture(scope="module")
@@ -136,6 +286,101 @@ def test_refresh_token_rotation(client: TestClient, setup_auth_users):
     )
     assert reuse_res.status_code == 401
     assert reuse_res.json()["error"]["code"] == "UNAUTHORIZED"
+
+
+def test_replayed_refresh_token_revokes_remaining_user_sessions(
+    client: TestClient, token_version_test_user
+):
+    user_id, email = token_version_test_user
+    login_res = client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": "TokenVersionTest123!"},
+    )
+    assert login_res.status_code == 200
+    original_refresh_token = login_res.json()["refresh_token"]
+
+    rotation_res = client.post(
+        "/api/v1/auth/refresh",
+        json={"refresh_token": original_refresh_token},
+    )
+    assert rotation_res.status_code == 200
+    replacement_refresh_token = rotation_res.json()["refresh_token"]
+    assert replacement_refresh_token != original_refresh_token
+
+    replay_res = client.post(
+        "/api/v1/auth/refresh",
+        json={"refresh_token": original_refresh_token},
+    )
+    assert replay_res.status_code == 401
+    assert replay_res.json()["error"]["code"] == "UNAUTHORIZED"
+
+    replacement_res = client.post(
+        "/api/v1/auth/refresh",
+        json={"refresh_token": replacement_refresh_token},
+    )
+    assert replacement_res.status_code == 401
+
+    session: Session = SessionLocal()
+    remaining_active = (
+        session.query(User)
+        .filter(User.id == user_id)
+        .one()
+        .refresh_tokens
+    )
+    assert all(token.revoked for token in remaining_active)
+    session.close()
+
+
+def test_password_change_invalidates_previous_access_token(client: TestClient):
+    """Password changes invalidate old access tokens without affecting shared users."""
+    email = f"sec03-{uuid.uuid4()}@sitesense.test"
+    old_password = "OldSecurePassword123!"
+    new_password = "NewSecurePassword456!"
+    session: Session = SessionLocal()
+    user = User(
+        name="SEC-03 Regression",
+        email=email,
+        role="field",
+        password_hash=hash_password(old_password),
+    )
+    session.add(user)
+    session.commit()
+    session.close()
+
+    old_login = client.post(
+        "/api/v1/auth/login", json={"email": email, "password": old_password}
+    )
+    assert old_login.status_code == 200
+    old_access_token = old_login.json()["access_token"]
+
+    changed = client.post(
+        "/api/v1/auth/change-password",
+        json={"current_password": old_password, "new_password": new_password},
+        headers={"Authorization": f"Bearer {old_access_token}"},
+    )
+    assert changed.status_code == 200
+
+    stale_access = client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {old_access_token}"},
+    )
+    assert stale_access.status_code == 401
+
+    new_login = client.post(
+        "/api/v1/auth/login", json={"email": email, "password": new_password}
+    )
+    assert new_login.status_code == 200
+    current_access_token = new_login.json()["access_token"]
+    current_access = client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {current_access_token}"},
+    )
+    assert current_access.status_code == 200
+
+    cleanup = SessionLocal()
+    cleanup.query(User).filter(User.email == email).delete()
+    cleanup.commit()
+    cleanup.close()
 
 
 def test_logout_revokes_token(client: TestClient, setup_auth_users):

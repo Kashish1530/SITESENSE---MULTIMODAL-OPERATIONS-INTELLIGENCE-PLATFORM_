@@ -37,6 +37,10 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(
         default=60, description="Access token expiration in minutes"
     )
+    LOGIN_RATE_LIMIT_IP_MAX_ATTEMPTS: int = Field(default=60, ge=1)
+    LOGIN_RATE_LIMIT_ACCOUNT_MAX_ATTEMPTS: int = Field(default=10, ge=1)
+    LOGIN_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, ge=1)
+
     REFRESH_TOKEN_EXPIRE_DAYS: int = Field(
         default=7, description="Refresh token expiration in days"
     )
@@ -108,12 +112,34 @@ class Settings(BaseSettings):
     MINIO_SECURE: bool = Field(
         default=False, description="Use SSL/TLS for MinIO"
     )
+        # Account setup email (SMTP)
+    SMTP_ENABLED: bool = Field(default=False)
+    SMTP_HOST: Optional[str] = None
+    SMTP_PORT: int = Field(default=587)
+    SMTP_USERNAME: Optional[str] = None
+    SMTP_PASSWORD: Optional[str] = Field(
+        default=None, repr=False, exclude=True
+    )
+    SMTP_FROM_EMAIL: Optional[str] = None
+    SMTP_FROM_NAME: str = Field(default="SiteSense")
+    SMTP_STARTTLS: bool = Field(default=True)
+    SMTP_TIMEOUT: int = Field(
+        default=10,
+        ge=1,
+        description="SMTP connection/startTLS timeout in seconds",
+    )
+
+    FRONTEND_BASE_URL: str = Field(default="http://localhost:5173")
+    ACCOUNT_SETUP_TOKEN_EXPIRE_HOURS: int = Field(default=24)
 
     # Logging
     LOG_LEVEL: str = Field(default="INFO", description="Application logging level")
 
     # Redis & Celery (Async batch image queue)
-    REDIS_URL: str = Field(default="redis://localhost:6379/0", description="Redis connection URL")
+    REDIS_URL: Optional[str] = Field(
+        default=None,
+        description="Local Redis URL; deployments must provide a reachable shared Redis URL",
+    )
     CELERY_BROKER_URL: str = Field(default="redis://localhost:6379/0", description="Celery broker URL")
     CELERY_RESULT_BACKEND: str = Field(default="redis://localhost:6379/1", description="Celery result backend URL")
 
@@ -178,6 +204,18 @@ class Settings(BaseSettings):
             if clean in ("false", "0", "no", "off", "release", "prod", "production"):
                 return False
         return bool(v)
+
+    @model_validator(mode="after")
+    def require_explicit_shared_redis_outside_local_development(self):
+        local_environments = {"development", "dev", "local", "test"}
+        if (
+            self.ENVIRONMENT.strip().lower() not in local_environments
+            and "REDIS_URL" not in self.model_fields_set
+        ):
+            raise ValueError(
+                "REDIS_URL must be explicitly configured outside local development"
+            )
+        return self
 
     @field_validator("DATABASE_URL", mode="before")
     @classmethod

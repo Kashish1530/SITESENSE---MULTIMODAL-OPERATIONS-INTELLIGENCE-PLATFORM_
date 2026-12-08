@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 from app.core.security import create_access_token, hash_password
 from app.db.session import SessionLocal
-from app.models.inspections_media import Inspection
+from app.models.inspections_media import Inspection, Job
 from app.models.knowledge_compliance import Finding, Rule
 from app.models.users_sites import Site, SiteMembership, User
 
@@ -108,6 +108,21 @@ def test_jobs_api_lifecycle(client: TestClient, full_api_setup):
     assert get_res.status_code == 200
     assert get_res.json()["id"] == job_id
     assert get_res.json()["current_stage"] == "queued_for_worker"
+
+        # 2a. Verify stage persisted in the database after reloading.
+    verify_session = SessionLocal()
+    try:
+        persisted_job = (
+            verify_session.query(Job)
+            .filter(Job.id == uuid.UUID(job_id))
+            .first()
+        )
+
+        assert persisted_job is not None
+        assert persisted_job.result_payload["stage"] == "queued_for_worker"
+        assert persisted_job.current_stage == "queued_for_worker"
+    finally:
+        verify_session.close()
 
     # 3. List jobs
     list_res = client.get("/api/v1/jobs", headers=headers)

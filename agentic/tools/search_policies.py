@@ -10,8 +10,10 @@ Queries company safety handbooks and warehouse policies using:
 import json
 from pathlib import Path
 from typing import Dict, Any, List, Optional
+from agentic.security import authorization_error, get_tool_context
 from agentic.tools.query_database import get_db_url
 from agentic.tools.registry import registry
+from genai.retrieval.policy_scope import filter_authorized_chunks, scope_for_context
 
 _hybrid_search_instance = None
 
@@ -30,7 +32,7 @@ def get_hybrid_search():
 
 @registry.register(
     name="search_policies",
-    description="Search company Operations and Safety Policies (WHP-001 to WHP-020, Handbooks SHB-01 to SHB-10, Site & Warehouse Rules) for clauses, standards, and citations.",
+    description="Search company Operations and Safety Policies (WHP-001 to WHP-020, Handbooks SHB-01 to SHB-10, Site & Warehouse Rules) for clauses, standards, and citations. Site-specific policies are limited to the caller's authorized sites.",
     parameters={
         "type": "object",
         "properties": {
@@ -52,6 +54,11 @@ def get_hybrid_search():
 )
 def search_policies(query: str, clause_id: Optional[str] = None, policy_type: Optional[str] = None) -> Dict[str, Any]:
     """Retrieves relevant policy standards and citations matching user query."""
+    ctx = get_tool_context()
+    denial = authorization_error("search_policies", ctx)
+    if denial:
+        return denial
+
     q_norm = query.lower().strip()
     if "safet--" in q_norm:
         q_norm = q_norm.replace("safet--", "safety-")
@@ -62,8 +69,18 @@ def search_policies(query: str, clause_id: Optional[str] = None, policy_type: Op
     searcher = get_hybrid_search()
     if searcher:
         try:
-            results = searcher.search(query=query, top_k=4)
-            for r in results:
+            scope = scope_for_context(ctx)
+            results = searcher.search(query=query, top_k=4, **scope)
+            # Defense in depth: never return chunks that the caller is not
+            # authorized to read. The engine applies the same filter, but the
+            # tool boundary is the authoritative security control.
+            results = filter_authorized_chunks(
+                results,
+                all_sites=scope.get("all_sites", False),
+                allowed_site_ids=scope.get("allowed_site_ids"),
+                require_explicit_site=scope.get("require_explicit_site", False),
+            )
+            for r in results or []:
                 # Filter out low-confidence negative rerank scores
                 score = r.get("rerank_score")
                 if score is not None and score < -4.0:
@@ -99,7 +116,7 @@ def search_policies(query: str, clause_id: Optional[str] = None, policy_type: Op
             with psycopg2.connect(db_url) as conn:
                 with conn.cursor(cursor_factory=RealDictCursor) as cur:
                     term = f"%{q_norm}%"
-                    cur.execute("""
+                    sql = """
                         SELECT 
                             pc.policy_chunk_id AS id,
                             pc.chunk_index,
@@ -111,9 +128,23 @@ def search_policies(query: str, clause_id: Optional[str] = None, policy_type: Op
                             p.version
                         FROM policy_chunks pc
                         JOIN policies p ON pc.policy_id = p.policy_id
-                        WHERE pc.content ILIKE %s OR pc.section_heading ILIKE %s OR p.title ILIKE %s
-                        LIMIT 4;
-                    """, (term, term, term))
+                        WHERE (pc.content ILIKE %s OR pc.section_heading ILIKE %s OR p.title ILIKE %s)
+                    """
+                    params = [term, term, term]
+
+                    # Site-specific policies are visible only to callers that
+                    # can access the owning site. Unauthenticated/public calls
+                    # see global (site_id IS NULL) policies only.
+                    if ctx is not None and ctx.all_sites:
+                        pass
+                    elif ctx is not None and ctx.site_ids:
+                        sql += " AND (p.site_id IS NULL OR p.site_id::text = ANY(%s))"
+                        params.append(sorted(ctx.site_ids))
+                    else:
+                        sql += " AND p.site_id IS NULL"
+
+                    sql += " LIMIT 4;"
+                    cur.execute(sql, params)
                     db_chunks = cur.fetchall()
                     for ch in db_chunks:
                         doc_name = ch.get("title") or ch.get("source_file", "Policy Document")

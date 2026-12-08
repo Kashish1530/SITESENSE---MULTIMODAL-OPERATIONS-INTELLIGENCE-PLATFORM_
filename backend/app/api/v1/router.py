@@ -6,6 +6,7 @@ from app.api.v1.endpoints import (
     findings,
     health,
     inspections,
+    invitations,
     jobs,
     media,
     modules,
@@ -46,3 +47,6 @@ api_router.include_router(admin.router, prefix="/admin", tags=["Admin & System A
 api_router.include_router(rules.router, prefix="/rules", tags=["Compliance Rules"])
 api_router.include_router(zones.router, prefix="/zones", tags=["Zone Engine & Geometries"])
 api_router.include_router(tickets.router, prefix="/tickets", tags=["Tickets & Approvals"])
+
+# Company Admin invitation delivery & activation
+api_router.include_router(invitations.router, tags=["Company Invitations"])

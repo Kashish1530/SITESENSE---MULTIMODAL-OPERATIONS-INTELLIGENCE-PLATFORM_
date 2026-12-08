@@ -1,4 +1,5 @@
 from app.models import (
+    AccountSetupToken,
     AgentRun,
     AgentToolCall,
     AuditLog,
@@ -37,6 +38,7 @@ __all__ = [
     "Site",
     "SiteMembership",
     "RefreshToken",
+    "AccountSetupToken",
     "Inspection",
     "Media",
     "Job",

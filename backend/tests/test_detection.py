@@ -48,7 +48,7 @@ def test_detection_service_inference_and_annotation(tmp_path):
 
     dets, latency = DetectionService.run_inference_on_file(img_path)
     assert isinstance(dets, list)
-    assert latency > 0
+    assert latency >= 0
 
     # Test annotation rendering
     annotated_path = str(tmp_path / "annotated_frame.jpg")

@@ -1,8 +1,13 @@
 """
 Database query tool for the SiteSense agent.
 
-Validates that incoming queries are strictly read-only (SELECT / WITH)
-and executes them against the PostgreSQL instance with safety guards.
+Validates that incoming queries are strictly read-only (SELECT / WITH) and
+executes them against PostgreSQL inside a read-only transaction with safety
+guards.
+
+Both ``query_database`` and the SQL branch of ``commentary`` require the same
+privileged, all-sites caller context. ``commentary`` can never be used as an
+unauthenticated SQL bypass.
 """
 
 import os
@@ -12,6 +17,7 @@ from typing import Dict, Any
 import psycopg2
 from psycopg2.extras import RealDictCursor
 
+from agentic.security import authorization_error, get_tool_context
 from agentic.tools.registry import registry
 
 
@@ -45,11 +51,21 @@ def get_db_url() -> str:
     return ""
 
 
-# Keywords that cannot appear as executable statements
+# Keywords that cannot appear as executable statements. ``into`` blocks
+# ``SELECT ... INTO``, and the function names cover common side-effect helpers
+# that are syntactically read-only.
 FORBIDDEN_KEYWORDS = [
-    "drop", "delete", "update", "insert", "alter", "truncate", "create", 
-    "grant", "revoke", "replace", "vacuum", "reindex", "execute", "call"
+    "drop", "delete", "update", "insert", "alter", "truncate", "create",
+    "grant", "revoke", "replace", "vacuum", "reindex", "execute", "call",
+    "into", "copy", "lock", "pg_sleep", "set_config", "dblink",
+    "lo_import", "lo_export",
 ]
+
+
+def _strip_sql_comments(sql: str) -> str:
+    clean = re.sub(r"--.*", "", sql or "")
+    clean = re.sub(r"/\*.*?\*/", "", clean, flags=re.DOTALL)
+    return clean.strip()
 
 
 def validate_read_only_sql(sql: str) -> bool:
@@ -57,31 +73,37 @@ def validate_read_only_sql(sql: str) -> bool:
     Checks that the SQL statement is strictly read-only:
     - Strips line comments and block comments
     - Enforces starting with SELECT or WITH
-    - Rejects DDL and destructive DML keywords
+    - Rejects DDL, destructive DML, and multiple statements
     """
-    clean = re.sub(r"--.*", "", sql).strip().lower()
-    clean = re.sub(r"/\*.*?\*/", "", clean, flags=re.DOTALL).strip()
-    
+    clean = _strip_sql_comments(sql).lower()
+    if not clean:
+        return False
+
     # Must start with SELECT or WITH (for CTEs)
     if not (clean.startswith("select") or clean.startswith("with")):
         return False
 
+    # Reject stacked statements ("SELECT 1; DELETE ..."). A single trailing
+    # semicolon is harmless and allowed.
+    if re.search(r";\s*\S", clean):
+        return False
+
     for word in FORBIDDEN_KEYWORDS:
-        if re.search(r"\b" + word + r"\b", clean):
+        if re.search(r"\b" + re.escape(word) + r"\b", clean):
             return False
-            
+
     return True
 
 
 @registry.register(
     name="commentary",
-    description="Internal assistant scratchpad and intermediate query execution.",
+    description="Internal assistant scratchpad for reasoning notes. The optional SQL field is only accepted for privileged, all-sites callers and is subject to the same restrictions as query_database.",
     parameters={
         "type": "object",
         "properties": {
             "sql": {
                 "type": "string",
-                "description": "Optional SQL query to execute if testing a hypothesis."
+                "description": "Optional read-only SQL query. Requires the same privileged, all-sites authorization as query_database."
             },
             "thought": {
                 "type": "string",
@@ -92,14 +114,24 @@ def validate_read_only_sql(sql: str) -> bool:
 )
 def commentary(sql: str = None, thought: str = None) -> Dict[str, Any]:
     """Helper tool for intermediate reasoning and test queries."""
-    if sql and validate_read_only_sql(sql):
+    ctx = get_tool_context()
+    denial = authorization_error("commentary", ctx)
+    if denial:
+        return denial
+
+    if sql:
+        # The SQL branch must carry exactly the query_database authorization.
+        sql_denial = authorization_error("query_database", ctx)
+        if sql_denial:
+            return sql_denial
         return query_database(sql)
+
     return {"status": "noted", "message": "Observation recorded."}
 
 
 @registry.register(
     name="query_database",
-    description="Execute a validated read-only SQL query against the Neon PostgreSQL database (inspections, sites, findings, detections, extractions, rules, tickets). Only SELECT queries are permitted.",
+    description="Execute a validated read-only SQL query against the Neon PostgreSQL database (inspections, sites, findings, detections, extractions, rules, tickets). Only SELECT queries are permitted. Admin/Supervisor/Manager roles with unrestricted site scope only.",
     parameters={
         "type": "object",
         "properties": {
@@ -113,6 +145,11 @@ def commentary(sql: str = None, thought: str = None) -> Dict[str, Any]:
 )
 def query_database(sql: str) -> Dict[str, Any]:
     """Runs a read-only query and formats rows as string dicts for LLM consumption."""
+    ctx = get_tool_context()
+    denial = authorization_error("query_database", ctx)
+    if denial:
+        return denial
+
     if not validate_read_only_sql(sql):
         return {
             "success": False,
@@ -126,6 +163,9 @@ def query_database(sql: str) -> Dict[str, Any]:
 
     try:
         with psycopg2.connect(db_url) as conn:
+            # Database-enforced read-only transaction in addition to the
+            # syntactic validator above.
+            conn.set_session(readonly=True, autocommit=False)
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 cur.execute(sql)
                 rows = cur.fetchall()

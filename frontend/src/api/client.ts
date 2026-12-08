@@ -700,6 +700,79 @@ export async function getPoliciesApi(q?: string): Promise<any[]> {
   return Array.isArray(data) ? data : (data?.items || [])
 }
 
+// ==========================================
+// COMPANY ADMIN INVITATIONS API (REAL SMTP DELIVERY)
+// ==========================================
+
+export type CompanyInvitationDeliveryStatus = 'sent' | 'delivery_failed'
+
+export interface CompanyInvitationResponse {
+  email: string
+  status: string
+  sent: boolean
+  success: boolean
+  error: string | null
+  invitation_id: string | null
+  expires_at?: string | null
+}
+
+export interface CompanyInvitationAcceptResponse {
+  status: string
+  user_id: string | null
+  email: string | null
+}
+
+export interface CompanyInvitationStatusResponse {
+  status: string
+}
+
+export async function getInvitationStatusApi(
+  token: string,
+): Promise<CompanyInvitationStatusResponse> {
+  return await apiFetch<CompanyInvitationStatusResponse>(
+    `/invitations/status/${encodeURIComponent(token)}`,
+  )
+}
+
+export async function createCompanyInvitationApi(input: {
+  email: string
+  name: string
+  site_id?: string | null
+}): Promise<CompanyInvitationResponse> {
+  return await apiFetch<CompanyInvitationResponse>('/invitations', {
+    method: 'POST',
+    body: JSON.stringify({
+      email: input.email,
+      name: input.name,
+      site_id: input.site_id ?? undefined,
+    }),
+  })
+}
+
+export async function acceptInvitationApi(
+  token: string,
+  new_password: string,
+): Promise<CompanyInvitationAcceptResponse> {
+  return await apiFetch<CompanyInvitationAcceptResponse>(
+    `/invitations/${encodeURIComponent(token)}/accept`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ new_password }),
+    },
+  )
+}
+
+export async function revokeInvitationApi(
+  token: string,
+): Promise<CompanyInvitationAcceptResponse> {
+  return await apiFetch<CompanyInvitationAcceptResponse>(
+    `/invitations/${encodeURIComponent(token)}/revoke`,
+    {
+      method: 'POST',
+    },
+  )
+}
+
 export async function getPolicyChunksApi(policyId: string): Promise<any[]> {
   const data = await apiFetch<any>(`/policies/${policyId}/chunks`)
   return Array.isArray(data) ? data : []
@@ -835,4 +908,51 @@ export async function rejectTicketApi(
       resolution_notes: resolutionNotes,
     }),
   })
+}
+
+// ==========================================
+// COMPANY ADMIN INVITATION DELIVERY API
+// ==========================================
+
+export type CompanyAdminInvitationDelivery = {
+  sent: boolean
+  success: boolean
+  error: string | null
+  status: string
+  /** Actual expiry of the newly issued single-use token (UTC ISO-8601). */
+  expires_at?: string | null
+}
+
+export async function createCompanyAdminInvitationApi(input: {
+  email: string
+  name: string
+  site_id?: string
+  validityDays?: number
+}): Promise<CompanyAdminInvitationDelivery> {
+  const data = await apiFetch<{
+    email: string
+    status: string
+    sent: boolean
+    success: boolean
+    error?: string | null
+    expires_at?: string | null
+  }>('/invitations', {
+    method: 'POST',
+    body: JSON.stringify({
+      email: input.email.trim(),
+      name: input.name.trim(),
+      ...(input.site_id ? { site_id: input.site_id } : {}),
+      // Whole-day validity from the platform setting; drives the backend
+      // single-use token expiry so UI and enforcement stay aligned.
+      ...(Number.isInteger(input.validityDays) ? { validity_days: input.validityDays } : {}),
+    }),
+  })
+
+  return {
+    sent: Boolean(data.sent),
+    success: Boolean(data.success),
+    error: data.error ?? null,
+    status: data.status,
+    expires_at: data.expires_at ?? null,
+  }
 }

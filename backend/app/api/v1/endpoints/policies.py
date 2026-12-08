@@ -1,4 +1,5 @@
 from datetime import date
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 import uuid
 
@@ -8,7 +9,15 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, get_db, require_admin, require_policy_uploader
+from app.api.deps import (
+    get_current_user,
+    get_db,
+    get_download_user,
+    require_admin,
+    require_policy_uploader,
+    verify_site_access,
+)
+from app.config.settings import get_settings
 from app.models.knowledge_compliance import Policy, PolicyChunk
 from app.models.users_sites import User
 from app.services.policy_ingestion_service import PolicyIngestionService
@@ -232,18 +241,25 @@ def upload_policy(
 )
 def get_policy_file(
     policy_id: uuid.UUID,
-    token: Optional[str] = Query(None),
+    current_user: User = Depends(get_download_user),
     db: Session = Depends(get_db),
 ) -> FileResponse:
     policy = db.query(Policy).filter(Policy.id == policy_id).first()
     if not policy or not policy.file_path:
         raise HTTPException(status_code=404, detail="Policy file not found.")
 
-    from pathlib import Path
-    from app.config.settings import get_settings
-    settings = get_settings()
-    full_path = Path(settings.MEDIA_STORAGE_PATH).resolve() / policy.file_path
-    if not full_path.exists():
+    # Policies owned by a site are only visible to users assigned to that site.
+    # Unassigned (global) policies are available to any authenticated user.
+    if policy.site_id is not None:
+        verify_site_access(policy.site_id, current_user, db)
+
+    # Resolve the stored path beneath the configured media root and refuse
+    # anything that escapes it (absolute paths, "..", symlink tricks).
+    storage_root = Path(get_settings().MEDIA_STORAGE_PATH).resolve()
+    full_path = (storage_root / policy.file_path).resolve()
+    if not full_path.is_relative_to(storage_root):
+        raise HTTPException(status_code=404, detail="Policy file not found.")
+    if not full_path.is_file():
         raise HTTPException(status_code=404, detail="Physical document file missing on disk.")
 
     return FileResponse(

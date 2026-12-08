@@ -12,7 +12,7 @@ import json
 import time
 import uuid
 from pathlib import Path
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, Iterable, List, Optional
 from dotenv import load_dotenv
 from groq import Groq
 import psycopg2
@@ -26,6 +26,12 @@ from agentic.tools import registry
 from agentic.router import route_query
 from agentic.guardrails import check_input_guardrail
 from agentic.memory import memory
+from agentic.security import (
+    ToolContext,
+    authorization_error,
+    reset_tool_context,
+    set_tool_context,
+)
 from agentic.tools.query_database import get_db_url
 
 # Integration with GenAI Module 3 (Prompt Management & Semantic Caching)
@@ -159,17 +165,65 @@ class SiteSenseAgent:
         user_id: Optional[str] = None,
         has_image: bool = False,
         use_cache: bool = True,
-        user_role: Optional[str] = "admin"
+        user_role: Optional[str] = None,
+        tool_context: Optional[ToolContext] = None,
+        site_ids: Optional[Iterable[Any]] = None,
+        company_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Execute the agent with a trusted, request-scoped authorization context.
+
+        Callers should pass a context built from the authenticated ORM user
+        (for example ``ToolContext.from_user(current_user, session.site_id)``).
+        A context can also be built from ``user_id``/``user_role`` for internal
+        callers. If neither yields a context, protected tools fail closed.
+
+        The context variable is always reset, including on exceptions, so tool
+        authorization cannot leak between requests.
+        """
+        if tool_context is None:
+            tool_context = ToolContext.create(
+                user_id,
+                user_role,
+                site_ids=site_ids,
+                company_id=company_id,
+            )
+
+        token = set_tool_context(tool_context)
+        try:
+            return self._run(
+                question=question,
+                session_id=session_id,
+                user_id=user_id,
+                has_image=has_image,
+                use_cache=use_cache,
+                user_role=user_role,
+                tool_context=tool_context,
+            )
+        finally:
+            reset_tool_context(token)
+
+    def _run(
+        self,
+        question: str,
+        session_id: str = "default_session",
+        user_id: Optional[str] = None,
+        has_image: bool = False,
+        use_cache: bool = True,
+        user_role: Optional[str] = None,
+        tool_context: Optional[ToolContext] = None,
     ) -> Dict[str, Any]:
         """
         Executes the agentic workflow:
         1. Checks input guardrails for prompt injections or malicious commands.
-        2. Consults GenAI semantic/exact cache for repeated queries (Feature 3.10).
+        2. Authorizes the caller and consults the scoped GenAI cache (Feature 3.10).
         3. Routes the query to find the best domain path.
         4. Drives the iterative Reason-Act-Observe tool loop until complete.
         5. Saves session turns and logs execution telemetry to Postgres.
         """
         start_time = time.time()
+        effective_user_id = (
+            tool_context.user_id if tool_context is not None else user_id
+        )
         tool_trace: List[Dict[str, Any]] = []
         total_tokens = 0
 
@@ -186,9 +240,23 @@ class SiteSenseAgent:
                 "audit_run_id": None
             }
 
-        # Check GenAI Semantic / Exact Request Cache (Feature 3.10)
-        if use_cache and cache_manager:
-            hit, cached_data, match_type = cache_manager.get(question)
+        # Check GenAI Semantic / Exact Request Cache (Feature 3.10).
+        # Cache access happens only after a trusted caller context exists and
+        # is partitioned by that context, so a hit can never cross users,
+        # roles, companies, or site scopes. Company ownership is not modelled
+        # until SEC07-01, so requests without a company scope fail closed and
+        # bypass the cache entirely. Without context, caching is disabled too.
+        cache_scope = None
+        if tool_context is not None and tool_context.authenticated:
+            scoped_namespace = tool_context.cache_scope(require_company=True)
+            if scoped_namespace:
+                cache_scope = (
+                    f"{scoped_namespace}|image={int(bool(has_image))}"
+                )
+        if use_cache and cache_manager and cache_scope:
+            hit, cached_data, match_type = cache_manager.get(
+                question, scope=cache_scope
+            )
             if hit and cached_data:
                 return {
                     "answer": cached_data.get("answer", ""),
@@ -206,20 +274,26 @@ class SiteSenseAgent:
         routing = route_query(question, has_image=has_image, groq_api_key=self.api_key)
         route = routing.get("route", "general")
 
-        # Role-Based Access Control (RBAC): Database queries restricted to Admin, Supervisor, and Super Admin
-        role_clean = (user_role or "field").lower().strip()
-        allowed_db_roles = {"admin", "super_admin", "supervisor", "manager"}
+        # Database-route authorization is decided from the trusted context
+        # before any cache lookup or tool call. Raw SQL requires a privileged
+        # role and an unrestricted site scope.
         db_keywords = ["database", "audit_log", "audit log", "table", "sql query", "select from", "records from", "show me data", "give me data", "data of"]
         is_db_query = route == "database" or any(kw in question.lower() for kw in db_keywords)
+        db_denial = authorization_error("query_database", tool_context)
 
-        if is_db_query and role_clean not in allowed_db_roles:
+        if is_db_query and db_denial:
+            role_display = (
+                tool_context.role
+                if tool_context is not None
+                else (user_role or "unknown")
+            )
             refusal_msg = (
                 f"### Access Denied: Database Access Restricted\n\n"
-                f"🔒 **Permission Required:** Direct database inspection, table queries, and audit log retrieval are strictly restricted to **Admin**, **Supervisor**, and **Super Admin** personnel.\n\n"
-                f"Your current account role is `{user_role or 'field'}`. Access to database tables and raw system records is denied."
+                f"🔒 **Permission Required:** Direct database inspection, table queries, and audit log retrieval are strictly restricted to **Admin**, **Supervisor**, **Manager**, and **Super Admin** personnel with an unrestricted site scope.\n\n"
+                f"Your current account role is `{role_display}`. Access to database tables and raw system records is denied."
             )
             elapsed = time.time() - start_time
-            run_id = log_agent_run_to_neon(user_id, question, "blocked", [], 25, 0.0001, elapsed)
+            run_id = log_agent_run_to_neon(effective_user_id, question, "blocked", [], 25, 0.0001, elapsed)
             return {
                 "answer": refusal_msg,
                 "route": "blocked",
@@ -239,7 +313,7 @@ class SiteSenseAgent:
                 "site inspection findings, visual detections, and compliance reports. How can I help you today?"
             )
             elapsed = time.time() - start_time
-            run_id = log_agent_run_to_neon(user_id, question, route, [], 35, 0.0001, elapsed)
+            run_id = log_agent_run_to_neon(effective_user_id, question, route, [], 35, 0.0001, elapsed)
             return {
                 "answer": greeting,
                 "route": route,
@@ -285,7 +359,7 @@ class SiteSenseAgent:
                 )
 
             elapsed = time.time() - start_time
-            run_id = log_agent_run_to_neon(user_id, question, route, tools_called, 65, 0.0001, elapsed)
+            run_id = log_agent_run_to_neon(effective_user_id, question, route, tools_called, 65, 0.0001, elapsed)
             return {
                 "answer": answer,
                 "route": route,
@@ -450,16 +524,11 @@ class SiteSenseAgent:
                         fn_args = {}
 
                     print(f"  [Agent Step {iteration}] Calling tool: {fn_name} with {fn_args}", flush=True)
-                    
-                    # Check RBAC for query_database tool
-                    if fn_name == "query_database" and role_clean not in allowed_db_roles:
-                        exec_result = {
-                            "success": False,
-                            "error": f"Permission Denied: User role '{user_role}' is not authorized to execute database queries. Only Admin, Supervisor, and Super Admin can query the database."
-                        }
-                    else:
-                        # Execute tool via registry
-                        exec_result = registry.execute(fn_name, fn_args)
+
+                    # Every registered tool enforces its own policy against the
+                    # trusted context. Tool arguments are never treated as
+                    # identity or authorization input.
+                    exec_result = registry.execute(fn_name, fn_args)
                     output_str = json.dumps(exec_result)
 
                     tool_trace.append({
@@ -550,7 +619,7 @@ class SiteSenseAgent:
 
         # Log to Neon DB
         run_id = log_agent_run_to_neon(
-            user_id=user_id,
+            user_id=effective_user_id,
             question=question,
             route=route,
             tools_called=tool_trace,
@@ -571,10 +640,17 @@ class SiteSenseAgent:
             "audit_run_id": run_id
         }
 
-        # Cache result in GenAI Semantic Cache
-        if use_cache and cache_manager and final_answer:
+        # Cache result in GenAI Semantic Cache, scoped to the caller. Without a
+        # trusted context the result is never cached.
+        if use_cache and cache_manager and cache_scope and final_answer:
             try:
-                cache_manager.put(question, result_payload, cost=cost, latency=elapsed)
+                cache_manager.put(
+                    question,
+                    result_payload,
+                    cost=cost,
+                    latency=elapsed,
+                    scope=cache_scope,
+                )
             except Exception:
                 pass
 

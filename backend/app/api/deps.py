@@ -1,6 +1,6 @@
 from typing import Generator, List, Optional
 import uuid
-from fastapi import Depends, Request
+from fastapi import Depends, Header, Query, Request
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 from app.config.settings import get_settings
@@ -46,8 +46,45 @@ def get_current_user(
     user = db.query(User).filter(User.id == user_uuid).first()
     if not user:
         raise UnauthorizedError(message="User not found or account removed.")
+    if not user.is_active:
+        raise UnauthorizedError(message="User account is inactive.")
+
+    token_version = payload.get("token_version", 0)
+    if isinstance(token_version, bool) or not isinstance(token_version, int):
+        raise UnauthorizedError(message="Invalid token version.")
+    if token_version != user.token_version:
+        raise UnauthorizedError(message="Token has been invalidated. Please log in again.")
 
     return user
+
+
+def get_download_user(
+    authorization: Optional[str] = Header(None),
+    token: Optional[str] = Query(
+        None, description="Optional access token for browser link downloads"
+    ),
+    db: Session = Depends(get_db),
+) -> User:
+    """Authenticate file downloads supplied via Bearer header or query token.
+
+    Browser-initiated downloads (for example ``<a download>`` or embedded PDF
+    viewers) cannot set an Authorization header, so a query-string token is
+    accepted as a fallback. Both paths run the full token validation in
+    :func:`get_current_user`, including active-account and token-version checks.
+    """
+    raw_token = None
+    if authorization and authorization.lower().startswith("bearer "):
+        raw_token = authorization.split(" ", 1)[1].strip()
+    elif token:
+        raw_token = token.strip()
+
+    if not raw_token:
+        raise UnauthorizedError(
+            message="Authentication required to download this file.",
+            detail={"header": "Authorization"},
+        )
+
+    return get_current_user(token=raw_token, db=db)
 
 
 class RoleChecker:

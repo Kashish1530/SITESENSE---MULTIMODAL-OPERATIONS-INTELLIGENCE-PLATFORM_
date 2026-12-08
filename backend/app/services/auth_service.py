@@ -27,26 +27,15 @@ class AuthService:
     """Authentication and Role-Based Access Control Service."""
 
     @staticmethod
-    def seed_default_passwords_if_needed(db: Session, default_password: str = "SiteSense@2026") -> int:
-        """Seed default password for initial seed users who currently have null password_hash."""
-        users_without_pwd = db.query(User).filter(User.password_hash.is_(None)).all()
-        if not users_without_pwd:
-            return 0
-
-        hashed = hash_password(default_password)
-        for u in users_without_pwd:
-            u.password_hash = hashed
-            logger.info(f"Initialized default password for seed user: {u.email} ({u.role})")
-        db.commit()
-        return len(users_without_pwd)
+    def normalize_login_identifier(identifier: str) -> str:
+        """Normalize account identifiers consistently for lookup and rate limiting."""
+        return identifier.strip().lower()
 
     @classmethod
     def authenticate_user(cls, db: Session, email: str, password: str) -> User:
         """Authenticate user credentials and return the active User record."""
-        # Check if seed users need default passwords initialized
-        cls.seed_default_passwords_if_needed(db)
-
-        user = db.query(User).filter(User.email == email.strip().lower()).first()
+        normalized_email = cls.normalize_login_identifier(email)
+        user = db.query(User).filter(User.email == normalized_email).first()
         if not user:
             logger.warning(f"Failed login attempt: email '{email}' not found")
             raise UnauthorizedError(
@@ -61,13 +50,23 @@ class AuthService:
                 detail={"field": "credentials"},
             )
 
+        if not user.is_active:
+            logger.warning(f"Failed login attempt for inactive account '{email}'")
+            raise UnauthorizedError(
+                message="Invalid email or password",
+                detail={"field": "credentials"},
+            )
+
         return user
 
     @classmethod
     def create_token_pair(cls, db: Session, user: User) -> TokenResponse:
         """Issue access and refresh tokens, recording the refresh token in the database."""
         access_token = create_access_token(
-            subject=user.id, email=user.email, role=user.role
+            subject=user.id,
+            email=user.email,
+            role=user.role,
+            token_version=user.token_version,
         )
         refresh_token_str = create_refresh_token(subject=user.id)
 
@@ -116,6 +115,7 @@ class AuthService:
         db_token = (
             db.query(RefreshToken)
             .filter(RefreshToken.token == refresh_token_str)
+            .with_for_update()
             .first()
         )
         if not db_token:
@@ -123,6 +123,11 @@ class AuthService:
 
         if db_token.revoked:
             logger.warning(f"Attempt to reuse revoked refresh token for user {user_id}")
+            db.query(RefreshToken).filter(
+                RefreshToken.user_id == db_token.user_id,
+                RefreshToken.revoked.is_(False),
+            ).update({"revoked": True})
+            db.commit()
             raise UnauthorizedError(message="Refresh token has been revoked. Please log in again.")
 
         # Normalize datetime for offset-naive (SQLite) and offset-aware (PostgreSQL)
@@ -136,13 +141,18 @@ class AuthService:
         user = db.query(User).filter(User.id == uuid.UUID(user_id)).first()
         if not user:
             raise UnauthorizedError(message="User associated with token no longer exists.")
+        if not user.is_active:
+            raise UnauthorizedError(message="User account is inactive.")
 
         # Revoke the used refresh token (Token Rotation Security)
         db_token.revoked = True
 
         # Generate new token pair
         new_access_token = create_access_token(
-            subject=user.id, email=user.email, role=user.role
+            subject=user.id,
+            email=user.email,
+            role=user.role,
+            token_version=user.token_version,
         )
         new_refresh_token = create_refresh_token(subject=user.id)
         new_payload = decode_token(new_refresh_token)
@@ -171,6 +181,7 @@ class AuthService:
         db_token = (
             db.query(RefreshToken)
             .filter(RefreshToken.token == refresh_token_str)
+            .with_for_update()
             .first()
         )
         if db_token:
@@ -188,6 +199,7 @@ class AuthService:
             raise BadRequestError(message="Current password does not match.")
 
         user.password_hash = hash_password(new_password)
+        user.token_version += 1
 
         # Revoke all active refresh tokens for this user
         db.query(RefreshToken).filter(

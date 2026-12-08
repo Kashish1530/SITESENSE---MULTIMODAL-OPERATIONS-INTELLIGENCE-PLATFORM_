@@ -33,7 +33,7 @@ MULTI_COMPANY_TOPOLOGY: List[Dict[str, Any]] = [
         "sites": [
             {"name": "Apex Central Logistics & Fulfilment Hub", "type": "warehouse", "city": "London", "state": "Greater London", "country": "United Kingdom"},
             {"name": "Apex West Coast Fulfilment Center", "type": "warehouse", "city": "Oakland", "state": "California", "country": "United States"},
-            {"name": "Apex Midwest Cross-Dock Depot", "type": "depot", "city": "Chicago", "state": "Illinois", "country": "United States"},
+            {"name": "Apex Midwest Cross-Dock Depot", "type": "warehouse", "city": "Chicago", "state": "Illinois", "country": "United States"},
         ],
     },
     {
@@ -49,30 +49,30 @@ MULTI_COMPANY_TOPOLOGY: List[Dict[str, Any]] = [
     {
         "code": "VANGUARD",
         "name": "Vanguard Manufacturing Ltd",
-        "industry": "manufacturing",
+        "industry": "construction",
         "sites": [
-            {"name": "Vanguard Detroit Assembly Plant", "type": "manufacturing", "city": "Detroit", "state": "Michigan", "country": "United States"},
-            {"name": "Vanguard Austin Precision Foundry", "type": "manufacturing", "city": "Austin", "state": "Texas", "country": "United States"},
-            {"name": "Vanguard Sheffield Robotics Works", "type": "manufacturing", "city": "Sheffield", "state": "South Yorkshire", "country": "United Kingdom"},
+            {"name": "Vanguard Detroit Assembly Plant", "type": "construction", "city": "Detroit", "state": "Michigan", "country": "United States"},
+            {"name": "Vanguard Austin Precision Foundry", "type": "construction", "city": "Austin", "state": "Texas", "country": "United States"},
+            {"name": "Vanguard Sheffield Robotics Works", "type": "construction", "city": "Sheffield", "state": "South Yorkshire", "country": "United Kingdom"},
         ],
     },
     {
         "code": "METRO",
         "name": "Metro Retail Holdings",
-        "industry": "retail",
+        "industry": "warehouse",
         "sites": [
-            {"name": "Metro Downtown Flagship Store", "type": "retail", "city": "New York", "state": "New York", "country": "United States"},
-            {"name": "Metro Eastside Supercenter", "type": "retail", "city": "Boston", "state": "Massachusetts", "country": "United States"},
-            {"name": "Metro Leeds Retail Megastore", "type": "retail", "city": "Leeds", "state": "West Yorkshire", "country": "United Kingdom"},
+            {"name": "Metro Downtown Flagship Store", "type": "warehouse", "city": "New York", "state": "New York", "country": "United States"},
+            {"name": "Metro Eastside Supercenter", "type": "warehouse", "city": "Boston", "state": "Massachusetts", "country": "United States"},
+            {"name": "Metro Leeds Retail Megastore", "type": "warehouse", "city": "Leeds", "state": "West Yorkshire", "country": "United Kingdom"},
         ],
     },
     {
         "code": "CFD",
         "name": "Continental Freight Depots",
-        "industry": "depot",
+        "industry": "warehouse",
         "sites": [
-            {"name": "Continental Rotterdam Rail Terminal", "type": "depot", "city": "Rotterdam", "state": "South Holland", "country": "Netherlands"},
-            {"name": "Continental Hamburg Port Yard", "type": "depot", "city": "Hamburg", "state": "Hamburg", "country": "Germany"},
+            {"name": "Continental Rotterdam Rail Terminal", "type": "warehouse", "city": "Rotterdam", "state": "South Holland", "country": "Netherlands"},
+            {"name": "Continental Hamburg Port Yard", "type": "warehouse", "city": "Hamburg", "state": "Hamburg", "country": "Germany"},
             {"name": "Continental Antwerp Cold Storage", "type": "warehouse", "city": "Antwerp", "state": "Flanders", "country": "Belgium"},
         ],
     },
@@ -813,6 +813,8 @@ class MultiSiteMigrationService:
                 db.add(company)
                 db.flush()
                 created_companies += 1
+            elif company.industry not in ("construction", "warehouse"):
+                company.industry = comp_spec["industry"]
 
             for site_idx, s_spec in enumerate(comp_spec["sites"], start=1):
                 site = db.query(Site).filter(Site.name == s_spec["name"]).first()
@@ -832,6 +834,8 @@ class MultiSiteMigrationService:
                 else:
                     if site.company_id != company.id:
                         site.company_id = company.id
+                    if site.type not in ("construction", "warehouse"):
+                        site.type = s_spec["type"]
                     if not site.city:
                         site.city = s_spec["city"]
                     if not site.state:

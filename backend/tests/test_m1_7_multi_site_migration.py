@@ -471,9 +471,11 @@ def test_five_companies_three_sites_hierarchy_and_cross_site_reporting():
 
         all_seeded_sites = []
         for comp in companies:
+            assert comp.industry in {"construction", "warehouse"}
             assert len(comp.sites) == 3, f"{comp.name} expected 3 sites, got {len(comp.sites)}"
             for site in comp.sites:
                 all_seeded_sites.append(site)
+                assert site.type in {"construction", "warehouse"}
                 assert site.company_id == comp.id
                 assert len(site.inspections) >= 1
                 assert len(site.media_items) >= 1

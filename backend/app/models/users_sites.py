@@ -208,7 +208,7 @@ class Site(Base, TimestampMixin):
     type: Mapped[str] = mapped_column(
         String(100),
         nullable=False,
-        doc="Site type (retail, warehouse, construction, service_centre, depot)",
+        doc="Site type (warehouse, construction)",
     )
     city: Mapped[Optional[str]] = mapped_column(
         String(100), default=None, nullable=True, doc="City where site is situated"

@@ -115,16 +115,7 @@ export default function ReportViewer({
 
     return (
         <div className="space-y-6">
-            <div className="report-controls flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
-                <div>
-                    <h1 className="text-2xl font-bold text-slate-900">
-                        Report Viewer
-                    </h1>
-                    <p className="mt-1 text-sm text-slate-500">
-                        Preview inspection reports and print or save them as PDF.
-                    </p>
-                </div>
-
+            <div className="report-controls flex justify-end">
                 <button
                     type="button"
                     onClick={handlePrint}

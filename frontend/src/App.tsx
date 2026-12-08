@@ -177,6 +177,7 @@ function AppContent() {
   const [loginError, setLoginError] = useState('')
   const [selectedPage, setSelectedPage] = useState('Overview')
   const [chatMounted, setChatMounted] = useState(false)
+  const [uploadMounted, setUploadMounted] = useState(false)
 
   const previewUser = previewUserId
     ? users.find(
@@ -314,24 +315,27 @@ function AppContent() {
   }, [platformAdmin, platformLoginMode])
 
   // Sync inspections from backend when logged in
-  useEffect(() => {
+  function syncInspectionsFromBackend() {
     if (platformAdmin || platformLoginMode || !effectiveUser || !getStoredAccessToken()) return
     getInspectionsApi()
       .then(remoteItems => {
         if (!Array.isArray(remoteItems)) return
         const mapped: InspectionRecord[] = remoteItems.map(item => ({
           id: item.id,
-          title: `Inspection ${item.id.slice(0, 8)}`,
-          description: 'Synchronized from backend database',
+          serialNo: (item as any).serial_no ?? null,
+          title: (item as any).serial_no ? `INS-${(item as any).serial_no}` : `Inspection ${item.id.slice(0, 8)}`,
+          description: (item as any).summary || 'Synchronized from backend database',
           type: 'Safety',
           templateId: 'TMPL-001',
           siteId: item.site_id,
+          siteName: item.site_name,
           zone: 'Zone A',
           status: (item.status === 'completed'
             ? 'Completed'
             : item.status === 'in_progress'
               ? 'In Progress'
               : 'Scheduled') as any,
+          passRate: item.pass_rate ?? null,
           assignedToUserId: item.user_id || effectiveUser.id,
           assignedByUserId: effectiveUser.id,
           createdAt: item.created_at || new Date().toISOString(),
@@ -349,6 +353,10 @@ function AppContent() {
       .catch(err => {
         console.warn('Could not fetch remote inspections:', err)
       })
+  }
+
+  useEffect(() => {
+    syncInspectionsFromBackend()
   }, [effectiveUser?.id, platformAdmin, platformLoginMode])
 
   // Prefetch recent chat sessions in background so Chat History opens instantly
@@ -516,6 +524,7 @@ function AppContent() {
     setPreviewUserId(null)
     setLoginError('')
     setChatMounted(false)
+    setUploadMounted(false)
     setSelectedPage('Overview')
   }
 
@@ -530,12 +539,14 @@ function AppContent() {
 
     setPreviewUserId(user.id)
     setChatMounted(false)
+    setUploadMounted(false)
     setSelectedPage(getDefaultPage(user))
   }
 
   function handleExitPreview() {
     setPreviewUserId(null)
     setChatMounted(false)
+    setUploadMounted(false)
 
     if (currentUser) {
       setSelectedPage(getDefaultPage(currentUser))
@@ -808,9 +819,6 @@ function AppContent() {
         />
       )
     }
-    if (activePage === 'Team' && user.role === 'manager') {
-      return <ManagerDashboard currentUser={user} users={users} />
-    }
     if (activePage === 'Team' && user.role === 'supervisor') {
       return <SupervisorDashboard currentUser={user} users={users} />
     }
@@ -826,16 +834,7 @@ function AppContent() {
     }
 
     if (activePage === 'Upload') {
-      return (
-        <UploadPage
-          currentUser={user}
-          inspections={inspections}
-          evidence={evidence}
-          onInspect={() => handleNavigate('Inspections')}
-          onNavigate={handleNavigate}
-          onSubmitTaskPhotos={handleSubmitTaskPhotos}
-        />
-      )
+      return null
     }
 
     if (activePage === 'My History' && user.role === 'employee') {
@@ -989,6 +988,10 @@ function AppContent() {
             <ManagerDashboard
               currentUser={user}
               users={users}
+              inspections={inspections}
+              findings={findings}
+              correctiveActions={correctiveActions}
+              onNavigate={handleNavigate}
             />
           )
 
@@ -1027,6 +1030,16 @@ function AppContent() {
       setChatMounted(true)
     }
   }, [activePage, allowedPages, chatMounted])
+
+  useEffect(() => {
+    if (
+      activePage === 'Upload' &&
+      allowedPages.includes('Upload') &&
+      !uploadMounted
+    ) {
+      setUploadMounted(true)
+    }
+  }, [activePage, allowedPages, uploadMounted])
 
   if (platformAdmin) {
     return (
@@ -1100,6 +1113,8 @@ function AppContent() {
 
   const canUseChat = allowedPages.includes('Intelligence Chat')
   const showChatPage = canUseChat && activePage === 'Intelligence Chat'
+  const canUseUpload = allowedPages.includes('Upload')
+  const showUploadPage = canUseUpload && activePage === 'Upload'
 
   return (
     <AppLayout
@@ -1111,7 +1126,23 @@ function AppContent() {
       onExitPreview={handleExitPreview}
       onLogout={handleLogout}
     >
-      {activePage !== 'Intelligence Chat' && renderDashboard(effectiveUser)}
+      {activePage !== 'Intelligence Chat' &&
+        activePage !== 'Upload' &&
+        renderDashboard(effectiveUser)}
+      {(uploadMounted || showUploadPage) && canUseUpload && (
+        <div className={showUploadPage ? 'block' : 'hidden'}>
+          <UploadPage
+            key={effectiveUser.id}
+            currentUser={effectiveUser}
+            inspections={inspections}
+            evidence={evidence}
+            onInspect={() => handleNavigate('Inspections')}
+            onNavigate={handleNavigate}
+            onUploadComplete={syncInspectionsFromBackend}
+            onSubmitTaskPhotos={handleSubmitTaskPhotos}
+          />
+        </div>
+      )}
       {(chatMounted || showChatPage) && canUseChat && (
         <div className={showChatPage ? 'block' : 'hidden'}>
           <ChatPage currentUser={effectiveUser} />

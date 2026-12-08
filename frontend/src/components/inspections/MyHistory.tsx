@@ -41,16 +41,6 @@ export default function MyHistory({
 
     return (
         <div className="space-y-6">
-            <div>
-                <p className="text-sm text-slate-500">Employee Workspace</p>
-                <h1 className="mt-1 text-2xl font-bold text-slate-900">
-                    My History
-                </h1>
-                <p className="mt-1 text-sm text-slate-500">
-                    Your completed tasks and submitted photo evidence.
-                </p>
-            </div>
-
             <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-4">
                 <div className="rounded-lg bg-green-50 p-2 text-green-600">
                     <CalendarCheck className="h-5 w-5" />

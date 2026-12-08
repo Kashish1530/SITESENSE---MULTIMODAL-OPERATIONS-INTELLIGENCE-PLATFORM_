@@ -334,19 +334,7 @@ export default function SitesZonesPage({ currentUser }: Props) {
 
     return (
         <div className="space-y-6">
-            <div className="flex flex-wrap items-start justify-between gap-4">
-                <div>
-                    <div className="flex items-center gap-2">
-                        <Building2 className="h-6 w-6 text-indigo-600" />
-                        <h1 className="text-2xl font-bold text-slate-900">
-                            Sites &amp; Zones
-                        </h1>
-                    </div>
-                    <p className="mt-1 text-sm text-slate-500">
-                        Configure camera detection areas and counting rules.
-                    </p>
-                </div>
-
+            <div className="flex justify-end">
                 <span className="inline-flex items-center gap-2 rounded-full bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-600">
                     <ShieldCheck className="h-4 w-4" />
                     {canEdit ? 'Admin · Edit access' : 'Supervisor · View only'}

@@ -112,8 +112,8 @@ describe('Sidebar', () => {
         ).toBeInTheDocument()
 
         expect(
-            screen.getByRole('button', { name: 'Team' }),
-        ).toBeInTheDocument()
+            screen.queryByRole('button', { name: 'Team' }),
+        ).not.toBeInTheDocument()
 
         expect(
             screen.queryByRole('button', { name: 'Settings' }),
@@ -145,6 +145,12 @@ describe('Sidebar', () => {
 
         cleanup()
         renderSidebar(manager, { activePage: 'Inspections' })
+        expect(
+            screen.getByRole('button', { name: 'Inspections' }).className,
+        ).toContain('from-blue-600')
+
+        cleanup()
+        renderSidebar(employee, { activePage: 'Inspections' })
         expect(
             screen.getByRole('button', { name: 'Inspections' }).className,
         ).toContain('from-emerald-500')

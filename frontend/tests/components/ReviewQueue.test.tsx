@@ -142,7 +142,10 @@ describe('ReviewQueue (6.6 Human review queue)', () => {
         )
 
         expect(
-            screen.getByRole('heading', { name: 'Human Review Queue' }),
+            screen.queryByRole('heading', { name: 'Human Review Queue' }),
+        ).not.toBeInTheDocument()
+        expect(
+            screen.getByRole('button', { name: /Refresh Queue/i }),
         ).toBeInTheDocument()
 
         await waitFor(() => {

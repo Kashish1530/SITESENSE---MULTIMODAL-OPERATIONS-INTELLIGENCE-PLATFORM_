@@ -113,11 +113,11 @@ function getInspectionRows() {
 }
 
 describe('InspectionDashboard', () => {
-    it('renders the dashboard heading and initial overview', () => {
+    it('renders the initial overview without repeating the page heading', () => {
         renderDashboard()
 
-        expect(screen.getByRole('heading', { name: 'Inspections' })).toBeInTheDocument()
-        expect(screen.getByText('Viewing: Organisation-wide')).toBeInTheDocument()
+        expect(screen.queryByRole('heading', { name: 'Inspections' })).not.toBeInTheDocument()
+        expect(screen.queryByText('Viewing: Organisation-wide')).not.toBeInTheDocument()
         expect(screen.getByText('Total Inspections')).toBeInTheDocument()
         expect(screen.getByText('Inspection Completion Trend')).toBeInTheDocument()
     })
@@ -135,7 +135,7 @@ describe('InspectionDashboard', () => {
         renderDashboard(supervisor)
         openTab('All Inspections')
 
-        expect(screen.getByText('Viewing: North Warehouse')).toBeInTheDocument()
+        expect(screen.queryByText('Viewing: North Warehouse')).not.toBeInTheDocument()
         expect(getInspectionRows()).toHaveLength(2)
         expect(screen.getByText('North Warehouse Safety Inspection')).toBeInTheDocument()
         expect(screen.queryByText('South Warehouse Fire Safety Check')).not.toBeInTheDocument()
@@ -145,7 +145,10 @@ describe('InspectionDashboard', () => {
         renderDashboard(manager)
         openTab('All Inspections')
 
-        expect(screen.getByText('Viewing: Your assigned team')).toBeInTheDocument()
+        expect(screen.queryByText('Viewing: Your assigned team')).not.toBeInTheDocument()
+        expect(
+            screen.queryByText('Monitor, manage and review inspection activity.'),
+        ).not.toBeInTheDocument()
         expect(getInspectionRows()).toHaveLength(2)
         expect(screen.getByText('North Warehouse Safety Inspection')).toBeInTheDocument()
         expect(screen.getByText('North Warehouse Equipment Check')).toBeInTheDocument()
@@ -156,7 +159,7 @@ describe('InspectionDashboard', () => {
         renderDashboard(employee)
         openTab('All Inspections')
 
-        expect(screen.getByText('Viewing: Your personal inspections')).toBeInTheDocument()
+        expect(screen.queryByText('Viewing: Your personal inspections')).not.toBeInTheDocument()
         expect(getInspectionRows()).toHaveLength(1)
         expect(screen.getByText('North Warehouse Safety Inspection')).toBeInTheDocument()
         expect(screen.queryByText('North Warehouse Equipment Check')).not.toBeInTheDocument()

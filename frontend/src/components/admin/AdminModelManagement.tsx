@@ -106,37 +106,23 @@ export default function AdminModelManagement({ onNavigate }: AdminModelManagemen
 
   return (
     <div className="space-y-6 pb-8">
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-indigo-100 bg-white p-6 shadow-xs">
-        <div className="flex items-center gap-3.5">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600">
-            <Cpu className="h-6 w-6" />
-          </div>
-          <div>
-            <h2 className="text-xl font-bold text-slate-900">Model Management</h2>
-            <p className="text-sm text-slate-500">
-              Monitor vision detectors, ResNet-50 classifiers, VLM reasoning, and RAG retrieval thresholds
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() => onNavigate?.('Upload')}
-            className="inline-flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
-          >
-            <Eye className="h-4 w-4" />
-            Test in Upload &amp; Vision
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate?.('Intelligence Chat')}
-            className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
-          >
-            <Sparkles className="h-4 w-4" />
-            Open Intelligence Chat
-          </button>
-        </div>
+      <div className="flex flex-wrap justify-end gap-2">
+        <button
+          type="button"
+          onClick={() => onNavigate?.('Upload')}
+          className="inline-flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+        >
+          <Eye className="h-4 w-4" />
+          Test in Upload &amp; Vision
+        </button>
+        <button
+          type="button"
+          onClick={() => onNavigate?.('Intelligence Chat')}
+          className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+        >
+          <Sparkles className="h-4 w-4" />
+          Open Intelligence Chat
+        </button>
       </div>
 
       {savedNotice && (

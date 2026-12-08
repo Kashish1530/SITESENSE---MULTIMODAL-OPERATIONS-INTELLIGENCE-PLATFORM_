@@ -41,19 +41,7 @@ export default function AdminSystemConfig({ onNavigate }: AdminSystemConfigProps
 
   return (
     <div className="space-y-6 pb-8">
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-indigo-100 bg-white p-6 shadow-xs">
-        <div className="flex items-center gap-3.5">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600">
-            <Sliders className="h-6 w-6" />
-          </div>
-          <div>
-            <h2 className="text-xl font-bold text-slate-900">System Configuration</h2>
-            <p className="text-sm text-slate-500">
-              Inspect safety rule definitions, module readiness, and backend infrastructure status
-            </p>
-          </div>
-        </div>
-
+      <div className="flex justify-end">
         <button
           type="button"
           onClick={loadData}

@@ -461,4 +461,25 @@ describe('App integration', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Intelligence Chat' }))
         expect((screen.getByPlaceholderText(/Ask about an inspection/i) as HTMLTextAreaElement).value).toBe('Ongoing safety check')
     })
+
+    it('preserves active Upload page selected files and state for manager when switching between tabs', () => {
+        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-manager-upload')
+        vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+        sessionStorage.setItem('sitesense_demo_session', manager.id)
+
+        const { container } = render(<App />)
+
+        fireEvent.click(screen.getByRole('button', { name: 'Upload' }))
+        const fileInput = container.querySelector('input[type="file"][multiple]') as HTMLInputElement
+        const imgFile = new File(['img-data'], 'site-helmet.png', { type: 'image/png' })
+        fireEvent.change(fileInput, { target: { files: [imgFile] } })
+        expect(screen.getByText('site-helmet.png')).toBeInTheDocument()
+
+        // Navigate away to Inspections and back to Upload
+        fireEvent.click(screen.getByRole('button', { name: 'Inspections' }))
+        expect(screen.getByTestId('inspection-dashboard')).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Upload' }))
+        expect(screen.getByText('site-helmet.png')).toBeInTheDocument()
+    })
 })

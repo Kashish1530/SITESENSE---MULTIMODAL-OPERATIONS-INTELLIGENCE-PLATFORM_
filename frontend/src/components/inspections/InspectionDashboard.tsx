@@ -862,20 +862,8 @@ function InspectionDashboard({
 
     return (
         <div className="space-y-6">
-            <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-                <div>
-                    <h1 className="text-2xl font-bold text-slate-900">
-                        Inspections
-                    </h1>
-                    <p className="mt-1 text-sm text-slate-500">
-                        Monitor, manage and review inspection activity.
-                    </p>
-                    <p className="mt-1 text-xs font-medium text-blue-600">
-                        Viewing: {pageScope}
-                    </p>
-                </div>
-
-                {canManage && (
+            {canManage && (
+                <div className="flex justify-end">
                     <button
                         type="button"
                         onClick={() => setIsCreateModalOpen(true)}
@@ -883,8 +871,8 @@ function InspectionDashboard({
                     >
                         + Create Inspection
                     </button>
-                )}
-            </div>
+                </div>
+            )}
 
             {uploadNotice && (
                 <div

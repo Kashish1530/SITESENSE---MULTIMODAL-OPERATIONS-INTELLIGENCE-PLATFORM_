@@ -158,17 +158,7 @@ export default function TeamManagement({
 
     return (
         <div className="space-y-7">
-            <section className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-                <div>
-                    <p className="text-sm font-medium text-blue-600">Organization Management</p>
-                    <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
-                        Team Management
-                    </h1>
-                    <p className="mt-2 text-sm text-slate-500">
-                        Manage accounts, reporting relationships and team assignments.
-                    </p>
-                </div>
-
+            <section className="flex justify-end">
                 <button
                     type="button"
                     onClick={() => {

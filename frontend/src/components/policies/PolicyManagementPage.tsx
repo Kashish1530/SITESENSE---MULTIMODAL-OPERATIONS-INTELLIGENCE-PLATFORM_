@@ -452,27 +452,8 @@ export default function PolicyManagementPage({ currentUser }: Props) {
         </div>
       )}
 
-      {/* Header banner */}
-      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-        <div className="flex items-center gap-3">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-50 text-blue-600 dark:bg-blue-950/40 dark:text-blue-400">
-            <BookOpen className="h-6 w-6" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-2xl font-bold text-slate-900 dark:text-white">
-                Policies & Knowledge Base
-              </h1>
-              <span className="rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-semibold text-blue-700 dark:bg-blue-900/40 dark:text-blue-300">
-                Authoritative Standards
-              </span>
-            </div>
-            <p className="text-sm text-slate-500 dark:text-slate-400">
-              Browse company policy handbooks, read operational guidelines, and upload safety standards.
-            </p>
-          </div>
-        </div>
-
+      {/* Action bar */}
+      <div className="flex flex-wrap items-center justify-end gap-3">
         {/* Single Primary Upload Action */}
         <div className="flex items-center gap-3">
           <button

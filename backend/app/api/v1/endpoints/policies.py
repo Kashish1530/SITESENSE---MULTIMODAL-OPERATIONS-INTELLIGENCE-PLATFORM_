@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.api.deps import RoleChecker, get_current_user, get_db, require_admin, require_policy_uploader
+from app.api.deps import RoleChecker, get_current_user, get_db, limit_upload_requests, require_admin, require_policy_uploader
 from app.models.knowledge_compliance import Policy, PolicyChunk, Rule
 from app.models.users_sites import User
 from app.services.document_ingestion_service import DocumentIngestionService
@@ -345,6 +345,7 @@ def upload_policy(
     file: Optional[UploadFile] = File(None),
     files: Optional[List[UploadFile]] = File(None),
     current_user=Depends(require_policy_uploader),
+    _rate_limit=Depends(limit_upload_requests),
     db: Session = Depends(get_db),
 ):
     import json

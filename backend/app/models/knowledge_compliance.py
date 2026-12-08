@@ -355,6 +355,13 @@ class Finding(Base):
         nullable=False,
         index=True,
     )
+    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sites.site_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+        doc="Site ownership for multi-site reporting & access control",
+    )
     rule_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("rules.rules_id", ondelete="RESTRICT"),
@@ -424,6 +431,9 @@ class Finding(Base):
 
     # Relationships
     inspection: Mapped["Inspection"] = relationship("Inspection", back_populates="findings")
+    site: Mapped[Optional["Site"]] = relationship(
+        "Site", back_populates="findings", foreign_keys=[site_id]
+    )
     rule: Mapped["Rule"] = relationship("Rule", back_populates="findings")
     tickets: Mapped[List["Ticket"]] = relationship(
         "Ticket", back_populates="finding"

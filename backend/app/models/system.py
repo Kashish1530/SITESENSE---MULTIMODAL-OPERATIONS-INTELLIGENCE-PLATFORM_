@@ -17,7 +17,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base
 
 if TYPE_CHECKING:
-    from app.models.users_sites import User
+    from app.models.users_sites import Site, User
     from app.models.inspections_media import Inspection
 
 
@@ -42,6 +42,13 @@ class Report(Base):
         ForeignKey("inspections.inspection_id", ondelete="CASCADE"),
         nullable=False,
         index=True,
+    )
+    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sites.site_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+        doc="Site ownership for multi-site reporting & access control",
     )
     generated_by: Mapped[Optional[uuid.UUID]] = mapped_column(
         Uuid(as_uuid=True),
@@ -107,6 +114,9 @@ class Report(Base):
 
     # Relationships
     inspection: Mapped["Inspection"] = relationship("Inspection", back_populates="reports")
+    site: Mapped[Optional["Site"]] = relationship(
+        "Site", back_populates="reports", foreign_keys=[site_id]
+    )
     generator: Mapped[Optional["User"]] = relationship("User", foreign_keys=[generated_by])
 
 

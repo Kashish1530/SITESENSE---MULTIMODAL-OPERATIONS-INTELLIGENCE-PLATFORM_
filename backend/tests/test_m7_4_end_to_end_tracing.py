@@ -270,3 +270,180 @@ def test_streaming_chat_propagates_trace_across_worker_thread(client, monkeypatc
     names = [s["name"] for s in fetched_data["spans"]]
     assert "chat.send_message" in names
     assert any(n.startswith("http.POST") for n in names)
+
+
+def test_cross_discipline_spans_cover_router_fallback_retrieval_ocr_and_extraction(monkeypatch, tmp_path):
+    """Verify 7.4 spans emit across router LLM, dense retrieval fallback, document extraction, and OCR."""
+    from app.core.tracing import ensure_root_trace
+    from app.services.ocr_service import OCRService
+    import agentic.router as router_mod
+    import agentic.tools.search_policies as sp_mod
+    from genai.extraction.document_extractor import DocumentExtractor
+
+    with ensure_root_trace("cross_discipline_probe", service="api") as (trace, _):
+        # 1. Router Groq LLM span (trigger non-heuristic query with fake Groq client)
+        class _FakeGroq:
+            def __init__(self, **_kw):
+                pass
+
+            class chat:
+                class completions:
+                    @staticmethod
+                    def create(**_kw):
+                        msg = types.SimpleNamespace(
+                            content=json.dumps({"route": "policy", "confidence": 0.9, "reasoning": "test"})
+                        )
+                        return types.SimpleNamespace(
+                            choices=[types.SimpleNamespace(message=msg)],
+                            usage=types.SimpleNamespace(total_tokens=42),
+                        )
+
+        monkeypatch.setattr(router_mod, "Groq", _FakeGroq)
+        routed = router_mod.route_query("Check unusual warehouse compliance scenario xyz", groq_api_key="test-key")
+        assert routed["route"] == "policy"
+
+        # 2. search_policies dense cosine fallback span
+        monkeypatch.setattr(sp_mod, "has_indexed_knowledge_pdfs", lambda: True)
+        monkeypatch.setattr(sp_mod, "get_hybrid_search", lambda: None)
+        monkeypatch.setattr(
+            sp_mod,
+            "get_semantic_search",
+            lambda: (
+                lambda query, top_k=5: [
+                    {
+                        "chunk_id": "C1",
+                        "document_id": "D1",
+                        "source_type": "policy",
+                        "source_file": "Walkway.pdf",
+                        "document_title": "Walkway Policy",
+                        "page_number": 2,
+                        "section_heading": "Clause 2.1",
+                        "text": "Keep walkways clear at all times.",
+                        "similarity": 0.78,
+                    }
+                ]
+            ),
+        )
+        sp_res = sp_mod.search_policies("walkway clearance")
+        assert sp_res["found"] is True
+
+        # 3. DocumentExtractor model span
+        extractor = DocumentExtractor()
+        payload = {
+            "fields": {
+                "document_type": "work_permit",
+                "document_number": "WP-101",
+                "date": "2026-12-07",
+                "vendor_or_issuer": "Apex Safety",
+                "site_id_or_name": "Site A",
+                "total_amount": None,
+                "currency": None,
+                "status": "approved",
+                "authorized_by": "Supervisor",
+                "items_count": 2,
+                "hazard_classification": "low",
+                "safety_signoff": True,
+            },
+            "confidences": {"document_number": 0.96, "status": 0.95},
+        }
+        ext_res = extractor.extract_from_text(
+            "Work Permit WP-101 approved by Supervisor.",
+            completion_fn=lambda _msgs, _model: json.dumps(payload),
+        )
+        assert ext_res["success"] is True
+
+        # 4. OCRService hierarchical spans (with fake local engine/extractor/DB)
+        img_path = tmp_path / "annotated_test.jpg"
+        img_path.write_bytes(b"fakejpeg")
+        fake_media = types.SimpleNamespace(
+            id=uuid.uuid4(),
+            inspection_id=uuid.uuid4(),
+            site_id="SITE-1",
+            uploaded_by=None,
+            created_at=None,
+            metadata_json={},
+            filename="test.jpg",
+            annotated_path="annotated_test.jpg",
+        )
+        monkeypatch.setattr(
+            OCRService,
+            "_get_engine",
+            classmethod(
+                lambda cls: types.SimpleNamespace(
+                    process_image=lambda _p, save_outputs=False: types.SimpleNamespace(
+                        success=True,
+                        full_text="EXIT",
+                        extracted_text=[{"text": "EXIT", "confidence": 0.95}],
+                        processing_time_ms=12.0,
+                    )
+                )
+            ),
+        )
+        monkeypatch.setattr(
+            OCRService,
+            "_translate_to_english",
+            staticmethod(lambda _t: {"detected_lang": "en", "translated_text": None, "is_translated": False}),
+        )
+        monkeypatch.setattr(
+            OCRService,
+            "_get_extractor",
+            classmethod(
+                lambda cls: types.SimpleNamespace(
+                    analyze=lambda **_kw: types.SimpleNamespace(
+                        inspection_id="",
+                        processing_time_ms=12.0,
+                        entities=[],
+                        review_queue_items=[],
+                        compliance_checks=[],
+                        genai_context={"prompt_ready_context": "OCR EXIT sign", "structured_evidence": {}, "suggested_llm_actions": []},
+                        full_text="EXIT",
+                        model_dump=lambda mode="json": {
+                            "extracted_entities": [],
+                            "compliance_checks": [],
+                            "requires_human_review": False,
+                            "review_reasons": [],
+                            "overall_confidence": 0.95,
+                        },
+                    )
+                )
+            ),
+        )
+
+        class _FakeDB:
+            def query(self, *_a):
+                return types.SimpleNamespace(filter=lambda *_f: types.SimpleNamespace(first=lambda: None))
+
+            def add(self, *_a):
+                return None
+
+            def flush(self):
+                return None
+
+            def commit(self):
+                return None
+
+            def refresh(self, _obj):
+                return None
+
+        monkeypatch.setattr("app.services.ocr_service.storage_service.upload_local_file", lambda *_a, **_kw: None)
+        ocr_out = OCRService.process_annotated_image(
+            db=_FakeDB(),
+            media=fake_media,
+            annotated_image_path=str(img_path),
+            site_id="SITE-1",
+        )
+        assert ocr_out["full_text"] == "EXIT"
+
+    spans = trace.get_spans()
+    names = {s["name"] for s in spans}
+    services = {s["service"] for s in spans}
+    assert any(n.startswith("model.groq.") for n in names)
+    assert "retrieval.dense_pgvector_fallback" in names
+    assert any(n.startswith("model.custom.") for n in names)
+    assert "ocr.process_annotated_image" in names
+    assert "ocr.paddle_ocr_engine" in names
+    assert "ocr.translate_to_english" in names
+    assert "ocr.site_intelligence" in names
+    assert {"api", "model", "retrieval", "ocr"} <= services
+    for sp in spans:
+        assert sp["duration_ms"] >= 0.0

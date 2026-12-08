@@ -32,6 +32,13 @@ class Detection(Base, UUIDMixin):
         nullable=False,
         index=True,
     )
+    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sites.site_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+        doc="Site ownership for multi-site query & isolation",
+    )
     class_name: Mapped[str] = mapped_column(
         String(100),
         nullable=False,
@@ -70,6 +77,9 @@ class Detection(Base, UUIDMixin):
 
     # Relationships
     media: Mapped["Media"] = relationship("Media", back_populates="detections")
+    site: Mapped[Optional["Site"]] = relationship(
+        "Site", back_populates="detections", foreign_keys=[site_id]
+    )
 
 
 class TrackingResult(Base, UUIDMixin):
@@ -82,6 +92,13 @@ class TrackingResult(Base, UUIDMixin):
         ForeignKey("media.media_id", ondelete="CASCADE"),
         nullable=False,
         index=True,
+    )
+    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sites.site_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+        doc="Site ownership for multi-site query & isolation",
     )
     track_id: Mapped[int] = mapped_column(
         Integer, nullable=False, index=True, doc="Unique track ID in the video"

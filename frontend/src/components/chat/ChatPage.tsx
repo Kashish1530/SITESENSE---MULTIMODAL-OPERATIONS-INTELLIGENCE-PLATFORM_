@@ -63,6 +63,8 @@ import ImageLightboxModal, {
     type LightboxImage,
     type LightboxMediaType,
 } from '../common/ImageLightboxModal'
+import ScreenState from '../common/ScreenState'
+import { useUiState } from '../../contexts/UiStateContext'
 
 function toLightboxMediaType(type?: AttachmentType): LightboxMediaType {
     if (type === 'video') return 'video'
@@ -812,58 +814,99 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
     const isDeletingSessionRef = useRef(false)
     const deletedSessionIdsRef = useRef<Set<string>>(new Set())
     const hasRestoredActiveSessionRef = useRef(false)
-    const [ticketState, setTicketState] = useState<Record<string, { status: 'approved' | 'rejected', loading: boolean, approver?: string, time?: string }>>({})
+    const [ticketState, setTicketState] = useState<
+        Record<
+            string,
+            {
+                status: 'proposed' | 'approved' | 'rejected'
+                loading: boolean
+                approver?: string
+                time?: string
+                error?: string
+            }
+        >
+    >({})
+
+    const canApproveTickets = ['admin', 'manager', 'supervisor'].includes(
+        (currentUser?.role || '').toLowerCase(),
+    )
 
     async function handleApproveTicket(ticketId: string) {
-        setTicketState(prev => ({ ...prev, [ticketId]: { status: 'approved', loading: true } }))
-        try {
-            await approveTicketApi(ticketId)
+        if (!canApproveTickets) {
             setTicketState(prev => ({
                 ...prev,
                 [ticketId]: {
-                    status: 'approved',
+                    status: 'proposed',
                     loading: false,
-                    approver: currentUser?.name || 'Admin User (Manager)',
-                    time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                }
+                    error: 'Manager or Admin role is required to approve proposed tickets.',
+                },
             }))
-        } catch (err) {
+            return
+        }
+        setTicketState(prev => ({ ...prev, [ticketId]: { status: 'proposed', loading: true } }))
+        try {
+            const res = await approveTicketApi(ticketId)
+            const timeLabel = res?.approved_at
+                ? new Date(res.approved_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                : new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            setTicketState(prev => ({
+                ...prev,
+                [ticketId]: {
+                    status: res?.status === 'rejected' ? 'rejected' : 'approved',
+                    loading: false,
+                    approver: res?.approver_name || currentUser?.name || 'Authorized Manager',
+                    time: timeLabel,
+                },
+            }))
+        } catch (err: any) {
             console.error('Approve failed:', err)
             setTicketState(prev => ({
                 ...prev,
                 [ticketId]: {
-                    status: 'approved',
+                    status: 'proposed',
                     loading: false,
-                    approver: currentUser?.name || 'Admin User (Manager)',
-                    time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                }
+                    error: err?.message || 'Approval failed. Ticket remains in proposed state.',
+                },
             }))
         }
     }
 
     async function handleRejectTicket(ticketId: string) {
-        setTicketState(prev => ({ ...prev, [ticketId]: { status: 'rejected', loading: true } }))
+        if (!canApproveTickets) {
+            setTicketState(prev => ({
+                ...prev,
+                [ticketId]: {
+                    status: 'proposed',
+                    loading: false,
+                    error: 'Manager or Admin role is required to reject proposed tickets.',
+                },
+            }))
+            return
+        }
+        setTicketState(prev => ({ ...prev, [ticketId]: { status: 'proposed', loading: true } }))
         try {
-            await rejectTicketApi(ticketId)
+            const res = await rejectTicketApi(ticketId)
+            const timeLabel = res?.approved_at
+                ? new Date(res.approved_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                : new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
             setTicketState(prev => ({
                 ...prev,
                 [ticketId]: {
                     status: 'rejected',
                     loading: false,
-                    approver: currentUser?.name || 'Admin User (Manager)',
-                    time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                }
+                    approver: res?.approver_name || currentUser?.name || 'Authorized Manager',
+                    time: timeLabel,
+                },
             }))
-        } catch (err) {
+        } catch (err: any) {
             console.error('Reject failed:', err)
             setTicketState(prev => ({
                 ...prev,
                 [ticketId]: {
-                    status: 'rejected',
+                    status: 'proposed',
                     loading: false,
-                    approver: currentUser?.name || 'Admin User (Manager)',
-                    time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                }
+                    error: err?.message || 'Rejection failed. Ticket remains in proposed state.',
+                },
             }))
         }
     }
@@ -1680,6 +1723,50 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
     const firstName = (currentUser?.name || 'there').split(' ')[0]
     const showGeminiHero = messages.length <= 1 && activeSessionId === null
     const hasRightDrawer = Boolean((selectedCitation && canOpenCitedPdf) || showAuditTrail)
+    const { mode: uiStateMode, resetMode } = useUiState()
+
+    if (uiStateMode !== 'normal') {
+        return (
+            <div className="space-y-4">
+                <ScreenState
+                    kind={uiStateMode}
+                    title={
+                        uiStateMode === 'loading'
+                            ? 'ReAct AI agent reasoning in progress...'
+                            : uiStateMode === 'empty'
+                              ? 'No conversation history yet'
+                              : uiStateMode === 'no_results'
+                                ? 'No matching policy or inspection records found'
+                                : uiStateMode === 'service_unavailable'
+                                  ? 'AI Intelligence service unavailable'
+                                  : 'Chat agent permission denied'
+                    }
+                    description={
+                        uiStateMode === 'loading'
+                            ? 'Retrieving grounded compliance clauses, visual detections, and tool outputs.'
+                            : uiStateMode === 'empty'
+                              ? 'Start a new conversation or attach an image, video, or PDF to begin.'
+                              : uiStateMode === 'no_results'
+                                ? 'No sessions or evidence records matched your query.'
+                                : uiStateMode === 'service_unavailable'
+                                  ? 'Unable to reach the live SiteSense intelligence backend. Please retry.'
+                                  : 'Your role does not have permission to invoke this agent capability.'
+                    }
+                    actionLabel={
+                        uiStateMode === 'service_unavailable'
+                            ? 'Retry connection'
+                            : 'Return to live chat'
+                    }
+                    onAction={() => {
+                        resetMode()
+                        if (uiStateMode === 'service_unavailable') {
+                            void refreshChatSessions()
+                        }
+                    }}
+                />
+            </div>
+        )
+    }
 
     return (
         <div>
@@ -2180,18 +2267,32 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
 
                                     {/* Human-in-the-Loop Ticket Approval Gate (Excel Feature 4.8) */}
                                     {message.role === 'assistant' && (() => {
+                                        const raiseToolCall = (message.toolsCalled || []).find(
+                                            (tc: any) =>
+                                                (tc?.tool === 'raise_ticket' || tc?.name === 'raise_ticket') &&
+                                                tc?.result?.success &&
+                                                tc?.result?.ticket_id,
+                                        )
                                         const match = message.content?.match(/Proposed Remediation Ticket:\s*`([^`]+)`\s*\(Ticket ID:\s*`([a-f0-9\-]{36})`\)/i)
                                             || message.content?.match(/`?(TCK-[A-Z0-9]+)`?.*?(?:Ticket ID:\s*`?([a-f0-9\-]{36})`?)/i)
                                             || message.content?.match(/`?(TCK-[A-Z0-9]+)`?/i)
 
-                                        if (!match) return null
+                                        if (!raiseToolCall && !match) return null
 
-                                        const ticketCode = match[1] || 'TCK-PROPOSED'
-                                        const ticketId = match[2] || ticketCode
+                                        const toolRes = raiseToolCall?.result || {}
+                                        const ticketId = String(toolRes.ticket_id || match?.[2] || match?.[1] || '')
+                                        const ticketCode = String(
+                                            toolRes.ticket_code || match?.[1] || (ticketId ? `TCK-${ticketId.slice(0, 8).toUpperCase()}` : 'TCK-PROPOSED'),
+                                        )
+                                        if (!ticketId) return null
+                                        const ticketPriority = String(toolRes.priority || 'high').toUpperCase()
                                         const currentTicket = ticketState[ticketId]
 
                                         return (
-                                            <div className="mt-4 rounded-xl border border-amber-300 bg-linear-to-r from-amber-50 to-orange-50 p-4 shadow-sm">
+                                            <div
+                                                data-testid={`ticket-approval-gate-${ticketId}`}
+                                                className="mt-4 rounded-xl border border-amber-300 bg-linear-to-r from-amber-50 to-orange-50 p-4 shadow-sm"
+                                            >
                                                 <div className="flex items-center justify-between">
                                                     <div className="flex items-center gap-2">
                                                         <span className="flex h-6 w-6 items-center justify-center rounded-md bg-amber-600 text-white font-bold text-xs">
@@ -2228,11 +2329,26 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                                             {ticketCode}
                                                         </code>
                                                         <span className="ml-2.5 font-semibold text-red-600">
-                                                            • Priority: HIGH (PPE Non-Compliance)
+                                                            • Priority: {ticketPriority}
                                                         </span>
                                                         {currentTicket?.status === 'approved' && currentTicket.approver && (
                                                             <div className="mt-1 text-[11px] font-medium text-emerald-700">
                                                                 ✓ Approved by {currentTicket.approver} at {currentTicket.time}
+                                                            </div>
+                                                        )}
+                                                        {currentTicket?.status === 'rejected' && currentTicket.approver && (
+                                                            <div className="mt-1 text-[11px] font-medium text-red-700">
+                                                                Rejected by {currentTicket.approver} at {currentTicket.time}
+                                                            </div>
+                                                        )}
+                                                        {currentTicket?.error && (
+                                                            <div role="alert" className="mt-1 text-[11px] font-medium text-red-700">
+                                                                {currentTicket.error}
+                                                            </div>
+                                                        )}
+                                                        {!canApproveTickets && !currentTicket?.error && currentTicket?.status !== 'approved' && currentTicket?.status !== 'rejected' && (
+                                                            <div className="mt-1 text-[11px] text-amber-800">
+                                                                Manager or Admin role required for final ticket approval.
                                                             </div>
                                                         )}
                                                     </div>
@@ -2252,8 +2368,8 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                                                 <button
                                                                     type="button"
                                                                     onClick={() => handleApproveTicket(ticketId)}
-                                                                    disabled={currentTicket?.loading}
-                                                                    className="flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3.5 py-1.5 text-xs font-bold text-white shadow-xs transition cursor-pointer"
+                                                                    disabled={currentTicket?.loading || !canApproveTickets}
+                                                                    className="flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed px-3.5 py-1.5 text-xs font-bold text-white shadow-xs transition cursor-pointer"
                                                                 >
                                                                     <Check size={13} />
                                                                     {currentTicket?.loading ? 'Approving...' : 'Approve Ticket'}
@@ -2261,8 +2377,8 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                                                 <button
                                                                     type="button"
                                                                     onClick={() => handleRejectTicket(ticketId)}
-                                                                    disabled={currentTicket?.loading}
-                                                                    className="rounded-lg border border-slate-300 bg-white hover:bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-700 transition cursor-pointer"
+                                                                    disabled={currentTicket?.loading || !canApproveTickets}
+                                                                    className="rounded-lg border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed px-3 py-1.5 text-xs font-medium text-slate-700 transition cursor-pointer"
                                                                 >
                                                                     Reject
                                                                 </button>

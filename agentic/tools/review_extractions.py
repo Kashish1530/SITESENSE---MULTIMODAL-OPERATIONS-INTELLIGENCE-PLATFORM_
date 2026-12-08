@@ -10,6 +10,7 @@ import sys
 from typing import Dict, Any
 import psycopg2
 from psycopg2.extras import RealDictCursor
+from agentic.guardrails import scan_untrusted_content
 from agentic.tools.registry import registry
 from agentic.tools.query_database import get_db_url
 
@@ -41,6 +42,8 @@ def review_extractions(media_id: str = None, low_confidence_only: bool = False) 
     if not db_url:
         return {"success": False, "error": "DATABASE_URL not configured."}
 
+    conn = None
+    cur = None
     try:
         conn = psycopg2.connect(db_url)
         cur = conn.cursor(cursor_factory=RealDictCursor)
@@ -64,15 +67,16 @@ def review_extractions(media_id: str = None, low_confidence_only: bool = False) 
 
         cur.execute(query, params)
         extractions = cur.fetchall()
-        cur.close()
-        conn.close()
 
         formatted = []
         for e in extractions:
+            clean_field = scan_untrusted_content(str(e["field_name"] or ""), source="extraction_field")[2]
+            is_clean_val, _, clean_val = scan_untrusted_content(str(e["value"] or ""), source="extraction_value")
             formatted.append({
                 "extraction_id": str(e["id"]),
-                "field_name": e["field_name"],
-                "value": e["value"],
+                "field_name": clean_field,
+                "value": clean_val,
+                "injection_neutralized": not is_clean_val,
                 "confidence": float(e["confidence"]),
                 "needs_human_review": float(e["confidence"]) < threshold,
                 "reviewed": e["reviewed_by"] is not None,
@@ -86,4 +90,15 @@ def review_extractions(media_id: str = None, low_confidence_only: bool = False) 
         }
     except Exception as e:
         return {"success": False, "error": str(e)}
+    finally:
+        if cur is not None:
+            try:
+                cur.close()
+            except Exception:
+                pass
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 

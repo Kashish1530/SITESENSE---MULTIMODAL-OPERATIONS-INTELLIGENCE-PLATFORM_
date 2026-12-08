@@ -12,6 +12,7 @@ class SiteBase(BaseModel):
     state: Optional[str] = Field(default="Greater London", description="State or province")
     country: Optional[str] = Field(default="United Kingdom", description="Country")
     pincode: Optional[str] = Field(default="E1 6AN", description="Postal/PIN code")
+    company_id: Optional[uuid.UUID] = Field(default=None, description="Owning company UUID")
     user_id: Optional[uuid.UUID] = Field(default=None, description="Assigned site manager / lead user ID")
     active: bool = Field(default=True, description="Whether site is currently active")
     is_active: bool = Field(default=True, description="Whether site is currently active (mirrors active)")
@@ -30,6 +31,7 @@ class SiteUpdate(BaseModel):
     state: Optional[str] = None
     country: Optional[str] = None
     pincode: Optional[str] = None
+    company_id: Optional[uuid.UUID] = None
     user_id: Optional[uuid.UUID] = None
     active: Optional[bool] = None
     is_active: Optional[bool] = None
@@ -39,6 +41,7 @@ class SiteUpdate(BaseModel):
 class SiteResponse(SiteBase):
     id: uuid.UUID
     site_id: Optional[uuid.UUID] = None
+    company_name: Optional[str] = None
     serial_no: Optional[int] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None

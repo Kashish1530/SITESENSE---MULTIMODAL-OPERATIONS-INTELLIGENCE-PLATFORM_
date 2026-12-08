@@ -273,3 +273,53 @@ class InspectionService:
             "deleted_id": str(inspection_id),
             "message": f"Inspection '{inspection_id}' and all associated media/records were permanently deleted.",
         }
+
+    @classmethod
+    def complete_inspection(
+        cls,
+        db: Session,
+        inspection_id: uuid.UUID,
+        current_user: User,
+    ) -> InspectionListItem:
+        """Mark an inspection completed and dispatch completion & reviewer notifications."""
+        insp_row = (
+            db.query(Inspection, Site.name.label("site_name"))
+            .join(Site, Site.id == Inspection.site_id)
+            .filter(Inspection.id == inspection_id)
+            .first()
+        )
+        if not insp_row:
+            raise NotFoundError(message=f"Inspection '{inspection_id}' not found.")
+
+        inspection, site_name = insp_row
+        verify_site_access(inspection.site_id, current_user, db)
+
+        if inspection.pass_rate is None:
+            findings = db.query(Finding).filter(Finding.inspection_id == inspection_id).all()
+            if findings:
+                failed = sum(1 for f in findings if (f.status or "").lower() == "fail")
+                inspection.pass_rate = round(((len(findings) - failed) / len(findings)) * 100.0, 1)
+
+        inspection.status = "completed"
+        db.commit()
+        db.refresh(inspection)
+
+        try:
+            from app.services.notification_service import NotificationService
+
+            NotificationService.notify_inspection_completed(
+                db, inspection, actor=current_user
+            )
+        except Exception:
+            pass
+
+        return InspectionListItem(
+            id=inspection.id,
+            site_id=inspection.site_id,
+            site_name=site_name,
+            user_id=inspection.user_id,
+            status=inspection.status,
+            job_id=inspection.job_id,
+            pass_rate=inspection.pass_rate,
+            created_at=inspection.created_at,
+        )

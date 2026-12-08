@@ -4,6 +4,8 @@ import type { DemoUser } from '../../data/users'
 import type { InspectionRecord } from '../../inspections/types'
 import { getActiveTasks } from '../../inspections/taskUtils'
 import TaskPhotoSubmission from './TaskPhotoSubmission'
+import ScreenState from '../common/ScreenState'
+import { useUiState } from '../../contexts/UiStateContext'
 
 
 type Props = {
@@ -36,6 +38,7 @@ export default function MyTasks({
     onSubmitTaskPhotos,
 }: Props) {
     const tasks = getActiveTasks(inspections, currentUser.id)
+    const { mode: uiStateMode, resetMode } = useUiState()
 
     return (
         <div className="space-y-6">
@@ -48,6 +51,26 @@ export default function MyTasks({
                     Complete your assigned work and submit photo evidence.
                 </p>
             </div>
+
+            {uiStateMode !== 'normal' ? (
+                <ScreenState
+                    kind={uiStateMode}
+                    title={
+                        uiStateMode === 'loading'
+                            ? 'Loading your assigned tasks...'
+                            : uiStateMode === 'empty'
+                              ? 'No active tasks'
+                              : uiStateMode === 'no_results'
+                                ? 'No tasks match current filter'
+                                : uiStateMode === 'service_unavailable'
+                                  ? 'Task service unavailable'
+                                  : 'Task submission permission denied'
+                    }
+                    actionLabel="Return to live view"
+                    onAction={resetMode}
+                />
+            ) : (
+            <>
 
             <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-4">
                 <div className="rounded-lg bg-blue-50 p-2 text-blue-600">
@@ -119,6 +142,8 @@ export default function MyTasks({
                         )
                     })}
                 </div>
+            )}
+            </>
             )}
         </div>
     )

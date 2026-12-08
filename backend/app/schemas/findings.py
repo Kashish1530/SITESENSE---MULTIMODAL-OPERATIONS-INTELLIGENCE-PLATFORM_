@@ -23,6 +23,7 @@ class FindingUpdate(BaseModel):
 class FindingResponse(BaseModel):
     id: uuid.UUID
     inspection_id: uuid.UUID
+    site_id: Optional[uuid.UUID] = None
     rule_id: uuid.UUID
     status: str
     evidence_ids: List[str] = Field(default_factory=list)

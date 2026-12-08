@@ -171,6 +171,8 @@ class MultimodalVQA:
         policy_clauses: List[Dict[str, Any]],
         include_policy: bool,
     ) -> str:
+        from agentic.guardrails import sanitize_untrusted_content
+
         det_lines = []
         for idx, d in enumerate(visual_detections[:15], 1):
             cls_name = d.get("class_name", "object")
@@ -180,11 +182,12 @@ class MultimodalVQA:
             det_lines.append(f"- {cls_name} (conf {conf:.2f}{zone_txt})")
         det_block = "\n".join(det_lines) if det_lines else "- No pre-computed bounding-box detections attached."
 
-        ocr_block = ocr_text.strip() if ocr_text else "None"
+        safe_ocr = sanitize_untrusted_content(ocr_text.strip(), source="image_ocr") if ocr_text else ""
+        ocr_block = safe_ocr if safe_ocr else "None"
 
         if include_policy and policy_clauses:
             clause_lines = [
-                f"- [{c['source_file']}, Page {c['page_number']}] ({c['section_heading']}): {c['summary']}"
+                f"- [{c['source_file']}, Page {c['page_number']}] ({c['section_heading']}): {sanitize_untrusted_content(str(c['summary'] or ''), source='policy_clause')}"
                 for c in policy_clauses
             ]
             policy_block = "\n".join(clause_lines)
@@ -415,6 +418,30 @@ class MultimodalVQA:
         if not question or not question.strip():
             raise ValueError("Question cannot be empty.")
 
+        from agentic.guardrails import (
+            check_input_guardrail,
+            scan_untrusted_content,
+            validate_output_guardrail,
+        )
+
+        is_safe_q, guard_reason = check_input_guardrail(question)
+        if not is_safe_q:
+            blocked_msg = f"Request blocked by safety guardrails: {guard_reason}"
+            return {
+                "question": question,
+                "answer": blocked_msg,
+                "vlm_used": False,
+                "vision_provider": "guardrail_blocked",
+                "compliance_verdict": "BLOCKED",
+                "image_metadata": {},
+                "visual_detections": [],
+                "policy_citations": [],
+            }
+
+        safe_ocr_text = None
+        if ocr_text:
+            _, _, safe_ocr_text = scan_untrusted_content(ocr_text, source="image_ocr")
+
         image_b64, mime_type, image_meta = self.encode_image(
             image_path=image_path,
             image_bytes=image_bytes,
@@ -426,7 +453,7 @@ class MultimodalVQA:
             clauses = self._retrieve_policy_clauses(
                 question=question,
                 visual_detections=detections,
-                ocr_text=ocr_text,
+                ocr_text=safe_ocr_text,
                 top_k=top_k,
             )
         else:
@@ -436,7 +463,7 @@ class MultimodalVQA:
             question=question,
             image_meta=image_meta,
             visual_detections=detections,
-            ocr_text=ocr_text,
+            ocr_text=safe_ocr_text,
             policy_clauses=clauses,
             include_policy=include_policy,
         )
@@ -454,11 +481,12 @@ class MultimodalVQA:
                 question=question,
                 image_meta=image_meta,
                 visual_detections=detections,
-                ocr_text=ocr_text,
+                ocr_text=safe_ocr_text,
                 policy_clauses=clauses,
                 include_policy=include_policy,
             )
 
+        _, _, vlm_answer = validate_output_guardrail(vlm_answer)
         verdict = _infer_verdict(vlm_answer, detections, has_policies=bool(clauses))
         return {
             "question": question,

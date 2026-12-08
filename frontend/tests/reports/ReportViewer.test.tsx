@@ -1,6 +1,6 @@
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
 import ReportViewer from '../../src/components/reports/ReportViewer'
 import { DEMO_USERS } from '../../src/data/users'
@@ -11,9 +11,16 @@ import {
     CORRECTIVE_ACTIONS,
 } from '../../src/data/inspectionData'
 
+beforeEach(() => {
+    sessionStorage.clear()
+    localStorage.clear()
+})
+
 afterEach(() => {
     cleanup()
     vi.restoreAllMocks()
+    sessionStorage.clear()
+    localStorage.clear()
 })
 
 describe('ReportViewer', () => {
@@ -209,5 +216,124 @@ describe('ReportViewer', () => {
         )
 
         expect(printSpy).toHaveBeenCalledOnce()
+    })
+
+    it('loads live inspection evidence images and exports backend PDF deliverable', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+        const inspUuid = '11111111-2222-3333-4444-555555555555'
+        const mediaUuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+        const reportUuid = '99999999-8888-7777-6666-555555555555'
+
+        const liveInspection = {
+            ...INSPECTIONS[0],
+            id: inspUuid,
+            title: 'Live Chemical Bay Inspection',
+            answers: [],
+            findingIds: [],
+            evidenceIds: [],
+        }
+
+        const createObjectUrlSpy = vi.fn(() => 'blob:mock-url')
+        const revokeObjectUrlSpy = vi.fn()
+        vi.stubGlobal('URL', {
+            ...URL,
+            createObjectURL: createObjectUrlSpy,
+            revokeObjectURL: revokeObjectUrlSpy,
+        })
+
+        let generateCalls = 0
+        let downloadCalls = 0
+
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+            const url = String(input)
+            const method = (init?.method || 'GET').toUpperCase()
+
+            if (url.includes(`/inspections/${inspUuid}`) && method === 'GET') {
+                return new Response(
+                    JSON.stringify({
+                        inspection: {
+                            id: inspUuid,
+                            site_id: 'SITE-001',
+                            site_name: 'Chemical Bay Plant',
+                            status: 'completed',
+                            created_at: '2026-11-20T10:00:00Z',
+                        },
+                        media: [
+                            {
+                                id: mediaUuid,
+                                inspection_id: inspUuid,
+                                type: 'image',
+                                path: 'inspections/1/spill.jpg',
+                                filename: 'annotated_spill.jpg',
+                                is_annotated: true,
+                                annotated_path: 'inspections/1/annotated_spill.jpg',
+                                created_at: '2026-11-20T10:00:00Z',
+                            },
+                        ],
+                        findings: [
+                            {
+                                id: 'f-1',
+                                inspection_id: inspUuid,
+                                rule_id: 'r-1',
+                                rule_name: 'Spill Kit Accessibility',
+                                status: 'fail',
+                                severity: 'high',
+                                reasoning: 'Blocked by pallet',
+                            },
+                        ],
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } },
+                )
+            }
+
+            if (url.includes(`/media/${mediaUuid}/annotated`)) {
+                return new Response(new Blob(['fake-jpg'], { type: 'image/jpeg' }), { status: 200 })
+            }
+
+            if (url.includes('/reports/generate') && method === 'POST') {
+                generateCalls += 1
+                return new Response(
+                    JSON.stringify({
+                        id: reportUuid,
+                        inspection_id: inspUuid,
+                        format: 'pdf',
+                        file_path: 'media_storage/reports/report_test.pdf',
+                        file_size_bytes: 24576,
+                    }),
+                    { status: 201, headers: { 'Content-Type': 'application/json' } },
+                )
+            }
+
+            if (url.includes(`/reports/${reportUuid}/download`)) {
+                downloadCalls += 1
+                return new Response(new Blob(['%PDF-1.4\n'], { type: 'application/pdf' }), { status: 200 })
+            }
+
+            return new Response(JSON.stringify({}), { status: 404 })
+        })
+
+        render(
+            <ReportViewer
+                currentUser={admin}
+                users={DEMO_USERS}
+                inspections={[liveInspection]}
+                findings={[]}
+                evidence={[]}
+                correctiveActions={[]}
+            />,
+        )
+
+        expect(await screen.findByText('annotated_spill.jpg')).toBeInTheDocument()
+        expect(screen.getByText('Spill Kit Accessibility')).toBeInTheDocument()
+        const evidenceImg = await screen.findByAltText('YOLO Annotated Inspection Frame')
+        expect(evidenceImg).toHaveAttribute('src', 'blob:mock-url')
+
+        fireEvent.click(screen.getByRole('button', { name: /^export pdf$/i }))
+
+        await waitFor(() => {
+            expect(generateCalls).toBe(1)
+            expect(downloadCalls).toBe(1)
+            expect(screen.getByRole('status')).toHaveTextContent(/exported pdf/i)
+        })
     })
 })

@@ -42,6 +42,8 @@ import ImageLightboxModal, {
     type LightboxImage,
     type LightboxMediaType,
 } from '../common/ImageLightboxModal'
+import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
+import { useUiState } from '../../contexts/UiStateContext'
 
 function toUploadLightboxMediaType(type: SelectedFileItem['type']): LightboxMediaType {
     if (type === 'photo') return 'image'
@@ -268,8 +270,15 @@ export default function UploadPage({
     // Form & Upload State
     // -------------------------------------------------------------------------
     const [liveSites, setLiveSites] = useState<DemoSite[]>([])
+    const [sitesError, setSitesError] = useState<ClassifiedApiError | null>(null)
+    const { mode: uiStateMode, resetMode } = useUiState()
 
-    useEffect(() => {
+    const fetchSites = () => {
+        if (!getStoredAccessToken()) {
+            setSitesError(null)
+            return
+        }
+        setSitesError(null)
         getSitesApi()
             .then(sites => {
                 if (Array.isArray(sites) && sites.length > 0) {
@@ -283,7 +292,18 @@ export default function UploadPage({
                     })))
                 }
             })
-            .catch(console.error)
+            .catch(err => {
+                setSitesError(
+                    classifyApiError(
+                        err,
+                        'Upload site catalog service is temporarily unavailable.',
+                    ),
+                )
+            })
+    }
+
+    useEffect(() => {
+        fetchSites()
     }, [])
 
     const activeSites = useMemo(() => {
@@ -963,8 +983,55 @@ export default function UploadPage({
         }
     }
 
+    if (uiStateMode !== 'normal') {
+        return (
+            <div className="space-y-6 pb-12">
+                <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+                    Upload Inspection Media &amp; Evidence
+                </h1>
+                <ScreenState
+                    kind={uiStateMode}
+                    title={
+                        uiStateMode === 'loading'
+                            ? 'Uploading media & running CV/OCR pipeline...'
+                            : uiStateMode === 'empty'
+                              ? 'No media files queued or uploaded yet'
+                              : uiStateMode === 'no_results'
+                                ? 'No uploaded batches match selected filters'
+                                : uiStateMode === 'service_unavailable'
+                                  ? 'Media ingestion service unavailable'
+                                  : 'Upload permission denied'
+                    }
+                    actionLabel={
+                        uiStateMode === 'service_unavailable'
+                            ? 'Retry'
+                            : 'Return to live view'
+                    }
+                    onAction={() => {
+                        resetMode()
+                        if (uiStateMode === 'service_unavailable') fetchSites()
+                    }}
+                />
+            </div>
+        )
+    }
+
     return (
         <div className="space-y-8 pb-12">
+            {sitesError && (
+                <ScreenState
+                    kind={sitesError.kind}
+                    compact
+                    title={
+                        sitesError.kind === 'permission_denied'
+                            ? 'Upload site access permission denied'
+                            : 'Backend site service unavailable'
+                    }
+                    description={sitesError.message}
+                    actionLabel={sitesError.kind === 'service_unavailable' ? 'Retry' : undefined}
+                    onAction={sitesError.kind === 'service_unavailable' ? fetchSites : undefined}
+                />
+            )}
             {/* Header */}
             <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
                 <div>

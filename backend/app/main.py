@@ -79,6 +79,12 @@ def _ensure_media_columns() -> None:
                         """
                     ))
                 logger.info("Added and backfilled missing `media.site_id` column.")
+
+        from app.services.migration_service import MultiSiteMigrationService
+
+        migration_res = MultiSiteMigrationService.ensure_multi_site_schema_and_backfill(engine)
+        if migration_res["added_columns"] or any(v > 0 for v in migration_res["backfilled"].values()):
+            logger.info(f"Multi-site schema & backfill applied: {migration_res}")
     except Exception as exc:
         logger.warning(f"Media schema check skipped: {exc}")
 

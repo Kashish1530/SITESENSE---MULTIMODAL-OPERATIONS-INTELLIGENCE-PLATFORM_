@@ -8,6 +8,7 @@ import re
 from sqlalchemy.orm import Session
 
 from app.config.settings import get_settings
+from app.core.tracing import trace_span
 settings = get_settings()  # harsh changes
 from app.models.knowledge_compliance import Policy, PolicyChunk
 from app.models.users_sites import Site
@@ -97,18 +98,21 @@ class PolicyIngestionService:
                     raise ValueError("The uploaded file is not a valid PDF.")
 
             # Extract page-level text using the existing project extractor; fall back to scanned PDF OCR.
-            pages = extract_pdf_text(saved_path)
-            if not pages or not any(page.get("has_text") for page in pages):
-                try:
-                    from app.services.preprocessing_service import PreprocessingService
+            with trace_span("ingestion", "ingestion.extract_pdf_text", {"file": original_name}) as ext_span:
+                pages = extract_pdf_text(saved_path)
+                if not pages or not any(page.get("has_text") for page in pages):
+                    try:
+                        from app.services.preprocessing_service import PreprocessingService
 
-                    pages = PreprocessingService.extract_scanned_pdf_pages_via_ocr(
-                        saved_path, existing_pages=pages
-                    )
-                except Exception as ocr_exc:
-                    raise ValueError(
-                        f"No readable text was found and scanned-PDF OCR fallback failed: {ocr_exc}"
-                    )
+                        pages = PreprocessingService.extract_scanned_pdf_pages_via_ocr(
+                            saved_path, existing_pages=pages
+                        )
+                    except Exception as ocr_exc:
+                        raise ValueError(
+                            f"No readable text was found and scanned-PDF OCR fallback failed: {ocr_exc}"
+                        )
+                if ext_span is not None:
+                    ext_span.set_attribute("pages", len(pages or []))
             if not pages or not any(page.get("has_text") for page in pages):
                 raise ValueError(
                     "No readable text was found even after scanned-PDF OCR preprocessing."
@@ -123,16 +127,24 @@ class PolicyIngestionService:
                 "pages": pages,
             }
 
-            chunks = create_document_chunks(document)
+            with trace_span("ingestion", "ingestion.chunk_document") as chunk_span:
+                chunks = create_document_chunks(document)
+                if chunk_span is not None:
+                    chunk_span.set_attribute("chunks", len(chunks or []))
             if not chunks:
                 raise ValueError("No text chunks could be generated.")
 
             validate_chunks(chunks)
 
             from genai.embeddings.embedding_services import generate_embeddings, build_embedding_records
-            model = get_embedding_model()
-            vectors = generate_embeddings(model, chunks)
-            records = build_embedding_records(chunks, vectors)
+            with trace_span(
+                "model",
+                "model.all_minilm_l6_v2_embed",
+                {"chunks": len(chunks)},
+            ):
+                model = get_embedding_model()
+                vectors = generate_embeddings(model, chunks)
+                records = build_embedding_records(chunks, vectors)
 
             relative_path = str(
                 Path("policies") / str(site_id) / stored_name

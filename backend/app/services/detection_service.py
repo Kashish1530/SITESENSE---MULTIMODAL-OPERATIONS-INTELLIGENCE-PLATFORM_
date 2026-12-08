@@ -459,33 +459,57 @@ class DetectionService:
             logger.error(f"Failed to annotate image: {e}")
             return False
 
+    @staticmethod
+    def _get_image_dimensions(image_path: str) -> Tuple[int, int]:
+        """Return (width, height) of the inference image, falling back to (640, 480)."""
+        if image_path and os.path.exists(image_path):
+            try:
+                with Image.open(image_path) as img:
+                    return int(img.width), int(img.height)
+            except Exception:
+                pass
+        return 640, 480
+
     @classmethod
     def evaluate_spatial_zones(
         cls,
         detections: List[Dict[str, Any]],
         zones: List[ZoneConfig],
+        image_width: int = 640,
+        image_height: int = 480,
     ) -> List[Dict[str, Any]]:
-        """Assigns zone names to detections based on polygon inclusion."""
+        """Assigns zone names to detections based on active polygon inclusion and applicable classes."""
+        from app.services.zone_service import ZoneService
+
         for det in detections:
             x1, y1, x2, y2 = det["bbox"]
             cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
             det["zone"] = None
+            det.pop("zone_config_id", None)
+            det.pop("zone_rules", None)
+
+            det_cnames = ZoneService.normalize_class_names([det.get("class_name")])
+            det_cname = det_cnames[0] if det_cnames else str(det.get("class_name") or "").lower()
 
             for z in zones:
-                # Expecting [[x, y], ...]
-                points = z.coordinates
-                if points and isinstance(points, list):
-                    # In case format is [{"x": 100, "y": 200}] or [[100, 200]]
-                    clean_poly = []
-                    for pt in points:
-                        if isinstance(pt, dict) and "x" in pt and "y" in pt:
-                            clean_poly.append([float(pt["x"]), float(pt["y"])])
-                        elif isinstance(pt, (list, tuple)) and len(pt) >= 2:
-                            clean_poly.append([float(pt[0]), float(pt[1])])
+                if getattr(z, "is_active", True) is False:
+                    continue
+                if getattr(z, "zone_type", "polygon") == "counting_line":
+                    continue
 
-                    if point_in_polygon(cx, cy, clean_poly):
-                        det["zone"] = z.name
-                        break
+                applicable = ZoneService.normalize_class_names(getattr(z, "applicable_classes", None))
+                if applicable and det_cname not in applicable:
+                    continue
+
+                rules_cfg = z.rules_config if isinstance(z.rules_config, dict) else None
+                clean_poly = ZoneService.scale_coordinates_to_pixels(
+                    z.coordinates, image_width, image_height, rules_cfg
+                )
+                if len(clean_poly) >= 3 and point_in_polygon(cx, cy, clean_poly):
+                    det["zone"] = z.name
+                    det["zone_config_id"] = str(z.id)
+                    det["zone_rules"] = dict(rules_cfg) if rules_cfg else {}
+                    break
 
             if not det["zone"]:
                 det["zone"] = "General Site Area"
@@ -560,6 +584,7 @@ class DetectionService:
             if unhelmeted_persons > 0:
                 f = Finding(
                     inspection_id=inspection.id,
+                    site_id=inspection.site_id,
                     rule_id=rule_ppe1.id,
                     media_id=media_id,
                     status="fail",
@@ -571,6 +596,7 @@ class DetectionService:
             else:
                 f = Finding(
                     inspection_id=inspection.id,
+                    site_id=inspection.site_id,
                     rule_id=rule_ppe1.id,
                     media_id=media_id,
                     status="pass",
@@ -588,6 +614,7 @@ class DetectionService:
         if fires:
             findings.append(Finding(
                 inspection_id=inspection.id,
+                site_id=inspection.site_id,
                 rule_id=rule_hazard.id,
                 media_id=media_id,
                 status="fail",
@@ -599,6 +626,7 @@ class DetectionService:
         if spills:
             findings.append(Finding(
                 inspection_id=inspection.id,
+                site_id=inspection.site_id,
                 rule_id=rule_hazard.id,
                 media_id=media_id,
                 status="fail",
@@ -607,22 +635,55 @@ class DetectionService:
                 evidence_ids=[str(s["id"]) for s in spills if s.get("id")] or ([str(media_id)] if media_id else []),
             ))
 
-        # 3. Machinery in pedestrian clear corridors
+        # 3. Machinery in pedestrian clear corridors & configured restricted spatial zones
         rule_clear_zone = rule_map.get("Vehicle & Pedestrian Spatial Separation") or cls._get_or_create_rule(
             db, "Vehicle & Pedestrian Spatial Separation", "clear_zone", "Site Safety Manual Sec 5.3", "high"
         )
+        flagged_zone_keys = set()
 
         for fl in forklifts:
             z_name = (fl.get("zone") or "").lower()
             if "pedestrian" in z_name or "walkway" in z_name:
+                flagged_zone_keys.add((fl.get("id"), fl.get("zone")))
                 findings.append(Finding(
                     inspection_id=inspection.id,
+                    site_id=inspection.site_id,
                     rule_id=rule_clear_zone.id,
                     media_id=media_id,
                     status="fail",
                     severity="high",
                     reasoning=f"Spatial clear zone violation: {fl['class_name']} detected operating inside {fl['zone']}.",
                     evidence_ids=[str(fl["id"])] if fl.get("id") else ([str(media_id)] if media_id else []),
+                ))
+
+        # 3b. Dynamic violations for admin-configured polygon zones from Site/Zone Editor
+        configured_zone_dets = [d for d in detections if d.get("zone_config_id")]
+        if configured_zone_dets:
+            rule_custom_zone = rule_map.get("Configured Spatial Zone Policy") or cls._get_or_create_rule(
+                db, "Configured Spatial Zone Policy", "clear_zone", "Site Zone Configuration", "high"
+            )
+            for det in configured_zone_dets:
+                zone_name = det.get("zone") or "Configured Zone"
+                if (det.get("id"), zone_name) in flagged_zone_keys:
+                    continue
+                z_rules = det.get("zone_rules") if isinstance(det.get("zone_rules"), dict) else {}
+                if z_rules.get("clear_required") is False or z_rules.get("enforce") is False:
+                    continue
+                severity = str(z_rules.get("alert_severity", "high")).lower()
+                if severity not in ("critical", "high", "medium", "low"):
+                    severity = "high"
+                findings.append(Finding(
+                    inspection_id=inspection.id,
+                    site_id=inspection.site_id,
+                    rule_id=rule_custom_zone.id,
+                    media_id=media_id,
+                    status="fail",
+                    severity=severity,
+                    reasoning=(
+                        f"Configured zone '{zone_name}' violation: "
+                        f"'{det['class_name']}' detected inside restricted zone."
+                    ),
+                    evidence_ids=[str(det["id"])] if det.get("id") else ([str(media_id)] if media_id else []),
                 ))
 
         return findings
@@ -696,9 +757,17 @@ class DetectionService:
                 iou_threshold=iou_threshold,
             )
 
-            # 2. Fetch site spatial zones & evaluate
-            zones = db.query(ZoneConfig).filter(ZoneConfig.site_id == inspection.site_id).all()
-            evaluated_dets = cls.evaluate_spatial_zones(raw_detections, zones)
+            # 2. Fetch active site/camera spatial zones & evaluate with exact image pixel scaling
+            from app.services.zone_service import ZoneService
+
+            camera_id = media.metadata_json.get("camera_id") if isinstance(media.metadata_json, dict) else None
+            zones = ZoneService.get_active_zones_for_evaluation(
+                db, inspection.site_id, camera_id=camera_id
+            )
+            infer_w, infer_h = cls._get_image_dimensions(infer_path)
+            evaluated_dets = cls.evaluate_spatial_zones(
+                raw_detections, zones, image_width=infer_w, image_height=infer_h
+            )
 
             # 3. Clean up existing detections for this media
             db.query(Detection).filter(Detection.media_id == media_id).delete()
@@ -713,6 +782,7 @@ class DetectionService:
 
                 record = Detection(
                     media_id=media.id,
+                    site_id=media.site_id or inspection.site_id,
                     class_name=cname,
                     bbox=det["bbox"],
                     confidence=det["confidence"],
@@ -726,6 +796,7 @@ class DetectionService:
                 created_items.append(DetectionItem(
                     id=record.id,
                     media_id=record.media_id,
+                    site_id=record.site_id,
                     class_name=record.class_name,
                     bbox=record.bbox,
                     confidence=record.confidence,
@@ -785,6 +856,15 @@ class DetectionService:
         inspection.status = "completed"
 
         db.commit()
+
+        try:
+            from app.services.notification_service import NotificationService
+
+            NotificationService.notify_inspection_completed(
+                db, inspection, actor=current_user
+            )
+        except Exception:
+            pass
 
         return {
             "media_id": media.id,

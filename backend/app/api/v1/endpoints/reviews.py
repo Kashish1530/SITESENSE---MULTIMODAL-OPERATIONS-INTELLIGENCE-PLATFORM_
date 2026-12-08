@@ -62,9 +62,10 @@ def submit_review(
 def list_review_history(
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
+    site_id: Optional[uuid.UUID] = Query(None, description="Optional site UUID filter"),
     _user: User = Depends(require_review_access),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[ReviewResponse]:
     """List past review actions."""
-    items, total = ReviewService.list_history(db, limit=limit, offset=offset)
+    items, total = ReviewService.list_history(db, limit=limit, offset=offset, site_id=site_id)
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)

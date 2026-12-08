@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.config.settings import get_settings
 from app.core.exceptions import NotFoundError
+from app.core.tracing import trace_span
 from app.models.computer_vision import Detection, TrackingResult, ZoneConfig
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Finding
@@ -114,37 +115,52 @@ class VideoService:
     """
 
     @staticmethod
-    def _build_zone_config_dict(zones: List[ZoneConfig]) -> Dict[str, Any]:
-        """Convert Neon ZoneConfig rows into the dictionary format expected by ZoneEngine."""
+    def _build_zone_config_dict(
+        zones: List[ZoneConfig],
+        frame_width: int = 640,
+        frame_height: int = 480,
+    ) -> Dict[str, Any]:
+        """Convert Neon ZoneConfig rows into the pixel-scaled dictionary format expected by ZoneEngine."""
+        from app.services.zone_service import ZoneService
+
         zones_dict: Dict[str, Any] = {}
         lines_dict: Dict[str, Any] = {}
 
         for z in zones:
-            coords = z.coordinates or []
-            clean_coords: List[List[int]] = []
-            for pt in coords:
-                if isinstance(pt, dict) and "x" in pt and "y" in pt:
-                    clean_coords.append([int(round(float(pt["x"]))), int(round(float(pt["y"])))])
-                elif isinstance(pt, (list, tuple)) and len(pt) >= 2:
-                    clean_coords.append([int(round(float(pt[0]))), int(round(float(pt[1])))])
+            if getattr(z, "is_active", True) is False:
+                continue
+
+            rules_cfg = z.rules_config if isinstance(z.rules_config, dict) else {}
+            scaled_pts = ZoneService.scale_coordinates_to_pixels(
+                z.coordinates, frame_width, frame_height, rules_cfg
+            )
+            clean_coords: List[List[int]] = [
+                [int(round(pt[0])), int(round(pt[1]))] for pt in scaled_pts
+            ]
+            class_ids = ZoneService.class_names_to_ids(getattr(z, "applicable_classes", None))
 
             if z.zone_type == "counting_line" and len(clean_coords) >= 2:
                 lines_dict[str(z.id)] = {
                     "line_id": str(z.id),
                     "name": z.name,
                     "coordinates": clean_coords[:2],
-                    "count_classes": [0, 11, 12],
+                    "count_classes": class_ids or [0, 11, 12],
+                    "direction": rules_cfg.get("direction", "both"),
                 }
             elif len(clean_coords) >= 3:
-                rules_cfg = z.rules_config if isinstance(z.rules_config, dict) else {}
+                default_dwell = 0.0 if rules_cfg.get("clear_required", True) else 2.0
+                dwell_raw = rules_cfg.get(
+                    "blockage_threshold_seconds",
+                    rules_cfg.get("max_dwell_time_seconds", default_dwell),
+                )
                 zones_dict[str(z.id)] = {
                     "zone_id": str(z.id),
                     "zone_name": z.name,
                     "zone_type": rules_cfg.get("zone_type", "exclusion"),
-                    "alert_severity": rules_cfg.get("alert_severity", "HIGH"),
+                    "alert_severity": str(rules_cfg.get("alert_severity", "HIGH")).upper(),
                     "coordinates": clean_coords,
-                    "prohibited_classes": rules_cfg.get("prohibited_classes", [0, 11, 12, 14]),
-                    "blockage_threshold_seconds": float(rules_cfg.get("blockage_threshold_seconds", 2.0)),
+                    "prohibited_classes": class_ids or rules_cfg.get("prohibited_classes", [0, 11, 12, 14]),
+                    "blockage_threshold_seconds": float(dwell_raw),
                     "description": f"Site zone: {z.name}",
                 }
 
@@ -238,8 +254,17 @@ class VideoService:
         fourcc = cv2.VideoWriter_fourcc(*"mp4v")
         writer = cv2.VideoWriter(annotated_video_abs, fourcc, fps, (width, height))
 
-        site_zones = db.query(ZoneConfig).filter(ZoneConfig.site_id == inspection.site_id).all()
-        zone_engine = ZoneEngine(config_source=cls._build_zone_config_dict(site_zones))
+        from app.services.zone_service import ZoneService
+
+        camera_id = media.metadata_json.get("camera_id") if isinstance(media.metadata_json, dict) else None
+        site_zones = ZoneService.get_active_zones_for_evaluation(
+            db, inspection.site_id, camera_id=camera_id
+        )
+        zone_engine = ZoneEngine(
+            config_source=cls._build_zone_config_dict(
+                site_zones, frame_width=width, frame_height=height
+            )
+        )
         tracker = _SimpleIoUTracker(
             iou_threshold=active_settings.VIDEO_TRACKER_IOU_THRESHOLD,
             max_missed=active_settings.VIDEO_TRACKER_MAX_MISSED,
@@ -263,6 +288,12 @@ class VideoService:
         fallback_frame_path: Optional[str] = None
         frame_idx = 0
 
+        _vid_cm = trace_span(
+            "cv",
+            "cv.yolo_video_inference",
+            {"media_id": str(media_id), "sampled_frames": len(sampled_indices), "imgsz": infer_imgsz},
+        )
+        vid_span = _vid_cm.__enter__()
         try:
             while True:
                 ret, frame = cap.read()
@@ -337,15 +368,22 @@ class VideoService:
                         if tid in tracker.tracks:
                             all_tracks_history[tid] = dict(tracker.tracks[tid])
 
-                        # Persist sampled detection row
+                        # Persist sampled detection row with matched ZoneEngine zone name
                         if sampled_counter % snapshot_persist_step == 0:
+                            matched_zone_name = "Video Tracked Zone"
+                            g_pt = zone_engine.get_ground_contact_point(trk_obj["bbox"])
+                            for z_meta in zone_engine.zones.values():
+                                if z_meta["polygon"].contains(g_pt):
+                                    matched_zone_name = z_meta["name"]
+                                    break
                             db.add(
                                 Detection(
                                     media_id=media.id,
+                                    site_id=media.site_id or inspection.site_id,
                                     class_name=cname,
                                     bbox=[float(v) for v in trk_obj["bbox"]],
                                     confidence=trk_obj["confidence"],
-                                    zone="Video Tracked Zone",
+                                    zone=matched_zone_name,
                                     frame_no=frame_idx,
                                     track_id=tid,
                                     model_version="yolo_best3_best2_ensemble",
@@ -471,6 +509,11 @@ class VideoService:
         finally:
             cap.release()
             writer.release()
+            if vid_span is not None:
+                vid_span.set_attribute("frames_processed", frame_idx)
+                vid_span.set_attribute("total_detections", total_detections_count)
+                vid_span.set_attribute("violations_detected", len(violations_list))
+            _vid_cm.__exit__(*sys.exc_info())
 
         # If no violation snapshots were triggered, use fallback annotated frame so OCR still inspects keyframe
         if not evidence_snapshots and fallback_frame_path and os.path.exists(fallback_frame_path):
@@ -515,6 +558,7 @@ class VideoService:
                 db.add(
                     Finding(
                         inspection_id=inspection.id,
+                        site_id=inspection.site_id,
                         rule_id=rule_video.id,
                         media_id=media.id,
                         status="fail",
@@ -558,6 +602,15 @@ class VideoService:
         inspection.status = "completed"
         db.commit()
         db.refresh(media)
+
+        try:
+            from app.services.notification_service import NotificationService
+
+            NotificationService.notify_inspection_completed(
+                db, inspection, actor=current_user
+            )
+        except Exception:
+            pass
 
         severity_rank = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "INFO": 4}
         violation_snapshots = [

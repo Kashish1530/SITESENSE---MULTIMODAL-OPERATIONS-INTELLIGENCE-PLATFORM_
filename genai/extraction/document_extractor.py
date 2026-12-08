@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 from typing import Any, Callable, Dict, List, Optional
 import uuid
 
@@ -32,6 +33,7 @@ if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
 from app.config.settings import get_settings as _get_settings
+from agentic.tracing_bridge import trace_span
 
 
 class DocumentType(str, Enum):
@@ -276,15 +278,39 @@ class DocumentExtractor:
         max_retries: int = 2,
         completion_fn: Optional[Callable[[List[Dict[str, str]], str], str]] = None,
         use_llm: bool = True,
+        use_cache: bool = True,
     ) -> Dict[str, Any]:
         """
         Extracts 12 structured fields from raw document text, validates with Pydantic
         (`date`, `Decimal`, `Enum`), retries on schema validation failure, attaches
-        per-field confidence scores, and logs to Neon DB when `media_id` is supplied.
+        per-field confidence scores, caches identical documents, and logs to Neon DB.
         """
         if not text or not text.strip():
             return {"success": False, "error": "Document text is empty."}
 
+        doc_cache = None
+        doc_cache_key = None
+        if use_cache:
+            try:
+                from genai.caching.cache_manager import cache_manager as _cm
+
+                doc_cache = _cm
+                doc_hash = _cm.hash_document_content(text)
+                doc_cache_key = f"doc_extract:{self.model_name}:{bool(use_llm)}:{doc_hash}"
+                with trace_span("cache", "cache.document_lookup", {"doc_hash": doc_hash[:12]}) as cspan:
+                    hit, cached_ext = _cm.get_document(doc_cache_key)
+                    if cspan is not None:
+                        cspan.set_attribute("hit", bool(hit))
+                    if hit and isinstance(cached_ext, dict):
+                        cached_ext["cache_hit"] = True
+                        if media_id:
+                            cached_ext["media_id"] = media_id
+                        return cached_ext
+            except Exception:
+                doc_cache = None
+
+        t0 = time.perf_counter()
+        tokens_used = 0
         client = (
             Groq(api_key=self.api_key, timeout=15.0, max_retries=0)
             if (use_llm and not completion_fn and self.api_key)
@@ -307,15 +333,29 @@ class DocumentExtractor:
         for attempt in range(max_retries + 1):
             try:
                 if completion_fn is not None:
-                    raw_content = completion_fn(messages, self.model_name)
+                    with trace_span(
+                        "model",
+                        f"model.custom.{self.model_name}",
+                        {"model": self.model_name, "phase": "document_extraction", "attempt": attempt + 1},
+                    ):
+                        raw_content = completion_fn(messages, self.model_name)
                 else:
-                    response = client.chat.completions.create(
-                        model=self.model_name,
-                        messages=messages,
-                        temperature=self.temperature,
-                        response_format={"type": "json_object"},
-                    )
-                    raw_content = response.choices[0].message.content or ""
+                    with trace_span(
+                        "model",
+                        f"model.groq.{self.model_name}",
+                        {"model": self.model_name, "phase": "document_extraction", "attempt": attempt + 1},
+                    ) as model_span:
+                        response = client.chat.completions.create(
+                            model=self.model_name,
+                            messages=messages,
+                            temperature=self.temperature,
+                            response_format={"type": "json_object"},
+                        )
+                        if hasattr(response, "usage") and response.usage:
+                            tokens_used += int(getattr(response.usage, "total_tokens", 0) or 0)
+                            if model_span is not None:
+                                model_span.set_attribute("tokens", response.usage.total_tokens)
+                        raw_content = response.choices[0].message.content or ""
 
                 raw_json = json.loads(raw_content)
                 fields_raw = raw_json.get("fields", raw_json) if isinstance(raw_json, dict) else {}
@@ -323,13 +363,19 @@ class DocumentExtractor:
 
                 # Validate with Pydantic typed schema
                 validated_data = DocumentExtractionSchema(**fields_raw)
-                return self._build_extraction_result(
+                result_out = self._build_extraction_result(
                     validated_data=validated_data,
                     confidences_raw=confidences_raw,
                     attempts=attempt + 1,
                     validation_errors=validation_errors,
                     media_id=media_id,
                 )
+                elapsed_sec = max(0.01, time.perf_counter() - t0)
+                est_tokens = tokens_used or max(250, len(text[:4000]) // 4 + 200)
+                est_cost = round((est_tokens / 1000.0) * _get_settings().AGENT_COST_PER_1K_TOKENS, 6)
+                if doc_cache is not None and doc_cache_key is not None:
+                    doc_cache.put_document(doc_cache_key, result_out, cost=est_cost, latency=elapsed_sec)
+                return result_out
 
             except (ValidationError, json.JSONDecodeError, Exception) as exc:
                 err_msg = str(exc)

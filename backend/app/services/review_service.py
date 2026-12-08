@@ -279,6 +279,7 @@ class ReviewService:
 
         original_value = dict(payload.original_value or {})
         inspection_id = payload.inspection_id
+        resolved_site_id: Optional[uuid.UUID] = None
 
         # Apply state changes to underlying item
         if item_type == "finding":
@@ -291,6 +292,7 @@ class ReviewService:
                     }
                 if inspection_id is None:
                     inspection_id = finding.inspection_id
+                resolved_site_id = finding.site_id
                 if action == "accepted":
                     finding.status = "pass"
                 elif action in ("corrected", "rejected"):
@@ -314,8 +316,10 @@ class ReviewService:
                         "confidence": ext.confidence,
                         "media_id": str(ext.media_id),
                     }
-                if inspection_id is None and ext.media:
-                    inspection_id = ext.media.inspection_id
+                if ext.media:
+                    if inspection_id is None:
+                        inspection_id = ext.media.inspection_id
+                    resolved_site_id = ext.media.site_id
                 ext.reviewed_by = current_user.id
                 if action == "accepted":
                     ext.status = "approved"
@@ -338,8 +342,12 @@ class ReviewService:
                         "zone": det.zone,
                         "media_id": str(det.media_id),
                     }
-                if inspection_id is None and det.media:
-                    inspection_id = det.media.inspection_id
+                if det.media:
+                    if inspection_id is None:
+                        inspection_id = det.media.inspection_id
+                    resolved_site_id = det.site_id or det.media.site_id
+                else:
+                    resolved_site_id = det.site_id
                 meta = dict(det.metadata_json or {})
                 meta["review_status"] = action
                 meta["reviewed_by"] = str(current_user.id)
@@ -359,10 +367,16 @@ class ReviewService:
                         det.zone = str(payload.corrected_value["zone"]).strip() or None
                 det.metadata_json = meta
 
+        if resolved_site_id is None and inspection_id is not None:
+            insp_row = db.query(Inspection).filter(Inspection.id == inspection_id).first()
+            if insp_row is not None:
+                resolved_site_id = insp_row.site_id
+
         review = Review(
             item_type=item_type,
             item_id=payload.item_id,
             inspection_id=inspection_id,
+            site_id=resolved_site_id,
             original_value=original_value,
             corrected_value=payload.corrected_value,
             action=action,
@@ -396,10 +410,20 @@ class ReviewService:
 
     @classmethod
     def list_history(
-        cls, db: Session, limit: int = 50, offset: int = 0
+        cls,
+        db: Session,
+        limit: int = 50,
+        offset: int = 0,
+        site_id: Optional[uuid.UUID] = None,
     ) -> Tuple[List[ReviewResponse], int]:
-        """List review audit history."""
+        """List review audit history, optionally filtered by site_id."""
         query = db.query(Review)
+        if site_id is not None:
+            from sqlalchemy import func
+
+            query = query.outerjoin(Inspection, Review.inspection_id == Inspection.id).filter(
+                func.coalesce(Review.site_id, Inspection.site_id) == site_id
+            )
         total = query.count()
         reviews = query.order_by(Review.created_at.desc()).offset(offset).limit(limit).all()
         reviewer_ids = {r.reviewer_id for r in reviews if r.reviewer_id}

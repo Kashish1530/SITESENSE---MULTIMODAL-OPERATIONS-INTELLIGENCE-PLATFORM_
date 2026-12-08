@@ -20,6 +20,7 @@ def register_exception_handlers(app: FastAPI) -> None:
         )
         return JSONResponse(
             status_code=exc.status_code,
+            headers=getattr(exc, "headers", None),
             content={
                 "error": {
                     "code": exc.code,
@@ -41,6 +42,7 @@ def register_exception_handlers(app: FastAPI) -> None:
             405: "METHOD_NOT_ALLOWED",
             409: "CONFLICT",
             422: "UNPROCESSABLE_ENTITY",
+            429: "RATE_LIMIT_EXCEEDED",
             500: "INTERNAL_SERVER_ERROR",
             502: "BAD_GATEWAY",
             503: "SERVICE_UNAVAILABLE",

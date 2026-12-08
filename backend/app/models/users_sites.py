@@ -6,10 +6,11 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base, TimestampMixin, UUIDMixin
 
 if TYPE_CHECKING:
-    from app.models.inspections_media import Inspection
-    from app.models.computer_vision import ZoneConfig
+    from app.models.inspections_media import Inspection, Media
+    from app.models.computer_vision import Detection, ZoneConfig
+    from app.models.knowledge_compliance import Finding
     from app.models.agent_review import ChatSession, Review
-    from app.models.system import AuditLog
+    from app.models.system import AuditLog, Report
 
 
 class User(Base, TimestampMixin):
@@ -146,6 +147,29 @@ class User(Base, TimestampMixin):
     )
 
 
+class Company(Base, UUIDMixin, TimestampMixin):
+    """Multi-site organization / tenant grouping 1-to-many physical sites."""
+
+    __tablename__ = "companies"
+
+    name: Mapped[str] = mapped_column(
+        String(255), unique=True, index=True, nullable=False, doc="Company or organization name"
+    )
+    code: Mapped[str] = mapped_column(
+        String(50), unique=True, index=True, nullable=False, doc="Short company code (e.g. APEX, SKYLINE)"
+    )
+    industry: Mapped[str] = mapped_column(
+        String(100), default="industrial", server_default="industrial", nullable=False
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False
+    )
+
+    sites: Mapped[List["Site"]] = relationship(
+        "Site", back_populates="company", foreign_keys="Site.company_id"
+    )
+
+
 class Site(Base, TimestampMixin):
     """Physical locations aligned strictly with Neon sites schema."""
 
@@ -161,6 +185,13 @@ class Site(Base, TimestampMixin):
         default=uuid.uuid4,
         nullable=False,
         doc="Primary UUID identifier (site_id)",
+    )
+    company_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("companies.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        doc="Owning parent company UUID",
     )
     user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         Uuid(as_uuid=True),
@@ -217,6 +248,10 @@ class Site(Base, TimestampMixin):
         return self.id
 
     @property
+    def company_name(self) -> Optional[str]:
+        return self.company.name if getattr(self, "company", None) else None
+
+    @property
     def location(self) -> str:
         parts = [p for p in (self.city, self.state, self.country) if p]
         return ", ".join(parts) if parts else "Operational Zone"
@@ -243,11 +278,29 @@ class Site(Base, TimestampMixin):
         self._transient_metadata = value
 
     # Relationships
+    company: Mapped[Optional["Company"]] = relationship(
+        "Company", back_populates="sites", foreign_keys=[company_id]
+    )
     memberships: Mapped[List["SiteMembership"]] = relationship(
         "SiteMembership", back_populates="site", cascade="all, delete-orphan"
     )
     inspections: Mapped[List["Inspection"]] = relationship(
         "Inspection", back_populates="site"
+    )
+    media_items: Mapped[List["Media"]] = relationship(
+        "Media", back_populates="site"
+    )
+    detections: Mapped[List["Detection"]] = relationship(
+        "Detection", back_populates="site"
+    )
+    findings: Mapped[List["Finding"]] = relationship(
+        "Finding", back_populates="site"
+    )
+    reports: Mapped[List["Report"]] = relationship(
+        "Report", back_populates="site"
+    )
+    reviews: Mapped[List["Review"]] = relationship(
+        "Review", back_populates="site"
     )
     zone_configs: Mapped[List["ZoneConfig"]] = relationship(
         "ZoneConfig", back_populates="site", cascade="all, delete-orphan"

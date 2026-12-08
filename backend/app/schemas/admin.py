@@ -67,3 +67,63 @@ class AdminStatsResponse(BaseModel):
     total_findings: int
     total_tickets: int
     pass_rate: float
+
+
+class DashboardTrendBucket(BaseModel):
+    month: str
+    label: str
+    created: int
+    completed: int
+    passed: int = 0
+    failed: int = 0
+
+
+class DashboardFailingRule(BaseModel):
+    rule_id: str
+    rule_name: str
+    policy_ref: Optional[str] = None
+    severity: Optional[str] = "medium"
+    count: int
+
+
+class DashboardSiteRisk(BaseModel):
+    site_id: str
+    site_name: str
+    total_inspections: int = 0
+    failed_inspections: int
+    failed_findings: int
+    overdue_inspections: int
+    pending_reviews: int
+    open_tickets: int = 0
+    pass_rate: float = 100.0
+    score: int
+
+
+class DashboardPendingReviewItem(BaseModel):
+    id: str
+    item_type: str
+    title: str
+    site_id: Optional[str] = None
+    site_name: Optional[str] = None
+    inspection_id: Optional[str] = None
+    confidence_score: Optional[float] = None
+    flagged_reason: Optional[str] = None
+    created_at: Optional[datetime] = None
+
+
+class ManagementDashboardResponse(BaseModel):
+    total: int
+    completed: int
+    passed: int
+    failed: int
+    pass_rate: float
+    failure_rate: float
+    total_findings: int = 0
+    passed_findings: int = 0
+    failed_findings: int = 0
+    pending_reviews: int
+    overdue: int
+    trend: List[DashboardTrendBucket] = Field(default_factory=list)
+    failed_rules: List[DashboardFailingRule] = Field(default_factory=list)
+    site_risks: List[DashboardSiteRisk] = Field(default_factory=list)
+    pending_review_items: List[DashboardPendingReviewItem] = Field(default_factory=list)

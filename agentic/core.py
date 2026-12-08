@@ -498,10 +498,13 @@ class SiteSenseAgent:
         query_embedding = None
         if effective_use_cache and cache_manager and cache_scope and not has_image and image_path is None and image_bytes is None:
             with trace_span("cache", "cache.lookup") as cache_span:
-                query_embedding = cache_manager.embed_text(question)
-                hit, cached_data, match_type = cache_manager.get(
-                    question, query_embedding=query_embedding, scope=cache_scope
-                )
+                if hasattr(cache_manager, "embed_text"):
+                    query_embedding = cache_manager.embed_text(question)
+                    hit, cached_data, match_type = cache_manager.get(
+                        question, query_embedding=query_embedding, scope=cache_scope
+                    )
+                else:
+                    hit, cached_data, match_type = cache_manager.get(question, scope=cache_scope)
                 if cache_span is not None:
                     cache_span.set_attribute("hit", bool(hit))
                     cache_span.set_attribute("match_type", match_type)
@@ -1348,16 +1351,25 @@ class SiteSenseAgent:
             and (pdfs_available or route not in ("policy", "hybrid"))
         ):
             try:
-                if query_embedding is None:
-                    query_embedding = cache_manager.embed_text(question)
-                cache_manager.put(
-                    question,
-                    result_payload,
-                    cost=cost,
-                    latency=elapsed,
-                    query_embedding=query_embedding,
-                    scope=cache_scope,
-                )
+                if hasattr(cache_manager, "embed_text"):
+                    if query_embedding is None:
+                        query_embedding = cache_manager.embed_text(question)
+                    cache_manager.put(
+                        question,
+                        result_payload,
+                        cost=cost,
+                        latency=elapsed,
+                        query_embedding=query_embedding,
+                        scope=cache_scope,
+                    )
+                else:
+                    cache_manager.put(
+                        question,
+                        result_payload,
+                        cost=cost,
+                        latency=elapsed,
+                        scope=cache_scope,
+                    )
             except Exception:
                 pass
 

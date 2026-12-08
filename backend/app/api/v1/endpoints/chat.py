@@ -239,9 +239,16 @@ def upload_chat_attachment(
     file: UploadFile = File(..., description="Binary media file (photo, video, PDF, Excel sheet)"),
     session_id: Optional[uuid.UUID] = Form(None, description="Optional chat session ID"),
     current_user: User = Depends(limit_upload_requests),
+    db: Session = Depends(get_db),
 ) -> ChatAttachmentUploadResponse:
     """Stream chat attachment to disk and MinIO bucket 'sitesense-media'."""
-    res = storage_service.save_chat_attachment(file=file, session_id=session_id)
+    if session_id is not None:
+        ChatService.require_attachment_session(db, session_id, current_user)
+    res = storage_service.save_chat_attachment(
+        file=file,
+        session_id=session_id,
+        owner_id=current_user.id,
+    )
     return ChatAttachmentUploadResponse(
         id=str(res["id"]),
         name=res["filename"],
@@ -249,7 +256,7 @@ def upload_chat_attachment(
         mime_type=res["mime_type"],
         size=res["file_size_bytes"],
         path=res["path"],
-        download_url=f"/api/v1/chat/attachments/{res['id']}?path={res['path']}",
+        download_url=f"/api/v1/chat/attachments/{res['id']}",
     )
 
 
@@ -260,25 +267,34 @@ def upload_chat_attachment(
 )
 def download_chat_attachment(
     attachment_id: uuid.UUID,
-    path: str = Query(..., description="Storage path"),
+    path: Optional[str] = Query(
+        None,
+        description="Deprecated and ignored; retained only for legacy URL compatibility.",
+        include_in_schema=False,
+    ),
     current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> FileResponse:
-    """Stream chat attachment (PDF attachments are restricted to Supervisors and Administrators)."""
+    """Stream a chat attachment after verifying persisted ownership."""
     from app.core.exceptions import ForbiddenError
 
-    is_pdf = str(path or "").lower().endswith(".pdf")
+    try:
+        record, safe_path = ChatService.resolve_authorized_attachment(
+            db, current_user, attachment_id
+        )
+    except NotFoundError:
+        raise NotFoundError(message="Chat attachment not found.")
+
+    mime_type = record.get("mime_type")
+    if not mime_type:
+        _, mime_type = storage_service.validate_file_metadata(safe_path.name)
+    is_pdf = safe_path.name.lower().endswith(".pdf") or mime_type == "application/pdf"
     if is_pdf and (current_user.role or "").lower() not in ("admin", "super_admin", "supervisor"):
         raise ForbiddenError(
             message="Only Supervisors and Administrators can open cited PDF documents.",
             detail={"user_role": current_user.role, "attachment_id": str(attachment_id)},
         )
-
-    try:
-        safe_path = storage_service.get_absolute_path(path)
-    except Exception:
-        raise NotFoundError(message="Chat attachment not found.")
-    _, mime_type = storage_service.validate_file_metadata(safe_path.name)
-    if is_pdf or mime_type == "application/pdf":
+    if is_pdf:
         return FileResponse(
             path=str(safe_path),
             media_type="application/pdf",
@@ -315,15 +331,17 @@ async def answer_visual_question(
         sys.path.insert(0, root_dir)
 
     detections = []
+    obstacle_classification = None
     try:
         ext = Path(image.filename or "photo.jpg").suffix or ".jpg"
         with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
             tmp.write(raw_bytes)
             tmp_path = tmp.name
-        detections, _ = DetectionService.run_inference_on_file(tmp_path)
+        detections, _, obstacle_classification = DetectionService.run_parallel_detection_and_classification(tmp_path)
         Path(tmp_path).unlink(missing_ok=True)
     except Exception:
         detections = []
+        obstacle_classification = None
 
     from genai.qa.multimodal_vqa import MultimodalVQA
 
@@ -333,6 +351,7 @@ async def answer_visual_question(
         image_bytes=raw_bytes,
         include_policy=include_policy,
         visual_detections=detections,
+        obstacle_classification=obstacle_classification,
     )
     res["trace_id"] = get_current_trace_id()
     return MultimodalVQAResponse(**res)

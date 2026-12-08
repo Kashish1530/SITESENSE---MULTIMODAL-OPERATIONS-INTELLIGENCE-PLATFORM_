@@ -1,12 +1,14 @@
 import logging
 import os
+from pathlib import Path
 import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import uuid
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session, selectinload
-from app.core.exceptions import ForbiddenError, NotFoundError
+from app.config.settings import get_settings
+from app.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
 from app.core.tracing import (
     get_current_trace,
     get_current_trace_id,
@@ -14,7 +16,7 @@ from app.core.tracing import (
     trace_span,
 )
 from app.models.agent_review import AgentRun, AgentToolCall, ChatMessage, ChatSession
-from app.models.users_sites import User
+from app.models.users_sites import Site, SiteMembership, User
 from app.schemas.chat import (
     AgentRunAuditResponse,
     AgentToolCallAuditItem,
@@ -50,6 +52,29 @@ class ChatService:
     @classmethod
     def create_session(cls, db: Session, user: User, payload: ChatSessionCreate) -> ChatSessionResponse:
         """Create a new chat conversation thread."""
+        if payload.site_id is not None:
+            site = db.query(Site).filter(Site.id == payload.site_id).first()
+            if not site:
+                raise NotFoundError(message=f"Site '{payload.site_id}' not found.")
+
+            user_role = (user.role or "").lower()
+            unrestricted = user_role in ("admin", "super_admin", "manager", "supervisor")
+            permitted = unrestricted or (
+                getattr(user, "site_id", None) == payload.site_id
+            ) or (
+                db.query(SiteMembership)
+                .filter(
+                    SiteMembership.site_id == payload.site_id,
+                    SiteMembership.user_id == user.id,
+                )
+                .first()
+                is not None
+            )
+            if not permitted:
+                raise ForbiddenError(
+                    message=f"You do not have access to site '{payload.site_id}'."
+                )
+
         session = ChatSession(
             user_id=user.id,
             site_id=payload.site_id,
@@ -59,6 +84,120 @@ class ChatService:
         db.commit()
         db.refresh(session)
         return ChatSessionResponse.model_validate(session)
+
+    @classmethod
+    def require_attachment_session(
+        cls, db: Session, session_id: uuid.UUID, user: User
+    ) -> ChatSession:
+        """Return a chat session only when it is owned by the given user."""
+        session = (
+            db.query(ChatSession)
+            .filter(ChatSession.id == session_id, ChatSession.user_id == user.id)
+            .first()
+        )
+        if not session:
+            raise NotFoundError(message=f"Chat session '{session_id}' not found.")
+        return session
+
+    @classmethod
+    def resolve_authorized_attachment(
+        cls,
+        db: Session,
+        user: User,
+        attachment_id: uuid.UUID,
+        session_id: Optional[uuid.UUID] = None,
+    ) -> Tuple[Dict[str, Any], Any]:
+        """Resolve an attachment only when persisted ownership permits access."""
+        record = storage_service.load_chat_attachment_record(attachment_id)
+        if not record:
+            raise NotFoundError(message="Chat attachment not found.")
+
+        if str(record.get("owner_id")) != str(user.id):
+            raise NotFoundError(message="Chat attachment not found.")
+
+        bound_session_raw = record.get("session_id")
+        if bound_session_raw:
+            try:
+                bound_session_id = uuid.UUID(str(bound_session_raw))
+            except (ValueError, TypeError):
+                raise NotFoundError(message="Chat attachment not found.")
+
+            bound_session = (
+                db.query(ChatSession)
+                .filter(
+                    ChatSession.id == bound_session_id,
+                    ChatSession.user_id == user.id,
+                )
+                .first()
+            )
+            if not bound_session:
+                raise NotFoundError(message="Chat attachment not found.")
+            if session_id is not None and bound_session.id != session_id:
+                raise NotFoundError(message="Chat attachment not found.")
+
+        safe_path = storage_service.get_chat_attachment_path(str(record["path"]))
+        return record, safe_path
+
+    @classmethod
+    def _validate_attached_media_ids(
+        cls, db: Session, user: User, payload: ChatMessageCreate
+    ) -> None:
+        """Reject inspection media references the caller cannot access."""
+        media_ids = []
+        if payload.attached_media_id is not None:
+            media_ids.append(payload.attached_media_id)
+        media_ids.extend(payload.attached_media_ids or [])
+
+        if not media_ids:
+            return
+
+        from app.services.media_service import MediaService
+
+        for media_id in media_ids:
+            MediaService.get_media(db=db, media_id=media_id, current_user=user)
+
+    @classmethod
+    def _normalize_attachment_metadata(
+        cls,
+        db: Session,
+        user: User,
+        session_id: uuid.UUID,
+        payload: ChatMessageCreate,
+    ) -> List[Dict[str, Any]]:
+        """Replace client-supplied attachment paths with stored server metadata."""
+        normalized: List[Dict[str, Any]] = []
+
+        for att in payload.attachments or []:
+            if not att.id:
+                # Inert metadata is allowed, but never accept a client-supplied path.
+                if att.storage_path:
+                    raise BadRequestError(
+                        message="Attachment paths are not accepted. Upload the file and supply its attachment id."
+                    )
+                normalized.append(att.model_dump())
+                continue
+
+            try:
+                attachment_id = uuid.UUID(str(att.id))
+            except (ValueError, TypeError):
+                raise BadRequestError(message="Invalid chat attachment id.")
+
+            record, _ = cls.resolve_authorized_attachment(
+                db, user, attachment_id, session_id=session_id
+            )
+            normalized.append(
+                {
+                    "id": record["id"],
+                    "name": record.get("filename") or att.name,
+                    "type": record.get("type") or att.type,
+                    "size": record.get("size", att.size),
+                    "storage_path": record["path"],
+                    "mime_type": record.get("mime_type") or att.mime_type,
+                    "preview_url": f"/api/v1/chat/attachments/{record['id']}",
+                }
+            )
+
+        return normalized
 
     @staticmethod
     def _clean_media_label(raw_name: str, is_video: bool = False) -> str:
@@ -472,12 +611,24 @@ class ChatService:
 
         pipeline_res = run_single_media_pipeline(db, media_record.id, user)
         db.refresh(media_record)
+        det_sum = pipeline_res.get("detection_summary", {})
+        if effective_type == "video":
+            obs_cls = pipeline_res.get("obstacle_classification")
+            det_json_path = pipeline_res.get("detection_json_path")
+            cls_json_path = pipeline_res.get("classification_json_path")
+        else:
+            obs_cls = det_sum.get("obstacle_classification")
+            det_json_path = det_sum.get("detection_json_path")
+            cls_json_path = det_sum.get("classification_json_path")
         return {
             "inspection_id": str(chat_inspection.id),
             "media_id": str(media_record.id),
             "annotated_path": media_record.annotated_path,
-            "detection_summary": pipeline_res.get("detection_summary", {}),
+            "detection_summary": det_sum,
             "ocr_summary": pipeline_res.get("ocr_summary", {}),
+            "obstacle_classification": obs_cls,
+            "detection_json_path": det_json_path,
+            "classification_json_path": cls_json_path,
             "video_result": pipeline_res if effective_type == "video" else None,
             "local_path": str(local_path),
         }
@@ -608,12 +759,24 @@ class ChatService:
 
         pipeline_res = run_single_media_pipeline(db, media_record.id, user)
         db.refresh(media_record)
+        det_sum = pipeline_res.get("detection_summary", {})
+        if effective_type == "video":
+            obs_cls = pipeline_res.get("obstacle_classification")
+            det_json_path = pipeline_res.get("detection_json_path")
+            cls_json_path = pipeline_res.get("classification_json_path")
+        else:
+            obs_cls = det_sum.get("obstacle_classification")
+            det_json_path = det_sum.get("detection_json_path")
+            cls_json_path = det_sum.get("classification_json_path")
         return {
             "inspection_id": str(chat_inspection.id),
             "media_id": str(media_record.id),
             "annotated_path": media_record.annotated_path,
-            "detection_summary": pipeline_res.get("detection_summary", {}),
+            "detection_summary": det_sum,
             "ocr_summary": pipeline_res.get("ocr_summary", {}),
+            "obstacle_classification": obs_cls,
+            "detection_json_path": det_json_path,
+            "classification_json_path": cls_json_path,
             "video_result": pipeline_res if effective_type == "video" else None,
             "local_path": str(local_path),
         }
@@ -714,9 +877,10 @@ class ChatService:
         _emit({"type": "status", "stage": "initializing", "label": "Preparing context..."})
 
         # 1. Prepare turn record with user prompt & attachment metadata
-        attachments_meta: List[Dict[str, Any]] = []
-        if payload.attachments:
-            attachments_meta.extend([a.model_dump() for a in payload.attachments])
+        cls._validate_attached_media_ids(db, user, payload)
+        attachments_meta = cls._normalize_attachment_metadata(
+            db, user, session_id, payload
+        )
 
         user_prompt_text = payload.content or (
             "Review attachments" if attachments_meta or payload.attached_media_id else ""
@@ -756,6 +920,7 @@ class ChatService:
             det_summary_items = []
             image_local_paths: List[Path] = []
             vqa_detections: List[Dict[str, Any]] = []
+            vqa_classifications: List[Dict[str, Any]] = []
             vqa_ocr_texts: List[str] = []
             chat_inspection_id: Optional[uuid.UUID] = None
             violation_snapshots_meta: List[Dict[str, Any]] = []
@@ -799,17 +964,57 @@ class ChatService:
                                 att["media_id"] = pipe["media_id"]
                                 att["inspection_id"] = pipe["inspection_id"]
                                 att["annotated_path"] = pipe.get("annotated_path")
+                                att["detection_json_path"] = pipe.get("detection_json_path")
+                                att["classification_json_path"] = pipe.get("classification_json_path")
+                                if pipe.get("obstacle_classification"):
+                                    att["obstacle_classification"] = pipe["obstacle_classification"]
                                 ocr_sum = pipe.get("ocr_summary") or {}
                                 att["ocr_report_id"] = ocr_sum.get("report_id")
                                 att["ocr_json_path"] = ocr_sum.get("json_path")
                                 if resolved_media_uuid is None:
                                     resolved_media_uuid = uuid.UUID(pipe["media_id"])
 
-                            # Spatial PPE + Detection + OCR Ground Truth summary for the AI Agent
-                            dets, _ = DetectionService.run_inference_on_file(
-                                str(local_path),
-                                conf_threshold=get_settings().YOLO_CHAT_CONFIDENCE_THRESHOLD,
-                            )
+                            # Parallel YOLO + ResNet-50 Obstacle Classification + OCR Ground Truth summary for the AI Agent
+                            chat_conf = get_settings().YOLO_CHAT_CONFIDENCE_THRESHOLD
+                            pipe_det_sum = (pipe or {}).get("detection_summary") or {}
+                            pipe_cls = (pipe or {}).get("obstacle_classification")
+                            pipe_dets = pipe_det_sum.get("detections")
+                            if isinstance(pipe_dets, list):
+                                normalized_pipe_dets = [
+                                    d.model_dump() if hasattr(d, "model_dump") else (dict(d) if isinstance(d, dict) else {
+                                        "class_name": getattr(d, "class_name", "object"),
+                                        "confidence": getattr(d, "confidence", 0.0),
+                                        "bbox": getattr(d, "bbox", [0, 0, 0, 0]),
+                                        "zone": getattr(d, "zone", None),
+                                    })
+                                    for d in pipe_dets
+                                ]
+                                dets = [
+                                    d for d in normalized_pipe_dets
+                                    if float(d.get("confidence", 0.0)) >= chat_conf
+                                ]
+                                if pipe_cls is not None:
+                                    obstacle_cls = pipe_cls
+                                else:
+                                    from app.services.classification_service import ClassificationService
+                                    obstacle_cls = ClassificationService.classify_image_file(str(local_path))
+                                    att["obstacle_classification"] = obstacle_cls
+                            elif pipe_cls is not None:
+                                dets, _ = DetectionService.run_inference_on_file(
+                                    str(local_path),
+                                    conf_threshold=chat_conf,
+                                )
+                                obstacle_cls = pipe_cls
+                            else:
+                                dets, _, obstacle_cls = DetectionService.run_parallel_detection_and_classification(
+                                    str(local_path),
+                                    conf_threshold=chat_conf,
+                                )
+                                att["obstacle_classification"] = obstacle_cls
+
+                            if obstacle_cls and obstacle_cls.get("available"):
+                                vqa_classifications.append(obstacle_cls)
+
                             if dets:
                                 vqa_detections.extend(dets)
                             pipe_ocr = ((pipe or {}).get("ocr_summary") or {}).get("full_text", "")
@@ -817,10 +1022,27 @@ class ChatService:
                                 from agentic.guardrails import sanitize_untrusted_content
                                 pipe_ocr = sanitize_untrusted_content(pipe_ocr, source=f"ocr:{att_name}")
                                 vqa_ocr_texts.append(pipe_ocr)
+
+                            cls_line = ""
+                            cls_is_obstacle = bool(
+                                obstacle_cls
+                                and obstacle_cls.get("available")
+                                and obstacle_cls.get("is_obstacle")
+                                and float(obstacle_cls.get("confidence", 0.0)) >= 0.60
+                            )
+                            if obstacle_cls and obstacle_cls.get("available"):
+                                probs = obstacle_cls.get("probabilities") or {}
+                                cls_line = (
+                                    f"\nObstacle Classification (ResNet-50): {obstacle_cls.get('predicted_class')} "
+                                    f"(confidence {float(obstacle_cls.get('confidence', 0.0)):.1%}, "
+                                    f"probabilities={probs})."
+                                )
+
                             if dets:
                                 persons = [d for d in dets if d.get("class_name") == "person"]
                                 helmets = [d for d in dets if d.get("class_name") == "safety_helmet"]
                                 vests = [d for d in dets if d.get("class_name") == "safety_vest"]
+                                obstacles_det = [d for d in dets if d.get("class_name") == "obstacle"]
 
                                 worker_details = []
                                 all_compliant = True
@@ -844,34 +1066,67 @@ class ChatService:
                                     if not (has_helmet and has_vest):
                                         all_compliant = False
                                     worker_details.append(
-                                        f"- Worker {i}: Helmet worn on head: {'YES (Compliant)' if has_helmet else 'NO (VIOLATION)'}; "
-                                        f"Safety vest worn: {'YES (Compliant)' if has_vest else 'NO (VIOLATION)'}"
+                                        f"- Worker {i}: Helmet worn on head: {'Yes' if has_helmet else 'No (missing)'}; "
+                                        f"Safety vest worn: {'Yes' if has_vest else 'No (missing)'}"
                                     )
 
-                                overall_status = (
-                                    "ALL WORKERS COMPLIANT (PASS)" if (persons and all_compliant)
-                                    else ("PPE VIOLATIONS DETECTED (FAIL)" if persons else "NO PERSONS DETECTED")
+                                if obstacles_det or cls_is_obstacle:
+                                    overall_status = (
+                                        "PPE violations and obstacle hazard detected"
+                                        if (persons and not all_compliant)
+                                        else "Obstacle hazard detected"
+                                    )
+                                elif persons and all_compliant:
+                                    overall_status = "All observed workers compliant"
+                                elif persons:
+                                    overall_status = "PPE violations detected"
+                                else:
+                                    overall_status = "No personnel detected in frame"
+
+                                class_counts: Dict[str, int] = {}
+                                for d in dets:
+                                    cname = str(d.get("class_name") or "object")
+                                    class_counts[cname] = class_counts.get(cname, 0) + 1
+                                all_classes_summary = ", ".join(
+                                    f"{cnt} {cname.replace('_', ' ')}"
+                                    for cname, cnt in sorted(class_counts.items())
                                 )
                                 from agentic.guardrails import sanitize_untrusted_content
                                 ocr_full_text = ((pipe or {}).get("ocr_summary") or {}).get("full_text", "")
                                 if ocr_full_text:
                                     ocr_full_text = sanitize_untrusted_content(ocr_full_text, source=f"ocr:{att_name}")
                                 ocr_line = f"\nOCR Extracted Text: {ocr_full_text}" if ocr_full_text else ""
+                                worker_block = (
+                                    f"Spatial PPE Verification:\n" + "\n".join(worker_details) + "\n"
+                                    if worker_details
+                                    else ""
+                                )
+                                obstacle_det_line = (
+                                    f"Obstacle Bounding Boxes Detected: {len(obstacles_det)}.\n"
+                                    if obstacles_det
+                                    else ""
+                                )
                                 det_summary_items.append(
                                     f"Visual Evidence Analysis for '{att_name}':\n"
-                                    f"Detected Count: {len(persons)} person(s), {len(helmets)} safety helmet(s), {len(vests)} safety vest(s).\n"
-                                    f"Spatial PPE Verification:\n" +
-                                    "\n".join(worker_details) + "\n"
-                                    f"Spatial Ground Truth: {overall_status}.{ocr_line}"
+                                    f"Detected Objects ({len(dets)} total): {all_classes_summary}.\n"
+                                    f"PPE Breakdown: {len(persons)} person(s), {len(helmets)} safety helmet(s), {len(vests)} safety vest(s).\n"
+                                    f"{obstacle_det_line}"
+                                    f"{worker_block}"
+                                    f"Scene Assessment: {overall_status}.{cls_line}{ocr_line}"
                                 )
-                            elif pipe and (pipe.get("ocr_summary") or {}).get("full_text"):
+                            elif cls_line or (pipe and (pipe.get("ocr_summary") or {}).get("full_text")):
                                 from agentic.guardrails import sanitize_untrusted_content
-                                ocr_full_text = sanitize_untrusted_content(
-                                    pipe["ocr_summary"]["full_text"], source=f"ocr:{att_name}"
+                                raw_ocr_text = ((pipe or {}).get("ocr_summary") or {}).get("full_text", "")
+                                ocr_full_text = (
+                                    sanitize_untrusted_content(raw_ocr_text, source=f"ocr:{att_name}")
+                                    if raw_ocr_text
+                                    else ""
                                 )
+                                ocr_line = f"\nOCR Extracted Text: {ocr_full_text}" if ocr_full_text else ""
+                                obs_status = "Obstacle hazard detected" if cls_is_obstacle else "No obstacle hazards detected"
                                 det_summary_items.append(
-                                    f"OCR Text Intelligence for '{att_name}':\n"
-                                    f"Extracted Text: {ocr_full_text}"
+                                    f"Visual & Obstacle Classification Analysis for '{att_name}':\n"
+                                    f"Scene Assessment: {obs_status}.{cls_line}{ocr_line}"
                                 )
                     except Exception as det_err:
                         logger.warning(f"Error running CV/OCR pipeline on chat image attachment: {det_err}")
@@ -918,13 +1173,25 @@ class ChatService:
                                         continue
                                     alert = snap.get("alert") or {}
                                     snap_id = str(uuid.uuid4())
+                                    try:
+                                        storage_service.register_chat_attachment(
+                                            relative_path=snap_rel,
+                                            owner_id=user.id,
+                                            session_id=session_id,
+                                            filename=os.path.basename(snap_rel),
+                                            media_type="image",
+                                            mime_type="image/jpeg",
+                                            attachment_id=uuid.UUID(snap_id),
+                                        )
+                                    except Exception:
+                                        pass
                                     violation_snapshots_meta.append({
                                         "id": snap_id,
                                         "kind": "violation_snapshot",
                                         "name": os.path.basename(snap_rel),
                                         "type": "image",
                                         "storage_path": snap_rel,
-                                        "preview_url": f"/api/v1/chat/attachments/{snap_id}?path={snap_rel}",
+                                        "preview_url": f"/api/v1/chat/attachments/{snap_id}",
                                         "frame_no": snap.get("frame_no", 0),
                                         "timestamp_sec": snap.get("timestamp_sec", 0.0),
                                         "severity": str(alert.get("severity", "HIGH")).upper(),
@@ -935,6 +1202,11 @@ class ChatService:
                                     })
 
                                 v_classes = vres.get("class_counts") or {}
+                                v_cls = vres.get("obstacle_classification") or {}
+                                if v_cls:
+                                    att["obstacle_classification"] = v_cls
+                                att["detection_json_path"] = vres.get("detection_json_path")
+                                att["classification_json_path"] = vres.get("classification_json_path")
                                 v_ocrs = vres.get("ocr_reports") or []
                                 from agentic.guardrails import sanitize_untrusted_content
                                 ocr_texts = [
@@ -947,12 +1219,19 @@ class ChatService:
                                     for idx, s in enumerate(violation_snapshots_meta, start=1)
                                 ]
                                 ocr_section = f"\n- OCR Extracted Text from Violation Snapshots: {' | '.join(ocr_texts)}" if ocr_texts else ""
+                                cls_section = (
+                                    f"\n- Obstacle Classification (ResNet-50): {v_cls.get('predicted_class')} "
+                                    f"(confidence {float(v_cls.get('confidence', 0.0)):.1%}, "
+                                    f"{v_cls.get('obstacle_frames_count', 0)}/{v_cls.get('total_frames_classified', 0)} sampled frames flagged)."
+                                    if v_cls and v_cls.get("available")
+                                    else ""
+                                )
                                 snap_section = ("\n- Top Violation Alert Snapshots:\n" + "\n".join(snap_lines)) if snap_lines else ""
                                 v_viol_count = int(vres.get("violations_detected") or 0)
                                 v_status = (
-                                    f"CRITICAL / SAFETY VIOLATIONS DETECTED ({v_viol_count} alert(s))"
+                                    f"Safety violations detected ({v_viol_count} alert(s))"
                                     if v_viol_count > 0
-                                    else "ALL OBSERVED WORKERS COMPLIANT (PASS)"
+                                    else "All observed workers compliant"
                                 )
                                 det_summary_items.append(
                                     f"Inspection Video Pipeline Analysis for '{att_name}':\n"
@@ -960,7 +1239,7 @@ class ChatService:
                                     f"- Detected Class Counts: {v_classes}.\n"
                                     f"- Annotated Video Saved in MinIO: {pipe.get('annotated_path')}.\n"
                                     f"- Total Alerts / Violations Detected: {v_viol_count}.\n"
-                                    f"- Video Ground Truth: {v_status}.{snap_section}{ocr_section}"
+                                    f"- Video Ground Truth: {v_status}.{cls_section}{snap_section}{ocr_section}"
                                 )
 
                             if not pipe:
@@ -985,7 +1264,7 @@ class ChatService:
                                     with tempfile.NamedTemporaryFile(suffix='.jpg', delete=False) as tmp:
                                         tmp_name = tmp.name
                                     cv2.imwrite(tmp_name, frame)
-                                    dets, _ = DetectionService.run_inference_on_file(
+                                    dets, _, frame_obs_cls = DetectionService.run_parallel_detection_and_classification(
                                         tmp_name,
                                         conf_threshold=get_settings().YOLO_CONFIDENCE_THRESHOLD,
                                     )
@@ -1025,14 +1304,14 @@ class ChatService:
                                         issues.append("forklift operating near pedestrians")
                                     if pallets:
                                         issues.append(f"{len(pallets)} pallet(s) on aisle floor")
+                                    if frame_obs_cls.get("available") and frame_obs_cls.get("is_obstacle") and float(frame_obs_cls.get("confidence", 0.0)) >= 0.65:
+                                        issues.append(f"ResNet-50 obstacle detected ({float(frame_obs_cls.get('confidence', 0.0)):.0%})")
 
                                     status_text = "; ".join(issues) if issues else "All observed workers compliant"
                                     timeline_findings.append(f"| {t_sec:.1f}s | {len(persons)} | {'VIOLATION: ' + status_text if issues else 'PASS (Compliant)'} |")
 
-                                cap.release()
-
                                 has_violations = total_missing_helmets > 0 or total_missing_vests > 0
-                                overall_status = "CRITICAL PPE VIOLATIONS DETECTED (FAIL)" if has_violations else "ALL OBSERVED WORKERS COMPLIANT (PASS)"
+                                overall_status = "PPE violations detected" if has_violations else "All observed workers compliant"
 
                                 timeline_table = (
                                     "| Timestamp | Workers in Frame | Observed Status |\n"
@@ -1199,6 +1478,7 @@ class ChatService:
                         image_path=image_local_paths[0],
                         include_policy=True,
                         visual_detections=vqa_detections,
+                        obstacle_classification=vqa_classifications[0] if vqa_classifications else None,
                         ocr_text=" | ".join(vqa_ocr_texts) if vqa_ocr_texts else None,
                         policy_clauses=explicit_clauses,
                     )
@@ -1229,6 +1509,7 @@ class ChatService:
                         sys.path.insert(0, str(ROOT_DIR))
                     from agentic.core import SiteSenseAgent
                     cls._hydrate_agent_memory(db, session_id)
+                    from agentic.security import ToolContext
                     agent = SiteSenseAgent()
                     agent_result = agent.run(
                         question=multimodal_agent_prompt,
@@ -1236,7 +1517,9 @@ class ChatService:
                         user_id=str(user.id),
                         site_id=str(session_obj.site_id) if session_obj.site_id else None,
                         user_role=user.role,
+                        tool_context=ToolContext.from_user(user, session_obj.site_id),
                         has_image=True,
+                        use_cache=False,
                         log_run=False,
                         event_callback=_emit,
                     )
@@ -1245,14 +1528,22 @@ class ChatService:
                         # Clean up any malformed inline bullets so each bullet item is on its own line
                         assistant_content = re.sub(r'\s+([*\-•])\s+', r'\n\n- ', assistant_content)
                         for sec in ['Executive Summary', 'Evidence Analysis', 'Policy Citations', 'Recommendation']:
-                            assistant_content = re.sub(rf'(?i)(?:###|\*\*)?\s*\b{sec}\b(?:\*\*)?:?', f'\n\n### {sec}\n\n', assistant_content)
+                            assistant_content = re.sub(rf'(?im)^(?:#{{1,4}}|\*\*)?\s*{sec}(?:\*\*)?:?\s*$', f'### {sec}', assistant_content)
                         route = agent_result.get("route", route)
                 except Exception as e:
                     logger.warning(f"Multimodal agent call failed: {e}")
 
             # Excel Feature 4.8 Human Approval Gate: Auto-propose remediation ticket on violation
             proposed_ticket = None
-            if ("FAIL" in assistant_content or "VIOLATION" in assistant_content or any("FAIL" in d for d in det_summary_items)) and not os.getenv("PYTEST_CURRENT_TEST"):
+            has_detected_violation = (
+                "FAIL" in assistant_content
+                or "VIOLATION" in assistant_content.upper()
+                or any(
+                    any(tok in d.lower() for tok in ("fail", "violation", "hazard detected", "no (missing)"))
+                    for d in det_summary_items
+                )
+            )
+            if has_detected_violation and not os.getenv("PYTEST_CURRENT_TEST"):
                 try:
                     from app.models.agent_review import Ticket
                     from app.models.knowledge_compliance import Finding
@@ -1330,6 +1621,7 @@ class ChatService:
                     sys.path.insert(0, str(ROOT_DIR))
                 from agentic.core import SiteSenseAgent
                 cls._hydrate_agent_memory(db, session_id)
+                from agentic.security import ToolContext
                 agent = SiteSenseAgent()
                 agent_result = agent.run(
                     question=payload.content,
@@ -1337,6 +1629,7 @@ class ChatService:
                     user_id=str(user.id),
                     site_id=str(session_obj.site_id) if session_obj.site_id else None,
                     user_role=user.role,
+                    tool_context=ToolContext.from_user(user, session_obj.site_id),
                     log_run=False,
                     event_callback=_emit,
                 )

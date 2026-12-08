@@ -19,6 +19,7 @@ from app.schemas.auth import (
     UserSummary,
 )
 from app.services.auth_service import AuthService
+from app.services.login_rate_limiter import LoginRateLimiter, get_login_rate_limiter
 
 router = APIRouter()
 
@@ -32,6 +33,7 @@ router = APIRouter()
 async def login(
     request: Request,
     db: Session = Depends(get_db),
+    rate_limiter: LoginRateLimiter = Depends(get_login_rate_limiter),
 ) -> TokenResponse:
     """Authenticate and return JWT access token, refresh token, and user profile."""
     content_type = request.headers.get("content-type", "").lower()
@@ -56,7 +58,11 @@ async def login(
     if not email or not password:
         raise BadRequestError(message="Email and password are required.")
 
-    user = AuthService.authenticate_user(db, str(email).strip(), str(password))
+    normalized_identifier = AuthService.normalize_login_identifier(str(email))
+    client_ip = request.client.host if request.client else "unknown"
+    await rate_limiter.enforce_attempt(client_ip, normalized_identifier)
+
+    user = AuthService.authenticate_user(db, normalized_identifier, str(password))
     return AuthService.create_token_pair(db, user)
 
 

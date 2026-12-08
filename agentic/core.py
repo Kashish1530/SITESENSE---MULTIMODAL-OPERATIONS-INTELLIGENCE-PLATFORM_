@@ -12,7 +12,7 @@ import json
 import time
 import uuid
 from pathlib import Path
-from typing import Dict, Any, List, Optional, Callable
+from typing import Dict, Any, Iterable, List, Optional, Callable
 from dotenv import load_dotenv
 from groq import Groq
 import psycopg2
@@ -48,6 +48,11 @@ def _sanitize_nested_strings(value: Any) -> Any:
         return {k: _sanitize_nested_strings(v) for k, v in value.items()}
     return value
 from agentic.memory import memory
+from agentic.security import (
+    ToolContext,
+    reset_tool_context,
+    set_tool_context,
+)
 from agentic.tools.query_database import get_db_url
 from agentic.tracing_bridge import (
     ensure_root_trace,
@@ -249,46 +254,103 @@ class SiteSenseAgent:
         timeout_seconds: Optional[float] = None,
         max_cost_usd: Optional[float] = None,
         event_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        tool_context: Optional[ToolContext] = None,
+        site_ids: Optional[Iterable[Any]] = None,
+        company_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Execute SiteSenseAgent under an end-to-end trace and attach span timings."""
-        with ensure_root_trace(
-            "agent.run",
-            service="agent",
-            attributes={"has_image": has_image, "user_role": user_role},
-        ) as (active_trace, _created_root):
-            with trace_span(
-                "agent",
-                "agent.orchestrator",
-                {"has_image": has_image, "user_role": user_role},
-            ) as agent_span:
-                result = self._run_inner(
-                    question=question,
-                    session_id=session_id,
-                    user_id=user_id,
-                    site_id=site_id,
-                    has_image=has_image,
-                    use_cache=use_cache,
-                    user_role=user_role,
-                    log_run=log_run,
-                    image_path=image_path,
-                    image_bytes=image_bytes,
-                    visual_detections=visual_detections,
-                    policy_clauses=policy_clauses,
-                    max_iterations=max_iterations,
-                    timeout_seconds=timeout_seconds,
-                    max_cost_usd=max_cost_usd,
-                    event_callback=event_callback,
-                )
-                if agent_span is not None and isinstance(result, dict):
-                    agent_span.set_attribute("route", result.get("route"))
-                    agent_span.set_attribute("tokens", result.get("tokens"))
-                    agent_span.set_attribute("tools_count", len(result.get("tools_called") or []))
-                if active_trace is not None and isinstance(result, dict):
-                    if result.get("audit_run_id"):
-                        link_agent_run(str(result["audit_run_id"]))
-                    result.setdefault("trace_id", active_trace.trace_id)
-                    result["trace_spans"] = active_trace.get_spans()
-                return result
+        if tool_context is None:
+            tool_context = ToolContext.create(
+                user_id,
+                user_role,
+                site_ids=site_ids,
+                company_id=company_id,
+            )
+
+        token = set_tool_context(tool_context)
+        try:
+            with ensure_root_trace(
+                "agent.run",
+                service="agent",
+                attributes={"has_image": has_image, "user_role": user_role},
+            ) as (active_trace, _created_root):
+                with trace_span(
+                    "agent",
+                    "agent.orchestrator",
+                    {"has_image": has_image, "user_role": user_role},
+                ) as agent_span:
+                    result = self._run(
+                        question=question,
+                        session_id=session_id,
+                        user_id=user_id,
+                        site_id=site_id,
+                        has_image=has_image,
+                        use_cache=use_cache,
+                        user_role=user_role,
+                        log_run=log_run,
+                        image_path=image_path,
+                        image_bytes=image_bytes,
+                        visual_detections=visual_detections,
+                        policy_clauses=policy_clauses,
+                        max_iterations=max_iterations,
+                        timeout_seconds=timeout_seconds,
+                        max_cost_usd=max_cost_usd,
+                        event_callback=event_callback,
+                        tool_context=tool_context,
+                    )
+                    if agent_span is not None and isinstance(result, dict):
+                        agent_span.set_attribute("route", result.get("route"))
+                        agent_span.set_attribute("tokens", result.get("tokens"))
+                        agent_span.set_attribute("tools_count", len(result.get("tools_called") or []))
+                    if active_trace is not None and isinstance(result, dict):
+                        if result.get("audit_run_id"):
+                            link_agent_run(str(result["audit_run_id"]))
+                        result.setdefault("trace_id", active_trace.trace_id)
+                        result["trace_spans"] = active_trace.get_spans()
+                    return result
+        finally:
+            reset_tool_context(token)
+
+    def _run(
+        self,
+        question: str,
+        session_id: str = "default_session",
+        user_id: Optional[str] = None,
+        site_id: Optional[str] = None,
+        has_image: bool = False,
+        use_cache: bool = True,
+        user_role: Optional[str] = "admin",
+        log_run: bool = True,
+        image_path: Optional[str] = None,
+        image_bytes: Optional[bytes] = None,
+        visual_detections: Optional[List[Dict[str, Any]]] = None,
+        policy_clauses: Optional[List[Dict[str, Any]]] = None,
+        max_iterations: Optional[int] = None,
+        timeout_seconds: Optional[float] = None,
+        max_cost_usd: Optional[float] = None,
+        event_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        tool_context: Optional[ToolContext] = None,
+    ) -> Dict[str, Any]:
+        """Delegate execution to _run_inner while preserving patchable _run hook."""
+        return self._run_inner(
+            question=question,
+            session_id=session_id,
+            user_id=user_id,
+            site_id=site_id,
+            has_image=has_image,
+            use_cache=use_cache,
+            user_role=user_role,
+            log_run=log_run,
+            image_path=image_path,
+            image_bytes=image_bytes,
+            visual_detections=visual_detections,
+            policy_clauses=policy_clauses,
+            max_iterations=max_iterations,
+            timeout_seconds=timeout_seconds,
+            max_cost_usd=max_cost_usd,
+            event_callback=event_callback,
+            tool_context=tool_context,
+        )
 
     def _run_inner(
         self,
@@ -308,6 +370,7 @@ class SiteSenseAgent:
         timeout_seconds: Optional[float] = None,
         max_cost_usd: Optional[float] = None,
         event_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        tool_context: Optional[ToolContext] = None,
     ) -> Dict[str, Any]:
         """
         Executes the agentic Reason-Act-Observe workflow with iteration caps,
@@ -424,13 +487,20 @@ class SiteSenseAgent:
         is_followup = memory.is_followup_question(question, session_history)
         effective_use_cache = bool(use_cache and not is_followup)
 
-        # Check GenAI Semantic / Exact Request Cache (Feature 3.10) — enforce RBAC, active PDF check & follow-up bypass
+        # Derive fail-closed tenant/site cache scope from verified ToolContext (Feature 3.10 + SEC)
+        cache_scope = None
+        if tool_context is not None and tool_context.authenticated:
+            scoped_namespace = tool_context.cache_scope(require_company=True)
+            if scoped_namespace:
+                cache_scope = f"{scoped_namespace}|image={int(bool(has_image))}"
+
+        # Check GenAI Semantic / Exact Request Cache (Feature 3.10) — enforce RBAC, active PDF check, tenant scope & follow-up bypass
         query_embedding = None
-        if effective_use_cache and cache_manager and not has_image and image_path is None and image_bytes is None:
+        if effective_use_cache and cache_manager and cache_scope and not has_image and image_path is None and image_bytes is None:
             with trace_span("cache", "cache.lookup") as cache_span:
                 query_embedding = cache_manager.embed_text(question)
                 hit, cached_data, match_type = cache_manager.get(
-                    question, query_embedding=query_embedding
+                    question, query_embedding=query_embedding, scope=cache_scope
                 )
                 if cache_span is not None:
                     cache_span.set_attribute("hit", bool(hit))
@@ -541,13 +611,32 @@ class SiteSenseAgent:
 
                 _emit({"type": "tool", "phase": "start", "step": 1, "tool": "multimodal_vqa", "arguments": {"question": question}, "label": "Running multimodal vision analysis..."})
                 with trace_span("tool", "tool.multimodal_vqa", {"has_image": True}) as vqa_span:
+                    obs_cls = None
+                    resolved_dets = visual_detections
+                    try:
+                        import io as _io
+                        from PIL import Image as _PILImage
+                        from app.services.classification_service import ClassificationService
+                        if image_path is not None:
+                            if resolved_dets is None:
+                                from app.services.detection_service import DetectionService
+                                resolved_dets, _, obs_cls = DetectionService.run_parallel_detection_and_classification(str(image_path))
+                            else:
+                                obs_cls = ClassificationService.classify_image_file(str(image_path))
+                        elif image_bytes is not None:
+                            with _PILImage.open(_io.BytesIO(image_bytes)) as _im:
+                                obs_cls = ClassificationService.classify_pil_image(_im)
+                    except Exception:
+                        obs_cls = None
+
                     vqa = MultimodalVQA()
                     vqa_res = vqa.answer_image_question(
                         question=question,
                         image_path=image_path,
                         image_bytes=image_bytes,
                         include_policy=True,
-                        visual_detections=visual_detections,
+                        visual_detections=resolved_dets,
+                        obstacle_classification=obs_cls,
                         policy_clauses=policy_clauses,
                     )
                     if vqa_span is not None:
@@ -586,6 +675,7 @@ class SiteSenseAgent:
                     "vlm_used": vqa_res["vlm_used"],
                     "vision_provider": vqa_res["vision_provider"],
                     "image_metadata": vqa_res["image_metadata"],
+                    "obstacle_classification": vqa_res.get("obstacle_classification"),
                     "policy_citations": vqa_res["policy_citations"],
                     "compliance_verdict": vqa_res["compliance_verdict"],
                     "tokens": 0,
@@ -1246,10 +1336,11 @@ class SiteSenseAgent:
             "memory_used": memory_used,
         }
 
-        # Cache result in GenAI Semantic Cache (avoid caching contextual follow-ups, empty-KB, or visual-attachment turns)
+        # Cache result in GenAI Semantic Cache (avoid caching contextual follow-ups, empty-KB, unscoped, or visual-attachment turns)
         if (
             effective_use_cache
             and cache_manager
+            and cache_scope
             and final_answer
             and not has_image
             and image_path is None
@@ -1265,6 +1356,7 @@ class SiteSenseAgent:
                     cost=cost,
                     latency=elapsed,
                     query_embedding=query_embedding,
+                    scope=cache_scope,
                 )
             except Exception:
                 pass

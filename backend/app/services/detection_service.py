@@ -1,6 +1,7 @@
 import logging
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
 from PIL import Image, ImageDraw, ImageFont
@@ -280,6 +281,28 @@ class DetectionService:
                 return [], latency
 
     @classmethod
+    def run_parallel_detection_and_classification(
+        cls,
+        file_path: str,
+        conf_threshold: Optional[float] = None,
+        iou_threshold: Optional[float] = None,
+    ) -> Tuple[List[Dict[str, Any]], float, Dict[str, Any]]:
+        """Run YOLO detection and ResNet-50 obstacle classification in parallel on the same image."""
+        from app.services.classification_service import ClassificationService
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            det_future = pool.submit(
+                cls.run_inference_on_file,
+                file_path,
+                conf_threshold,
+                iou_threshold,
+            )
+            cls_future = pool.submit(ClassificationService.classify_image_file, file_path)
+            raw_detections, latency_ms = det_future.result()
+            obstacle_classification = cls_future.result()
+        return raw_detections, latency_ms, obstacle_classification
+
+    @classmethod
     def detect_direct_file(
         cls,
         file_bytes: bytes,
@@ -308,7 +331,7 @@ class DetectionService:
             with Image.open(infer_path) as img:
                 orig_w, orig_h = img.size
 
-            merged, latency = cls.run_inference_on_file(
+            merged, latency, obstacle_classification = cls.run_parallel_detection_and_classification(
                 infer_path, conf_threshold=conf_threshold, iou_threshold=iou_threshold
             )
 
@@ -349,6 +372,7 @@ class DetectionService:
                 "total_detections": len(parsed),
                 "class_counts": class_counts,
                 "detections": parsed,
+                "obstacle_classification": obstacle_classification,
                 "annotated_image_url": annotated_data_url,
                 "inference_time_ms": round(latency, 2),
             }
@@ -549,6 +573,7 @@ class DetectionService:
         inspection: Inspection,
         detections: List[Dict[str, Any]],
         media_id: Optional[uuid.UUID] = None,
+        obstacle_classification: Optional[Dict[str, Any]] = None,
     ) -> List[Finding]:
         """Evaluates compliance rules based on detected objects and binds every Finding to its source media."""
         findings: List[Finding] = []
@@ -686,6 +711,46 @@ class DetectionService:
                     evidence_ids=[str(det["id"])] if det.get("id") else ([str(media_id)] if media_id else []),
                 ))
 
+        # 4. Obstacle & Walkway Clearance (YOLO obstacle detections + ResNet-50 scene classifier)
+        obstacles = [d for d in detections if d["class_name"] == "obstacle"]
+        cls_is_obstacle = bool(
+            obstacle_classification
+            and obstacle_classification.get("available")
+            and obstacle_classification.get("is_obstacle")
+            and float(obstacle_classification.get("confidence", 0.0)) >= 0.65
+        )
+        if obstacles or cls_is_obstacle:
+            rule_obstacle = rule_map.get("Obstacle & Walkway Clearance") or cls._get_or_create_rule(
+                db, "Obstacle & Walkway Clearance", "clear_zone", "WHP-004 Clause 4.2", "high"
+            )
+            cls_conf = float((obstacle_classification or {}).get("confidence", 0.0))
+            cls_label = (obstacle_classification or {}).get("predicted_class", "no_obstacles")
+            if obstacles and cls_is_obstacle:
+                reason = (
+                    f"Confirmed obstacle hazard: YOLO detected {len(obstacles)} obstacle(s) "
+                    f"and ResNet-50 classifier confirmed '{cls_label}' ({cls_conf:.1%} confidence)."
+                )
+            elif obstacles:
+                reason = (
+                    f"Potential obstacle detected by YOLO ({len(obstacles)} bounding box(es)); "
+                    f"ResNet-50 scene classifier predicted '{cls_label}' ({cls_conf:.1%})."
+                )
+            else:
+                reason = (
+                    f"Scene-level obstacle detected by ResNet-50 classifier "
+                    f"('{cls_label}', {cls_conf:.1%} confidence) requiring walkway clearance verification."
+                )
+            findings.append(Finding(
+                inspection_id=inspection.id,
+                site_id=inspection.site_id,
+                rule_id=rule_obstacle.id,
+                media_id=media_id,
+                status="fail",
+                severity="high",
+                reasoning=reason,
+                evidence_ids=[str(o["id"]) for o in obstacles if o.get("id")] or ([str(media_id)] if media_id else []),
+            ))
+
         return findings
 
     @classmethod
@@ -750,8 +815,10 @@ class DetectionService:
         infer_path = prep["path"]
 
         try:
-            # 1. Run YOLO inference on centrally normalized/oriented image
-            raw_detections, latency_ms = cls.run_inference_on_file(
+            from app.services.classification_service import ClassificationService
+
+            # 1. Run YOLO detection + ResNet-50 obstacle classification in parallel
+            raw_detections, latency_ms, obstacle_classification = cls.run_parallel_detection_and_classification(
                 infer_path,
                 conf_threshold=conf_threshold,
                 iou_threshold=iou_threshold,
@@ -769,10 +836,45 @@ class DetectionService:
                 raw_detections, zones, image_width=infer_w, image_height=infer_h
             )
 
-            # 3. Clean up existing detections for this media
+            # 3. Save BOTH outputs as JSON files (detection JSON + classification JSON)
+            artifact_dir = os.path.dirname(abs_media_path) if os.path.dirname(abs_media_path) else storage_root
+            pre_class_counts: Dict[str, int] = {}
+            for det in evaluated_dets:
+                cname = det["class_name"]
+                pre_class_counts[cname] = pre_class_counts.get(cname, 0) + 1
+
+            detection_json_payload = {
+                "media_id": str(media.id),
+                "inspection_id": str(inspection.id),
+                "site_id": str(media.site_id or inspection.site_id),
+                "model_version": "yolo11s_sitesense_best3",
+                "total_detections": len(evaluated_dets),
+                "class_counts": pre_class_counts,
+                "inference_time_ms": round(latency_ms, 2),
+                "detections": evaluated_dets,
+            }
+            detection_json_path = ClassificationService.save_json_artifact(
+                payload=detection_json_payload,
+                output_dir=artifact_dir,
+                filename=f"detections_{media.id}.json",
+            )
+
+            classification_json_payload = {
+                "media_id": str(media.id),
+                "inspection_id": str(inspection.id),
+                "site_id": str(media.site_id or inspection.site_id),
+                **obstacle_classification,
+            }
+            classification_json_path = ClassificationService.save_json_artifact(
+                payload=classification_json_payload,
+                output_dir=artifact_dir,
+                filename=f"classification_{media.id}.json",
+            )
+
+            # 4. Clean up existing detections & classifications for idempotency
             db.query(Detection).filter(Detection.media_id == media_id).delete()
 
-            # 4. Save new detections to DB
+            # 5. Persist detections into `detections` table and classification into `obstacle_classifications` table
             created_items: List[DetectionItem] = []
             class_counts: Dict[str, int] = {}
 
@@ -788,6 +890,7 @@ class DetectionService:
                     confidence=det["confidence"],
                     zone=det["zone"],
                     model_version="yolo11s_sitesense_best3",
+                    metadata_json={"detection_json_path": detection_json_path} if detection_json_path else None,
                 )
                 db.add(record)
                 db.flush()
@@ -803,6 +906,21 @@ class DetectionService:
                     zone=record.zone,
                     frame_no=record.frame_no,
                 ))
+
+            cls_record = ClassificationService.persist_classification_record(
+                db=db,
+                media=media,
+                classification=obstacle_classification,
+                json_path=classification_json_path,
+                site_id=media.site_id or inspection.site_id,
+                clear_existing=True,
+                commit=False,
+            )
+            obstacle_classification_out = {
+                **obstacle_classification,
+                "classification_id": str(cls_record.id),
+                "json_path": classification_json_path,
+            }
 
             # 5. Visual annotation (save locally + upload to MinIO) using the same oriented frame
             annotated_url = None
@@ -825,7 +943,11 @@ class DetectionService:
 
         # 6. Evaluate findings & propagate capture metadata through the pipeline
         findings = cls.evaluate_ppe_and_safety_rules(
-            db, inspection, evaluated_dets, media_id=media.id
+            db,
+            inspection,
+            evaluated_dets,
+            media_id=media.id,
+            obstacle_classification=obstacle_classification_out,
         )
         for f in findings:
             db.add(f)
@@ -847,6 +969,9 @@ class DetectionService:
         violations_count = sum(1 for f in findings if f.status == "fail")
         existing_meta["total_detections"] = len(created_items)
         existing_meta["violations_detected"] = violations_count
+        existing_meta["detection_json_path"] = detection_json_path
+        existing_meta["classification_json_path"] = classification_json_path
+        existing_meta["obstacle_classification"] = obstacle_classification_out
         media.metadata_json = existing_meta
 
         total_evals = len(findings)
@@ -877,6 +1002,9 @@ class DetectionService:
             "annotated_media_url": annotated_url,
             "annotated_abs_path": annotated_abs_path,
             "inference_time_ms": round(latency_ms, 2),
+            "obstacle_classification": obstacle_classification_out,
+            "detection_json_path": detection_json_path,
+            "classification_json_path": classification_json_path,
             "media_metadata": media_provenance,
         }
 

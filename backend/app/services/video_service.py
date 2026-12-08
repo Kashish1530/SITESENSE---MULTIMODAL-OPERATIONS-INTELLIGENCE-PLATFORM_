@@ -3,6 +3,7 @@ import os
 import sys
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -13,10 +14,11 @@ from sqlalchemy.orm import Session
 from app.config.settings import get_settings
 from app.core.exceptions import NotFoundError
 from app.core.tracing import trace_span
-from app.models.computer_vision import Detection, TrackingResult, ZoneConfig
+from app.models.computer_vision import Detection, ObstacleClassification, TrackingResult, ZoneConfig
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Finding
 from app.models.users_sites import User
+from app.services.classification_service import ClassificationService
 from app.services.detection_service import DetectionService
 from app.services.ocr_service import OCRService
 from app.services.preprocessing_service import PreprocessingService
@@ -270,9 +272,10 @@ class VideoService:
             max_missed=active_settings.VIDEO_TRACKER_MAX_MISSED,
         )
 
-        # Clear any prior detections / tracking for idempotency
+        # Clear any prior detections / tracking / classifications for idempotency
         db.query(Detection).filter(Detection.media_id == media.id).delete()
         db.query(TrackingResult).filter(TrackingResult.media_id == media.id).delete()
+        db.query(ObstacleClassification).filter(ObstacleClassification.media_id == media.id).delete()
 
         all_tracks_history: Dict[int, Dict[str, Any]] = {}
         class_counts: Dict[str, int] = {}
@@ -280,6 +283,8 @@ class VideoService:
         captured_alert_sigs = set()
         captured_snapshot_frames = set()
         violations_list: List[Dict[str, Any]] = []
+        sampled_detections_log: List[Dict[str, Any]] = []
+        frame_classifications_log: List[Dict[str, Any]] = []
         line_crossings_count = 0
         total_detections_count = 0
 
@@ -310,31 +315,45 @@ class VideoService:
                     scale_x = float(width) / float(sw) if sw else 1.0
                     scale_y = float(height) / float(sh) if sh else 1.0
                     active_name, active_model = next(iter(models.items()))
-                    try:
-                        with torch.inference_mode():
-                            results = active_model(
-                                std_frame,
-                                conf=conf_threshold,
-                                iou=iou_threshold,
-                                imgsz=infer_imgsz,
-                                verbose=False,
-                            )
-                    except Exception as primary_exc:
-                        logger.warning(f"Primary model '{active_name}' failed on frame {frame_idx} ({primary_exc}); switching to best_2.pt fallback.")
-                        fb_models = DetectionService.get_fallback_models()
-                        if fb_models:
-                            models = fb_models
-                            active_name, active_model = next(iter(models.items()))
+
+                    def _run_yolo_frame():
+                        nonlocal models, active_name, active_model
+                        try:
                             with torch.inference_mode():
-                                results = active_model(
+                                return active_model(
                                     std_frame,
                                     conf=conf_threshold,
                                     iou=iou_threshold,
                                     imgsz=infer_imgsz,
                                     verbose=False,
                                 )
-                        else:
-                            results = []
+                        except Exception as primary_exc:
+                            logger.warning(f"Primary model '{active_name}' failed on frame {frame_idx} ({primary_exc}); switching to best_2.pt fallback.")
+                            fb_models = DetectionService.get_fallback_models()
+                            if fb_models:
+                                models = fb_models
+                                active_name, active_model = next(iter(models.items()))
+                                with torch.inference_mode():
+                                    return active_model(
+                                        std_frame,
+                                        conf=conf_threshold,
+                                        iou=iou_threshold,
+                                        imgsz=infer_imgsz,
+                                        verbose=False,
+                                    )
+                            return []
+
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        yolo_future = pool.submit(_run_yolo_frame)
+                        cls_future = pool.submit(ClassificationService.classify_bgr_frame, std_frame)
+                        results = yolo_future.result()
+                        frame_cls = cls_future.result()
+
+                    frame_classifications_log.append({
+                        "frame_no": frame_idx,
+                        "timestamp_sec": round(timestamp, 2),
+                        **frame_cls,
+                    })
 
                     if results and len(results) > 0:
                         for box in results[0].boxes:
@@ -364,6 +383,14 @@ class VideoService:
                         cname = trk_obj["class_name"]
                         class_counts[cname] = class_counts.get(cname, 0) + 1
                         total_detections_count += 1
+                        sampled_detections_log.append({
+                            "frame_no": frame_idx,
+                            "timestamp_sec": round(timestamp, 2),
+                            "track_id": tid,
+                            "class_name": cname,
+                            "confidence": trk_obj["confidence"],
+                            "bbox": trk_obj["bbox"],
+                        })
 
                         if tid in tracker.tracks:
                             all_tracks_history[tid] = dict(tracker.tracks[tid])
@@ -418,6 +445,18 @@ class VideoService:
                                 "dwell_time_seconds": 0.0,
                                 "alert_type": f"{trk_obj['class_name']}_detected",
                             })
+
+                    if frame_cls.get("available") and frame_cls.get("is_obstacle") and float(frame_cls.get("confidence", 0.0)) >= 0.65:
+                        combined_alerts.append({
+                            "zone_id": "resnet_obstacle",
+                            "zone_name": "Obstacle Clearance Zone",
+                            "track_id": 0,
+                            "class_id": 13,
+                            "class_name": "obstacle",
+                            "severity": "HIGH",
+                            "dwell_time_seconds": 0.0,
+                            "alert_type": "obstacle_classified",
+                        })
 
                     # Also flag PPE violations (person missing safety_helmet or safety_vest)
                     persons_in_frame = [t for t in tracked if t["class_name"] == "person"]
@@ -594,9 +633,80 @@ class VideoService:
             except Exception as ocr_exc:
                 logger.warning(f"OCR failed on video snapshot {snap['path']}: {ocr_exc}")
 
+        # Save BOTH video detection JSON and video classification JSON, then persist classifications to Neon
+        detection_json_path = ClassificationService.save_json_artifact(
+            payload={
+                "media_id": str(media.id),
+                "inspection_id": str(inspection.id),
+                "site_id": str(media.site_id or inspection.site_id),
+                "model_version": "yolo_best3_best2_ensemble",
+                "frames_processed": frame_idx,
+                "sampled_frames_count": len(sampled_indices),
+                "total_detections": total_detections_count,
+                "class_counts": class_counts,
+                "detections": sampled_detections_log,
+            },
+            output_dir=video_dir,
+            filename=f"video_detections_{media.id}.json",
+        )
+
+        obstacle_frames = [fc for fc in frame_classifications_log if fc.get("is_obstacle")]
+        total_cls_frames = len(frame_classifications_log)
+        avg_obs_prob = round(
+            sum(float((fc.get("probabilities") or {}).get("obstacles", 0.0)) for fc in frame_classifications_log)
+            / max(1, total_cls_frames),
+            4,
+        ) if total_cls_frames else 0.0
+        avg_no_obs_prob = round(max(0.0, 1.0 - avg_obs_prob), 4) if total_cls_frames else 0.0
+        video_is_obstacle = len(obstacle_frames) > 0
+        video_pred_class = "obstacles" if video_is_obstacle else "no_obstacles"
+        video_cls_conf = (
+            round(max(float(fc.get("confidence", 0.0)) for fc in obstacle_frames), 4)
+            if obstacle_frames
+            else (round(max(float(fc.get("confidence", 0.0)) for fc in frame_classifications_log), 4) if frame_classifications_log else 0.0)
+        )
+        video_cls_summary: Dict[str, Any] = {
+            "available": any(fc.get("available") for fc in frame_classifications_log),
+            "predicted_class": video_pred_class,
+            "is_obstacle": video_is_obstacle,
+            "confidence": video_cls_conf,
+            "probabilities": {"no_obstacles": avg_no_obs_prob, "obstacles": avg_obs_prob},
+            "model_version": "resnet50_obstacle_v1",
+            "total_frames_classified": total_cls_frames,
+            "obstacle_frames_count": len(obstacle_frames),
+        }
+        classification_json_path = ClassificationService.save_json_artifact(
+            payload={
+                "media_id": str(media.id),
+                "inspection_id": str(inspection.id),
+                "site_id": str(media.site_id or inspection.site_id),
+                **video_cls_summary,
+                "frame_predictions": frame_classifications_log,
+            },
+            output_dir=video_dir,
+            filename=f"video_classification_{media.id}.json",
+        )
+        video_cls_summary["json_path"] = classification_json_path
+
+        for fc in frame_classifications_log:
+            ClassificationService.persist_classification_record(
+                db=db,
+                media=media,
+                classification=fc,
+                json_path=classification_json_path,
+                site_id=media.site_id or inspection.site_id,
+                frame_no=int(fc.get("frame_no", 0)),
+                metadata_extra={"timestamp_sec": fc.get("timestamp_sec")},
+                clear_existing=False,
+                commit=False,
+            )
+
         meta = dict(media.metadata_json) if isinstance(media.metadata_json, dict) else {}
         meta["evidence_snapshots"] = [s["relative_path"] for s in evidence_snapshots]
         meta["ocr_report_ids"] = [r["report_id"] for r in ocr_reports if r.get("report_id")]
+        meta["detection_json_path"] = detection_json_path
+        meta["classification_json_path"] = classification_json_path
+        meta["obstacle_classification"] = video_cls_summary
         media.metadata_json = meta
 
         inspection.status = "completed"
@@ -653,5 +763,8 @@ class VideoService:
             "top_violation_snapshots": top_violation_snapshots,
             "ocr_reports_count": len(ocr_reports),
             "ocr_reports": ocr_reports,
+            "obstacle_classification": video_cls_summary,
+            "detection_json_path": detection_json_path,
+            "classification_json_path": classification_json_path,
             "processing_time_ms": elapsed_ms,
         }

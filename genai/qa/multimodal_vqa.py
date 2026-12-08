@@ -170,6 +170,7 @@ class MultimodalVQA:
         ocr_text: Optional[str],
         policy_clauses: List[Dict[str, Any]],
         include_policy: bool,
+        obstacle_classification: Optional[Dict[str, Any]] = None,
     ) -> str:
         from agentic.guardrails import sanitize_untrusted_content
 
@@ -180,6 +181,12 @@ class MultimodalVQA:
             zone = d.get("zone") or d.get("zone_name") or ""
             zone_txt = f" in zone '{zone}'" if zone else ""
             det_lines.append(f"- {cls_name} (conf {conf:.2f}{zone_txt})")
+        if obstacle_classification and obstacle_classification.get("available"):
+            det_lines.append(
+                f"- [ResNet-50 Obstacle Classifier] prediction={obstacle_classification.get('predicted_class')} "
+                f"(conf {float(obstacle_classification.get('confidence', 0.0)):.2f}, "
+                f"probs={obstacle_classification.get('probabilities', {})})"
+            )
         det_block = "\n".join(det_lines) if det_lines else "- No pre-computed bounding-box detections attached."
 
         safe_ocr = sanitize_untrusted_content(ocr_text.strip(), source="image_ocr") if ocr_text else ""
@@ -356,6 +363,7 @@ class MultimodalVQA:
         ocr_text: Optional[str],
         policy_clauses: List[Dict[str, Any]],
         include_policy: bool,
+        obstacle_classification: Optional[Dict[str, Any]] = None,
     ) -> str:
         """Synthesize grounded multimodal response referencing both image content and policy clauses."""
         if visual_detections:
@@ -367,6 +375,12 @@ class MultimodalVQA:
             img_desc = f"In the submitted {image_meta.get('visual_summary')}, visual inspection identified: {det_str}."
         else:
             img_desc = f"The submitted photo ({image_meta.get('visual_summary')}) was inspected for question '{question.strip()}'."
+
+        if obstacle_classification and obstacle_classification.get("available"):
+            img_desc += (
+                f" ResNet-50 obstacle classification: {obstacle_classification.get('predicted_class')} "
+                f"({float(obstacle_classification.get('confidence', 0.0)):.1%} confidence)."
+            )
 
         if ocr_text:
             img_desc += f" Visible text/signage read: \"{ocr_text.strip()[:180]}\"."
@@ -380,6 +394,11 @@ class MultimodalVQA:
             )
             has_hazard = any(
                 d.get("class_name") in ("fire", "spill", "obstacle") for d in visual_detections
+            ) or bool(
+                obstacle_classification
+                and obstacle_classification.get("available")
+                and obstacle_classification.get("is_obstacle")
+                and float(obstacle_classification.get("confidence", 0.0)) >= 0.65
             )
             verdict_line = (
                 f"**Compliance Assessment (FAIL / Violation):** The observed hazards in the image violate governing rules in {cite_tag}."
@@ -410,6 +429,7 @@ class MultimodalVQA:
         include_policy: bool = True,
         top_k: Optional[int] = None,
         visual_detections: Optional[List[Dict[str, Any]]] = None,
+        obstacle_classification: Optional[Dict[str, Any]] = None,
         ocr_text: Optional[str] = None,
         policy_clauses: Optional[List[Dict[str, Any]]] = None,
         vlm_fn: Optional[Callable[[str, str, str], str]] = None,
@@ -466,6 +486,7 @@ class MultimodalVQA:
             ocr_text=safe_ocr_text,
             policy_clauses=clauses,
             include_policy=include_policy,
+            obstacle_classification=obstacle_classification,
         )
 
         vlm_answer, provider = self._call_vision_model(
@@ -484,6 +505,7 @@ class MultimodalVQA:
                 ocr_text=safe_ocr_text,
                 policy_clauses=clauses,
                 include_policy=include_policy,
+                obstacle_classification=obstacle_classification,
             )
 
         _, _, vlm_answer = validate_output_guardrail(vlm_answer)
@@ -496,5 +518,6 @@ class MultimodalVQA:
             "compliance_verdict": verdict,
             "image_metadata": image_meta,
             "visual_detections": detections,
+            "obstacle_classification": obstacle_classification,
             "policy_citations": clauses,
         }

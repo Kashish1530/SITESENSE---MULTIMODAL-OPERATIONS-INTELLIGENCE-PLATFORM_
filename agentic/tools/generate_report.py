@@ -21,6 +21,7 @@ from psycopg2.extras import RealDictCursor
 import fitz  # PyMuPDF
 from PIL import Image, ImageOps
 
+from agentic.security import authorization_error, get_tool_context
 from agentic.tools.registry import registry
 from agentic.tools.query_database import get_db_url
 from agentic.tracing_bridge import trace_span
@@ -367,6 +368,11 @@ def export_report_to_pdf(report_data: Dict[str, Any], output_path: Path) -> str:
     },
 )
 def generate_report(inspection_id: str, export_pdf: bool = True) -> Dict[str, Any]:
+    ctx = get_tool_context()
+    denial = authorization_error("generate_report", ctx)
+    if denial:
+        return denial
+
     db_url = get_db_url()
     if not db_url:
         return {"success": False, "error": "DATABASE_URL not configured."}
@@ -384,7 +390,7 @@ def generate_report(inspection_id: str, export_pdf: bool = True) -> Dict[str, An
 
             raw_ref = str(inspection_id or "").strip()
             base_select = """
-                SELECT i.inspection_id AS id, i.created_at, i.status,
+                SELECT i.inspection_id AS id, i.site_id AS site_id, i.created_at, i.status,
                        s.name AS site_name,
                        TRIM(BOTH ', ' FROM CONCAT_WS(', ', s.city, s.state, s.country)) AS location,
                        COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''), u.email) AS inspector
@@ -393,7 +399,13 @@ def generate_report(inspection_id: str, export_pdf: bool = True) -> Dict[str, An
                 LEFT JOIN users u ON i.user_id = u.user_id
             """
             if raw_ref.lower() in ("latest", "recent", "last"):
-                cur.execute(f"{base_select} ORDER BY i.created_at DESC LIMIT 1;")
+                if not ctx.all_sites and ctx.site_ids:
+                    cur.execute(
+                        f"{base_select} WHERE i.site_id::text = ANY(%s) ORDER BY i.created_at DESC LIMIT 1;",
+                        (list(ctx.site_ids),),
+                    )
+                else:
+                    cur.execute(f"{base_select} ORDER BY i.created_at DESC LIMIT 1;")
                 insp = cur.fetchone()
             else:
                 cur.execute(f"{base_select} WHERE i.inspection_id::text = %s;", (raw_ref,))
@@ -407,6 +419,13 @@ def generate_report(inspection_id: str, export_pdf: bool = True) -> Dict[str, An
 
             if not insp:
                 return {"success": False, "error": f"Inspection '{inspection_id}' not found."}
+
+            if not ctx.can_access_site(insp.get("site_id")):
+                return {
+                    "success": False,
+                    "authorization_denied": True,
+                    "error": "Access denied: inspection belongs to a site outside your authorized scope.",
+                }
 
             resolved_inspection_id = str(insp["id"])
 

@@ -11,7 +11,7 @@ import json
 from typing import Dict, Any, Optional
 import psycopg2
 from psycopg2.extras import RealDictCursor
-
+from agentic.security import authorization_error, get_tool_context
 from agentic.tools.registry import registry
 from agentic.tools.query_database import get_db_url
 from agentic.tracing_bridge import trace_span
@@ -62,6 +62,11 @@ def raise_ticket(
     Strictly holds ticket in 'proposed' status (approved_by=NULL, approved_at=NULL)
     to enforce human-in-the-loop approval before activation.
     """
+    ctx = get_tool_context()
+    denial = authorization_error("raise_ticket", ctx)
+    if denial:
+        return denial
+
     db_url = get_db_url()
     if not db_url:
         return {"success": False, "error": "DATABASE_URL not configured."}
@@ -87,13 +92,26 @@ def raise_ticket(
             conn.autocommit = True
             cur = conn.cursor(cursor_factory=RealDictCursor)
 
-            # Check if finding exists and is failed / non-compliant
+            # Check if finding exists, verify site scope, and verify failed / non-compliant status
             cur.execute(
-                "SELECT findings_id AS id, inspection_id, status, rule_id, severity FROM findings WHERE findings_id::text = %s;",
+                """
+                SELECT f.findings_id AS id, f.inspection_id, f.status, f.rule_id, f.severity, i.site_id
+                FROM findings f
+                LEFT JOIN inspections i ON f.inspection_id = i.inspection_id
+                WHERE f.findings_id::text = %s;
+                """,
                 (str(finding_id).strip(),),
             )
             finding = cur.fetchone()
             if not finding:
+                return {"success": False, "error": f"Finding with ID '{finding_id}' not found."}
+
+            if not ctx.can_access_site(finding.get("site_id")):
+                return {
+                    "success": False,
+                    "authorization_denied": True,
+                    "error": "Access denied: finding belongs to a site outside your authorized scope.",
+                }
                 return {"success": False, "error": f"Finding with ID '{finding_id}' not found."}
 
             finding_status = str(finding.get("status") or "").strip().lower()

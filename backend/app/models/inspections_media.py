@@ -21,7 +21,7 @@ JSONVariant = JSON().with_variant(JSONB(), "postgresql")
 
 if TYPE_CHECKING:
     from app.models.users_sites import Site, User
-    from app.models.computer_vision import Detection, TrackingResult
+    from app.models.computer_vision import Detection, ObstacleClassification, TrackingResult
     from app.models.knowledge_compliance import Extraction, Finding
     from app.models.system import Report
 
@@ -306,6 +306,9 @@ class Media(Base):
     )
     tracking_results: Mapped[List["TrackingResult"]] = relationship(
         "TrackingResult", back_populates="media", cascade="all, delete-orphan"
+    )
+    classifications: Mapped[List["ObstacleClassification"]] = relationship(
+        "ObstacleClassification", back_populates="media", cascade="all, delete-orphan"
     )
 
 

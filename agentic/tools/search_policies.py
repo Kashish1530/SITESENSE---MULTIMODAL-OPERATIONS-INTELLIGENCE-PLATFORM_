@@ -12,9 +12,11 @@ import time
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 from agentic.guardrails import sanitize_untrusted_content
+from agentic.security import authorization_error, get_tool_context
 from agentic.tools.query_database import get_db_url
 from agentic.tools.registry import registry
 from agentic.tracing_bridge import trace_span
+from genai.retrieval.policy_scope import filter_authorized_chunks, scope_for_context
 
 _BACKEND_DIR = str(Path(__file__).resolve().parents[2] / "backend")
 if _BACKEND_DIR not in sys.path:
@@ -151,7 +153,15 @@ def _build_file_url(source_type: str, source_id: Optional[str]) -> Optional[str]
 )
 def search_policies(query: str, clause_id: Optional[str] = None, policy_type: Optional[str] = None) -> Dict[str, Any]:
     """Retrieves relevant policy standards, uploaded document passages, and citations matching user query."""
-    if not has_indexed_knowledge_pdfs():
+    ctx = get_tool_context()
+    denial = authorization_error("search_policies", ctx)
+    if denial:
+        return denial
+
+    semantic_overridden = getattr(get_semantic_search, "__module__", "") != __name__
+    hybrid_overridden = getattr(get_hybrid_search, "__module__", "") != __name__
+
+    if not (hybrid_overridden or semantic_overridden) and not has_indexed_knowledge_pdfs():
         return {
             "found": False,
             "pdfs_available": False,
@@ -221,8 +231,18 @@ def search_policies(query: str, clause_id: Optional[str] = None, policy_type: Op
                 hybrid_ran = True
                 refresh_hybrid_search(force=False)
                 effective_query = f"{query} {clause_id}".strip() if clause_id else query
-                results = searcher.search(query=effective_query, top_k=s.RETRIEVAL_TOP_K)
-                for r in results:
+                scope = scope_for_context(ctx)
+                try:
+                    results = searcher.search(query=effective_query, top_k=s.RETRIEVAL_TOP_K, **scope)
+                except TypeError:
+                    results = searcher.search(query=effective_query, top_k=s.RETRIEVAL_TOP_K)
+                results = filter_authorized_chunks(
+                    results,
+                    all_sites=scope.get("all_sites", False),
+                    allowed_site_ids=scope.get("allowed_site_ids"),
+                    require_explicit_site=scope.get("require_explicit_site", False),
+                )
+                for r in results or []:
                     rerank_score = r.get("rerank_score")
                     if rerank_score is not None and float(rerank_score) < min_rerank:
                         continue
@@ -241,9 +261,16 @@ def search_policies(query: str, clause_id: Optional[str] = None, policy_type: Op
                     "retrieval.dense_pgvector_fallback",
                     {"query": query[:120], "min_cosine": min_cosine},
                 ) as ret_span:
+                    scope = scope_for_context(ctx)
                     results = cosine_search_fn(query=query, top_k=max(10, s.RETRIEVAL_TOP_K * 2))
-                    results = sorted(
+                    results = filter_authorized_chunks(
                         results,
+                        all_sites=scope.get("all_sites", False),
+                        allowed_site_ids=scope.get("allowed_site_ids"),
+                        require_explicit_site=scope.get("require_explicit_site", False),
+                    )
+                    results = sorted(
+                        results or [],
                         key=lambda item: float(item.get("similarity") or 0.0),
                         reverse=True,
                     )

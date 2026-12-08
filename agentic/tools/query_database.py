@@ -13,6 +13,7 @@ from typing import Any, Dict, Optional
 import psycopg2
 from psycopg2.extras import RealDictCursor
 
+from agentic.security import authorization_error, get_tool_context
 from agentic.tools.registry import registry
 from agentic.tracing_bridge import trace_span
 
@@ -110,6 +111,16 @@ def question_to_read_only_sql(question: str) -> str:
             "JOIN rules r ON f.rule_id = r.rules_id "
             "ORDER BY f.created_at DESC LIMIT 25;"
         )
+    if "obstacle" in q or "classification" in q or "resnet" in q:
+        return (
+            "SELECT s.name AS site, oc.predicted_class, oc.is_obstacle, "
+            "ROUND(oc.confidence::numeric, 4) AS confidence, oc.frame_no, oc.json_path, oc.created_at "
+            "FROM obstacle_classifications oc "
+            "JOIN media m ON oc.media_id = m.media_id "
+            "JOIN inspections i ON m.inspection_id = i.inspection_id "
+            "JOIN sites s ON i.site_id = s.site_id "
+            "ORDER BY oc.created_at DESC LIMIT 25;"
+        )
     if "detection" in q or "detected" in q or "yolo" in q:
         return (
             "SELECT s.name AS site, d.class_name, COUNT(*) AS detection_count, "
@@ -150,8 +161,12 @@ def question_to_read_only_sql(question: str) -> str:
 )
 def commentary(sql: Optional[str] = None, thought: Optional[str] = None) -> Dict[str, Any]:
     """Helper tool for intermediate reasoning and test queries."""
-    if sql and validate_read_only_sql(sql):
-        return query_database(sql=sql)
+    if sql:
+        denial = authorization_error("query_database", get_tool_context())
+        if denial:
+            return denial
+        if validate_read_only_sql(sql):
+            return query_database(sql=sql)
     return {"status": "noted", "message": "Observation recorded."}
 
 
@@ -179,6 +194,10 @@ def commentary(sql: Optional[str] = None, thought: Optional[str] = None) -> Dict
 )
 def query_database(sql: Optional[str] = None, question: Optional[str] = None) -> Dict[str, Any]:
     """Runs a read-only query on a read-only connection and returns rows plus the SQL."""
+    denial = authorization_error("query_database", get_tool_context())
+    if denial:
+        return denial
+
     generated_sql = (sql or "").strip()
     if not generated_sql and question:
         generated_sql = question_to_read_only_sql(question)

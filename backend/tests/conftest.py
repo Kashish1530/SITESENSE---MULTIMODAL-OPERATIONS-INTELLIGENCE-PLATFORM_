@@ -35,7 +35,32 @@ def setup_test_db():
             pass
 
 
+class _DeterministicRedis:
+    """Test-only Redis fake; production always uses the shared Redis server."""
+
+    def __init__(self):
+        self.counters = {}
+
+    async def eval(self, _script, _numkeys, key, _window_seconds):
+        self.counters[key] = self.counters.get(key, 0) + 1
+        return self.counters[key]
+
+
 @pytest.fixture(scope="module")
 def client():
-    with TestClient(app) as test_client:
-        yield test_client
+    from app.api.v1.endpoints.auth import get_login_rate_limiter
+    from app.services.login_rate_limiter import LoginRateLimiter
+
+    test_limiter = LoginRateLimiter(
+        "redis://test.invalid/0",
+        max_ip_attempts=100000,
+        max_account_attempts=100000,
+        window_seconds=60,
+        redis_client=_DeterministicRedis(),
+    )
+    app.dependency_overrides[get_login_rate_limiter] = lambda: test_limiter
+    try:
+        with TestClient(app) as test_client:
+            yield test_client
+    finally:
+        app.dependency_overrides.pop(get_login_rate_limiter, None)

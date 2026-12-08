@@ -278,6 +278,7 @@ function InspectionDetail({
                             ? `${API_BASE_URL}/media/${m.id}/annotated`
                             : undefined,
                     isAnnotated: Boolean(m.is_annotated || m.annotated_path),
+                    obstacleClassification: m.obstacle_classification || null,
                 }))
                 setRemoteMedia(mappedMedia)
 
@@ -828,6 +829,33 @@ function InspectionDetail({
                                                 {' · '}
                                                 {formatDate(item.uploadedAt)}
                                             </p>
+                                            {item.obstacleClassification?.available && (
+                                                <div className="mt-2 flex flex-wrap items-center gap-2">
+                                                    <span
+                                                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                                                            item.obstacleClassification.is_obstacle
+                                                                ? 'border border-amber-200 bg-amber-50 text-amber-800'
+                                                                : 'border border-emerald-200 bg-emerald-50 text-emerald-700'
+                                                        }`}
+                                                    >
+                                                        ResNet-50:{' '}
+                                                        {item.obstacleClassification.is_obstacle
+                                                            ? 'Obstacles Detected'
+                                                            : 'No Obstacles'}
+                                                        {' · '}
+                                                        {(Number(item.obstacleClassification.confidence || 0) * 100).toFixed(1)}%
+                                                    </span>
+                                                    {item.obstacleClassification.probabilities && (
+                                                        <span className="text-[11px] text-slate-500">
+                                                            obstacles{' '}
+                                                            {(Number(item.obstacleClassification.probabilities.obstacles ?? 0) * 100).toFixed(1)}%
+                                                            {' · '}
+                                                            clear{' '}
+                                                            {(Number(item.obstacleClassification.probabilities.no_obstacles ?? 0) * 100).toFixed(1)}%
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            )}
                                         </div>
 
                                         {item.previewUrl ? (

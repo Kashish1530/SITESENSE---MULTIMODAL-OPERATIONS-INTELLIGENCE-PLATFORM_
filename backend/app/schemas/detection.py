@@ -32,6 +32,9 @@ class DetectionRunResponse(BaseModel):
     violations_detected: int
     annotated_media_url: Optional[str] = None
     inference_time_ms: float
+    obstacle_classification: Optional[Dict[str, Any]] = None
+    detection_json_path: Optional[str] = None
+    classification_json_path: Optional[str] = None
     skipped_by_quality_gate: bool = False
     quality_flag: str = "passed"
     quality_reason: Optional[str] = None

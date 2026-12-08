@@ -10,15 +10,25 @@ or image/video:
 """
 
 import os
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 import psycopg2
 from psycopg2.extras import RealDictCursor
 
+from agentic.security import authorization_error, get_tool_context
 from agentic.tools.registry import registry
 from agentic.tools.query_database import get_db_url
 from agentic.tracing_bridge import trace_span
+
+
+def _is_uuid(value: Any) -> bool:
+    try:
+        uuid.UUID(str(value))
+        return True
+    except (ValueError, TypeError, AttributeError):
+        return False
 
 
 _WEEKDAY_TO_PG_DOW = {
@@ -118,7 +128,7 @@ def _run_direct_image_analysis(image_path: str) -> Dict[str, Any]:
     prep = PreprocessingService.prepare_image_for_inference(str(resolved))
     infer_path = prep["path"]
     try:
-        raw_dets, latency_ms = DetectionService.run_inference_on_file(infer_path)
+        raw_dets, latency_ms, obstacle_cls = DetectionService.run_parallel_detection_and_classification(infer_path)
         annotated_path = str(resolved.with_name(f"annotated_{resolved.stem}.jpg"))
         annotated_ok = DetectionService.annotate_and_save_image(infer_path, annotated_path, raw_dets)
     finally:
@@ -155,10 +165,11 @@ def _run_direct_image_analysis(image_path: str) -> Dict[str, Any]:
 
     return {
         "success": True,
-        "found": bool(formatted_dets),
+        "found": bool(formatted_dets) or bool(obstacle_cls and obstacle_cls.get("available")),
         "analysis_source": "executed",
         "count": len(formatted_dets),
         "detections": formatted_dets,
+        "obstacle_classification": obstacle_cls,
         "zone_evaluations": zone_evaluations,
         "tracking_results": [],
         "annotated_output_paths": (
@@ -256,6 +267,27 @@ def _execute_analyse_media(
     date_filter: Optional[str] = None,
     run_if_missing: bool = True,
 ) -> Dict[str, Any]:
+    ctx = get_tool_context()
+    denial = authorization_error("analyse_media", ctx)
+    if denial:
+        return denial
+
+    if not ctx.all_sites:
+        if site_id and _is_uuid(site_id) and not ctx.can_access_site(site_id):
+            return {
+                "success": False,
+                "authorization_denied": True,
+                "error": "Access denied: requested site is outside your authorized scope.",
+            }
+        if not ctx.site_ids:
+            return {
+                "success": True,
+                "found": False,
+                "count": 0,
+                "detections": [],
+                "message": "No sites are assigned to your account.",
+            }
+
     if image_path and not any([site_id, inspection_id, media_id]):
         return _run_direct_image_analysis(image_path)
 
@@ -295,6 +327,9 @@ def _execute_analyse_media(
                     WHERE 1=1
                 """
                 det_params: List[Any] = []
+                if not ctx.all_sites:
+                    det_query += " AND s.site_id::text = ANY(%s)"
+                    det_params.append(sorted(ctx.site_ids))
                 if site_id:
                     det_query += " AND (s.site_id::text = %s OR s.name ILIKE %s)"
                     det_params.extend([site_id, f"%{site_id}%"])
@@ -342,6 +377,9 @@ def _execute_analyse_media(
                     WHERE 1=1
                 """
                 ze_params: List[Any] = []
+                if not ctx.all_sites:
+                    zone_eval_query += " AND s.site_id::text = ANY(%s)"
+                    ze_params.append(sorted(ctx.site_ids))
                 if site_id:
                     zone_eval_query += " AND (s.site_id::text = %s OR s.name ILIKE %s)"
                     ze_params.extend([site_id, f"%{site_id}%"])
@@ -380,6 +418,9 @@ def _execute_analyse_media(
                     WHERE 1=1
                 """
                 tr_params: List[Any] = []
+                if not ctx.all_sites:
+                    track_query += " AND s.site_id::text = ANY(%s)"
+                    tr_params.append(sorted(ctx.site_ids))
                 if site_id:
                     track_query += " AND (s.site_id::text = %s OR s.name ILIKE %s)"
                     tr_params.extend([site_id, f"%{site_id}%"])
@@ -400,6 +441,57 @@ def _execute_analyse_media(
                 track_query += " ORDER BY tr.created_at DESC LIMIT 20;"
                 cur.execute(track_query, tr_params)
                 tracking_rows = cur.fetchall()
+
+                # 3b. Retrieve ResNet-50 obstacle classification records
+                classification_rows: List[Dict[str, Any]] = []
+                try:
+                    cls_query = """
+                        SELECT
+                            oc.id::text AS classification_id,
+                            oc.media_id::text AS media_id,
+                            oc.predicted_class,
+                            oc.is_obstacle,
+                            oc.confidence,
+                            oc.probabilities,
+                            oc.frame_no,
+                            oc.model_version,
+                            oc.json_path,
+                            oc.created_at,
+                            m.file_path AS media_path,
+                            s.name AS site_name,
+                            i.inspection_id::text AS inspection_id
+                        FROM obstacle_classifications oc
+                        JOIN media m ON oc.media_id = m.media_id
+                        JOIN inspections i ON m.inspection_id = i.inspection_id
+                        JOIN sites s ON i.site_id = s.site_id
+                        WHERE 1=1
+                    """
+                    cls_params: List[Any] = []
+                    if not ctx.all_sites:
+                        cls_query += " AND s.site_id::text = ANY(%s)"
+                        cls_params.append(sorted(ctx.site_ids))
+                    if site_id:
+                        cls_query += " AND (s.site_id::text = %s OR s.name ILIKE %s)"
+                        cls_params.extend([site_id, f"%{site_id}%"])
+                    if inspection_id:
+                        cls_query += " AND i.inspection_id::text = %s"
+                        cls_params.append(inspection_id)
+                    if media_id:
+                        cls_query += " AND m.media_id::text = %s"
+                        cls_params.append(media_id)
+                    if image_path:
+                        cls_query += " AND m.file_path ILIKE %s"
+                        cls_params.append(f"%{image_path}%")
+                    cls_date_sql, cls_date_params = _build_date_filter_sql(
+                        date_filter, "COALESCE(oc.created_at, m.created_at, i.created_at)"
+                    )
+                    cls_query += cls_date_sql
+                    cls_params.extend(cls_date_params)
+                    cls_query += " ORDER BY oc.created_at DESC LIMIT 25;"
+                    cur.execute(cls_query, cls_params)
+                    classification_rows = cur.fetchall()
+                except Exception:
+                    classification_rows = []
 
                 # 4. If no detections exist yet for a matching local media item and run_if_missing=True, run inference on-demand
                 executed_media: Optional[Dict[str, Any]] = None
@@ -531,7 +623,24 @@ def _execute_analyse_media(
                 "counting_line_crossed": bool(tr["counting_line_crossed"]),
             })
 
-        has_any = bool(formatted_detections or zone_evaluations or formatted_tracking)
+        formatted_classifications: List[Dict[str, Any]] = []
+        for oc in classification_rows:
+            formatted_classifications.append({
+                "classification_id": str(oc["classification_id"]),
+                "media_id": str(oc["media_id"]),
+                "inspection_id": str(oc["inspection_id"]),
+                "site": oc["site_name"],
+                "predicted_class": oc["predicted_class"],
+                "is_obstacle": bool(oc["is_obstacle"]),
+                "confidence": round(float(oc["confidence"]), 4),
+                "probabilities": oc.get("probabilities") or {},
+                "frame_no": oc.get("frame_no"),
+                "model_version": oc.get("model_version"),
+                "json_path": oc.get("json_path"),
+                "media_path": oc.get("media_path"),
+            })
+
+        has_any = bool(formatted_detections or zone_evaluations or formatted_tracking or formatted_classifications)
         if not has_any:
             return {
                 "success": True,
@@ -539,10 +648,11 @@ def _execute_analyse_media(
                 "analysis_source": "retrieved",
                 "count": 0,
                 "detections": [],
+                "classifications": [],
                 "zone_evaluations": [],
                 "tracking_results": [],
                 "annotated_output_paths": [],
-                "message": "No visual detections, zone evaluations, or tracking results found matching the given criteria.",
+                "message": "No visual detections, obstacle classifications, zone evaluations, or tracking results found matching the given criteria.",
             }
 
         return {
@@ -551,6 +661,7 @@ def _execute_analyse_media(
             "analysis_source": "retrieved",
             "count": len(formatted_detections),
             "detections": formatted_detections,
+            "classifications": formatted_classifications,
             "zone_evaluations": zone_evaluations,
             "tracking_results": formatted_tracking,
             "annotated_output_paths": list(annotated_map.values()),

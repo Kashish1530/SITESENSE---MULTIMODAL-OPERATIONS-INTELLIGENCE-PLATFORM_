@@ -133,5 +133,6 @@ class MultimodalVQAResponse(BaseModel):
     compliance_verdict: str = Field(default="INFO", description="ACCEPTABLE | VIOLATION | NEEDS_POLICY | INFO")
     image_metadata: Dict[str, Any] = Field(default_factory=dict)
     visual_detections: List[Dict[str, Any]] = Field(default_factory=list)
+    obstacle_classification: Optional[Dict[str, Any]] = None
     policy_citations: List[Dict[str, Any]] = Field(default_factory=list)
     trace_id: Optional[str] = None

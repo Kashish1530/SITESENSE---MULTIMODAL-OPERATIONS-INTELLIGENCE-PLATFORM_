@@ -55,6 +55,25 @@ class ConflictError(AppException):
         )
 
 
+class TooManyRequestsError(AppException):
+    def __init__(
+        self, message: str = "Too many login attempts. Please try again later."
+    ):
+        super().__init__(
+            message=message, code="TOO_MANY_REQUESTS", status_code=429
+        )
+
+
+class ServiceUnavailableError(AppException):
+    def __init__(
+        self,
+        message: str = "Authentication is temporarily unavailable. Please try again later.",
+    ):
+        super().__init__(
+            message=message, code="SERVICE_UNAVAILABLE", status_code=503
+        )
+
+
 class DatabaseConnectionError(AppException):
     def __init__(
         self, message: str = "Database connection error", detail: Optional[Any] = None

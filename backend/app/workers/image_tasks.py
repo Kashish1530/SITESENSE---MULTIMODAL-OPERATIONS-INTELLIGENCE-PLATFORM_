@@ -121,13 +121,22 @@ def run_single_image_pipeline(db, media_id: uuid.UUID, current_user: User) -> Di
     )
     db.refresh(media)
 
+    raw_dets = det_res.get("detections") or []
+    serialized_dets = [
+        d.model_dump() if hasattr(d, "model_dump") else dict(d)
+        for d in raw_dets
+    ]
     detection_summary = {
         "model_version": det_res.get("model_version"),
         "total_detections": det_res.get("total_detections", 0),
         "class_counts": det_res.get("class_counts", {}),
+        "detections": serialized_dets,
         "violations_detected": det_res.get("violations_detected", 0),
         "annotated_media_url": det_res.get("annotated_media_url"),
         "inference_time_ms": det_res.get("inference_time_ms", 0.0),
+        "obstacle_classification": det_res.get("obstacle_classification"),
+        "detection_json_path": det_res.get("detection_json_path"),
+        "classification_json_path": det_res.get("classification_json_path"),
     }
 
     annotated_abs_path = det_res.get("annotated_abs_path")

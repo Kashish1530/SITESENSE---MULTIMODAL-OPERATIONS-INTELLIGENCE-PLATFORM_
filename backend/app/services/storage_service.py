@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 import hashlib
+import json
 import logging
 import os
 from pathlib import Path
@@ -586,8 +587,14 @@ class StorageService:
         self,
         file: UploadFile,
         session_id: Optional[uuid.UUID] = None,
+        owner_id: Optional[uuid.UUID] = None,
     ) -> Dict[str, Any]:
         """Stream an uploaded multimodal chat attachment (photo, video, PDF, or Excel) to disk and MinIO."""
+        if owner_id is None:
+            raise BadRequestError(
+                message="Chat attachments require an authenticated owner."
+            )
+
         original_name = file.filename or "attachment"
         sanitized = self.sanitize_filename(original_name)
         media_type, mime_type = self.validate_file_metadata(sanitized, file.content_type)
@@ -596,6 +603,7 @@ class StorageService:
         subfolder = self.base_dir / "chat" / sess_folder
         subfolder.mkdir(parents=True, exist_ok=True)
 
+        attachment_id = uuid.uuid4()
         unique_prefix = uuid.uuid4().hex[:12]
         unique_filename = f"{unique_prefix}_{sanitized}"
         target_path = subfolder / unique_filename
@@ -662,8 +670,28 @@ class StorageService:
         else:
             friendly_type = "doc"
 
+        sha256_hex = hasher.hexdigest()
+        try:
+            self._write_chat_attachment_record(
+                attachment_id=attachment_id,
+                owner_id=owner_id,
+                session_id=session_id,
+                relative_path=relative_path,
+                filename=original_name,
+                media_type=media_type,
+                mime_type=mime_type,
+                size=total_size,
+                sha256=sha256_hex,
+            )
+        except Exception:
+            try:
+                target_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise InternalServerError(message="Failed to persist chat attachment metadata.")
+
         return {
-            "id": uuid.uuid4(),
+            "id": attachment_id,
             "filename": original_name,
             "type": friendly_type,
             "media_type": media_type,
@@ -671,8 +699,128 @@ class StorageService:
             "file_size_bytes": total_size,
             "path": relative_path,
             "minio_key": minio_key,
-            "sha256": hasher.hexdigest(),
+            "sha256": sha256_hex,
         }
+
+    @property
+    def _chat_attachment_index_dir(self) -> Path:
+        return self.base_dir / "chat" / ".attachments"
+
+    def _chat_attachment_record_path(self, attachment_id: uuid.UUID) -> Path:
+        index_dir = self._chat_attachment_index_dir
+        index_dir.mkdir(parents=True, exist_ok=True)
+        return index_dir / f"{attachment_id}.json"
+
+    def _write_chat_attachment_record(
+        self,
+        *,
+        attachment_id: uuid.UUID,
+        owner_id: uuid.UUID,
+        session_id: Optional[uuid.UUID],
+        relative_path: str,
+        filename: str,
+        media_type: str,
+        mime_type: str,
+        size: int,
+        sha256: Optional[str] = None,
+    ) -> None:
+        record = {
+            "id": str(attachment_id),
+            "owner_id": str(owner_id),
+            "session_id": str(session_id) if session_id else None,
+            "path": relative_path.replace("\\", "/").lstrip("/"),
+            "filename": filename,
+            "type": media_type,
+            "mime_type": mime_type,
+            "size": int(size),
+            "sha256": sha256,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        record_path = self._chat_attachment_record_path(attachment_id)
+        temp_path = record_path.with_suffix(".json.tmp")
+        temp_path.write_text(json.dumps(record), encoding="utf-8")
+        temp_path.replace(record_path)
+
+    def register_chat_attachment(
+        self,
+        relative_path: str,
+        owner_id: uuid.UUID,
+        session_id: Optional[uuid.UUID] = None,
+        filename: Optional[str] = None,
+        media_type: Optional[str] = None,
+        mime_type: Optional[str] = None,
+        size: Optional[int] = None,
+        attachment_id: Optional[uuid.UUID] = None,
+    ) -> Dict[str, Any]:
+        """Register an already-stored chat file as an owned attachment."""
+        target = self.resolve_chat_attachment_path(relative_path)
+        if not target.exists() or not target.is_file():
+            raise BadRequestError(message="Chat attachment file does not exist.")
+        resolved_media_type = media_type
+        resolved_mime_type = mime_type
+        if not resolved_media_type or not resolved_mime_type:
+            detected_type, detected_mime = self.validate_file_metadata(target.name)
+            resolved_media_type = resolved_media_type or detected_type
+            resolved_mime_type = resolved_mime_type or detected_mime
+        record_id = attachment_id or uuid.uuid4()
+        self._write_chat_attachment_record(
+            attachment_id=record_id,
+            owner_id=owner_id,
+            session_id=session_id,
+            relative_path=relative_path.replace("\\", "/").lstrip("/"),
+            filename=filename or target.name,
+            media_type=resolved_media_type,
+            mime_type=resolved_mime_type,
+            size=int(size if size is not None else target.stat().st_size),
+        )
+        return {"id": str(record_id)}
+
+    def load_chat_attachment_record(self, attachment_id: uuid.UUID) -> Optional[Dict[str, Any]]:
+        """Load persisted chat attachment metadata by server-issued ID."""
+        try:
+            record_path = self._chat_attachment_record_path(attachment_id)
+            if not record_path.is_file():
+                return None
+            data = json.loads(record_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            return None
+        if not isinstance(data, dict) or not data.get("owner_id") or not data.get("path"):
+            return None
+        return data
+
+    def resolve_chat_attachment_path(self, relative_path: str) -> Path:
+        """Resolve a chat attachment path strictly inside the chat storage root."""
+        clean_relative = relative_path.replace("\\", "/").lstrip("/")
+        chat_root = (self.base_dir / "chat").resolve()
+        target = (self.base_dir / clean_relative).resolve()
+        try:
+            target.relative_to(chat_root)
+        except ValueError:
+            raise BadRequestError(
+                message="Invalid storage path: directory traversal detected.",
+                detail={"path": relative_path},
+            )
+        return target
+
+    def get_chat_attachment_path(self, relative_path: str) -> Path:
+        """Resolve a chat attachment locally, retrieving it from MinIO if needed."""
+        target = self.resolve_chat_attachment_path(relative_path)
+        if not target.exists() or not target.is_file():
+            if getattr(settings, "STORAGE_BACKEND", "local").lower() == "minio":
+                try:
+                    object_key = self._to_minio_key(relative_path)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    self._run_minio_op(
+                        lambda client: client.fget_object(
+                            self.minio_bucket, object_key, str(target)
+                        )
+                    )
+                    if target.exists() and target.is_file():
+                        return target
+                except Exception as exc:
+                    logger.warning("Could not retrieve chat attachment '%s' from MinIO: %s", relative_path, exc)
+            raise BadRequestError(message="Chat attachment file does not exist.")
+        return target
 
 
 # Singleton instance

@@ -94,56 +94,19 @@ class SemanticCacheManager:
         self,
         query: str,
         query_embedding: Optional[List[float]] = None,
-<<<<<<< HEAD
-=======
         scope: str = "",
->>>>>>> origin/divyani_updatedcode
     ) -> Tuple[bool, Optional[Dict[str, Any]], str]:
         """
         Attempts retrieval from cache:
         1. Exact hash match (O(1))
         2. Semantic similarity match (Cosine similarity >= threshold)
         """
-<<<<<<< HEAD
-        key = self._hash_key(query)
+        key = self._hash_key(query, scope)
         with self._lock:
             self.total_requests += 1
 
             # 1. Exact match check
             if key in self.exact_cache:
-=======
-        self.total_requests += 1
-        key = self._hash_key(query, scope)
-
-        # 1. Exact match check
-        if key in self.exact_cache:
-            self.cache_hits += 1
-            hit = self.exact_cache[key]
-            self.total_cost_without_cache += hit["cost"]
-            self.total_cost_with_cache += 0.0 # Zero cost on cache hit
-            self.total_latency_without_cache += hit["latency"]
-            self.total_latency_with_cache += 0.001
-            return True, hit["data"], "exact_match"
-
-        # 2. Semantic similarity check (if embedding provided)
-        if query_embedding and self.semantic_entries:
-            q_vec = np.array(query_embedding, dtype=np.float32)
-            norm_q = np.linalg.norm(q_vec)
-
-            best_sim = -1.0
-            best_entry = None
-
-            for entry in self.semantic_entries:
-                if entry.get("scope", "") != scope:
-                    continue
-                c_vec = entry["embedding"]
-                sim = float(np.dot(q_vec, c_vec) / (norm_q * entry["norm"]))
-                if sim > best_sim:
-                    best_sim = sim
-                    best_entry = entry
-
-            if best_sim >= self.semantic_threshold and best_entry:
->>>>>>> origin/divyani_updatedcode
                 self.cache_hits += 1
                 self.exact_hits += 1
                 hit = self.exact_cache[key]
@@ -163,6 +126,8 @@ class SemanticCacheManager:
                     best_entry = None
 
                     for entry in self.semantic_entries:
+                        if entry.get("scope", "") != scope:
+                            continue
                         c_vec = entry["embedding"]
                         sim = float(np.dot(q_vec, c_vec) / (norm_q * entry["norm"]))
                         if sim > best_sim:

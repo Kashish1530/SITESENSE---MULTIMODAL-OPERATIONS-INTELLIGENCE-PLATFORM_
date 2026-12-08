@@ -146,6 +146,7 @@ class OCRService:
                 ocr_response = engine.process_image(annotated_image_path, save_outputs=False)
                 raw_full_text = ocr_response.full_text if ocr_response.success else ""
                 if eng_span is not None:
+                    eng_span.set_attribute("backend", getattr(engine, "_backend", "paddleocr"))
                     eng_span.set_attribute("success", bool(ocr_response.success))
                     eng_span.set_attribute("text_len", len(raw_full_text))
 

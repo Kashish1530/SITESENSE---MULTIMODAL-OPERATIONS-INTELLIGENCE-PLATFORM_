@@ -240,6 +240,10 @@ The backend serves as the **central integration and orchestration layer** connec
         max_ip_attempts=settings.LOGIN_RATE_LIMIT_IP_MAX_ATTEMPTS,
         max_account_attempts=settings.LOGIN_RATE_LIMIT_ACCOUNT_MAX_ATTEMPTS,
         window_seconds=settings.LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+        allow_dev_fallback=(
+            settings.ENVIRONMENT.strip().lower() in {"development", "dev", "local"}
+            and "REDIS_URL" not in settings.model_fields_set
+        ),
     )
 
     # Configure CORS

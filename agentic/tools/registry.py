@@ -5,8 +5,10 @@ Registers callable Python tools with typed JSON schemas, validates schemas at
 registration time, and validates tool arguments before execution.
 """
 
+import functools
 from typing import Dict, Any, Callable, List, Optional, Tuple
 from jsonschema import Draft7Validator, ValidationError, validate as jsonschema_validate
+from agentic.security import authorization_error
 
 
 class ToolRegistry:
@@ -29,7 +31,14 @@ class ToolRegistry:
         Draft7Validator.check_schema(parameters)
 
         def decorator(func: Callable):
-            self._tools[name] = func
+            @functools.wraps(func)
+            def guarded(*args, **kwargs):
+                denial = authorization_error(name)
+                if denial:
+                    return denial
+                return func(*args, **kwargs)
+
+            self._tools[name] = guarded
             self._schemas[name] = {
                 "type": "function",
                 "function": {
@@ -38,7 +47,7 @@ class ToolRegistry:
                     "parameters": parameters,
                 },
             }
-            return func
+            return guarded
 
         return decorator
 
@@ -97,12 +106,18 @@ class ToolRegistry:
                 "error": f"Tool '{name}' is not registered in ToolRegistry.",
             }
 
+        denial = authorization_error(name)
+        if denial:
+            return denial
+
         is_valid, clean_args, validation_error = self.validate_args(name, args)
         if not is_valid:
             return {"success": False, "error": validation_error}
 
         try:
             res = func(**clean_args)
+            if isinstance(res, dict) and res.get("authorization_denied"):
+                return res
             return {"success": True, "result": res}
         except Exception as err:
             return {"success": False, "error": f"Error executing tool '{name}': {str(err)}"}

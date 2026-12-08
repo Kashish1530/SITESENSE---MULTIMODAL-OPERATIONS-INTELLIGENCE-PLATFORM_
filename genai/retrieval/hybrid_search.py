@@ -14,6 +14,7 @@ from app.config.settings import get_settings as _get_settings
 from agentic.tracing_bridge import trace_span
 from genai.retrieval.bm25_search import BM25Search
 from genai.retrieval.pgvector_search import semantic_search
+from genai.retrieval.policy_scope import filter_authorized_chunks
 from genai.retrieval.reranker import CrossEncoderReranker
 from genai.retrieval.query_analyzer import QueryAnalyzer
 
@@ -283,6 +284,9 @@ class HybridSearch:
         query: str,
         candidate_count: int,
         source_prefix: str = "",
+        all_sites: bool = False,
+        allowed_site_ids=None,
+        require_explicit_site: bool = False,
     ) -> List[Tuple[str, list]]:
         """Execute both Dense pgvector and BM25 keyword retrieval for one query."""
 
@@ -314,6 +318,14 @@ class HybridSearch:
             if bm25_span is not None:
                 bm25_span.set_attribute("hits", len(bm25_results))
 
+        scope_kwargs = {
+            "all_sites": all_sites,
+            "allowed_site_ids": allowed_site_ids,
+            "require_explicit_site": require_explicit_site,
+        }
+        dense_results = filter_authorized_chunks(dense_results, **scope_kwargs)
+        bm25_results = filter_authorized_chunks(bm25_results, **scope_kwargs)
+
         if source_prefix:
             dense_source = f"{source_prefix}_dense"
             bm25_source = f"{source_prefix}_bm25"
@@ -335,6 +347,10 @@ class HybridSearch:
         query: str,
         top_k: int | None = None,
         strategy: str = None,
+        *,
+        all_sites: bool = False,
+        allowed_site_ids=None,
+        require_explicit_site: bool = False,
     ) -> List[Dict]:
         s = _get_settings()
         if top_k is None:
@@ -396,6 +412,9 @@ class HybridSearch:
                 self._retrieve_one_query(
                     query=query,
                     candidate_count=s.RETRIEVAL_CANDIDATE_COUNT,
+                    all_sites=all_sites,
+                    allowed_site_ids=allowed_site_ids,
+                    require_explicit_site=require_explicit_site,
                 )
             )
 
@@ -410,6 +429,9 @@ class HybridSearch:
                     query=query,
                     candidate_count=s.RETRIEVAL_KEYWORD_CANDIDATE_COUNT,
                     source_prefix="keyword",
+                    all_sites=all_sites,
+                    allowed_site_ids=allowed_site_ids,
+                    require_explicit_site=require_explicit_site,
                 )
             )
 
@@ -440,6 +462,9 @@ class HybridSearch:
                         query=search_query,
                         candidate_count=s.RETRIEVAL_CANDIDATE_COUNT,
                         source_prefix=prefix,
+                        all_sites=all_sites,
+                        allowed_site_ids=allowed_site_ids,
+                        require_explicit_site=require_explicit_site,
                     )
                 )
 
@@ -492,6 +517,13 @@ class HybridSearch:
             )
             if rerank_span is not None:
                 rerank_span.set_attribute("final_hits", len(reranked_results))
+
+        reranked_results = filter_authorized_chunks(
+            reranked_results,
+            all_sites=all_sites,
+            allowed_site_ids=allowed_site_ids,
+            require_explicit_site=require_explicit_site,
+        )
 
         elapsed_ms = (
             time.perf_counter() - start_time

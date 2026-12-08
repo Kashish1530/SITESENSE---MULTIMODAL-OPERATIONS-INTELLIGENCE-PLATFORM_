@@ -8,6 +8,7 @@ Tool Usage Guidelines:
    - `inspections`: `inspection_id` (PK), `site_id` (FK), `user_id`, `status`, `pass_rate`, `summary`, `created_at`
    - `media`: `media_id` (PK), `inspection_id` (FK), `file_name`, `file_path`, `media_type`
    - `detections`: `detections_id` (PK), `media_id` (FK), `class_name`, `confidence`, `zone`, `bounding_box`, `created_at`
+   - `obstacle_classifications`: `id` (PK), `media_id` (FK), `inspection_id` (FK), `site_id` (FK), `predicted_class` (`obstacles` | `no_obstacles`), `is_obstacle`, `confidence`, `probabilities`, `frame_no`, `model_version`, `json_path`, `created_at`
    - `findings`: `findings_id` (PK), `inspection_id` (FK), `rule_id` (FK), `title`, `description`, `severity`, `status`, `media_id`, `evidence_reference`, `created_at`
    - `rules`: `rules_id` (PK), `policy_id`, `rule_name`, `description`, `rule_type`, `policy_ref`, `severity`, `is_active`
    - `policies`: `policy_id` (PK), `site_id`, `title`, `version`, `source_file`, `file_path`, `status`

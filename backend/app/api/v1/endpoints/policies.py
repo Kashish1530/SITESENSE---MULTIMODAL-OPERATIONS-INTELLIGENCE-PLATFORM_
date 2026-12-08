@@ -1,4 +1,5 @@
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 import uuid
 
@@ -8,7 +9,16 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.api.deps import RoleChecker, get_current_user, get_db, require_admin, require_policy_uploader
+from app.api.deps import (
+    RoleChecker,
+    get_current_user,
+    get_db,
+    get_download_user,
+    require_admin,
+    require_policy_uploader,
+    verify_site_access,
+)
+from app.config.settings import get_settings
 from app.models.knowledge_compliance import Policy, PolicyChunk, Rule
 from app.models.users_sites import User
 from app.services.document_ingestion_service import DocumentIngestionService
@@ -447,27 +457,22 @@ def upload_policy(
 )
 def get_policy_file(
     policy_id: uuid.UUID,
-    _viewer: User = Depends(require_pdf_viewer),
+    current_user: User = Depends(get_download_user),
     db: Session = Depends(get_db),
 ) -> FileResponse:
     policy = db.query(Policy).filter(Policy.id == policy_id).first()
-    if not policy:
+    if not policy or not policy.file_path:
         raise HTTPException(status_code=404, detail="Policy file not found.")
 
-    from pathlib import Path
+    if policy.site_id is not None:
+        verify_site_access(policy.site_id, current_user, db)
 
-    rel_candidates = [p for p in (policy.file_path, policy.source_file) if p]
-    full_path = None
-    for rel in rel_candidates:
-        try:
-            full_path = storage_service.get_absolute_path(str(rel))
-            if full_path.exists() and full_path.is_file():
-                break
-        except Exception:
-            continue
-
-    if not full_path or not full_path.exists():
-        raise HTTPException(status_code=404, detail="Physical policy PDF file not found in storage.")
+    storage_root = Path(get_settings().MEDIA_STORAGE_PATH).resolve()
+    full_path = (storage_root / policy.file_path).resolve()
+    if not full_path.is_relative_to(storage_root):
+        raise HTTPException(status_code=404, detail="Policy file not found.")
+    if not full_path.is_file():
+        raise HTTPException(status_code=404, detail="Physical document file missing on disk.")
 
     return FileResponse(
         path=full_path,

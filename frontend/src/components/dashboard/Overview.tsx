@@ -9,16 +9,20 @@ import {
     TrendingUp,
 } from 'lucide-react'
 import type { InspectionRecord } from '../../inspections/types'
-import { DEMO_SITES, type DemoSite } from '../../data/users'
+import { DEMO_SITES, type DemoSite, type DemoUser } from '../../data/users'
 import { getSitesApi } from '../../api/client'
 import { getReviewStatus } from '../../inspections/reviewUtils'
 import {
     calculateManagementDashboard,
     filterManagementInspections,
 } from '../../analytics/managementDashboard'
+import AdminDashboard from '../admin/AdminDashboard'
 
 type OverviewProps = {
     inspections: InspectionRecord[]
+    currentUser?: DemoUser
+    users?: DemoUser[]
+    onNavigate?: (page: string) => void
 }
 
 function MetricCard({
@@ -59,7 +63,11 @@ function getSiteName(siteId: string) {
     return DEMO_SITES.find(site => site.id === siteId)?.name ?? siteId
 }
 
-export default function Overview({ inspections }: OverviewProps) {
+export default function Overview({
+    inspections,
+    users = [],
+    onNavigate,
+}: OverviewProps) {
     const [siteId, setSiteId] = useState('all')
     const [startDate, setStartDate] = useState('')
     const [endDate, setEndDate] = useState('')
@@ -154,13 +162,19 @@ export default function Overview({ inspections }: OverviewProps) {
 
     return (
         <div className="space-y-6 pb-8">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <AdminDashboard
+                inspections={inspections}
+                users={users}
+                onNavigate={onNavigate}
+            />
+
+            <div className="flex flex-col gap-3 pt-2 sm:flex-row sm:items-start sm:justify-between">
                 <div>
-                    <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-                        Management Dashboard
-                    </h1>
+                    <h2 className="text-xl font-bold tracking-tight text-slate-900">
+                        Operational Risk &amp; Compliance Analytics
+                    </h2>
                     <p className="mt-1 text-sm text-slate-500">
-                        Cross-site inspection performance and operational risk
+                        Cross-site inspection performance, rule failure breakdown, and review queue
                     </p>
                 </div>
             </div>

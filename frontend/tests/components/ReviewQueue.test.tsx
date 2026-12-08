@@ -256,4 +256,43 @@ describe('ReviewQueue (6.6 Human review queue)', () => {
             )
         })
     })
+
+    it('renders Reviewer KPI cards, progress bar, and Review by Type analytics', async () => {
+        mockGetReviewQueueApi.mockResolvedValue([sampleDetectionItem, sampleExtractionItem])
+        mockGetReviewHistoryApi.mockResolvedValue([
+            {
+                id: 'rev-1',
+                item_type: 'detection',
+                item_id: 'det-0',
+                inspection_id: 'insp-1',
+                original_value: { class_name: 'helmet' },
+                corrected_value: null,
+                action: 'accepted',
+                reviewer_id: 'user-rev-1',
+                reviewer_name: 'Priya Nair',
+                created_at: '2026-12-07T09:00:00Z',
+            },
+        ])
+
+        render(
+            <ReviewQueue
+                currentUser={reviewerUser}
+                users={[reviewerUser]}
+                inspections={[]}
+                setInspections={vi.fn()}
+                evidence={[]}
+                findings={[]}
+                correctiveActions={[]}
+            />,
+        )
+
+        await waitFor(() => {
+            expect(screen.getByText('Pending Reviews')).toBeInTheDocument()
+        })
+        expect(screen.getByText('Reviewed (This Month)')).toBeInTheDocument()
+        expect(screen.getByText('Review Accuracy')).toBeInTheDocument()
+        expect(screen.getByText('Avg. Review Time')).toBeInTheDocument()
+        expect(screen.getByText('Review Progress (This Month)')).toBeInTheDocument()
+        expect(screen.getByText('Review by Type')).toBeInTheDocument()
+    })
 })

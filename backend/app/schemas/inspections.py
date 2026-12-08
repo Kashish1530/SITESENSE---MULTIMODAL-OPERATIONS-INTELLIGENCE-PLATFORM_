@@ -36,6 +36,9 @@ class MediaItem(BaseModel):
     filename: Optional[str] = None
     is_annotated: bool = False
     annotated_path: Optional[str] = None
+    obstacle_classification: Optional[Dict[str, Any]] = None
+    detection_json_path: Optional[str] = None
+    classification_json_path: Optional[str] = None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)

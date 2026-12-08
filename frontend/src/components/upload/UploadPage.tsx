@@ -25,11 +25,14 @@ import { DEMO_SITES, type DemoSite, type DemoUser } from '../../data/users'
 import type {
     InspectionEvidence,
     InspectionRecord,
+    ObstacleClassificationSummary,
 } from '../../inspections/types'
 import {
+    API_BASE_URL,
     batchUploadMediaApi,
     createInspectionApi,
     generateReportApi,
+    getInspectionDetailApi,
     getInspectionsApi,
     getJobStatusApi,
     getReportDownloadUrl,
@@ -37,6 +40,7 @@ import {
     getStoredAccessToken,
     loginApi,
 } from '../../api/client'
+import { useAuthenticatedMediaSrc } from '../../utils/authenticatedMedia'
 import ImageLightboxModal, {
     inferLightboxMediaType,
     type LightboxImage,
@@ -113,6 +117,91 @@ type SelectedFileItem = {
     progress: number
     uploadStatus: 'pending' | 'uploading' | 'completed' | 'flagged' | 'failed'
     uploadError?: string
+}
+
+type UploadAnalysisItem = {
+    mediaId: string
+    inspectionId: string
+    filename: string
+    mediaType: 'image' | 'video' | 'doc'
+    totalDetections: number
+    classCounts: Record<string, number>
+    obstacleClassification?: ObstacleClassificationSummary | null
+    annotatedUrl?: string
+    fallbackPreviewUrl?: string
+    ocrText?: string
+    summaryText: string
+}
+
+function buildUploadAnalysisSummary(
+    classCounts: Record<string, number>,
+    obsCls?: ObstacleClassificationSummary | null,
+): string {
+    const parts: string[] = []
+    const entries = Object.entries(classCounts).filter(([, cnt]) => cnt > 0)
+    if (entries.length > 0) {
+        parts.push(
+            `Detected ${entries
+                .map(([cls, cnt]) => `${cnt} ${cls.replace(/_/g, ' ')}`)
+                .join(', ')}.`,
+        )
+    } else {
+        parts.push('No bounding-box objects detected.')
+    }
+    if (obsCls?.available) {
+        const pct = (Number(obsCls.confidence || 0) * 100).toFixed(1)
+        if (obsCls.is_obstacle) {
+            parts.push(`ResNet-50 flagged potential obstacle hazard (${pct}% confidence).`)
+        } else {
+            parts.push(`ResNet-50 classified scene as clear of obstacles (${pct}% confidence).`)
+        }
+    }
+    return parts.join(' ')
+}
+
+function UploadAnnotatedThumb({
+    annotatedUrl,
+    fallbackUrl,
+    filename,
+    mediaType,
+    onPreview,
+}: {
+    annotatedUrl?: string
+    fallbackUrl?: string
+    filename: string
+    mediaType: 'image' | 'video' | 'doc'
+    onPreview: (url: string) => void
+}) {
+    const authSrc = useAuthenticatedMediaSrc(annotatedUrl)
+    const displayUrl = authSrc || fallbackUrl || ''
+
+    if (mediaType === 'video') {
+        return (
+            <div className="flex h-20 w-24 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white">
+                <Film size={22} />
+            </div>
+        )
+    }
+    if (!displayUrl) {
+        return (
+            <div className="flex h-20 w-24 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-400">
+                <Camera size={20} />
+            </div>
+        )
+    }
+    return (
+        <button
+            type="button"
+            onClick={() => onPreview(displayUrl)}
+            title={`View annotated ${filename}`}
+            className="group relative h-20 w-24 shrink-0 cursor-zoom-in overflow-hidden rounded-lg border border-slate-200 bg-slate-100"
+        >
+            <img src={displayUrl} alt={filename} className="h-full w-full object-cover transition group-hover:scale-105" />
+            <span className="absolute inset-0 flex items-center justify-center bg-slate-900/40 text-white opacity-0 transition group-hover:opacity-100">
+                <Maximize2 size={14} />
+            </span>
+        </button>
+    )
 }
 
 type UploadRecordItem = {
@@ -260,7 +349,7 @@ export default function UploadPage({
     currentUser,
     inspections,
     evidence,
-    onInspect: _onInspect,
+    onInspect,
     onNavigate,
     onSubmitTaskPhotos: _onSubmitTaskPhotos,
 }: Props) {
@@ -348,6 +437,7 @@ export default function UploadPage({
     const [pipelineStage, setPipelineStage] = useState<string>('idle')
     const [errorMessage, setErrorMessage] = useState<string>('')
     const [successMessage, setSuccessMessage] = useState<string>('')
+    const [analysisResults, setAnalysisResults] = useState<UploadAnalysisItem[]>([])
 
     // -------------------------------------------------------------------------
     // Report Generation State
@@ -594,6 +684,11 @@ export default function UploadPage({
 
                 const pendingJobs: string[] = []
                 const inspId = await ensureInspectionId()
+                const collectedAnalysis: UploadAnalysisItem[] = []
+                const previewByFilename = new Map<string, string>()
+                targetItems.forEach(ti => {
+                    if (ti.previewUrl) previewByFilename.set(ti.name.toLowerCase(), ti.previewUrl)
+                })
 
                 for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
                     const chunkItems = chunks[cIdx]
@@ -750,6 +845,42 @@ export default function UploadPage({
                                                 skippedDocs.push(
                                                     `${jobItem.filename || 'doc'}: ${jobItem.ocr_summary.reason || 'not ingested'}`
                                                 )
+                                            } else if (jobItem?.media_type !== 'doc' && jobItem?.media_id) {
+                                                const isVid = jobItem?.media_type === 'video'
+                                                const detSum = jobItem?.detection_summary || {}
+                                                const rawCounts: Record<string, number> = isVid
+                                                    ? (jobItem?.class_counts || {})
+                                                    : (detSum?.class_counts || {})
+                                                const totalDets = Number(
+                                                    isVid
+                                                        ? (jobItem?.total_detections ?? 0)
+                                                        : (detSum?.total_detections ?? 0)
+                                                )
+                                                const obsCls: ObstacleClassificationSummary | null = isVid
+                                                    ? (jobItem?.obstacle_classification || null)
+                                                    : (detSum?.obstacle_classification || null)
+                                                const ocrTxt = isVid
+                                                    ? ((jobItem?.ocr_reports || []).map((r: any) => r?.full_text).filter(Boolean).join(' | '))
+                                                    : (jobItem?.ocr_summary?.full_text || '')
+                                                const fname = String(jobItem?.filename || 'media')
+                                                const hasAnnotated = Boolean(
+                                                    jobItem?.annotated_path || detSum?.annotated_media_url || jobItem?.annotated_video_path
+                                                )
+                                                collectedAnalysis.push({
+                                                    mediaId: String(jobItem.media_id),
+                                                    inspectionId: inspId,
+                                                    filename: fname,
+                                                    mediaType: isVid ? 'video' : 'image',
+                                                    totalDetections: totalDets,
+                                                    classCounts: rawCounts,
+                                                    obstacleClassification: obsCls,
+                                                    annotatedUrl: hasAnnotated
+                                                        ? `${API_BASE_URL}/media/${jobItem.media_id}/annotated`
+                                                        : undefined,
+                                                    fallbackPreviewUrl: previewByFilename.get(fname.toLowerCase()),
+                                                    ocrText: ocrTxt || undefined,
+                                                    summaryText: buildUploadAnalysisSummary(rawCounts, obsCls),
+                                                })
                                             }
                                         }
                                     }
@@ -766,6 +897,48 @@ export default function UploadPage({
                             break
                         }
                     }
+                }
+
+                if (collectedAnalysis.length === 0 && !isTestRuntime) {
+                    try {
+                        const detail = await getInspectionDetailApi(inspId)
+                        const detsByMedia = new Map<string, Record<string, number>>()
+                        for (const d of detail?.detections || []) {
+                            const mid = String(d.media_id || '')
+                            const cls = String(d.class_name || 'object')
+                            if (!detsByMedia.has(mid)) detsByMedia.set(mid, {})
+                            const counts = detsByMedia.get(mid)!
+                            counts[cls] = (counts[cls] || 0) + 1
+                        }
+                        for (const m of detail?.media || []) {
+                            if (m.type === 'doc') continue
+                            const mid = String(m.id)
+                            const counts = detsByMedia.get(mid) || {}
+                            const totalDets = Object.values(counts).reduce((a, b) => a + b, 0)
+                            const obsCls: ObstacleClassificationSummary | null = m.obstacle_classification || null
+                            const fname = String(m.filename || m.path || 'media')
+                            collectedAnalysis.push({
+                                mediaId: mid,
+                                inspectionId: inspId,
+                                filename: fname,
+                                mediaType: m.type === 'video' ? 'video' : 'image',
+                                totalDetections: totalDets,
+                                classCounts: counts,
+                                obstacleClassification: obsCls,
+                                annotatedUrl:
+                                    m.is_annotated || m.annotated_path
+                                        ? `${API_BASE_URL}/media/${mid}/annotated`
+                                        : undefined,
+                                fallbackPreviewUrl: previewByFilename.get(fname.toLowerCase()),
+                                summaryText: buildUploadAnalysisSummary(counts, obsCls),
+                            })
+                        }
+                    } catch {
+                        // Ignore optional inspection detail enrichment failure
+                    }
+                }
+                if (collectedAnalysis.length > 0) {
+                    setAnalysisResults(prev => [...collectedAnalysis, ...prev].slice(0, 12))
                 }
             }
 
@@ -990,6 +1163,7 @@ export default function UploadPage({
                         type="button"
                         onClick={() => {
                             setSelectedFiles([])
+                            setAnalysisResults([])
                             setErrorMessage('')
                             setSuccessMessage('')
                         }}
@@ -1578,7 +1752,7 @@ export default function UploadPage({
                                     <span>
                                         {pipelineStage === 'streaming' && 'Uploading binary files directly into MinIO bucket: sitesense-media...'}
                                         {pipelineStage === 'metadata' && 'Recording media record & EXIF timestamps into PostgreSQL...'}
-                                        {pipelineStage === 'ai_inference' && 'Running YOLOv8 PPE detection & clear zone polygon evaluation...'}
+                                        {pipelineStage === 'ai_inference' && 'Running YOLO object detection, ResNet-50 obstacle classification & OCR extraction...'}
                                         {pipelineStage === 'completed' && 'Processing complete! All media stored in MinIO and verified.'}
                                         {pipelineStage === 'error' && 'Error encountered during file pipeline execution.'}
                                     </span>
@@ -1597,6 +1771,127 @@ export default function UploadPage({
                             <div className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
                                 <CheckCircle2 size={16} className="shrink-0 text-emerald-600" />
                                 <span>{successMessage}</span>
+                            </div>
+                        )}
+
+                        {analysisResults.length > 0 && (
+                            <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50/70 p-4" data-testid="upload-ai-results">
+                                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
+                                    <div className="flex items-center gap-2">
+                                        <Sparkles size={15} className="text-blue-600" />
+                                        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                                            AI Vision & Obstacle Classification Results ({analysisResults.length})
+                                        </h3>
+                                    </div>
+                                    {onInspect && analysisResults[0]?.inspectionId && (
+                                        <button
+                                            type="button"
+                                            onClick={() => onInspect(analysisResults[0].inspectionId)}
+                                            className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:text-blue-700"
+                                        >
+                                            Open Inspection Detail
+                                            <ChevronRight size={13} />
+                                        </button>
+                                    )}
+                                </div>
+
+                                <div className="mt-3 space-y-3">
+                                    {analysisResults.map(res => {
+                                        const obs = res.obstacleClassification
+                                        const classEntries = Object.entries(res.classCounts || {}).filter(([, c]) => c > 0)
+                                        return (
+                                            <div
+                                                key={`${res.mediaId}-${res.filename}`}
+                                                className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-3 sm:flex-row sm:items-start"
+                                            >
+                                                <UploadAnnotatedThumb
+                                                    annotatedUrl={res.annotatedUrl}
+                                                    fallbackUrl={res.fallbackPreviewUrl}
+                                                    filename={res.filename}
+                                                    mediaType={res.mediaType}
+                                                    onPreview={url =>
+                                                        setLightboxState({
+                                                            images: [
+                                                                {
+                                                                    url,
+                                                                    name: `${res.filename} (Annotated)`,
+                                                                    subtitle: res.summaryText,
+                                                                    mediaType: res.mediaType === 'video' ? 'video' : 'image',
+                                                                },
+                                                            ],
+                                                            index: 0,
+                                                        })
+                                                    }
+                                                />
+
+                                                <div className="min-w-0 flex-1 space-y-2">
+                                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                                        <p className="truncate text-xs font-bold text-slate-900">
+                                                            {res.filename}
+                                                        </p>
+                                                        <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-600">
+                                                            {res.mediaType}
+                                                        </span>
+                                                    </div>
+
+                                                    {obs?.available && (
+                                                        <div className="flex flex-wrap items-center gap-2">
+                                                            <span
+                                                                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                                                                    obs.is_obstacle
+                                                                        ? 'border border-amber-200 bg-amber-50 text-amber-800'
+                                                                        : 'border border-emerald-200 bg-emerald-50 text-emerald-700'
+                                                                }`}
+                                                            >
+                                                                ResNet-50: {obs.is_obstacle ? 'Obstacles Detected' : 'No Obstacles'} ·{' '}
+                                                                {(Number(obs.confidence || 0) * 100).toFixed(1)}%
+                                                            </span>
+                                                            {obs.probabilities && (
+                                                                <span className="text-[11px] text-slate-500">
+                                                                    obstacles {(Number(obs.probabilities.obstacles ?? 0) * 100).toFixed(1)}% · clear{' '}
+                                                                    {(Number(obs.probabilities.no_obstacles ?? 0) * 100).toFixed(1)}%
+                                                                </span>
+                                                            )}
+                                                            {typeof obs.total_frames_classified === 'number' && obs.total_frames_classified > 0 && (
+                                                                <span className="text-[11px] text-slate-500">
+                                                                    ({obs.obstacle_frames_count ?? 0}/{obs.total_frames_classified} frames flagged)
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    )}
+
+                                                    <div className="flex flex-wrap items-center gap-1.5">
+                                                        <span className="text-[11px] font-semibold text-slate-600">
+                                                            Detections ({res.totalDetections}):
+                                                        </span>
+                                                        {classEntries.length > 0 ? (
+                                                            classEntries.map(([cls, cnt]) => (
+                                                                <span
+                                                                    key={cls}
+                                                                    className="rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-800"
+                                                                >
+                                                                    {cnt} {cls.replace(/_/g, ' ')}
+                                                                </span>
+                                                            ))
+                                                        ) : (
+                                                            <span className="text-[11px] text-slate-400">
+                                                                No bounding-box objects detected
+                                                            </span>
+                                                        )}
+                                                    </div>
+
+                                                    <p className="text-xs text-slate-600">{res.summaryText}</p>
+
+                                                    {res.ocrText && (
+                                                        <p className="truncate text-[11px] text-slate-500" title={res.ocrText}>
+                                                            <span className="font-semibold text-slate-600">OCR:</span> {res.ocrText}
+                                                        </p>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        )
+                                    })}
+                                </div>
                             </div>
                         )}
                     </div>

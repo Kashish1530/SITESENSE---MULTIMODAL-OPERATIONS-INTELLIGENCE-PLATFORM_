@@ -45,13 +45,15 @@ class SemanticCacheManager:
         self.total_latency_without_cache = 0.0
         self.total_latency_with_cache = 0.0
 
-    def _hash_key(self, text: str) -> str:
-        return hashlib.sha256(text.strip().lower().encode("utf-8")).hexdigest()
+    def _hash_key(self, text: str, scope: str = "") -> str:
+        material = f"{scope}\x1f{text.strip().lower()}"
+        return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
     def get(
         self,
         query: str,
-        query_embedding: Optional[List[float]] = None
+        query_embedding: Optional[List[float]] = None,
+        scope: str = "",
     ) -> Tuple[bool, Optional[Dict[str, Any]], str]:
         """
         Attempts retrieval from cache:
@@ -59,7 +61,7 @@ class SemanticCacheManager:
         2. Semantic similarity match (Cosine similarity > threshold)
         """
         self.total_requests += 1
-        key = self._hash_key(query)
+        key = self._hash_key(query, scope)
 
         # 1. Exact match check
         if key in self.exact_cache:
@@ -80,6 +82,8 @@ class SemanticCacheManager:
             best_entry = None
 
             for entry in self.semantic_entries:
+                if entry.get("scope", "") != scope:
+                    continue
                 c_vec = entry["embedding"]
                 sim = float(np.dot(q_vec, c_vec) / (norm_q * entry["norm"]))
                 if sim > best_sim:
@@ -103,12 +107,14 @@ class SemanticCacheManager:
         data: Dict[str, Any],
         cost: float = 0.02,
         latency: float = 1.5,
-        query_embedding: Optional[List[float]] = None
+        query_embedding: Optional[List[float]] = None,
+        scope: str = "",
     ):
         """Stores result in both exact and semantic cache."""
-        key = self._hash_key(query)
+        key = self._hash_key(query, scope)
         entry = {
             "query": query,
+            "scope": scope,
             "data": data,
             "cost": cost,
             "latency": latency,
@@ -126,6 +132,7 @@ class SemanticCacheManager:
             if norm > 0:
                 self.semantic_entries.append({
                     "query": query,
+                    "scope": scope,
                     "embedding": vec,
                     "norm": norm,
                     "data": data,

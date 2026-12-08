@@ -17,6 +17,7 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 import fitz  # PyMuPDF
 
+from agentic.security import authorization_error, get_tool_context
 from agentic.tools.registry import registry
 from agentic.tools.query_database import get_db_url
 
@@ -245,6 +246,11 @@ def export_report_to_pdf(report_data: Dict[str, Any], output_path: Path) -> str:
     },
 )
 def generate_report(inspection_id: str, export_pdf: bool = True) -> Dict[str, Any]:
+    ctx = get_tool_context()
+    denial = authorization_error("generate_report", ctx)
+    if denial:
+        return denial
+
     db_url = get_db_url()
     if not db_url:
         return {"success": False, "error": "DATABASE_URL not configured."}
@@ -255,7 +261,7 @@ def generate_report(inspection_id: str, export_pdf: bool = True) -> Dict[str, An
 
         cur.execute(
             """
-            SELECT i.inspection_id AS id, i.created_at, i.status,
+            SELECT i.inspection_id AS id, i.site_id AS site_id, i.created_at, i.status,
                    s.name AS site_name,
                    TRIM(BOTH ', ' FROM CONCAT_WS(', ', s.city, s.state, s.country)) AS location,
                    COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''), u.email) AS inspector
@@ -271,6 +277,15 @@ def generate_report(inspection_id: str, export_pdf: bool = True) -> Dict[str, An
             cur.close()
             conn.close()
             return {"success": False, "error": f"Inspection '{inspection_id}' not found."}
+
+        if not ctx.can_access_site(insp.get("site_id")):
+            cur.close()
+            conn.close()
+            return {
+                "success": False,
+                "authorization_denied": True,
+                "error": "Access denied: inspection belongs to a site outside your authorized scope.",
+            }
 
         cur.execute(
             """

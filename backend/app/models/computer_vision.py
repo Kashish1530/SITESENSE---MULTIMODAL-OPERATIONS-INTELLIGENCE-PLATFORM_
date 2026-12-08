@@ -9,10 +9,14 @@ from sqlalchemy import (
     Integer,
     JSON,
     String,
+    Text,
     Uuid,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base, TimestampMixin, UUIDMixin
+
+JSONVariant = JSON().with_variant(JSONB(), "postgresql")
 
 if TYPE_CHECKING:
     from app.models.inspections_media import Media
@@ -156,3 +160,73 @@ class ZoneConfig(Base, UUIDMixin, TimestampMixin):
 
     # Relationships
     site: Mapped["Site"] = relationship("Site", back_populates="zone_configs")
+
+
+class ObstacleClassification(Base, UUIDMixin):
+    """Scene-level binary obstacle classification result produced by ResNet-50 (obstacles vs no_obstacles)."""
+
+    __tablename__ = "obstacle_classifications"
+
+    media_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("media.media_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    inspection_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("inspections.inspection_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sites.site_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    predicted_class: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        index=True,
+        doc="Predicted class: obstacles | no_obstacles",
+    )
+    is_obstacle: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        index=True,
+        doc="True when predicted_class == 'obstacles'",
+    )
+    confidence: Mapped[float] = mapped_column(
+        Float, nullable=False, doc="Predicted class probability (0.0 - 1.0)"
+    )
+    probabilities: Mapped[Dict[str, float]] = mapped_column(
+        JSONVariant,
+        nullable=False,
+        doc="Per-class probability map {'no_obstacles': p0, 'obstacles': p1}",
+    )
+    frame_no: Mapped[Optional[int]] = mapped_column(
+        Integer, nullable=True, doc="Frame index if classified from sampled video frames"
+    )
+    model_version: Mapped[str] = mapped_column(
+        String(100), nullable=False, default="resnet50_obstacle_v1", doc="Classifier model version"
+    )
+    json_path: Mapped[Optional[str]] = mapped_column(
+        Text, nullable=True, doc="Relative storage/MinIO path to saved classification JSON"
+    )
+    inference_time_ms: Mapped[Optional[float]] = mapped_column(
+        Float, nullable=True, doc="Classifier inference latency in milliseconds"
+    )
+    metadata_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(
+        "metadata", JSONVariant, nullable=True, doc="Additional classification context"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=datetime.utcnow,
+        nullable=False,
+        doc="Timestamp in UTC",
+    )
+
+    # Relationships
+    media: Mapped["Media"] = relationship("Media", back_populates="classifications")

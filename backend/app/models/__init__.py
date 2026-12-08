@@ -9,6 +9,7 @@ F. System management (Report, Notification, AuditLog)
 """
 
 from app.models.base import Base, TimestampMixin, UUIDMixin
+from app.models.account_setup import AccountSetupToken
 
 # Group A: User and site management
 from app.models.users_sites import (
@@ -28,6 +29,7 @@ from app.models.inspections_media import (
 # Group C: Computer Vision
 from app.models.computer_vision import (
     Detection,
+    ObstacleClassification,
     TrackingResult,
     ZoneConfig,
 )
@@ -77,12 +79,14 @@ __all__ = [
     "Site",
     "SiteMembership",
     "RefreshToken",
+    "AccountSetupToken",
     # Group B
     "Inspection",
     "Media",
     "Job",
     # Group C
     "Detection",
+    "ObstacleClassification",
     "TrackingResult",
     "ZoneConfig",
     # Group D

@@ -341,7 +341,7 @@ describe('App integration', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
 
         expect(screen.getByTestId('active-page')).toHaveTextContent('Settings')
-        expect(screen.getByText('This workspace module is coming soon.')).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Save Settings' })).toBeInTheDocument()
     })
 
     it('does not grant admin navigation permissions during employee preview', () => {

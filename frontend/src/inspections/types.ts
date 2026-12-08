@@ -53,6 +53,18 @@ export type ChecklistAnswer = {
     evidenceIds: string[]
 }
 
+export type ObstacleClassificationSummary = {
+    available?: boolean
+    predicted_class?: 'obstacles' | 'no_obstacles' | string
+    is_obstacle?: boolean
+    confidence?: number
+    probabilities?: Record<string, number>
+    model_version?: string
+    obstacle_frames_count?: number
+    total_frames_classified?: number
+    json_path?: string
+}
+
 export type InspectionEvidence = {
     id: string
     inspectionId: string
@@ -68,6 +80,7 @@ export type InspectionEvidence = {
     previewUrl?: string
     annotatedPreviewUrl?: string
     isAnnotated?: boolean
+    obstacleClassification?: ObstacleClassificationSummary | null
 }
 
 export type InspectionDetectionItem = {

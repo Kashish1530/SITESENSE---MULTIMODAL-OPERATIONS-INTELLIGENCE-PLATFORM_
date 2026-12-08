@@ -91,22 +91,52 @@ class InspectionService:
         insp, site_name = insp_row
         verify_site_access(insp.site_id, current_user, db)
 
-        # 1. Fetch Media items
+        # 1. Fetch Media items (with obstacle classification metadata or persisted table fallback)
         media_records = db.query(Media).filter(Media.inspection_id == inspection_id).all()
-        media_items = [
-            MediaItem(
-                id=m.id,
-                inspection_id=m.inspection_id,
-                type=m.type,
-                path=m.path,
-                filename=m.filename,
-                is_annotated=m.is_annotated,
-                annotated_path=m.annotated_path,
-                created_at=m.created_at,
-            )
-            for m in media_records
-        ]
         media_ids = [m.id for m in media_records]
+        obs_by_media: Dict[uuid.UUID, Dict[str, Any]] = {}
+        if media_ids:
+            try:
+                from app.models.computer_vision import ObstacleClassification
+                cls_rows = (
+                    db.query(ObstacleClassification)
+                    .filter(ObstacleClassification.media_id.in_(media_ids))
+                    .order_by(ObstacleClassification.created_at.desc())
+                    .all()
+                )
+                for r in cls_rows:
+                    if r.media_id not in obs_by_media:
+                        obs_by_media[r.media_id] = {
+                            "available": True,
+                            "predicted_class": r.predicted_class,
+                            "is_obstacle": bool(r.is_obstacle),
+                            "confidence": float(r.confidence or 0.0),
+                            "probabilities": r.probabilities or {},
+                            "model_version": r.model_version,
+                            "json_path": r.json_path,
+                        }
+            except Exception:
+                pass
+
+        media_items = []
+        for m in media_records:
+            meta = m.metadata_json if isinstance(m.metadata_json, dict) else {}
+            obs_cls = meta.get("obstacle_classification") or obs_by_media.get(m.id)
+            media_items.append(
+                MediaItem(
+                    id=m.id,
+                    inspection_id=m.inspection_id,
+                    type=m.type,
+                    path=m.path,
+                    filename=m.filename,
+                    is_annotated=m.is_annotated,
+                    annotated_path=m.annotated_path,
+                    obstacle_classification=obs_cls,
+                    detection_json_path=meta.get("detection_json_path"),
+                    classification_json_path=meta.get("classification_json_path"),
+                    created_at=m.created_at,
+                )
+            )
 
         # 2. Fetch Detections
         detections: List[DetectionItem] = []

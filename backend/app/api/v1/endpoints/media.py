@@ -323,6 +323,57 @@ def get_media_ocr(
     }
 
 
+@router.get(
+    "/{media_id}/classification",
+    summary="Get Obstacle Classification Result for Media",
+    description="Retrieves persisted ResNet-50 obstacle vs no_obstacles classification records and JSON artifact path for a media item.",
+)
+def get_media_classification(
+    media_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Retrieve stored obstacle classification records for this media item."""
+    from app.models.computer_vision import ObstacleClassification
+    from app.models.inspections_media import Media
+    from app.core.exceptions import NotFoundError
+
+    media = db.query(Media).filter(Media.id == media_id).first()
+    if not media:
+        raise NotFoundError(message=f"Media {media_id} not found.")
+    MediaService.verify_media_access(db, media, current_user)
+
+    rows = (
+        db.query(ObstacleClassification)
+        .filter(ObstacleClassification.media_id == media.id)
+        .order_by(ObstacleClassification.frame_no.asc(), ObstacleClassification.created_at.desc())
+        .all()
+    )
+    meta = media.metadata_json if isinstance(media.metadata_json, dict) else {}
+    return {
+        "media_id": str(media.id),
+        "inspection_id": str(media.inspection_id),
+        "classification_json_path": meta.get("classification_json_path"),
+        "detection_json_path": meta.get("detection_json_path"),
+        "summary": meta.get("obstacle_classification"),
+        "records": [
+            {
+                "id": str(r.id),
+                "predicted_class": r.predicted_class,
+                "is_obstacle": r.is_obstacle,
+                "confidence": r.confidence,
+                "probabilities": r.probabilities,
+                "frame_no": r.frame_no,
+                "model_version": r.model_version,
+                "json_path": r.json_path,
+                "inference_time_ms": r.inference_time_ms,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rows
+        ],
+    }
+
+
 @router.delete(
     "/{media_id}",
     summary="Delete Media File",

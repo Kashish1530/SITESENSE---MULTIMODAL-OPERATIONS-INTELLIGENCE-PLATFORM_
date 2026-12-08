@@ -3,6 +3,7 @@ import {
     Bell,
     Bot,
     ChevronDown,
+    Crown,
     Menu,
     Search,
     Command,
@@ -93,20 +94,24 @@ export default function Header({
     const [loadingNotifications, setLoadingNotifications] = useState(false)
     const notifBoxRef = useRef<HTMLDivElement | null>(null)
 
+    const isAdmin = currentUser.role === 'admin'
+    const isReviewer = currentUser.role === 'reviewer'
     const isFieldSupervisor = currentUser.role === 'employee'
     const headerTitle =
         isFieldSupervisor && activePage === 'My Dashboard'
             ? 'Field Supervisor Dashboard'
-            : currentUser.role === 'reviewer' && activePage === 'Review Queue'
+            : isReviewer && activePage === 'Review Queue'
                 ? 'Compliance Review Queue'
                 : activePage
     const headerSubtitle = isFieldSupervisor
         ? 'Capture site data, upload inspections and track processing status'
-        : currentUser.role === 'reviewer'
-            ? 'Verify flagged compliance findings, low-confidence detections, and policy extractions'
-            : currentUser.role === 'manager'
-                ? 'Monitor assigned teams, site pass rates, and inspection remediation'
-                : 'Monitor site compliance, AI inspections, and policy intelligence'
+        : isAdmin
+            ? 'Manage platform, users, sites, policies and system configuration'
+            : isReviewer
+                ? 'Review and verify AI results, correct extractions and approve findings'
+                : currentUser.role === 'manager'
+                    ? 'Monitor assigned teams, site pass rates, and inspection remediation'
+                    : 'Monitor site compliance, AI inspections, and policy intelligence'
 
     const roleConfig = useMemo(() => getRoleConfig(currentUser.role), [currentUser.role])
 
@@ -128,7 +133,7 @@ export default function Header({
         searchLoadedRef.current = true
         setIsLoadingSearch(true)
         try {
-            const canSeeReports = ['admin', 'supervisor', 'manager'].includes(currentUser.role)
+            const canSeeReports = ['admin', 'supervisor', 'manager', 'reviewer'].includes(currentUser.role)
             const [sites, policies, inspections, reports] = await Promise.all([
                 getSitesApi().catch(() => []),
                 getPoliciesApi().catch(() => []),
@@ -333,10 +338,14 @@ export default function Header({
                     className={`hidden h-10 w-10 shrink-0 items-center justify-center rounded-xl border sm:flex ${
                         isFieldSupervisor
                             ? 'border-amber-200/70 bg-amber-50 text-amber-500'
-                            : 'border-emerald-200/80 bg-emerald-50 text-emerald-600'
+                            : isAdmin
+                              ? 'border-indigo-200/80 bg-indigo-50 text-indigo-600'
+                              : isReviewer
+                                ? 'border-amber-200/80 bg-amber-50 text-orange-600'
+                                : 'border-emerald-200/80 bg-emerald-50 text-emerald-600'
                     }`}
                 >
-                    <HardHat size={22} />
+                    {isAdmin ? <Crown size={21} /> : isReviewer ? <Search size={20} /> : <HardHat size={22} />}
                 </div>
 
                 <div className="min-w-0">
@@ -354,7 +363,13 @@ export default function Header({
                     <button
                         type="button"
                         onClick={() => onNavigate('Intelligence Chat')}
-                        className="hidden items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 px-3 py-2 text-xs font-semibold text-white shadow-sm transition hover:from-emerald-700 hover:to-teal-700 sm:inline-flex"
+                        className={`hidden items-center gap-1.5 rounded-xl bg-gradient-to-r px-3 py-2 text-xs font-semibold text-white shadow-sm transition sm:inline-flex ${
+                            isAdmin
+                                ? 'from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700'
+                                : isReviewer
+                                  ? 'from-orange-500 to-amber-600 hover:from-orange-600 hover:to-amber-700'
+                                  : 'from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700'
+                        }`}
                     >
                         <Bot size={15} />
                         AI Agent Chat
@@ -561,7 +576,7 @@ export default function Header({
                         aria-expanded={profileOpen}
                         aria-label="Open account menu"
                     >
-                        <div className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-500 text-xs font-bold text-white">
+                        <div className={`flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold text-white ${isAdmin ? 'bg-indigo-600' : isReviewer ? 'bg-orange-500' : 'bg-emerald-500'}`}>
                             {getInitials(currentUser.name)}
                         </div>
 

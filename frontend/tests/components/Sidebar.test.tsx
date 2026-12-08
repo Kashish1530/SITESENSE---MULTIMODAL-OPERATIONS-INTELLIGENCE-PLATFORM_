@@ -140,8 +140,14 @@ describe('Sidebar', () => {
             name: 'Inspections',
         })
 
-        expect(inspectionsButton.className).toContain('from-emerald-500')
+        expect(inspectionsButton.className).toContain('from-indigo-500')
         expect(inspectionsButton.className).toContain('text-white')
+
+        cleanup()
+        renderSidebar(manager, { activePage: 'Inspections' })
+        expect(
+            screen.getByRole('button', { name: 'Inspections' }).className,
+        ).toContain('from-emerald-500')
     })
 
     it('calls onToggle when the collapse button is clicked', () => {

@@ -1419,3 +1419,183 @@ export async function markAllNotificationsReadApi(): Promise<{ success: boolean;
     method: 'POST',
   })
 }
+
+// ==========================================
+// COMPANY ADMIN INVITATIONS API (REAL SMTP DELIVERY)
+// ==========================================
+
+export type CompanyInvitationDeliveryStatus = 'sent' | 'delivery_failed'
+
+export interface CompanyInvitationResponse {
+  email: string
+  status: string
+  sent: boolean
+  success: boolean
+  error: string | null
+  invitation_id: string | null
+  expires_at?: string | null
+}
+
+export interface CompanyInvitationAcceptResponse {
+  status: string
+  user_id: string | null
+  email: string | null
+}
+
+export interface CompanyInvitationStatusResponse {
+  status: string
+}
+
+export async function getInvitationStatusApi(
+  token: string,
+): Promise<CompanyInvitationStatusResponse> {
+  return await apiFetch<CompanyInvitationStatusResponse>(
+    `/invitations/status/${encodeURIComponent(token)}`,
+  )
+}
+
+export async function createCompanyInvitationApi(input: {
+  email: string
+  name: string
+  site_id?: string | null
+}): Promise<CompanyInvitationResponse> {
+  return await apiFetch<CompanyInvitationResponse>('/invitations', {
+    method: 'POST',
+    body: JSON.stringify({
+      email: input.email,
+      name: input.name,
+      site_id: input.site_id ?? undefined,
+    }),
+  })
+}
+
+export async function acceptInvitationApi(
+  token: string,
+  new_password: string,
+): Promise<CompanyInvitationAcceptResponse> {
+  return await apiFetch<CompanyInvitationAcceptResponse>(
+    `/invitations/${encodeURIComponent(token)}/accept`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ new_password }),
+    },
+  )
+}
+
+export async function revokeInvitationApi(
+  token: string,
+): Promise<CompanyInvitationAcceptResponse> {
+  return await apiFetch<CompanyInvitationAcceptResponse>(
+    `/invitations/${encodeURIComponent(token)}/revoke`,
+    {
+      method: 'POST',
+    },
+  )
+}
+
+export type CompanyAdminInvitationDelivery = {
+  sent: boolean
+  success: boolean
+  error: string | null
+  status: string
+  /** Actual expiry of the newly issued single-use token (UTC ISO-8601). */
+  expires_at?: string | null
+}
+
+export async function createCompanyAdminInvitationApi(input: {
+  email: string
+  name: string
+  site_id?: string
+  validityDays?: number
+}): Promise<CompanyAdminInvitationDelivery> {
+  const data = await apiFetch<{
+    email: string
+    status: string
+    sent: boolean
+    success: boolean
+    error?: string | null
+    expires_at?: string | null
+  }>('/invitations', {
+    method: 'POST',
+    body: JSON.stringify({
+      email: input.email.trim(),
+      name: input.name.trim(),
+      ...(input.site_id ? { site_id: input.site_id } : {}),
+      ...(Number.isInteger(input.validityDays) ? { validity_days: input.validityDays } : {}),
+    }),
+  })
+
+  return {
+    sent: Boolean(data.sent),
+    success: Boolean(data.success),
+    error: data.error ?? null,
+    status: data.status,
+    expires_at: data.expires_at ?? null,
+  }
+}
+
+export interface BackendHealthStatus {
+  status: string
+  timestamp: string
+  environment: string
+  version: string
+  uptime_seconds: number
+  database: {
+    status: string
+    connected: boolean
+    dialect: string
+    latency_ms?: number | null
+    error?: string | null
+  }
+}
+
+export interface BackendModuleInfo {
+  code: string
+  name: string
+  category: string
+  supported: boolean
+  status: string
+  notes: string
+}
+
+export interface BackendAuditLogEntry {
+  id: string
+  user_id?: string | null
+  user_name?: string | null
+  action: string
+  entity_type: string
+  entity_id?: string | null
+  details?: Record<string, any> | null
+  created_at: string
+}
+
+export async function getHealthApi(): Promise<BackendHealthStatus> {
+  return await apiFetch<BackendHealthStatus>('/health')
+}
+
+export async function getModulesApi(): Promise<{
+  total_modules: number
+  active_integration_layer: string
+  modules: BackendModuleInfo[]
+}> {
+  return await apiFetch<any>('/modules')
+}
+
+export async function getAdminAuditLogsApi(params?: {
+  action?: string
+  entity_type?: string
+  limit?: number
+  offset?: number
+}): Promise<{ items: BackendAuditLogEntry[]; total: number }> {
+  const qs = new URLSearchParams()
+  if (params?.action) qs.set('action', params.action)
+  if (params?.entity_type) qs.set('entity_type', params.entity_type)
+  if (params?.limit) qs.set('limit', String(params.limit))
+  if (params?.offset) qs.set('offset', String(params.offset))
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  const data = await apiFetch<any>(`/admin/audit-logs${suffix}`)
+  return {
+    items: Array.isArray(data?.items) ? data.items : (Array.isArray(data) ? data : []),
+    total: typeof data?.total === 'number' ? data.total : (Array.isArray(data) ? data.length : 0),
+  }
+}

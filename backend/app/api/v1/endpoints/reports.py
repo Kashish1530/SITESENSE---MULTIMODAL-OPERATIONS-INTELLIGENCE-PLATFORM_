@@ -2,12 +2,19 @@ import os
 from pathlib import Path
 from typing import Optional
 import uuid
-from fastapi import APIRouter, Depends, Header, Query, status
+from fastapi import APIRouter, Depends, Query, status
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
-from app.api.deps import get_current_user, get_db, require_manager
-from app.core.exceptions import NotFoundError, UnauthorizedError
-from app.core.security import decode_token
+from app.api.deps import (
+    get_current_user,
+    get_db,
+    get_download_user,
+    require_manager,
+    verify_site_access,
+)
+from app.config.settings import get_settings
+from app.core.exceptions import NotFoundError
+from app.models.inspections_media import Inspection
 from app.models.users_sites import User
 from app.schemas.common import PaginatedResponse
 from app.schemas.reports import ReportGenerateRequest, ReportResponse
@@ -15,40 +22,39 @@ from app.services.report_service import ReportService
 
 router = APIRouter()
 _PROJECT_ROOT = Path(__file__).resolve().parents[5]
+_resolve_download_user = get_download_user
 
 
-def _resolve_download_user(
-    authorization: Optional[str] = Header(None),
-    token: Optional[str] = Query(None, description="Optional access token for browser link downloads"),
-    db: Session = Depends(get_db),
-) -> User:
-    """Authenticate download requests via Authorization header or query token."""
-    raw_token = None
-    if authorization and authorization.lower().startswith("bearer "):
-        raw_token = authorization.split(" ", 1)[1].strip()
-    elif token:
-        raw_token = token.strip()
+def resolve_agent_report_path(filename: str) -> Optional[Path]:
+    """Locate an agent-generated report by basename only, confined to approved report dirs."""
+    safe_name = Path(filename).name
+    for directory in (
+        _PROJECT_ROOT / "storage" / "reports",
+        _PROJECT_ROOT / "backend" / "storage" / "reports",
+    ):
+        resolved_dir = directory.resolve()
+        candidate = (resolved_dir / safe_name).resolve()
+        if candidate.is_relative_to(resolved_dir) and candidate.is_file():
+            return candidate
+    return None
 
-    if not raw_token:
-        raise UnauthorizedError(message="Authentication required to download report.")
 
-    payload = decode_token(raw_token)
-    if payload.get("type") != "access":
-        raise UnauthorizedError(message="Invalid token type. Access token expected.")
+def _report_storage_roots() -> list[Path]:
+    """Approved roots for database-sourced report file paths."""
+    return [
+        Path(get_settings().MEDIA_STORAGE_PATH).resolve(),
+        (_PROJECT_ROOT / "storage" / "reports").resolve(),
+        (_PROJECT_ROOT / "backend" / "storage" / "reports").resolve(),
+    ]
 
-    user_id = payload.get("sub")
-    if not user_id:
-        raise UnauthorizedError(message="Token payload missing subject.")
 
-    try:
-        user_uuid = uuid.UUID(user_id)
-    except ValueError:
-        raise UnauthorizedError(message="Malformed user ID in token.")
-
-    user = db.query(User).filter(User.id == user_uuid).first()
-    if not user:
-        raise UnauthorizedError(message="User not found.")
-    return user
+def resolve_stored_report_path(stored_path: str) -> Optional[Path]:
+    """Resolve a stored report path, returning it only if confined to approved roots."""
+    candidate = Path(stored_path).resolve()
+    for root in _report_storage_roots():
+        if candidate.is_relative_to(root) and candidate.is_file():
+            return candidate
+    return None
 
 
 @router.get(
@@ -94,19 +100,14 @@ def generate_report(
 )
 def download_agent_report_file(
     filename: str,
-    _user: User = Depends(_resolve_download_user),
+    _user: User = Depends(get_download_user),
 ):
     """Serve agent-generated report PDFs safely by basename."""
     safe_name = Path(filename).name
-    candidate_dirs = [
-        _PROJECT_ROOT / "storage" / "reports",
-        _PROJECT_ROOT / "backend" / "storage" / "reports",
-    ]
-    for directory in candidate_dirs:
-        candidate = directory / safe_name
-        if candidate.is_file():
-            media_type = "application/pdf" if candidate.suffix.lower() == ".pdf" else "application/octet-stream"
-            return FileResponse(path=str(candidate), filename=safe_name, media_type=media_type)
+    candidate = resolve_agent_report_path(filename)
+    if candidate is not None:
+        media_type = "application/pdf" if candidate.suffix.lower() == ".pdf" else "application/octet-stream"
+        return FileResponse(path=str(candidate), filename=safe_name, media_type=media_type)
     raise NotFoundError(message=f"Generated report file '{safe_name}' not found.")
 
 
@@ -132,14 +133,23 @@ def get_report(
 )
 def download_report(
     report_id: uuid.UUID,
-    current_user: User = Depends(_resolve_download_user),
+    current_user: User = Depends(get_download_user),
     db: Session = Depends(get_db),
 ):
     """Download the generated report artifact."""
-    report = ReportService.get_report(db, report_id, current_user=current_user)
-    file_path = Path(report.file_path)
-    if not file_path.exists():
-        raise NotFoundError(message=f"Report file '{file_path.name}' not found on storage disk.")
+    report = ReportService.get_report(db, report_id)
+
+    inspection_id = getattr(report, "inspection_id", None)
+    if inspection_id is None:
+        raise NotFoundError(message=f"Report '{report_id}' is not associated with an inspection.")
+    inspection = db.query(Inspection).filter(Inspection.id == inspection_id).first()
+    if not inspection:
+        raise NotFoundError(message=f"Inspection for report '{report_id}' not found.")
+    verify_site_access(inspection.site_id, current_user, db)
+
+    file_path = resolve_stored_report_path(report.file_path)
+    if file_path is None:
+        raise NotFoundError(message=f"Report file '{Path(report.file_path).name}' not found on storage disk.")
 
     suffix = file_path.suffix.lower()
     if suffix == ".pdf":

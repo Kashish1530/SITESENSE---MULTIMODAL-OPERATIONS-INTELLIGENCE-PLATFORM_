@@ -17,6 +17,39 @@ import SitesZonesPage from './components/zones/SitesZonesPage'
 import Login from './components/auth/Login'
 import AppLoadingScreen from './components/common/AppLoadingScreen'
 import HelpSupportPage from './components/common/HelpSupportPage'
+import PlatformLogin from './components/auth/PlatformLogin'
+import PlatformLayout from './components/platform/PlatformLayout'
+import AdminModelManagement from './components/admin/AdminModelManagement'
+import AdminSystemConfig from './components/admin/AdminSystemConfig'
+import AdminAuditLogs from './components/admin/AdminAuditLogs'
+import AdminSettings from './components/admin/AdminSettings'
+import {
+  authenticatePlatformAdmin,
+  clearPlatformSession,
+  getPlatformSession,
+  INITIAL_PLATFORM_ADMINISTRATORS,
+  savePlatformSession,
+  toPlatformAdminIdentity,
+  type PlatformAdmin,
+  type PlatformAdminAccount,
+} from './data/platformAdmin'
+import {
+  createPlatformAuditEvent,
+  type NewPlatformAuditEvent,
+  type PlatformAuditEvent,
+} from './data/platformAuditLogs'
+import {
+  arePlatformSettingsEqual,
+  getChangedPlatformSettingFields,
+  getDefaultPlatformSettings,
+  normalizePlatformSettings,
+  validatePlatformSettings,
+  type PlatformSettings,
+} from './data/platformSettings'
+import type {
+  PlatformCompanyAdminInvitation,
+  PlatformCompanyAdminInvitationInput,
+} from './data/platformCompanyInvitations'
 import { useOrganizationUsers } from './hooks/useOrganizationUsers'
 import type { DemoUser } from './data/users'
 import { getRoleConfig } from './data/roles'
@@ -50,6 +83,7 @@ import {
   getAdminUsersApi,
   getUsersDirectoryApi,
   updateAdminUserApi,
+  createCompanyAdminInvitationApi,
   toFrontendRole,
   getStoredAccessToken,
   getStoredAuthUser,
@@ -102,6 +136,16 @@ function createEvidenceId(): string {
 }
 
 function AppContent() {
+  const [platformAdministrators, setPlatformAdministrators] = useState<PlatformAdminAccount[]>(() =>
+    INITIAL_PLATFORM_ADMINISTRATORS.map(admin => ({ ...admin })),
+  )
+  const [platformAdmin, setPlatformAdmin] = useState<PlatformAdmin | null>(() =>
+    getPlatformSession(platformAdministrators),
+  )
+  const [platformLoginMode, setPlatformLoginMode] = useState(false)
+  const [platformAuditEvents, setPlatformAuditEvents] = useState<PlatformAuditEvent[]>([])
+  const [platformSettings, setPlatformSettings] = useState<PlatformSettings>(getDefaultPlatformSettings)
+  const [platformCompanyInvitations, setPlatformCompanyInvitations] = useState<PlatformCompanyAdminInvitation[]>([])
   const { users, setUsers } = useOrganizationUsers()
 
   const [inspections, setInspections] =
@@ -157,8 +201,92 @@ function AppContent() {
         ? getDefaultPage(effectiveUser)
         : 'Overview'
 
+  function recordPlatformAuditEvent(event: NewPlatformAuditEvent) {
+    setPlatformAuditEvents(previous => [createPlatformAuditEvent(event), ...previous])
+  }
+
+  async function handleSendPlatformCompanyInvitation(input: PlatformCompanyAdminInvitationInput) {
+    return await createCompanyAdminInvitationApi({
+      email: input.inviteeEmail,
+      name: input.inviteeName,
+      validityDays: platformSettings.companyAdminInvitationValidityDays,
+    })
+  }
+
+  function handlePlatformLogin(email: string, password: string) {
+    const authenticatedAdmin = authenticatePlatformAdmin(email, password, platformAdministrators)
+    if (!authenticatedAdmin) return
+    savePlatformSession(authenticatedAdmin)
+    setPlatformAdmin(authenticatedAdmin)
+    setPlatformLoginMode(false)
+    recordPlatformAuditEvent({
+      category: 'authentication',
+      action: 'platform_login',
+      actor: authenticatedAdmin,
+      targetType: 'Platform Workspace',
+      targetId: authenticatedAdmin.id,
+      targetName: platformSettings.platformName,
+      details: {},
+    })
+  }
+
+  function handlePlatformSettingsSave(nextSettings: PlatformSettings): boolean {
+    const normalizedSettings = normalizePlatformSettings(nextSettings)
+    if (
+      !platformAdmin ||
+      Object.keys(validatePlatformSettings(normalizedSettings)).length > 0 ||
+      arePlatformSettingsEqual(platformSettings, normalizedSettings)
+    ) {
+      return false
+    }
+
+    const changedFields = getChangedPlatformSettingFields(platformSettings, normalizedSettings)
+    const details: Record<string, string | boolean> = { changedFields: changedFields.join(', ') }
+    for (const field of changedFields) {
+      if (field === 'platformName') details[field] = `${platformSettings.platformName} -> ${normalizedSettings.platformName}`
+      else if (field === 'companyAdminInvitationValidityDays') {
+        details[field] = `${platformSettings.companyAdminInvitationValidityDays} -> ${normalizedSettings.companyAdminInvitationValidityDays}`
+      }
+      else if (field === 'dateFormat') details[field] = `${platformSettings.dateFormat} -> ${normalizedSettings.dateFormat}`
+      else if (field === 'dashboardDensity') details[field] = `${platformSettings.dashboardDensity} -> ${normalizedSettings.dashboardDensity}`
+      else if (field === 'notifications.platformActivity') details[field] = normalizedSettings.notifications.platformActivity
+      else if (field === 'notifications.companyRequests') details[field] = normalizedSettings.notifications.companyRequests
+      else details[field] = normalizedSettings.notifications.superAdminActivity
+    }
+
+    setPlatformSettings(normalizedSettings)
+    recordPlatformAuditEvent({
+      category: 'platform_settings',
+      action: 'platform_settings_updated',
+      actor: platformAdmin,
+      targetType: 'Platform Settings',
+      targetId: 'PLATFORM-SETTINGS',
+      targetName: 'Platform Settings',
+      details,
+    })
+    return true
+  }
+
+  function handlePlatformAdministratorsChange(nextAdministrators: PlatformAdminAccount[]) {
+    setPlatformAdministrators(nextAdministrators)
+    if (!platformAdmin) return
+
+    const currentAccount = nextAdministrators.find(admin => admin.id === platformAdmin.id)
+    if (!currentAccount?.isActive) {
+      clearPlatformSession()
+      setPlatformAdmin(null)
+      setPlatformLoginMode(true)
+      return
+    }
+
+    const currentIdentity = toPlatformAdminIdentity(currentAccount)
+    setPlatformAdmin(currentIdentity)
+    savePlatformSession(currentIdentity)
+  }
+
   // Attempt token verification & restore user on mount
   useEffect(() => {
+    if (platformAdmin || platformLoginMode) return
     const token = getStoredAccessToken()
     if (token && !apiUser) {
       getCurrentUserApi()
@@ -183,11 +311,11 @@ function AppContent() {
           }
         })
     }
-  }, [])
+  }, [platformAdmin, platformLoginMode])
 
   // Sync inspections from backend when logged in
   useEffect(() => {
-    if (!effectiveUser || !getStoredAccessToken()) return
+    if (platformAdmin || platformLoginMode || !effectiveUser || !getStoredAccessToken()) return
     getInspectionsApi()
       .then(remoteItems => {
         if (!Array.isArray(remoteItems)) return
@@ -221,7 +349,7 @@ function AppContent() {
       .catch(err => {
         console.warn('Could not fetch remote inspections:', err)
       })
-  }, [effectiveUser?.id])
+  }, [effectiveUser?.id, platformAdmin, platformLoginMode])
 
   // Prefetch recent chat sessions in background so Chat History opens instantly
   useEffect(() => {
@@ -229,7 +357,7 @@ function AppContent() {
       Boolean((import.meta as any).env?.VITEST) ||
       (import.meta as any).env?.MODE === 'test' ||
       Boolean((globalThis as any).process?.env?.VITEST)
-    if (isTestRuntime || !effectiveUser || !getStoredAccessToken()) return
+    if (isTestRuntime || platformAdmin || platformLoginMode || !effectiveUser || !getStoredAccessToken()) return
     listChatSessionsApi(25, 0)
       .then(res => {
         const nonEmpty = (res.items || []).filter(
@@ -241,11 +369,11 @@ function AppContent() {
         } catch {}
       })
       .catch(() => {})
-  }, [effectiveUser?.id])
+  }, [effectiveUser?.id, platformAdmin, platformLoginMode])
 
   // Sync users from backend database
   useEffect(() => {
-    if (!effectiveUser || !getStoredAccessToken()) return
+    if (platformAdmin || platformLoginMode || !effectiveUser || !getStoredAccessToken()) return
     const fetchUsers = effectiveUser.role === 'admin' ? getAdminUsersApi : getUsersDirectoryApi
     fetchUsers()
       .then((remoteUsers: any[]) => {
@@ -283,7 +411,7 @@ function AppContent() {
       .catch((err: any) => {
         console.warn('Could not sync users from backend database:', err)
       })
-  }, [effectiveUser?.id, effectiveUser?.role])
+  }, [effectiveUser?.id, effectiveUser?.role, platformAdmin, platformLoginMode])
 
   useEffect(() => {
     const previewUrls = evidencePreviewUrls.current
@@ -737,7 +865,23 @@ function AppContent() {
       )
     }
 
-    if (activePage === 'Review Queue') {
+    if (
+      activePage === 'Review Queue' ||
+      activePage === 'Detections Review' ||
+      activePage === 'Document Review' ||
+      activePage === 'My Reviews' ||
+      activePage === 'Review History'
+    ) {
+      const initialTab =
+        activePage === 'My Reviews' || activePage === 'Review History'
+          ? 'history'
+          : 'ai_queue'
+      const initialFilter =
+        activePage === 'Detections Review'
+          ? 'detection'
+          : activePage === 'Document Review'
+            ? 'extraction'
+            : 'all'
       return (
         <ReviewQueue
           currentUser={user}
@@ -747,6 +891,9 @@ function AppContent() {
           evidence={evidence}
           findings={findings}
           correctiveActions={correctiveActions}
+          initialTab={initialTab}
+          initialFilter={initialFilter}
+          filterMyReviews={activePage === 'My Reviews'}
         />
       )
     }
@@ -761,7 +908,7 @@ function AppContent() {
     }
     if (
       activePage === 'Report Viewer' &&
-      ['admin', 'supervisor', 'manager'].includes(user.role)
+      ['admin', 'supervisor', 'manager', 'reviewer'].includes(user.role)
     ) {
       return (
         <ReportViewer
@@ -773,6 +920,34 @@ function AppContent() {
           correctiveActions={correctiveActions}
         />
       )
+    }
+    if (
+      activePage === 'Model Management' &&
+      currentUser?.role === 'admin' &&
+      !previewUser
+    ) {
+      return <AdminModelManagement onNavigate={handleNavigate} />
+    }
+    if (
+      activePage === 'System Configuration' &&
+      currentUser?.role === 'admin' &&
+      !previewUser
+    ) {
+      return <AdminSystemConfig onNavigate={handleNavigate} />
+    }
+    if (
+      activePage === 'Audit Logs' &&
+      currentUser?.role === 'admin' &&
+      !previewUser
+    ) {
+      return <AdminAuditLogs />
+    }
+    if (
+      activePage === 'Settings' &&
+      currentUser?.role === 'admin' &&
+      !previewUser
+    ) {
+      return <AdminSettings />
     }
     if (activePage === 'Help & Support') {
       return (
@@ -792,7 +967,14 @@ function AppContent() {
     ) {
       switch (user.role) {
         case 'admin':
-          return <Overview inspections={inspections} />
+          return (
+            <Overview
+              inspections={inspections}
+              currentUser={user}
+              users={users}
+              onNavigate={handleNavigate}
+            />
+          )
 
         case 'supervisor':
           return (
@@ -846,13 +1028,73 @@ function AppContent() {
     }
   }, [activePage, allowedPages, chatMounted])
 
+  if (platformAdmin) {
+    return (
+      <PlatformLayout
+        admin={platformAdmin}
+        platformName={platformSettings.platformName}
+        administrators={platformAdministrators}
+        onAdministratorsChange={handlePlatformAdministratorsChange}
+        auditEvents={platformAuditEvents}
+        onRecordAuditEvent={recordPlatformAuditEvent}
+        settings={platformSettings}
+        onSaveSettings={handlePlatformSettingsSave}
+        invitations={platformCompanyInvitations}
+        onInvitationsChange={setPlatformCompanyInvitations}
+        onSendInvitation={handleSendPlatformCompanyInvitation}
+        onLogout={() => {
+          recordPlatformAuditEvent({
+            category: 'authentication',
+            action: 'platform_logout',
+            actor: platformAdmin,
+            targetType: 'Platform Workspace',
+            targetId: platformAdmin.id,
+            targetName: platformSettings.platformName,
+            details: {},
+          })
+          clearPlatformSession()
+          setPlatformAdmin(null)
+          setPlatformLoginMode(true)
+        }}
+      />
+    )
+  }
+
+  if (platformLoginMode) {
+    return (
+      <>
+        <PlatformLogin
+          platformName={platformSettings.platformName}
+          administrators={platformAdministrators}
+          onLogin={handlePlatformLogin}
+        />
+        <button
+          type="button"
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 text-sm text-white underline"
+          onClick={() => setPlatformLoginMode(false)}
+        >
+          Return to company sign in
+        </button>
+      </>
+    )
+  }
+
   if (!currentUser || !effectiveUser) {
     return (
-      <Login
-        onLogin={handleLogin}
-        error={loginError}
-        isLoading={isLoggingIn}
-      />
+      <>
+        <Login
+          onLogin={handleLogin}
+          error={loginError}
+          isLoading={isLoggingIn}
+        />
+        <button
+          type="button"
+          className="fixed bottom-4 right-4 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 shadow"
+          onClick={() => setPlatformLoginMode(true)}
+        >
+          Platform Admin Login
+        </button>
+      </>
     )
   }
 

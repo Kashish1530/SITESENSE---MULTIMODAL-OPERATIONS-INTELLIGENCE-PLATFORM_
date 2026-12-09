@@ -2,13 +2,25 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 import uuid
 from fastapi import APIRouter, Depends, status
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 from app.api.deps import get_db, require_super_admin
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError
 from app.core.security import hash_password
-from app.models.system import AuditLog
-from app.models.users_sites import Company, PlatformCompanyRequest, RefreshToken, Site, User
+from app.models.account_setup import AccountSetupToken
+from app.models.agent_review import AgentRun, AgentToolCall, ChatMessage, ChatSession, Review, Ticket
+from app.models.computer_vision import Detection, ObstacleClassification, TrackingResult, ZoneConfig
+from app.models.inspections_media import Inspection, Job, Media
+from app.models.knowledge_compliance import Extraction, Finding, Policy, PolicyChunk, Rule
+from app.models.site_text_intelligence import (
+    SiteTextComplianceCheck,
+    SiteTextEntity,
+    SiteTextGenAIContext,
+    SiteTextReport,
+    SiteTextReviewQueue,
+)
+from app.models.system import AuditLog, Notification, Report
+from app.models.users_sites import Company, PlatformCompanyRequest, RefreshToken, Site, SiteMembership, User
 from app.schemas.platform import (
     PlatformAdminCreate,
     PlatformAdminResponse,
@@ -212,9 +224,297 @@ def update_platform_company(
     return _serialize_company(company, sites_count)
 
 
+def _delete_company_and_related_data(db: Session, company: Company) -> Dict[str, int]:
+    """Delete a company and all associated sites, users, operational data, and logs."""
+    company_name = (company.name or "").strip()
+    contact_email = (company.contact_email or "").strip().lower()
+
+    site_ids = [r[0] for r in db.query(Site.id).filter(Site.company_id == company.id).all()]
+
+    user_filters = [User.company_id == company.id]
+    if company_name:
+        user_filters.append(
+            and_(
+                User.company_id.is_(None),
+                func.lower(func.coalesce(User.company_name, "")) == company_name.lower(),
+            )
+        )
+    if site_ids:
+        member_user_ids = [
+            r[0]
+            for r in db.query(SiteMembership.user_id)
+            .filter(SiteMembership.site_id.in_(site_ids))
+            .distinct()
+            .all()
+        ]
+        if member_user_ids:
+            user_filters.append(and_(User.id.in_(member_user_ids), User.company_id.is_(None)))
+
+    user_ids = [
+        r[0]
+        for r in db.query(User.id)
+        .filter(or_(*user_filters), func.lower(User.role) != "super_admin")
+        .all()
+    ]
+
+    insp_filters = []
+    if site_ids:
+        insp_filters.append(Inspection.site_id.in_(site_ids))
+    if user_ids:
+        insp_filters.append(Inspection.user_id.in_(user_ids))
+    inspection_ids = (
+        [r[0] for r in db.query(Inspection.id).filter(or_(*insp_filters)).all()]
+        if insp_filters
+        else []
+    )
+
+    media_filters = []
+    if site_ids:
+        media_filters.append(Media.site_id.in_(site_ids))
+    if inspection_ids:
+        media_filters.append(Media.inspection_id.in_(inspection_ids))
+    if user_ids:
+        media_filters.append(Media.uploaded_by.in_(user_ids))
+    media_ids = (
+        [r[0] for r in db.query(Media.id).filter(or_(*media_filters)).all()]
+        if media_filters
+        else []
+    )
+
+    policy_ids = (
+        [r[0] for r in db.query(Policy.id).filter(Policy.site_id.in_(site_ids)).all()]
+        if site_ids
+        else []
+    )
+    rule_ids = (
+        [r[0] for r in db.query(Rule.id).filter(Rule.policy_id.in_(policy_ids)).all()]
+        if policy_ids
+        else []
+    )
+
+    finding_filters = []
+    if site_ids:
+        finding_filters.append(Finding.site_id.in_(site_ids))
+    if inspection_ids:
+        finding_filters.append(Finding.inspection_id.in_(inspection_ids))
+    if media_ids:
+        finding_filters.append(Finding.media_id.in_(media_ids))
+    if rule_ids:
+        finding_filters.append(Finding.rule_id.in_(rule_ids))
+    finding_ids = (
+        [r[0] for r in db.query(Finding.id).filter(or_(*finding_filters)).all()]
+        if finding_filters
+        else []
+    )
+
+    chat_filters = []
+    if site_ids:
+        chat_filters.append(ChatSession.site_id.in_(site_ids))
+    if user_ids:
+        chat_filters.append(ChatSession.user_id.in_(user_ids))
+    chat_session_ids = (
+        [r[0] for r in db.query(ChatSession.id).filter(or_(*chat_filters)).all()]
+        if chat_filters
+        else []
+    )
+
+    run_filters = []
+    if user_ids:
+        run_filters.append(AgentRun.user_id.in_(user_ids))
+    if chat_session_ids:
+        run_filters.append(AgentRun.session_id.in_(chat_session_ids))
+    agent_run_ids = (
+        [r[0] for r in db.query(AgentRun.id).filter(or_(*run_filters)).all()]
+        if run_filters
+        else []
+    )
+
+    # 1. Site Text Intelligence (OCR reports & children)
+    ocr_filters = []
+    if site_ids:
+        ocr_filters.append(SiteTextReport.site_id.in_([str(s) for s in site_ids]))
+    if inspection_ids:
+        ocr_filters.append(SiteTextReport.inspection_id.in_([str(i) for i in inspection_ids]))
+    if ocr_filters:
+        ocr_report_ids = [
+            r[0] for r in db.query(SiteTextReport.report_id).filter(or_(*ocr_filters)).all()
+        ]
+        if ocr_report_ids:
+            db.query(SiteTextReviewQueue).filter(
+                SiteTextReviewQueue.report_id.in_(ocr_report_ids)
+            ).delete(synchronize_session=False)
+            db.query(SiteTextComplianceCheck).filter(
+                SiteTextComplianceCheck.report_id.in_(ocr_report_ids)
+            ).delete(synchronize_session=False)
+            db.query(SiteTextGenAIContext).filter(
+                SiteTextGenAIContext.report_id.in_(ocr_report_ids)
+            ).delete(synchronize_session=False)
+            db.query(SiteTextEntity).filter(
+                SiteTextEntity.report_id.in_(ocr_report_ids)
+            ).delete(synchronize_session=False)
+            db.query(SiteTextReport).filter(
+                SiteTextReport.report_id.in_(ocr_report_ids)
+            ).delete(synchronize_session=False)
+
+    # 2. Tickets, Reviews, Agent & Chat
+    ticket_filters = []
+    if site_ids:
+        ticket_filters.append(Ticket.site_id.in_(site_ids))
+    if inspection_ids:
+        ticket_filters.append(Ticket.inspection_id.in_(inspection_ids))
+    if finding_ids:
+        ticket_filters.append(Ticket.finding_id.in_(finding_ids))
+    if user_ids:
+        ticket_filters.extend([
+            Ticket.created_by.in_(user_ids),
+            Ticket.assigned_to.in_(user_ids),
+            Ticket.approved_by.in_(user_ids),
+        ])
+    if ticket_filters:
+        db.query(Ticket).filter(or_(*ticket_filters)).delete(synchronize_session=False)
+
+    review_filters = []
+    if site_ids:
+        review_filters.append(Review.site_id.in_(site_ids))
+    if inspection_ids:
+        review_filters.append(Review.inspection_id.in_(inspection_ids))
+    if user_ids:
+        review_filters.append(Review.reviewer_id.in_(user_ids))
+    if review_filters:
+        db.query(Review).filter(or_(*review_filters)).delete(synchronize_session=False)
+
+    if agent_run_ids:
+        db.query(AgentToolCall).filter(
+            AgentToolCall.agent_run_id.in_(agent_run_ids)
+        ).delete(synchronize_session=False)
+        db.query(AgentRun).filter(AgentRun.id.in_(agent_run_ids)).delete(
+            synchronize_session=False
+        )
+
+    msg_filters = []
+    if chat_session_ids:
+        msg_filters.append(ChatMessage.session_id.in_(chat_session_ids))
+    if site_ids:
+        msg_filters.append(ChatMessage.site_id.in_(site_ids))
+    if user_ids:
+        msg_filters.append(ChatMessage.user_id.in_(user_ids))
+    if media_ids:
+        msg_filters.append(ChatMessage.attached_media_id.in_(media_ids))
+    if msg_filters:
+        db.query(ChatMessage).filter(or_(*msg_filters)).delete(synchronize_session=False)
+    if chat_session_ids:
+        db.query(ChatSession).filter(ChatSession.id.in_(chat_session_ids)).delete(
+            synchronize_session=False
+        )
+
+    # 3. Findings, CV detections/classifications/tracking, Extractions, Rules, Policies
+    if finding_ids:
+        db.query(Finding).filter(Finding.id.in_(finding_ids)).delete(synchronize_session=False)
+
+    cv_filters_media_site = lambda model: (
+        [model.media_id.in_(media_ids)] if media_ids else []
+    ) + ([model.site_id.in_(site_ids)] if site_ids else [])
+
+    for cv_model in (ObstacleClassification, Detection, TrackingResult):
+        f = cv_filters_media_site(cv_model)
+        if cv_model is ObstacleClassification and inspection_ids:
+            f.append(ObstacleClassification.inspection_id.in_(inspection_ids))
+        if f:
+            db.query(cv_model).filter(or_(*f)).delete(synchronize_session=False)
+
+    ext_filters = []
+    if media_ids:
+        ext_filters.append(Extraction.media_id.in_(media_ids))
+    if user_ids:
+        ext_filters.append(Extraction.reviewed_by.in_(user_ids))
+    if ext_filters:
+        db.query(Extraction).filter(or_(*ext_filters)).delete(synchronize_session=False)
+
+    if site_ids:
+        db.query(ZoneConfig).filter(ZoneConfig.site_id.in_(site_ids)).delete(
+            synchronize_session=False
+        )
+    if rule_ids:
+        db.query(Rule).filter(Rule.id.in_(rule_ids)).delete(synchronize_session=False)
+    if policy_ids:
+        db.query(PolicyChunk).filter(PolicyChunk.policy_id.in_(policy_ids)).delete(
+            synchronize_session=False
+        )
+        db.query(Policy).filter(Policy.id.in_(policy_ids)).delete(synchronize_session=False)
+
+    # 4. Jobs, Media, Inspections
+    if inspection_ids:
+        db.query(Job).filter(Job.inspection_id.in_(inspection_ids)).delete(
+            synchronize_session=False
+        )
+
+    if media_ids:
+        db.query(Media).filter(Media.id.in_(media_ids)).delete(synchronize_session=False)
+    if inspection_ids:
+        db.query(Inspection).filter(Inspection.id.in_(inspection_ids)).delete(
+            synchronize_session=False
+        )
+
+    # 5. Reports, Notifications, Audit logs, Auth tokens, Site memberships, Onboarding requests
+    report_filters = []
+    if site_ids:
+        report_filters.append(Report.site_id.in_(site_ids))
+    if inspection_ids:
+        report_filters.append(Report.inspection_id.in_(inspection_ids))
+    if user_ids:
+        report_filters.append(Report.generated_by.in_(user_ids))
+    if report_filters:
+        db.query(Report).filter(or_(*report_filters)).delete(synchronize_session=False)
+
+    if user_ids:
+        db.query(Notification).filter(Notification.user_id.in_(user_ids)).delete(
+            synchronize_session=False
+        )
+        db.query(AccountSetupToken).filter(AccountSetupToken.user_id.in_(user_ids)).delete(
+            synchronize_session=False
+        )
+        db.query(RefreshToken).filter(RefreshToken.user_id.in_(user_ids)).delete(
+            synchronize_session=False
+        )
+
+    audit_filters = [and_(AuditLog.entity_type == "company", AuditLog.entity_id == company.id)]
+    if user_ids:
+        audit_filters.append(AuditLog.user_id.in_(user_ids))
+    if site_ids:
+        audit_filters.append(AuditLog.entity_id.in_(site_ids))
+    db.query(AuditLog).filter(or_(*audit_filters)).delete(synchronize_session=False)
+
+    mem_filters = []
+    if site_ids:
+        mem_filters.append(SiteMembership.site_id.in_(site_ids))
+    if user_ids:
+        mem_filters.append(SiteMembership.user_id.in_(user_ids))
+    if mem_filters:
+        db.query(SiteMembership).filter(or_(*mem_filters)).delete(synchronize_session=False)
+
+    req_filters = []
+    if company_name:
+        req_filters.append(func.lower(PlatformCompanyRequest.company_name) == company_name.lower())
+    if contact_email:
+        req_filters.append(func.lower(PlatformCompanyRequest.contact_email) == contact_email)
+    if req_filters:
+        db.query(PlatformCompanyRequest).filter(or_(*req_filters)).delete(
+            synchronize_session=False
+        )
+
+    # 6. Sites, Users, and Company
+    if site_ids:
+        db.query(Site).filter(Site.id.in_(site_ids)).delete(synchronize_session=False)
+    if user_ids:
+        db.query(User).filter(User.id.in_(user_ids)).delete(synchronize_session=False)
+
+    db.delete(company)
+    return {"sitesDeleted": len(site_ids), "usersDeleted": len(user_ids)}
+
+
 @router.delete(
     "/companies/{company_id}",
-    summary="Delete Company from Database",
+    summary="Delete Company and All Related Data from Database",
 )
 def delete_platform_company(
     company_id: uuid.UUID,
@@ -227,30 +527,24 @@ def delete_platform_company(
 
     company_name = company.name
     company_code = company.code
-
-    db.query(Site).filter(Site.company_id == company.id).update(
-        {Site.company_id: None}, synchronize_session=False
-    )
-    db.query(User).filter(User.company_id == company.id).update(
-        {User.company_id: None}, synchronize_session=False
-    )
+    summary = _delete_company_and_related_data(db, company)
 
     AuditService.record_event(
         db,
         action="company_deleted",
         entity_type="company",
-        entity_id=company.id,
+        entity_id=company_id,
         user_id=admin_user.id,
         details={
             "category": "companies",
             "targetType": "Company",
             "targetName": company_name,
             "code": company_code,
+            **summary,
         },
     )
-    db.delete(company)
     db.commit()
-    return {"deleted": True, "id": str(company_id)}
+    return {"deleted": True, "id": str(company_id), **summary}
 
 
 def _serialize_admin(u: User, is_owner: bool) -> PlatformAdminResponse:
@@ -288,7 +582,7 @@ def list_platform_admins(
         "items": [
             _serialize_admin(
                 u,
-                is_owner=(idx == 0 or u.email.lower() == "platform-admin@sitesense.demo"),
+                is_owner=(idx == 0),
             )
             for idx, u in enumerate(rows)
         ]
@@ -318,7 +612,7 @@ def create_platform_admin(
         first_name = parts[0] if parts else "Super"
         last_name = parts[1] if len(parts) > 1 else None
 
-    supervision_name = (payload.supervision or "").strip() or admin_user.name
+    supervision_name = (payload.supervision or "").strip() or None
 
     new_admin = User(
         first_name=first_name,
@@ -407,10 +701,18 @@ def update_platform_admin(
         target.password_hash = hash_password(payload.password)
         target.token_version = (target.token_version or 0) + 1
 
+    owner_row = (
+        db.query(User.id)
+        .filter(func.lower(User.role) == "super_admin")
+        .order_by(User.created_at.asc())
+        .first()
+    )
+    target_is_owner = bool(owner_row and target.id == owner_row[0])
+
     action_name = "administrator_edited"
     if payload.is_active is not None and payload.is_active != target.is_active:
         if not payload.is_active:
-            if target.email.lower() == "platform-admin@sitesense.demo":
+            if target_is_owner:
                 raise ForbiddenError(message="The platform owner cannot be deactivated.")
             active_count = (
                 db.query(User)
@@ -439,7 +741,7 @@ def update_platform_admin(
     db.refresh(target)
     return _serialize_admin(
         target,
-        is_owner=(target.email.lower() == "platform-admin@sitesense.demo"),
+        is_owner=target_is_owner,
     )
 
 
@@ -460,7 +762,13 @@ def delete_platform_admin(
     if not target:
         raise NotFoundError(message="Platform administrator not found.")
 
-    if target.email.lower() == "platform-admin@sitesense.demo":
+    owner_row = (
+        db.query(User.id)
+        .filter(func.lower(User.role) == "super_admin")
+        .order_by(User.created_at.asc())
+        .first()
+    )
+    if owner_row and target.id == owner_row[0]:
         raise ForbiddenError(message="The platform owner cannot be deleted.")
     if target.id == admin_user.id:
         raise ForbiddenError(message="You cannot delete your own active Super Admin account.")

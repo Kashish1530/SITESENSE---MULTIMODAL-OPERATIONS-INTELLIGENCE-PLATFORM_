@@ -80,7 +80,7 @@ export default function PlatformSuperAdmins({ admin, administrators, onAdministr
     setStatusError('')
     setSubmitError('')
     setShowPassword(false)
-    setForm({ ...EMPTY_INPUT, supervision: admin.name })
+    setForm({ ...EMPTY_INPUT })
   }
 
   function startEdit(targetAdmin: PlatformAdminAccount) {
@@ -97,7 +97,7 @@ export default function PlatformSuperAdmins({ admin, administrators, onAdministr
       email: targetAdmin.email,
       password: '',
       gender: targetAdmin.gender ?? '',
-      supervision: targetAdmin.supervision ?? admin.name,
+      supervision: targetAdmin.supervision ?? '',
       companyName: targetAdmin.companyName ?? '',
       city: targetAdmin.city ?? '',
       state: targetAdmin.state ?? '',
@@ -316,8 +316,6 @@ export default function PlatformSuperAdmins({ admin, administrators, onAdministr
                 <option value="Other">Other</option>
               </select>
             </div>
-            <AdminField label="Supervision" field="supervision" value={form.supervision ?? ''} error={errors.supervision} onChange={updateField} />
-            <AdminField label="Company name (optional)" field="companyName" value={form.companyName ?? ''} error={errors.companyName} onChange={updateField} />
             <AdminField label="City (optional)" field="city" value={form.city ?? ''} error={errors.city} onChange={updateField} />
             <AdminField label="State (optional)" field="state" value={form.state ?? ''} error={errors.state} onChange={updateField} />
             <AdminField label="Country (optional)" field="country" value={form.country ?? ''} error={errors.country} onChange={updateField} />

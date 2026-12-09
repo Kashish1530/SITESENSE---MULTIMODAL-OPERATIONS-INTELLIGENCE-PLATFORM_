@@ -2026,7 +2026,7 @@ export async function platformLoginApi(
       email: data.user.email,
       role: 'super_admin',
       isActive: true,
-      isOwner: data.user.email.toLowerCase() === 'platform-admin@sitesense.demo',
+      isOwner: Boolean((data.user as { is_owner?: boolean }).is_owner),
     },
     token,
   }

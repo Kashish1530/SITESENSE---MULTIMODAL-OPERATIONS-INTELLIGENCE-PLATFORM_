@@ -6,7 +6,7 @@ import type { PlatformCompany, PlatformCompanyInput } from '../../src/data/platf
 import type { NewPlatformAuditEvent } from '../../src/data/platformAuditLogs'
 import type { PlatformCompanyAdminInvitation } from '../../src/data/platformCompanyInvitations'
 
-const actor = { id: 'PLATFORM-ADMIN-001', name: 'Morgan Ellis', email: 'platform-admin@sitesense.demo', role: 'super_admin' as const, isActive: true, isOwner: true }
+const actor = { id: 'PLATFORM-ADMIN-001', name: 'Owner Admin', email: 'owner@platform.demo', role: 'super_admin' as const, isActive: true, isOwner: true }
 const recordedEvents: NewPlatformAuditEvent[] = []
 const FIXED_NOW = new Date('2026-06-01T12:00:00.000Z')
 

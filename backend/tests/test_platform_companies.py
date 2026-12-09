@@ -277,3 +277,187 @@ def test_platform_requests_support_string_ids_and_updates(client: TestClient, pl
             cleanup.commit()
         finally:
             cleanup.close()
+
+
+def test_delete_platform_company_cascades_all_related_data(client: TestClient, platform_actors):
+    from app.models.agent_review import ChatMessage, ChatSession, Review
+    from app.models.inspections_media import Inspection, Media
+    from app.models.knowledge_compliance import Finding, Policy, Rule
+    from app.models.system import Notification, Report
+    from app.models.users_sites import RefreshToken, Site, SiteMembership
+
+    headers = platform_actors["super_headers"]
+    suffix = uuid.uuid4().hex[:6].upper()
+    company_name = f"Cascade Co {suffix}"
+    contact_email = f"owner_{suffix.lower()}@cascade.test"
+
+    db = SessionLocal()
+    try:
+        company = Company(
+            name=company_name,
+            code=f"CSC{suffix}",
+            industry="warehouse",
+            contact_person="Cascade Owner",
+            contact_email=contact_email,
+            is_active=True,
+        )
+        db.add(company)
+        db.flush()
+
+        comp_user = User(
+            name=f"User {suffix}",
+            email=f"user_{suffix.lower()}@cascade.test",
+            role="reviewer",
+            company_id=company.id,
+            password_hash=hash_password("Cascade@2026"),
+            is_active=True,
+            is_valid=True,
+        )
+        db.add(comp_user)
+        db.flush()
+
+        site = Site(
+            name=f"Site {suffix}",
+            type="warehouse",
+            company_id=company.id,
+            user_id=comp_user.id,
+        )
+        db.add(site)
+        db.flush()
+
+        db.add(SiteMembership(user_id=comp_user.id, site_id=site.id))
+        db.add(
+            RefreshToken(
+                user_id=comp_user.id,
+                token=f"tok_{suffix}",
+                expires_at=db.query(User).filter(User.id == comp_user.id).first().created_at,
+            )
+        )
+        db.add(Notification(user_id=comp_user.id, title="Alert", message="Test", notification_type="info"))
+
+        inspection = Inspection(site_id=site.id, user_id=comp_user.id, status="pending", summary=f"Insp {suffix}")
+        db.add(inspection)
+        db.flush()
+
+        media = Media(
+            inspection_id=inspection.id,
+            site_id=site.id,
+            uploaded_by=comp_user.id,
+            filename="img.jpg",
+            type="image",
+            path=f"test/{suffix}/img.jpg",
+        )
+        db.add(media)
+        db.flush()
+
+        policy = Policy(
+            site_id=site.id,
+            title=f"Policy {suffix}",
+            version="v1.0",
+            source_file=f"pol_{suffix}.pdf",
+            file_path=f"pol/{suffix}.pdf",
+            effective_date=db.query(User).filter(User.id == comp_user.id).first().created_at,
+        )
+        db.add(policy)
+        db.flush()
+
+        rule = Rule(
+            policy_id=policy.id,
+            name=f"Rule {suffix}",
+            description="Wear PPE",
+            rule_type="required_object",
+            parameters={"object": "helmet"},
+            policy_ref="PPE-1",
+        )
+        db.add(rule)
+        db.flush()
+
+        finding = Finding(
+            inspection_id=inspection.id,
+            site_id=site.id,
+            rule_id=rule.id,
+            media_id=media.id,
+            status="fail",
+            reasoning="Missing helmet",
+            evidence_ids=[str(media.id)],
+        )
+        db.add(finding)
+        db.flush()
+
+        review = Review(
+            item_type="finding",
+            item_id=finding.id,
+            inspection_id=inspection.id,
+            site_id=site.id,
+            original_value={"status": "fail"},
+            action="accepted",
+            reviewer_id=comp_user.id,
+        )
+        db.add(review)
+        db.add(
+            Report(
+                inspection_id=inspection.id,
+                site_id=site.id,
+                generated_by=comp_user.id,
+                report_type="pdf",
+                file_path=f"rep/{suffix}.pdf",
+            )
+        )
+
+        chat = ChatSession(user_id=comp_user.id, site_id=site.id, title="Chat")
+        db.add(chat)
+        db.flush()
+        db.add(
+            ChatMessage(
+                session_id=chat.id,
+                user_id=comp_user.id,
+                site_id=site.id,
+                attached_media_id=media.id,
+                role="user",
+                content="hi",
+            )
+        )
+        db.add(
+            PlatformCompanyRequest(
+                id=f"REQ-{suffix}",
+                company_name=company_name,
+                requester_name="Cascade Owner",
+                contact_email=contact_email,
+                message="Onboard",
+                submitted_at="2026-05-01",
+                status="approved",
+            )
+        )
+        db.commit()
+
+        company_id = company.id
+        site_id = site.id
+        user_id = comp_user.id
+        inspection_id = inspection.id
+        media_id = media.id
+        finding_id = finding.id
+        review_id = review.id
+        chat_id = chat.id
+    finally:
+        db.close()
+
+    del_res = client.delete(f"/api/v1/platform/companies/{company_id}", headers=headers)
+    assert del_res.status_code == 200, del_res.text
+    body = del_res.json()
+    assert body["deleted"] is True
+    assert body["sitesDeleted"] == 1
+    assert body["usersDeleted"] == 1
+
+    verify = SessionLocal()
+    try:
+        assert verify.query(Company).filter(Company.id == company_id).first() is None
+        assert verify.query(Site).filter(Site.id == site_id).first() is None
+        assert verify.query(User).filter(User.id == user_id).first() is None
+        assert verify.query(Inspection).filter(Inspection.id == inspection_id).first() is None
+        assert verify.query(Media).filter(Media.id == media_id).first() is None
+        assert verify.query(Finding).filter(Finding.id == finding_id).first() is None
+        assert verify.query(Review).filter(Review.id == review_id).first() is None
+        assert verify.query(ChatSession).filter(ChatSession.id == chat_id).first() is None
+        assert verify.query(PlatformCompanyRequest).filter(PlatformCompanyRequest.id == f"REQ-{suffix}").first() is None
+    finally:
+        verify.close()

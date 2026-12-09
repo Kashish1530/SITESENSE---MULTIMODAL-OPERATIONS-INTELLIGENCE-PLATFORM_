@@ -11,12 +11,12 @@ import {
 } from '../../src/data/platformAdmin'
 import type { NewPlatformAuditEvent } from '../../src/data/platformAuditLogs'
 
-const actor = { id: 'PLATFORM-ADMIN-001', name: 'Morgan Ellis', email: 'platform-admin@sitesense.demo', role: 'super_admin' as const, isActive: true, isOwner: true }
+const actor = { id: 'PLATFORM-ADMIN-001', name: 'Owner Admin', email: 'owner@platform.demo', role: 'super_admin' as const, isActive: true, isOwner: true }
 const TEST_ADMINISTRATORS: PlatformAdminAccount[] = [
   {
     id: 'PLATFORM-ADMIN-001',
-    name: 'Morgan Ellis',
-    email: 'platform-admin@sitesense.demo',
+    name: 'Owner Admin',
+    email: 'owner@platform.demo',
     password: '',
     role: 'super_admin',
     isActive: true,
@@ -57,22 +57,22 @@ describe('PlatformSuperAdmins', () => {
 
   it('shows the initial platform owner and identifies owner protection', () => {
     renderPage()
-    expect(screen.getByText('Morgan Ellis')).toBeInTheDocument()
+    expect(screen.getByText('Owner Admin')).toBeInTheDocument()
     expect(screen.getByText('PLATFORM-ADMIN-001')).toBeInTheDocument()
-    expect(screen.getByText('platform-admin@sitesense.demo')).toBeInTheDocument()
+    expect(screen.getByText('owner@platform.demo')).toBeInTheDocument()
     expect(screen.getByText('Owner')).toBeInTheDocument()
     expect(screen.getByText('Owner protected')).toBeInTheDocument()
     expect(screen.queryByText('PlatformDemo@2026')).not.toBeInTheDocument()
   })
 
   it.each([
-    ['name', 'Morgan Ellis'],
-    ['email', 'platform-admin@sitesense.demo'],
+    ['name', 'Owner Admin'],
+    ['email', 'owner@platform.demo'],
     ['ID', 'PLATFORM-ADMIN-001'],
   ])('searches administrators by %s', (_field, query) => {
     renderPage()
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search administrators' }), { target: { value: query } })
-    expect(screen.getByText('Morgan Ellis')).toBeInTheDocument()
+    expect(screen.getByText('Owner Admin')).toBeInTheDocument()
     expect(screen.getAllByRole('row')).toHaveLength(2)
   })
 
@@ -85,7 +85,7 @@ describe('PlatformSuperAdmins', () => {
     fireEvent.click(within(row).getByRole('button', { name: 'Deactivate' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Active 1' })).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'Active 1' }))
-    expect(screen.getByText('Morgan Ellis')).toBeInTheDocument()
+    expect(screen.getByText('Owner Admin')).toBeInTheDocument()
     expect(screen.queryByText('Taylor Admin')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Inactive 1' }))
     expect(screen.getByText('Taylor Admin')).toBeInTheDocument()
@@ -132,7 +132,7 @@ describe('PlatformSuperAdmins', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add Super Admin' }))
     fireEvent.change(screen.getByLabelText('First name'), { target: { value: 'Duplicate' } })
     fireEvent.change(screen.getByLabelText('Last name'), { target: { value: 'Owner' } })
-    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'PLATFORM-ADMIN@SITESENSE.DEMO' } })
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'OWNER@PLATFORM.DEMO' } })
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'SomeDemo@2026' } })
     fireEvent.click(screen.getByRole('button', { name: 'Create Administrator' }))
     expect(screen.getByText('A platform administrator with this email already exists.')).toBeInTheDocument()
@@ -140,10 +140,10 @@ describe('PlatformSuperAdmins', () => {
 
   it('edits the owner while preserving its ID and owner flag', async () => {
     renderPage()
-    fireEvent.click(screen.getByRole('button', { name: 'Edit Morgan Ellis' }))
-    fireEvent.change(screen.getByLabelText('Last name'), { target: { value: 'Ellis Owner' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Owner Admin' }))
+    fireEvent.change(screen.getByLabelText('Last name'), { target: { value: 'Admin Owner' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
-    const row = (await screen.findByText('Morgan Ellis Owner')).closest('tr')!
+    const row = (await screen.findByText('Owner Admin Owner')).closest('tr')!
     expect(row).toHaveTextContent('PLATFORM-ADMIN-001')
     expect(within(row).getByText('Owner')).toBeInTheDocument()
     expect(within(row).getByText('Owner protected')).toBeInTheDocument()
@@ -202,6 +202,8 @@ describe('PlatformSuperAdmins', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add Super Admin' }))
 
     expect(screen.queryByLabelText(/phone/i)).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/supervision/i)).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/company name/i)).not.toBeInTheDocument()
     const pwInput = screen.getByLabelText('Password') as HTMLInputElement
     expect(pwInput.type).toBe('password')
     fireEvent.click(screen.getByRole('button', { name: 'Show password' }))
@@ -212,7 +214,6 @@ describe('PlatformSuperAdmins', () => {
     fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'taylor@platform.demo' } })
     fireEvent.change(pwInput, { target: { value: 'TaylorDemo@2026' } })
     fireEvent.change(screen.getByLabelText('Gender'), { target: { value: 'Female' } })
-    fireEvent.change(screen.getByLabelText('Company name (optional)'), { target: { value: 'SiteSense HQ' } })
     fireEvent.change(screen.getByLabelText('City (optional)'), { target: { value: 'Pune' } })
     fireEvent.change(screen.getByLabelText('State (optional)'), { target: { value: 'Maharashtra' } })
     fireEvent.change(screen.getByLabelText('Country (optional)'), { target: { value: 'India' } })
@@ -221,7 +222,6 @@ describe('PlatformSuperAdmins', () => {
 
     const row = (await screen.findByText('Taylor Admin')).closest('tr')!
     expect(row).toHaveTextContent('Pune, Maharashtra, India')
-    expect(row).toHaveTextContent('Morgan Ellis')
     expect(within(row).getByRole('button', { name: 'Deactivate' })).toBeInTheDocument()
     fireEvent.click(within(row).getByRole('button', { name: 'Delete Taylor Admin' }))
 

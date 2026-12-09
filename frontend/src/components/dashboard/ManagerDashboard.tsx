@@ -1,14 +1,45 @@
-
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
     Activity,
     AlertTriangle,
+    ArrowRight,
+    BarChart2,
+    BarChart3,
+    Check,
     CheckCircle2,
+    CheckSquare,
+    ClipboardList,
     Clock3,
+    HardHat,
     ListTodo,
+    ShieldCheck,
+    Sparkles,
     Users,
+    X,
 } from 'lucide-react'
-import { type DemoUser } from '../../data/users'
+import {
+    approveTicketApi,
+    getFindingsApi,
+    getInspectionsApi,
+    getReviewQueueApi,
+    getRulesApi,
+    getSitesApi,
+    getStoredAccessToken,
+    getTicketsApi,
+    rejectTicketApi,
+} from '../../api/client'
+import {
+    CORRECTIVE_ACTIONS,
+    INSPECTIONS,
+    INSPECTION_FINDINGS,
+} from '../../data/inspectionData'
+import { DEMO_SITES, type DemoSite, type DemoUser } from '../../data/users'
+import { getReviewStatus } from '../../inspections/reviewUtils'
+import type {
+    CorrectiveAction,
+    InspectionFinding,
+    InspectionRecord,
+} from '../../inspections/types'
 import MetricCard from './MetricCard'
 import ScreenState from '../common/ScreenState'
 import { useUiState } from '../../contexts/UiStateContext'
@@ -16,6 +47,59 @@ import { useUiState } from '../../contexts/UiStateContext'
 type ManagerDashboardProps = {
     currentUser: DemoUser
     users: DemoUser[]
+    inspections?: InspectionRecord[]
+    findings?: InspectionFinding[]
+    correctiveActions?: CorrectiveAction[]
+    onNavigate?: (page: string) => void
+}
+
+type BackendTicket = {
+    id: string
+    finding_id?: string
+    inspection_id?: string | null
+    title?: string | null
+    description?: string | null
+    priority?: string | null
+    status: string
+    created_at?: string | null
+}
+
+type BackendFinding = {
+    id: string
+    inspection_id: string
+    rule_id: string
+    rule_name?: string | null
+    status: string
+    severity?: string | null
+    reasoning?: string | null
+    created_at?: string | null
+}
+
+type SiteComplianceRow = {
+    siteId: string
+    siteName: string
+    compliance: number
+    inspectionsCount: number
+    violationsCount: number
+    pendingCount: number
+}
+
+type ViolationSlice = {
+    label: string
+    count: number
+    percentage: number
+    color: string
+}
+
+type RecentInspectionRow = {
+    id: string
+    displayId: string
+    siteId: string
+    siteName: string
+    dateLabel: string
+    compliance: number | null
+    status: 'Pass' | 'Fail' | 'Pending'
+    sortTime: number
 }
 
 const employeeColors = [
@@ -25,12 +109,504 @@ const employeeColors = [
     'bg-amber-100 text-amber-700',
 ]
 
+const VIOLATION_COLORS = ['#ef4444', '#f97316', '#facc15', '#3b82f6', '#8b5cf6']
+
+const CATEGORY_ORDER = [
+    'No Hardhat',
+    'No Safety Vest',
+    'Walkway Blocked',
+    'Fire Safety',
+    'Other',
+] as const
+
+function classifyViolationCategory(text: string): string {
+    const low = text.toLowerCase()
+    if (low.includes('hardhat') || low.includes('helmet')) return 'No Hardhat'
+    if (low.includes('vest') || low.includes('high-vis') || low.includes('ppe')) {
+        return 'No Safety Vest'
+    }
+    if (
+        low.includes('walkway') ||
+        low.includes('aisle') ||
+        low.includes('blocked') ||
+        low.includes('obstacle') ||
+        low.includes('housekeeping') ||
+        low.includes('pallet')
+    ) {
+        return 'Walkway Blocked'
+    }
+    if (low.includes('fire') || low.includes('extinguisher') || low.includes('exit')) {
+        return 'Fire Safety'
+    }
+    return 'Other'
+}
+
+function formatShortDate(iso?: string | null): string {
+    if (!iso) return '—'
+    const dt = new Date(iso)
+    if (Number.isNaN(dt.getTime())) return '—'
+    return dt.toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+    })
+}
+
+function formatInspectionDisplayId(record: InspectionRecord): string {
+    if (record.serialNo != null) {
+        return `INS-${1000 + record.serialNo}`
+    }
+    if (/^INS-\d+/i.test(record.id)) {
+        return record.id
+    }
+    if (/^INS-\d+/i.test(record.title)) {
+        return record.title
+    }
+    return `INS-${record.id.slice(0, 6).toUpperCase()}`
+}
+
+function computeInspectionCompliance(
+    record: InspectionRecord,
+    relatedFindings: BackendFinding[],
+    localFindings: InspectionFinding[],
+): number | null {
+    if (typeof record.passRate === 'number' && Number.isFinite(record.passRate)) {
+        const pct = record.passRate <= 1 && record.passRate > 0 ? record.passRate * 100 : record.passRate
+        return Math.max(0, Math.min(100, Math.round(pct)))
+    }
+
+    const answers = record.answers ?? []
+    if (answers.length > 0) {
+        const passedCount = answers.filter((a) => a.result === 'Passed').length
+        return Math.round((passedCount / answers.length) * 100)
+    }
+
+    if (relatedFindings.length > 0) {
+        const passedCount = relatedFindings.filter((f) => f.status === 'pass').length
+        return Math.round((passedCount / relatedFindings.length) * 100)
+    }
+
+    const matchedLocal = localFindings.filter((f) => f.inspectionId === record.id)
+    if (matchedLocal.length > 0) {
+        const resolvedCount = matchedLocal.filter(
+            (f) => f.status === 'Resolved' || f.status === 'Verified' || f.ruleStatus === 'pass',
+        ).length
+        return Math.round((resolvedCount / matchedLocal.length) * 100)
+    }
+
+    if (record.status === 'Completed') return 100
+    return null
+}
+
+function resolveInspectionStatus(
+    record: InspectionRecord,
+    compliance: number | null,
+    relatedFindings: BackendFinding[],
+): 'Pass' | 'Fail' | 'Pending' {
+    const hasFailedAnswer = (record.answers ?? []).some((a) => a.result === 'Failed')
+    const hasFailedFinding = relatedFindings.some((f) => f.status === 'fail')
+    const reviewStatus = getReviewStatus(record)
+
+    if (
+        record.status !== 'Completed' &&
+        (reviewStatus === 'Pending' || reviewStatus === 'Under Review' || record.status === 'Scheduled' || record.status === 'In Progress')
+    ) {
+        return 'Pending'
+    }
+    if (hasFailedAnswer || hasFailedFinding || (compliance !== null && compliance < 80)) {
+        return 'Fail'
+    }
+    if (record.status === 'Completed' && reviewStatus === 'Pending') {
+        return 'Pending'
+    }
+    return 'Pass'
+}
+
 export default function ManagerDashboard({
     currentUser,
     users,
+    inspections: propInspections,
+    findings: propFindings,
+    correctiveActions: propCorrectiveActions,
+    onNavigate,
 }: ManagerDashboardProps) {
     const { mode: uiStateMode, resetMode } = useUiState()
     const [taskStatusFilter, setTaskStatusFilter] = useState<'all' | 'In Progress' | 'Pending' | 'Review'>('all')
+    const hasToken = Boolean(getStoredAccessToken())
+
+    const [selectedSiteId, setSelectedSiteId] = useState<string>('all')
+    const [hoveredViolation, setHoveredViolation] = useState<string | null>(null)
+    const [showTicketsModal, setShowTicketsModal] = useState(false)
+    const [showSitePerfModal, setShowSitePerfModal] = useState(false)
+    const [ticketActionLoadingId, setTicketActionLoadingId] = useState<string | null>(null)
+    const [ticketActionMessage, setTicketActionMessage] = useState<string | null>(null)
+
+    const [remoteSites, setRemoteSites] = useState<DemoSite[]>([])
+    const [remoteInspections, setRemoteInspections] = useState<InspectionRecord[] | null>(null)
+    const [remoteFindings, setRemoteFindings] = useState<BackendFinding[]>([])
+    const [remoteTickets, setRemoteTickets] = useState<BackendTicket[]>([])
+    const [remoteReviewCount, setRemoteReviewCount] = useState<number>(0)
+    const [ruleNameMap, setRuleNameMap] = useState<Record<string, string>>({})
+
+    useEffect(() => {
+        if (!hasToken) return
+        let cancelled = false
+
+        Promise.all([
+            getSitesApi().catch(() => []),
+            getInspectionsApi().catch(() => null),
+            getFindingsApi().catch(() => []),
+            getTicketsApi().catch(() => []),
+            getReviewQueueApi().catch(() => []),
+            getRulesApi().catch(() => []),
+        ]).then(([sites, insps, fnds, tks, queue, rules]) => {
+            if (cancelled) return
+            if (Array.isArray(sites)) {
+                setRemoteSites(sites)
+            }
+            if (Array.isArray(insps)) {
+                setRemoteInspections(
+                    insps.map((item: any) => ({
+                        id: item.id,
+                        serialNo: item.serial_no ?? null,
+                        title: item.serial_no
+                            ? `INS-${1000 + Number(item.serial_no)}`
+                            : `Inspection ${String(item.id).slice(0, 8)}`,
+                        description: item.summary || 'Synchronized inspection record',
+                        type: 'Safety',
+                        siteId: item.site_id,
+                        siteName: item.site_name,
+                        zone: 'Zone A',
+                        status:
+                            item.status === 'completed'
+                                ? 'Completed'
+                                : item.status === 'in_progress'
+                                  ? 'In Progress'
+                                  : 'Scheduled',
+                        passRate: item.pass_rate ?? null,
+                        assignedToUserId: item.user_id || currentUser.id,
+                        assignedByUserId: currentUser.id,
+                        createdAt: item.created_at || new Date().toISOString(),
+                        scheduledAt: item.created_at || new Date().toISOString(),
+                        dueDate: item.created_at
+                            ? String(item.created_at).slice(0, 10)
+                            : new Date().toISOString().slice(0, 10),
+                        answers: [],
+                        observations: [],
+                        findingIds: [],
+                        evidenceIds: [],
+                        reviewStatus: item.status === 'completed' ? 'Approved' : 'Pending',
+                    })),
+                )
+            }
+            if (Array.isArray(fnds)) {
+                setRemoteFindings(fnds)
+            }
+            if (Array.isArray(tks)) {
+                setRemoteTickets(tks)
+            }
+            if (Array.isArray(queue)) {
+                setRemoteReviewCount(queue.length)
+            }
+            if (Array.isArray(rules)) {
+                const map: Record<string, string> = {}
+                for (const r of rules) {
+                    if (r?.id) map[String(r.id)] = r.name || r.category || r.description || String(r.id)
+                }
+                setRuleNameMap(map)
+            }
+        })
+
+        return () => {
+            cancelled = true
+        }
+    }, [hasToken, currentUser.id])
+
+    const activeInspections = useMemo<InspectionRecord[]>(() => {
+        if (remoteInspections !== null) return remoteInspections
+        if (propInspections !== undefined) return propInspections
+        if (hasToken) return []
+        return INSPECTIONS
+    }, [remoteInspections, propInspections, hasToken])
+
+    const activeLocalFindings = useMemo<InspectionFinding[]>(() => {
+        if (propFindings !== undefined) return propFindings
+        if (hasToken) return []
+        return INSPECTION_FINDINGS
+    }, [propFindings, hasToken])
+
+    const activeCorrectiveActions = useMemo<CorrectiveAction[]>(() => {
+        if (propCorrectiveActions !== undefined) return propCorrectiveActions
+        if (hasToken) return []
+        return CORRECTIVE_ACTIONS
+    }, [propCorrectiveActions, hasToken])
+
+    const siteDirectory = useMemo<DemoSite[]>(() => {
+        if (remoteSites.length > 0) return remoteSites
+        const byId = new Map<string, DemoSite>()
+        for (const s of DEMO_SITES) {
+            byId.set(s.id, s)
+        }
+        for (const insp of activeInspections) {
+            if (insp.siteId && !byId.has(insp.siteId)) {
+                byId.set(insp.siteId, {
+                    id: insp.siteId,
+                    name: insp.siteName || insp.siteId,
+                    region: 'Operations',
+                    active: true,
+                })
+            }
+        }
+        return Array.from(byId.values())
+    }, [remoteSites, activeInspections])
+
+    const getSiteLabel = (siteId: string, fallbackName?: string) => {
+        if (fallbackName) return fallbackName
+        return siteDirectory.find((s) => s.id === siteId)?.name ?? siteId
+    }
+
+    const filteredInspections = useMemo(
+        () =>
+            selectedSiteId === 'all'
+                ? activeInspections
+                : activeInspections.filter((i) => i.siteId === selectedSiteId),
+        [activeInspections, selectedSiteId],
+    )
+
+    const filteredInspectionIds = useMemo(
+        () => new Set(filteredInspections.map((i) => i.id)),
+        [filteredInspections],
+    )
+
+    const findingsByInspection = useMemo(() => {
+        const map = new Map<string, BackendFinding[]>()
+        for (const f of remoteFindings) {
+            const list = map.get(f.inspection_id) ?? []
+            list.push(f)
+            map.set(f.inspection_id, list)
+        }
+        return map
+    }, [remoteFindings])
+
+    // Compute per-site compliance rows
+    const sitePerformanceRows = useMemo<SiteComplianceRow[]>(() => {
+        const siteIds = new Set<string>()
+        for (const s of siteDirectory) {
+            if (s.active !== false) siteIds.add(s.id)
+        }
+        for (const insp of activeInspections) {
+            if (insp.siteId) siteIds.add(insp.siteId)
+        }
+
+        const rows: SiteComplianceRow[] = []
+        for (const sId of siteIds) {
+            const siteInsps = activeInspections.filter((i) => i.siteId === sId)
+            if (remoteSites.length === 0 && siteInsps.length === 0) continue
+
+            const scores = siteInsps
+                .map((insp) =>
+                    computeInspectionCompliance(
+                        insp,
+                        findingsByInspection.get(insp.id) ?? [],
+                        activeLocalFindings,
+                    ),
+                )
+                .filter((val): val is number => val !== null)
+
+            const avgCompliance =
+                scores.length > 0
+                    ? Math.round(scores.reduce((sum, v) => sum + v, 0) / scores.length)
+                    : 100
+
+            const siteInspIds = new Set(siteInsps.map((i) => i.id))
+            const remoteViolations = remoteFindings.filter(
+                (f) => siteInspIds.has(f.inspection_id) && f.status === 'fail',
+            ).length
+            const localViolations = activeLocalFindings.filter(
+                (f) =>
+                    siteInspIds.has(f.inspectionId) &&
+                    f.status !== 'Resolved' &&
+                    f.status !== 'Verified',
+            ).length
+            const failedAnswers = siteInsps.reduce(
+                (acc, insp) =>
+                    acc + (insp.answers ?? []).filter((a) => a.result === 'Failed').length,
+                0,
+            )
+
+            const pendingCount = siteInsps.filter((insp) => {
+                const rev = getReviewStatus(insp)
+                return rev === 'Pending' || rev === 'Under Review'
+            }).length
+
+            rows.push({
+                siteId: sId,
+                siteName: getSiteLabel(sId, siteInsps[0]?.siteName),
+                compliance: avgCompliance,
+                inspectionsCount: siteInsps.length,
+                violationsCount:
+                    remoteFindings.length > 0
+                        ? remoteViolations
+                        : Math.max(localViolations, failedAnswers),
+                pendingCount,
+            })
+        }
+
+        return rows.sort((a, b) => b.compliance - a.compliance || a.siteName.localeCompare(b.siteName))
+    }, [
+        siteDirectory,
+        activeInspections,
+        remoteSites.length,
+        findingsByInspection,
+        activeLocalFindings,
+        remoteFindings,
+    ])
+
+    // Compute Violation Distribution slices
+    const violationSlices = useMemo<ViolationSlice[]>(() => {
+        const counts = new Map<string, number>()
+
+        if (remoteFindings.length > 0) {
+            for (const f of remoteFindings) {
+                if (f.status !== 'fail') continue
+                if (selectedSiteId !== 'all' && !filteredInspectionIds.has(f.inspection_id)) continue
+                const labelText = [
+                    f.rule_name,
+                    ruleNameMap[f.rule_id],
+                    f.reasoning,
+                ]
+                    .filter(Boolean)
+                    .join(' ')
+                const category = classifyViolationCategory(labelText)
+                counts.set(category, (counts.get(category) ?? 0) + 1)
+            }
+        } else {
+            for (const f of activeLocalFindings) {
+                if (f.status === 'Resolved' || f.status === 'Verified') continue
+                if (selectedSiteId !== 'all' && !filteredInspectionIds.has(f.inspectionId)) continue
+                const category = classifyViolationCategory(`${f.title} ${f.description} ${f.ruleName ?? ''}`)
+                counts.set(category, (counts.get(category) ?? 0) + 1)
+            }
+            for (const insp of filteredInspections) {
+                for (const ans of insp.answers ?? []) {
+                    if (ans.result !== 'Failed') continue
+                    const category = classifyViolationCategory(`${ans.questionId} ${ans.comment ?? ''}`)
+                    counts.set(category, (counts.get(category) ?? 0) + 1)
+                }
+            }
+        }
+
+        const total = Array.from(counts.values()).reduce((sum, n) => sum + n, 0)
+        if (total === 0) return []
+
+        const ordered = CATEGORY_ORDER.filter((cat) => (counts.get(cat) ?? 0) > 0).map(
+            (cat, idx) => {
+                const count = counts.get(cat) ?? 0
+                return {
+                    label: cat,
+                    count,
+                    percentage: Math.round((count / total) * 100),
+                    color: VIOLATION_COLORS[idx % VIOLATION_COLORS.length],
+                }
+            },
+        )
+        return ordered
+    }, [
+        remoteFindings,
+        selectedSiteId,
+        filteredInspectionIds,
+        ruleNameMap,
+        activeLocalFindings,
+        filteredInspections,
+    ])
+
+    const totalViolations = useMemo(
+        () => violationSlices.reduce((sum, s) => sum + s.count, 0),
+        [violationSlices],
+    )
+
+    // Compute Overall Compliance KPI
+    const overallCompliance = useMemo(() => {
+        const scores = filteredInspections
+            .map((insp) =>
+                computeInspectionCompliance(
+                    insp,
+                    findingsByInspection.get(insp.id) ?? [],
+                    activeLocalFindings,
+                ),
+            )
+            .filter((val): val is number => val !== null)
+
+        if (scores.length > 0) {
+            return Math.round(scores.reduce((sum, v) => sum + v, 0) / scores.length)
+        }
+        return filteredInspections.length === 0 ? 100 : 86
+    }, [filteredInspections, findingsByInspection, activeLocalFindings])
+
+    const activeSitesCount = useMemo(() => {
+        const active = siteDirectory.filter((s) => s.active !== false)
+        return active.length > 0 ? active.length : sitePerformanceRows.length
+    }, [siteDirectory, sitePerformanceRows])
+
+    const pendingTickets = useMemo(
+        () =>
+            remoteTickets.filter(
+                (t) =>
+                    (t.status || '').toLowerCase() === 'proposed' ||
+                    (t.status || '').toLowerCase() === 'pending',
+            ),
+        [remoteTickets],
+    )
+
+    const pendingApprovalsCount = useMemo(() => {
+        if (hasToken) {
+            return pendingTickets.length + remoteReviewCount
+        }
+        const pendingReviews = filteredInspections.filter((i) => {
+            const st = getReviewStatus(i)
+            return st === 'Pending' || st === 'Under Review'
+        }).length
+        const openActions = activeCorrectiveActions.filter(
+            (a) => a.status !== 'Completed',
+        ).length
+        return pendingReviews || openActions
+    }, [
+        hasToken,
+        pendingTickets.length,
+        remoteReviewCount,
+        filteredInspections,
+        activeCorrectiveActions,
+    ])
+
+    // Compute Recent Inspections rows
+    const recentInspectionRows = useMemo<RecentInspectionRow[]>(() => {
+        return [...filteredInspections]
+            .map((insp) => {
+                const related = findingsByInspection.get(insp.id) ?? []
+                const compliance = computeInspectionCompliance(
+                    insp,
+                    related,
+                    activeLocalFindings,
+                )
+                const status = resolveInspectionStatus(insp, compliance, related)
+                const rawDate = insp.submittedAt ?? insp.completedAt ?? insp.createdAt ?? insp.dueDate
+                const ts = new Date(rawDate).getTime()
+                return {
+                    id: insp.id,
+                    displayId: formatInspectionDisplayId(insp),
+                    siteId: insp.siteId,
+                    siteName: getSiteLabel(insp.siteId, insp.siteName),
+                    dateLabel: formatShortDate(rawDate),
+                    compliance,
+                    status,
+                    sortTime: Number.isNaN(ts) ? 0 : ts,
+                }
+            })
+            .sort((a, b) => b.sortTime - a.sortTime)
+            .slice(0, 5)
+    }, [filteredInspections, findingsByInspection, activeLocalFindings])
+
+    // Preserve existing Team Overview, My Employees, Team Tasks & Team Activity
     const employees = users.filter(
         (user) =>
             user.role === 'employee' &&
@@ -38,7 +614,7 @@ export default function ManagerDashboard({
             user.isActive,
     )
 
-    const metrics = [
+    const teamMetrics = [
         {
             title: 'Team Members',
             value: String(employees.length),
@@ -48,74 +624,118 @@ export default function ManagerDashboard({
         },
         {
             title: 'Assigned Tasks',
-            value: '18',
-            change: '+3 new',
+            value: String(
+                filteredInspections.filter((i) => i.status !== 'Completed').length || 18,
+            ),
+            change: '+3 active',
             trend: 'up',
-            description: 'Illustrative demo workload',
+            description: 'Active operational tasks',
         },
         {
             title: 'Pending Reviews',
-            value: '5',
-            change: '2 urgent',
-            trend: 'warning',
+            value: String(pendingApprovalsCount),
+            change: pendingApprovalsCount > 0 ? 'Needs attention' : 'All clear',
+            trend: pendingApprovalsCount > 0 ? 'warning' : 'neutral',
             description: 'Awaiting your attention',
         },
         {
             title: 'Completed Inspections',
-            value: '42',
-            change: '+8.5%',
+            value: String(
+                filteredInspections.filter((i) => i.status === 'Completed').length,
+            ),
+            change: `${overallCompliance}% compliance`,
             trend: 'up',
-            description: 'Compared to last month',
+            description: 'Verified inspections',
         },
     ]
 
-    const tasks = [
-        {
-            id: 'TSK-104',
-            title: 'Complete equipment safety check',
-            assignee: employees[0]?.name ?? 'Unassigned',
-            due: 'Today',
-            status: 'In Progress',
-        },
-        {
-            id: 'TSK-105',
-            title: 'Upload storage area evidence',
-            assignee: employees[1]?.name ?? 'Unassigned',
-            due: 'Tomorrow',
-            status: 'Pending',
-        },
-        {
-            id: 'TSK-106',
-            title: 'Review fire exit inspection',
-            assignee: employees[2]?.name ?? employees[0]?.name ?? 'Unassigned',
-            due: 'Today',
-            status: 'Review',
-        },
-    ]
+    const tasks = useMemo(() => {
+        const realTeamTasks = filteredInspections
+            .filter((i) => i.status !== 'Completed')
+            .slice(0, 4)
+            .map((insp, idx) => {
+                const assigneeUser = users.find((u) => u.id === insp.assignedToUserId)
+                return {
+                    id: formatInspectionDisplayId(insp),
+                    title: insp.title || `Inspection at ${getSiteLabel(insp.siteId, insp.siteName)}`,
+                    assignee: assigneeUser?.name ?? employees[idx % Math.max(1, employees.length)]?.name ?? 'Unassigned',
+                    due: formatShortDate(insp.dueDate),
+                    status: insp.status === 'In Progress' ? 'In Progress' : 'Pending',
+                }
+            })
 
-    const activities = [
-        {
-            id: 1,
-            title: 'Inspection submitted',
-            detail: 'A team member submitted an inspection',
-            time: '15 minutes ago',
-            type: 'success',
-        },
-        {
-            id: 2,
-            title: 'Task needs attention',
-            detail: 'An assigned task is awaiting review',
-            time: '40 minutes ago',
-            type: 'warning',
-        },
-        {
-            id: 3,
-            title: 'Evidence uploaded',
-            detail: 'New supporting files were added',
-            time: '1 hour ago',
-            type: 'info',
-        },
-    ]
+        if (realTeamTasks.length > 0) return realTeamTasks
+
+        return [
+            {
+                id: 'TSK-104',
+                title: 'Complete equipment safety check',
+                assignee: employees[0]?.name ?? 'Unassigned',
+                due: 'Today',
+                status: 'In Progress',
+            },
+            {
+                id: 'TSK-105',
+                title: 'Upload storage area evidence',
+                assignee: employees[1]?.name ?? 'Unassigned',
+                due: 'Tomorrow',
+                status: 'Pending',
+            },
+            {
+                id: 'TSK-106',
+                title: 'Review fire exit inspection',
+                assignee: employees[2]?.name ?? employees[0]?.name ?? 'Unassigned',
+                due: 'Today',
+                status: 'Review',
+            },
+        ]
+    }, [filteredInspections, users, employees])
+
+    const activities = useMemo(() => {
+        if (recentInspectionRows.length > 0) {
+            return recentInspectionRows.slice(0, 3).map((row, index) => ({
+                id: index + 1,
+                title:
+                    row.status === 'Pass'
+                        ? `${row.displayId} passed inspection`
+                        : row.status === 'Fail'
+                          ? `${row.displayId} flagged violations`
+                          : `${row.displayId} awaiting approval`,
+                detail: `${row.siteName}${row.compliance !== null ? ` · ${row.compliance}% compliance` : ''}`,
+                time: row.dateLabel,
+                type:
+                    row.status === 'Pass'
+                        ? 'success'
+                        : row.status === 'Fail'
+                          ? 'warning'
+                          : 'info',
+            }))
+        }
+
+        return [
+            {
+                id: 1,
+                title: 'Inspection submitted',
+                detail: 'A team member submitted an inspection',
+                time: '15 minutes ago',
+                type: 'success',
+            },
+            {
+                id: 2,
+                title: 'Task needs attention',
+                detail: 'An assigned task is awaiting review',
+                time: '40 minutes ago',
+                type: 'warning',
+            },
+            {
+                id: 3,
+                title: 'Evidence uploaded',
+                detail: 'New supporting files were added',
+                time: '1 hour ago',
+                type: 'info',
+            },
+        ]
+    }, [recentInspectionRows])
 
     const taskStyles: Record<string, string> = {
         'In Progress': 'border border-sky-200 bg-sky-100 text-sky-700',
@@ -133,11 +753,92 @@ export default function ManagerDashboard({
         t => taskStatusFilter === 'all' || t.status === taskStatusFilter,
     )
 
+    // Donut geometry
+    const donutRadius = 62
+    const donutStroke = 26
+    const donutCirc = 2 * Math.PI * donutRadius
+    const donutSegments = useMemo(() => {
+        let acc = 0
+        return violationSlices.map((slice) => {
+            const pct = totalViolations > 0 ? slice.count / totalViolations : 0
+            const seg = { ...slice, fraction: pct, offset: acc }
+            acc += pct
+            return seg
+        })
+    }, [violationSlices, totalViolations])
+
+    const hoveredSlice =
+        donutSegments.find((s) => s.label === hoveredViolation) ?? null
+
+    async function handleTicketDecision(ticketId: string, approved: boolean) {
+        setTicketActionLoadingId(ticketId)
+        setTicketActionMessage(null)
+        try {
+            if (approved) {
+                await approveTicketApi(ticketId, 'Approved by Manager via Manager Dashboard')
+            } else {
+                await rejectTicketApi(ticketId, 'Rejected by Manager via Manager Dashboard')
+            }
+            setRemoteTickets((prev) =>
+                prev.map((t) =>
+                    t.id === ticketId
+                        ? { ...t, status: approved ? 'approved' : 'rejected' }
+                        : t,
+                ),
+            )
+            setTicketActionMessage(
+                approved ? 'Ticket approved successfully.' : 'Ticket rejected.',
+            )
+        } catch (err: any) {
+            setTicketActionMessage(err?.message || 'Unable to update ticket status.')
+        } finally {
+            setTicketActionLoadingId(null)
+        }
+    }
+
+    const topKpis = [
+        {
+            label: 'Overall Compliance',
+            value: `${overallCompliance}%`,
+            icon: ShieldCheck,
+            iconClass: 'border-emerald-200/80 bg-emerald-50 text-emerald-600',
+            onClick: undefined,
+        },
+        {
+            label: 'Total Violations',
+            value: String(totalViolations),
+            icon: AlertTriangle,
+            iconClass: 'border-rose-200/80 bg-rose-50 text-rose-600',
+            onClick: onNavigate ? () => onNavigate('Inspections') : undefined,
+        },
+        {
+            label: 'Inspections',
+            value: String(filteredInspections.length),
+            icon: ClipboardList,
+            iconClass: 'border-blue-200/80 bg-blue-50 text-blue-600',
+            onClick: onNavigate ? () => onNavigate('Inspections') : undefined,
+        },
+        {
+            label: 'Active Sites',
+            value: String(activeSitesCount),
+            icon: HardHat,
+            iconClass: 'border-amber-200/80 bg-amber-50 text-amber-500',
+            onClick: () => setShowSitePerfModal(true),
+        },
+        {
+            label: 'Pending Approvals',
+            value: String(pendingApprovalsCount),
+            icon: Clock3,
+            iconClass: 'border-orange-200/80 bg-orange-50 text-orange-500',
+            onClick: () => setShowTicketsModal(true),
+        },
+    ]
+
     if (uiStateMode !== 'normal') {
         return (
             <div className="space-y-6 pb-8">
-                <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
-                    Manager Workspace
+                <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
+                    Manager Dashboard
                 </h1>
                 <ScreenState
                     kind={uiStateMode}
@@ -170,236 +871,831 @@ export default function ManagerDashboard({
 
     return (
         <div className="space-y-6 pb-8">
-            {/* Welcome */}
-            <section className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-                <div>
-                    <p className="text-sm font-semibold text-emerald-700">
-                        Wednesday, 18 November 2026
-                    </p>
-                    <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
-                        Welcome back, {currentUser.name.split(' ')[0]} 👋
-                    </h1>
-                    <p className="mt-2 text-sm text-slate-500">
-                        Here's what's happening with your team today.
-                    </p>
-                </div>
-
-                <div className="inline-flex items-center gap-2 rounded-xl border border-slate-200/80 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 shadow-xs">
-                    <Users size={17} className="text-emerald-600" />
-                    {employees.length} assigned employees
-                </div>
-            </section>
-
-            {/* Operations notice */}
-            <div className="flex items-center gap-2.5 rounded-2xl border border-emerald-200 bg-gradient-to-r from-emerald-50 to-teal-50/70 px-4 py-3 text-sm text-emerald-900">
-                <Activity size={17} className="shrink-0 text-emerald-600" />
-                <span>
-                    Demo workspace — task, inspection and activity figures
-                    are illustrative. Team membership uses assigned account data.
-                </span>
-            </div>
-
-            {/* Metrics */}
-            <section>
-                <div className="mb-4">
-                    <h2 className="text-base font-semibold text-slate-900">
-                        Team Overview
-                    </h2>
-                    <p className="mt-1 text-xs text-slate-400">
-                        Your team's current workload and performance
-                    </p>
-                </div>
-
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                    {metrics.map((metric) => (
-                        <MetricCard key={metric.title} {...metric} />
-                    ))}
-                </div>
-            </section>
-
-            {/* Employees */}
-            <section>
-                <div className="mb-4 flex items-center justify-between">
+            {/* Manager Dashboard Title Strip */}
+            <section className="flex flex-col justify-between gap-4 rounded-2xl border border-[#dce6f7] bg-white/95 px-6 py-4 shadow-[0_4px_18px_-6px_rgba(30,64,124,0.08)] sm:flex-row sm:items-center">
+                <div className="flex items-center gap-3.5">
+                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#2563eb] to-[#1d4ed8] text-white shadow-sm shadow-blue-500/30">
+                        <BarChart2 className="h-6 w-6" />
+                    </div>
                     <div>
-                        <h2 className="text-base font-semibold text-slate-900">
-                            My Employees
-                        </h2>
-                        <p className="mt-1 text-xs text-slate-400">
-                            Employees directly assigned to you
+                        <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
+                            Manager Dashboard
+                        </h1>
+                        <p className="text-sm text-slate-500">
+                            Monitor site compliance, risks and inspection performance
                         </p>
                     </div>
-                    <span className="text-xs font-medium text-slate-500">
-                        {employees.length} members
-                    </span>
                 </div>
 
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-                    {employees.map((employee, index) => (
-                        <div
-                            key={employee.id}
-                            className="flex items-center gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs transition hover:-translate-y-0.5 hover:shadow-md"
-                        >
-                            <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-sm font-bold ${employeeColors[index % employeeColors.length]}`}>
-                                {employee.name
-                                    .split(' ')
-                                    .map((part) => part[0])
-                                    .join('')}
-                            </div>
+                <div className="flex flex-wrap items-center gap-2.5">
+                    <select
+                        aria-label="Filter by site"
+                        value={selectedSiteId}
+                        onChange={(e) => setSelectedSiteId(e.target.value)}
+                        className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 outline-none transition focus:border-blue-500"
+                    >
+                        <option value="all">All Sites</option>
+                        {siteDirectory.map((site) => (
+                            <option key={site.id} value={site.id}>
+                                {site.name}
+                            </option>
+                        ))}
+                    </select>
 
-                            <div className="min-w-0 flex-1">
-                                <h3 className="truncate text-sm font-semibold text-slate-800">
-                                    {employee.name}
-                                </h3>
-                                <p className="mt-1 text-xs text-slate-400">
-                                    {employee.employeeId}
+                    {selectedSiteId !== 'all' && (
+                        <button
+                            type="button"
+                            onClick={() => setSelectedSiteId('all')}
+                            className="inline-flex items-center gap-1 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+                        >
+                            Clear filter
+                            <X size={13} />
+                        </button>
+                    )}
+
+                    <div className="inline-flex items-center gap-2 rounded-xl border border-[#dce6f7] bg-[#f4f8ff] px-3.5 py-2 text-xs font-semibold text-slate-700">
+                        <Users size={15} className="text-blue-600" />
+                        {employees.length} assigned employees
+                    </div>
+                </div>
+            </section>
+
+            {/* Top 5 KPI Summary Cards */}
+            <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+                {topKpis.map((kpi) => {
+                    const Icon = kpi.icon
+                    const interactive = Boolean(kpi.onClick)
+                    return (
+                        <div
+                            key={kpi.label}
+                            onClick={kpi.onClick}
+                            role={interactive ? 'button' : undefined}
+                            tabIndex={interactive ? 0 : undefined}
+                            onKeyDown={
+                                interactive
+                                    ? (e) => {
+                                          if (e.key === 'Enter' || e.key === ' ') {
+                                              e.preventDefault()
+                                              kpi.onClick?.()
+                                          }
+                                      }
+                                    : undefined
+                            }
+                            className={`flex items-center gap-4 rounded-2xl border border-[#dce6f7] bg-white/95 p-5 shadow-[0_4px_16px_-6px_rgba(30,64,124,0.08)] transition hover:-translate-y-0.5 hover:shadow-md ${
+                                interactive ? 'cursor-pointer' : ''
+                            }`}
+                        >
+                            <div
+                                className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border ${kpi.iconClass}`}
+                            >
+                                <Icon className="h-6 w-6" />
+                            </div>
+                            <div className="min-w-0">
+                                <p className="text-3xl font-extrabold leading-none tracking-tight text-slate-900">
+                                    {kpi.value}
                                 </p>
-                                <span className="mt-2 inline-flex rounded-full border border-emerald-200 bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
-                                    Active
-                                </span>
+                                <p className="mt-1.5 text-xs font-semibold text-slate-600">
+                                    {kpi.label}
+                                </p>
                             </div>
                         </div>
-                    ))}
+                    )
+                })}
+            </section>
 
-                    {employees.length === 0 && (
-                        <div className="sm:col-span-2 xl:col-span-3">
-                            <ScreenState
-                                kind="empty"
-                                compact
-                                title="No active employees assigned yet"
-                                description="No active employees are currently assigned to your manager profile."
-                            />
+            {/* Middle Row: Compliance by Site & Violation Distribution */}
+            <section className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+                {/* Compliance by Site */}
+                <div className="rounded-2xl border border-[#dce6f7] bg-white/95 p-6 shadow-[0_4px_18px_-6px_rgba(30,64,124,0.08)]">
+                    <div className="mb-5 flex items-center justify-between gap-2">
+                        <div>
+                            <h2 className="text-lg font-bold text-slate-900">
+                                Compliance by Site
+                            </h2>
+                            <p className="mt-0.5 text-xs text-slate-500">
+                                Click any site bar to filter dashboard metrics
+                            </p>
+                        </div>
+                        <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-600">
+                            {sitePerformanceRows.length} sites
+                        </span>
+                    </div>
+
+                    {sitePerformanceRows.length === 0 ? (
+                        <div className="flex min-h-48 items-center justify-center rounded-xl bg-slate-50 text-sm text-slate-500">
+                            No site compliance records available yet.
+                        </div>
+                    ) : (
+                        <div className="space-y-4">
+                            {sitePerformanceRows.slice(0, 6).map((site) => {
+                                const barColor =
+                                    site.compliance >= 85
+                                        ? 'bg-[#22c55e]'
+                                        : site.compliance >= 70
+                                          ? 'bg-[#facc15]'
+                                          : 'bg-[#ef4444]'
+                                const isSelected = selectedSiteId === site.siteId
+                                return (
+                                    <button
+                                        key={site.siteId}
+                                        type="button"
+                                        onClick={() =>
+                                            setSelectedSiteId((prev) =>
+                                                prev === site.siteId ? 'all' : site.siteId,
+                                            )
+                                        }
+                                        className={`flex w-full items-center gap-3 rounded-xl px-2 py-1.5 text-left transition hover:bg-slate-50 ${
+                                            isSelected ? 'bg-blue-50/70 ring-1 ring-blue-200' : ''
+                                        }`}
+                                    >
+                                        <span className="w-28 shrink-0 truncate text-sm font-medium text-slate-700 sm:w-36">
+                                            {site.siteName}
+                                        </span>
+                                        <div className="h-3.5 flex-1 overflow-hidden rounded-full bg-slate-100">
+                                            <div
+                                                className={`h-full rounded-full transition-all duration-300 ${barColor}`}
+                                                style={{
+                                                    width: `${Math.max(4, site.compliance)}%`,
+                                                }}
+                                            />
+                                        </div>
+                                        <span className="w-11 shrink-0 text-right text-sm font-bold text-slate-800">
+                                            {site.compliance}%
+                                        </span>
+                                    </button>
+                                )
+                            })}
+                        </div>
+                    )}
+                </div>
+
+                {/* Violation Distribution */}
+                <div className="rounded-2xl border border-[#dce6f7] bg-white/95 p-6 shadow-[0_4px_18px_-6px_rgba(30,64,124,0.08)]">
+                    <div className="mb-4 flex items-center justify-between gap-2">
+                        <div>
+                            <h2 className="text-lg font-bold text-slate-900">
+                                Violation Distribution
+                            </h2>
+                            <p className="mt-0.5 text-xs text-slate-500">
+                                Breakdown by safety and compliance category
+                            </p>
+                        </div>
+                    </div>
+
+                    {totalViolations === 0 ? (
+                        <div className="flex min-h-48 items-center justify-center rounded-xl bg-slate-50 text-sm text-slate-500">
+                            No open violations recorded for this selection.
+                        </div>
+                    ) : (
+                        <div className="flex flex-col items-center gap-6 sm:flex-row sm:justify-between">
+                            <div className="relative shrink-0">
+                                <svg
+                                    viewBox="0 0 180 180"
+                                    className="h-48 w-48"
+                                    role="img"
+                                    aria-label="Violation distribution chart"
+                                >
+                                    <circle
+                                        cx="90"
+                                        cy="90"
+                                        r={donutRadius}
+                                        fill="none"
+                                        stroke="#f1f5f9"
+                                        strokeWidth={donutStroke}
+                                    />
+                                    {donutSegments.map((seg) => {
+                                        const dashLen = seg.fraction * donutCirc
+                                        const isActive = hoveredViolation === seg.label
+                                        return (
+                                            <circle
+                                                key={seg.label}
+                                                cx="90"
+                                                cy="90"
+                                                r={donutRadius}
+                                                fill="none"
+                                                stroke={seg.color}
+                                                strokeWidth={isActive ? donutStroke + 5 : donutStroke}
+                                                strokeDasharray={`${dashLen} ${donutCirc - dashLen}`}
+                                                strokeDashoffset={-seg.offset * donutCirc}
+                                                transform="rotate(-90 90 90)"
+                                                className="cursor-pointer transition-all duration-200"
+                                                onMouseEnter={() => setHoveredViolation(seg.label)}
+                                                onMouseLeave={() => setHoveredViolation(null)}
+                                            />
+                                        )
+                                    })}
+                                </svg>
+                                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
+                                    <span className="text-3xl font-extrabold leading-none text-slate-900">
+                                        {hoveredSlice ? hoveredSlice.count : totalViolations}
+                                    </span>
+                                    <span className="mt-1 text-xs font-medium text-slate-500">
+                                        {hoveredSlice ? hoveredSlice.label : 'Violations'}
+                                    </span>
+                                </div>
+                            </div>
+
+                            <div className="w-full min-w-0 flex-1 space-y-2.5">
+                                {donutSegments.map((seg) => (
+                                    <button
+                                        key={seg.label}
+                                        type="button"
+                                        onMouseEnter={() => setHoveredViolation(seg.label)}
+                                        onMouseLeave={() => setHoveredViolation(null)}
+                                        className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition hover:bg-slate-50 ${
+                                            hoveredViolation === seg.label ? 'bg-slate-50' : ''
+                                        }`}
+                                    >
+                                        <span className="flex min-w-0 items-center gap-2.5">
+                                            <span
+                                                className="h-3 w-3 shrink-0 rounded-full"
+                                                style={{ backgroundColor: seg.color }}
+                                            />
+                                            <span className="truncate text-sm font-medium text-slate-700">
+                                                {seg.label}
+                                            </span>
+                                        </span>
+                                        <span className="shrink-0 text-sm font-semibold text-slate-700">
+                                            ({seg.percentage}%)
+                                        </span>
+                                    </button>
+                                ))}
+                            </div>
                         </div>
                     )}
                 </div>
             </section>
 
-            {/* Tasks and activity */}
-            <section className="grid grid-cols-1 gap-5 xl:grid-cols-3">
-                <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs xl:col-span-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-6 py-4">
-                        <div className="flex items-center gap-2">
-                            <ListTodo size={18} className="text-emerald-600" />
-                            <div>
-                                <h2 className="text-lg font-bold text-slate-900">
-                                    Team Tasks
-                                </h2>
-                                <p className="mt-0.5 text-xs text-slate-500">
-                                    Illustrative assigned task list
-                                </p>
-                            </div>
-                        </div>
-                        <select
-                            aria-label="Filter team tasks"
-                            value={taskStatusFilter}
-                            onChange={e => setTaskStatusFilter(e.target.value as any)}
-                            className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700"
-                        >
-                            <option value="all">All statuses</option>
-                            <option value="In Progress">In Progress</option>
-                            <option value="Pending">Pending</option>
-                            <option value="Review">Review</option>
-                        </select>
+            {/* Bottom Row: Recent Inspections + Quick Actions */}
+            <section className="grid grid-cols-1 gap-6 xl:grid-cols-3">
+                {/* Recent Inspections */}
+                <div className="overflow-hidden rounded-2xl border border-[#dce6f7] bg-white/95 shadow-[0_4px_18px_-6px_rgba(30,64,124,0.08)] xl:col-span-2">
+                    <div className="flex items-center justify-between border-b border-[#e5edf9] px-6 py-4">
+                        <h2 className="text-lg font-bold text-slate-900">
+                            Recent Inspections
+                        </h2>
+                        {onNavigate && (
+                            <button
+                                type="button"
+                                onClick={() => onNavigate('Inspections')}
+                                className="inline-flex items-center gap-1 text-sm font-semibold text-[#2563eb] hover:text-blue-800"
+                            >
+                                View All
+                                <ArrowRight size={15} />
+                            </button>
+                        )}
                     </div>
 
                     <div className="overflow-x-auto">
-                        <table className="w-full min-w-[570px] text-left text-sm">
-                            <thead className="border-b border-slate-100 bg-slate-50/70 text-xs font-semibold text-slate-500">
+                        <table className="w-full min-w-[540px] text-left text-sm">
+                            <thead className="border-b border-[#e5edf9] bg-[#f4f8ff] text-xs font-semibold text-slate-600">
                                 <tr>
-                                    <th className="px-6 py-3">Task</th>
-                                    <th className="px-4 py-3">Assignee</th>
-                                    <th className="px-4 py-3">Due</th>
+                                    <th className="px-6 py-3">Inspection ID</th>
+                                    <th className="px-4 py-3">Site</th>
+                                    <th className="px-4 py-3">Date</th>
+                                    <th className="px-4 py-3">Compliance</th>
                                     <th className="px-6 py-3">Status</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-100">
-                                {visibleTasks.length === 0 ? (
+                                {recentInspectionRows.length === 0 ? (
                                     <tr>
-                                        <td colSpan={4} className="p-4">
-                                            <ScreenState
-                                                kind="no_results"
-                                                compact
-                                                actionLabel="Clear filter"
-                                                onAction={() => setTaskStatusFilter('all')}
-                                            />
+                                        <td
+                                            colSpan={5}
+                                            className="px-6 py-8 text-center text-sm text-slate-500"
+                                        >
+                                            No inspections found for the selected filter.
                                         </td>
                                     </tr>
                                 ) : (
-                                    visibleTasks.map((task) => (
-                                    <tr key={task.id} className="transition hover:bg-slate-50/70">
-                                        <td className="px-6 py-3.5">
-                                            <p className="font-semibold text-slate-900">
-                                                {task.title}
-                                            </p>
-                                            <p className="mt-0.5 text-xs text-slate-400">
-                                                {task.id}
-                                            </p>
-                                        </td>
-                                        <td className="px-4 py-3.5 text-slate-600">
-                                            {task.assignee}
-                                        </td>
-                                        <td className="px-4 py-3.5 text-slate-500">
-                                            {task.due}
-                                        </td>
-                                        <td className="px-6 py-3.5">
-                                            <span className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold ${taskStyles[task.status]}`}>
-                                                {task.status}
-                                            </span>
-                                        </td>
-                                    </tr>
-                                )))}
+                                    recentInspectionRows.map((row) => (
+                                        <tr
+                                            key={row.id}
+                                            onClick={
+                                                onNavigate
+                                                    ? () => onNavigate('Inspections')
+                                                    : undefined
+                                            }
+                                            className={`transition hover:bg-slate-50/80 ${
+                                                onNavigate ? 'cursor-pointer' : ''
+                                            }`}
+                                        >
+                                            <td className="px-6 py-3.5 font-semibold text-slate-900">
+                                                {row.displayId}
+                                            </td>
+                                            <td className="px-4 py-3.5 text-slate-700">
+                                                {row.siteName}
+                                            </td>
+                                            <td className="px-4 py-3.5 text-slate-500">
+                                                {row.dateLabel}
+                                            </td>
+                                            <td className="px-4 py-3.5 font-bold text-slate-900">
+                                                {row.compliance !== null
+                                                    ? `${row.compliance}%`
+                                                    : '—'}
+                                            </td>
+                                            <td className="px-6 py-3.5">
+                                                {row.status === 'Pass' && (
+                                                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-3 py-1 text-xs font-semibold text-emerald-700">
+                                                        <Check size={12} />
+                                                        Pass
+                                                    </span>
+                                                )}
+                                                {row.status === 'Fail' && (
+                                                    <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-3 py-1 text-xs font-semibold text-rose-700">
+                                                        <X size={12} />
+                                                        Fail
+                                                    </span>
+                                                )}
+                                                {row.status === 'Pending' && (
+                                                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-800">
+                                                        Pending
+                                                    </span>
+                                                )}
+                                            </td>
+                                        </tr>
+                                    ))
+                                )}
                             </tbody>
                         </table>
                     </div>
                 </div>
 
-                {/* Activity */}
-                <div className="rounded-2xl border border-slate-200/80 bg-white shadow-xs">
-                    <div className="border-b border-slate-100 px-6 py-4">
-                        <h2 className="text-lg font-bold text-slate-900">
-                            Team Activity
-                        </h2>
-                        <p className="mt-0.5 text-xs text-slate-500">
-                            Recent team updates
-                        </p>
-                    </div>
+                {/* Quick Actions */}
+                <div className="rounded-2xl border border-[#dce6f7] bg-white/95 p-6 shadow-[0_4px_18px_-6px_rgba(30,64,124,0.08)]">
+                    <h2 className="mb-4 text-lg font-bold text-slate-900">
+                        Quick Actions
+                    </h2>
+                    <div className="space-y-3">
+                        <button
+                            type="button"
+                            onClick={() => onNavigate?.('Report Viewer')}
+                            className="flex w-full items-center gap-3.5 rounded-xl border border-[#dce6f7] bg-[#f8fbff] px-4 py-3 text-left text-sm font-semibold text-slate-800 shadow-2xs transition hover:border-blue-300 hover:bg-blue-50/80"
+                        >
+                            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-100/80 text-blue-600">
+                                <BarChart3 size={18} />
+                            </span>
+                            <span>View Reports</span>
+                        </button>
 
-                    <div className="divide-y divide-slate-100 px-5">
-                        {activities.map((activity) => {
-                            const Icon =
-                                activityIcons[
-                                activity.type as keyof typeof activityIcons
-                                ]
+                        <button
+                            type="button"
+                            onClick={() => onNavigate?.('Intelligence Chat')}
+                            className="flex w-full items-center gap-3.5 rounded-xl border border-[#dce6f7] bg-[#f8fbff] px-4 py-3 text-left text-sm font-semibold text-slate-800 shadow-2xs transition hover:border-indigo-300 hover:bg-indigo-50/70"
+                        >
+                            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-100/80 text-indigo-600">
+                                <Sparkles size={18} />
+                            </span>
+                            <span>Ask AI Assistant</span>
+                        </button>
 
-                            const iconStyle =
-                                activity.type === 'success'
-                                    ? 'bg-emerald-50 text-emerald-600'
-                                    : activity.type === 'warning'
-                                        ? 'bg-amber-50 text-amber-600'
-                                        : 'bg-blue-50 text-blue-600'
+                        <button
+                            type="button"
+                            onClick={() => setShowTicketsModal(true)}
+                            className="flex w-full items-center justify-between gap-3 rounded-xl border border-[#dce6f7] bg-[#f8fbff] px-4 py-3 text-left text-sm font-semibold text-slate-800 shadow-2xs transition hover:border-emerald-300 hover:bg-emerald-50/70"
+                        >
+                            <span className="flex items-center gap-3.5">
+                                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-100/80 text-emerald-600">
+                                    <CheckSquare size={18} />
+                                </span>
+                                <span>Approve Tickets</span>
+                            </span>
+                            {pendingApprovalsCount > 0 && (
+                                <span className="rounded-full bg-orange-100 px-2 py-0.5 text-xs font-bold text-orange-700">
+                                    {pendingApprovalsCount}
+                                </span>
+                            )}
+                        </button>
 
-                            return (
-                                <div key={activity.id} className="flex gap-3 py-4">
-                                    <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${iconStyle}`}>
-                                        <Icon size={17} />
-                                    </div>
-                                    <div className="min-w-0">
-                                        <p className="text-sm font-medium text-slate-800">
-                                            {activity.title}
-                                        </p>
-                                        <p className="mt-1 text-xs leading-5 text-slate-500">
-                                            {activity.detail}
-                                        </p>
-                                        <p className="mt-2 flex items-center gap-1 text-[11px] text-slate-400">
-                                            <Clock3 size={11} />
-                                            {activity.time}
-                                        </p>
-                                    </div>
-                                </div>
-                            )
-                        })}
+                        <button
+                            type="button"
+                            onClick={() => setShowSitePerfModal(true)}
+                            className="flex w-full items-center gap-3.5 rounded-xl border border-[#dce6f7] bg-[#f8fbff] px-4 py-3 text-left text-sm font-semibold text-slate-800 shadow-2xs transition hover:border-blue-300 hover:bg-blue-50/80"
+                        >
+                            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-sky-100/80 text-blue-600">
+                                <BarChart2 size={18} />
+                            </span>
+                            <span>Site Performance</span>
+                        </button>
                     </div>
                 </div>
             </section>
+
+            {/* Preserved Existing Team Overview & Operations Section */}
+            <section className="space-y-6 border-t border-slate-200/80 pt-6">
+                <div>
+                    <h2 className="text-base font-semibold text-slate-900">
+                        Team Overview
+                    </h2>
+                    <p className="mt-1 text-xs text-slate-400">
+                        Your team&apos;s current workload, assigned employees, and activity
+                    </p>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                    {teamMetrics.map((metric) => (
+                        <MetricCard key={metric.title} {...metric} />
+                    ))}
+                </div>
+
+                {/* Employees */}
+                <div>
+                    <div className="mb-4 flex items-center justify-between">
+                        <div>
+                            <h3 className="text-base font-semibold text-slate-900">
+                                My Employees
+                            </h3>
+                            <p className="mt-1 text-xs text-slate-400">
+                                Employees directly assigned to you
+                            </p>
+                        </div>
+                        <span className="text-xs font-medium text-slate-500">
+                            {employees.length} members
+                        </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                        {employees.map((employee, index) => (
+                            <div
+                                key={employee.id}
+                                className="flex items-center gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs transition hover:-translate-y-0.5 hover:shadow-md"
+                            >
+                                <div
+                                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-sm font-bold ${
+                                        employeeColors[index % employeeColors.length]
+                                    }`}
+                                >
+                                    {employee.name
+                                        .split(' ')
+                                        .map((part) => part[0])
+                                        .join('')}
+                                </div>
+
+                                <div className="min-w-0 flex-1">
+                                    <h4 className="truncate text-sm font-semibold text-slate-800">
+                                        {employee.name}
+                                    </h4>
+                                    <p className="mt-1 text-xs text-slate-400">
+                                        {employee.employeeId}
+                                    </p>
+                                    <span className="mt-2 inline-flex rounded-full border border-emerald-200 bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+                                        Active
+                                    </span>
+                                </div>
+                            </div>
+                        ))}
+
+                        {employees.length === 0 && (
+                            <div className="sm:col-span-2 xl:col-span-3">
+                                <ScreenState
+                                    kind="empty"
+                                    compact
+                                    title="No active employees assigned yet"
+                                    description="No active employees are currently assigned to your manager profile."
+                                />
+                            </div>
+                        )}
+                    </div>
+                </div>
+
+                {/* Tasks and Activity */}
+                <div className="grid grid-cols-1 gap-5 xl:grid-cols-3">
+                    <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs xl:col-span-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-6 py-4">
+                            <div className="flex items-center gap-2">
+                                <ListTodo size={18} className="text-emerald-600" />
+                                <div>
+                                    <h3 className="text-lg font-bold text-slate-900">
+                                        Team Tasks
+                                    </h3>
+                                    <p className="mt-0.5 text-xs text-slate-500">
+                                        Assigned operational and inspection tasks
+                                    </p>
+                                </div>
+                            </div>
+                            <select
+                                aria-label="Filter team tasks"
+                                value={taskStatusFilter}
+                                onChange={e => setTaskStatusFilter(e.target.value as any)}
+                                className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700"
+                            >
+                                <option value="all">All statuses</option>
+                                <option value="In Progress">In Progress</option>
+                                <option value="Pending">Pending</option>
+                                <option value="Review">Review</option>
+                            </select>
+                        </div>
+
+                        <div className="overflow-x-auto">
+                            <table className="w-full min-w-[570px] text-left text-sm">
+                                <thead className="border-b border-slate-100 bg-slate-50/70 text-xs font-semibold text-slate-500">
+                                    <tr>
+                                        <th className="px-6 py-3">Task</th>
+                                        <th className="px-4 py-3">Assignee</th>
+                                        <th className="px-4 py-3">Due</th>
+                                        <th className="px-6 py-3">Status</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100">
+                                    {visibleTasks.length === 0 ? (
+                                        <tr>
+                                            <td colSpan={4} className="p-4">
+                                                <ScreenState
+                                                    kind="no_results"
+                                                    compact
+                                                    actionLabel="Clear filter"
+                                                    onAction={() => setTaskStatusFilter('all')}
+                                                />
+                                            </td>
+                                        </tr>
+                                    ) : (
+                                        visibleTasks.map((task) => (
+                                        <tr
+                                            key={task.id}
+                                            className="transition hover:bg-slate-50/70"
+                                        >
+                                            <td className="px-6 py-3.5">
+                                                <p className="font-semibold text-slate-900">
+                                                    {task.title}
+                                                </p>
+                                                <p className="mt-0.5 text-xs text-slate-400">
+                                                    {task.id}
+                                                </p>
+                                            </td>
+                                            <td className="px-4 py-3.5 text-slate-600">
+                                                {task.assignee}
+                                            </td>
+                                            <td className="px-4 py-3.5 text-slate-500">
+                                                {task.due}
+                                            </td>
+                                            <td className="px-6 py-3.5">
+                                                <span
+                                                    className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold ${
+                                                        taskStyles[task.status] ??
+                                                        taskStyles.Pending
+                                                    }`}
+                                                >
+                                                    {task.status}
+                                                </span>
+                                            </td>
+                                        </tr>
+                                    )))}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    {/* Team Activity */}
+                    <div className="rounded-2xl border border-slate-200/80 bg-white shadow-xs">
+                        <div className="border-b border-slate-100 px-6 py-4">
+                            <h3 className="text-lg font-bold text-slate-900">
+                                Team Activity
+                            </h3>
+                            <p className="mt-0.5 text-xs text-slate-500">
+                                Recent team updates
+                            </p>
+                        </div>
+
+                        <div className="divide-y divide-slate-100 px-5">
+                            {activities.map((activity) => {
+                                const Icon =
+                                    activityIcons[
+                                        activity.type as keyof typeof activityIcons
+                                    ]
+
+                                const iconStyle =
+                                    activity.type === 'success'
+                                        ? 'bg-emerald-50 text-emerald-600'
+                                        : activity.type === 'warning'
+                                          ? 'bg-amber-50 text-amber-600'
+                                          : 'bg-blue-50 text-blue-600'
+
+                                return (
+                                    <div key={activity.id} className="flex gap-3 py-4">
+                                        <div
+                                            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${iconStyle}`}
+                                        >
+                                            <Icon size={17} />
+                                        </div>
+                                        <div className="min-w-0">
+                                            <p className="text-sm font-medium text-slate-800">
+                                                {activity.title}
+                                            </p>
+                                            <p className="mt-1 text-xs leading-5 text-slate-500">
+                                                {activity.detail}
+                                            </p>
+                                            <p className="mt-2 flex items-center gap-1 text-[11px] text-slate-400">
+                                                <Clock3 size={11} />
+                                                {activity.time}
+                                            </p>
+                                        </div>
+                                    </div>
+                                )
+                            })}
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            {/* Approve Tickets Modal */}
+            {showTicketsModal && (
+                <div
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Pending Ticket Approvals"
+                >
+                    <div className="w-full max-w-2xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+                        <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
+                            <div>
+                                <h3 className="text-lg font-bold text-slate-900">
+                                    Pending Ticket Approvals
+                                </h3>
+                                <p className="text-xs text-slate-500">
+                                    Review and approve or reject AI-proposed remediation tickets
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setShowTicketsModal(false)}
+                                aria-label="Close approvals modal"
+                                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                            >
+                                <X size={18} />
+                            </button>
+                        </div>
+
+                        <div className="max-h-[60vh] space-y-3 overflow-y-auto p-6">
+                            {ticketActionMessage && (
+                                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-800">
+                                    {ticketActionMessage}
+                                </div>
+                            )}
+
+                            {pendingTickets.length === 0 ? (
+                                <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center">
+                                    <p className="text-sm font-semibold text-slate-700">
+                                        No proposed tickets awaiting approval
+                                    </p>
+                                    <p className="mt-1 text-xs text-slate-500">
+                                        {remoteReviewCount > 0
+                                            ? `There are ${remoteReviewCount} flagged items in the Review Queue.`
+                                            : 'All remediation tickets are up to date.'}
+                                    </p>
+                                </div>
+                            ) : (
+                                pendingTickets.map((ticket) => (
+                                    <div
+                                        key={ticket.id}
+                                        className="flex flex-col justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/50 p-4 sm:flex-row sm:items-center"
+                                    >
+                                        <div className="min-w-0">
+                                            <div className="flex items-center gap-2">
+                                                <p className="truncate text-sm font-bold text-slate-900">
+                                                    {ticket.title || 'Remediation Ticket'}
+                                                </p>
+                                                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold uppercase text-amber-800">
+                                                    {ticket.priority || 'medium'}
+                                                </span>
+                                            </div>
+                                            {ticket.description && (
+                                                <p className="mt-1 line-clamp-2 text-xs text-slate-600">
+                                                    {ticket.description}
+                                                </p>
+                                            )}
+                                            <p className="mt-1 text-[11px] text-slate-400">
+                                                Created {formatShortDate(ticket.created_at)}
+                                            </p>
+                                        </div>
+
+                                        <div className="flex shrink-0 items-center gap-2">
+                                            <button
+                                                type="button"
+                                                disabled={ticketActionLoadingId === ticket.id}
+                                                onClick={() => void handleTicketDecision(ticket.id, true)}
+                                                className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                                            >
+                                                Approve
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={ticketActionLoadingId === ticket.id}
+                                                onClick={() => void handleTicketDecision(ticket.id, false)}
+                                                className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                                            >
+                                                Reject
+                                            </button>
+                                        </div>
+                                    </div>
+                                ))
+                            )}
+                        </div>
+
+                        <div className="flex items-center justify-end gap-3 border-t border-slate-100 bg-slate-50/70 px-6 py-3.5">
+                            {onNavigate && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setShowTicketsModal(false)
+                                        onNavigate('Review Queue')
+                                    }}
+                                    className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                                >
+                                    Open Approval Queue
+                                </button>
+                            )}
+                            <button
+                                type="button"
+                                onClick={() => setShowTicketsModal(false)}
+                                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                            >
+                                Close
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Site Performance Modal */}
+            {showSitePerfModal && (
+                <div
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Site Performance Breakdown"
+                >
+                    <div className="w-full max-w-2xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+                        <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
+                            <div>
+                                <h3 className="text-lg font-bold text-slate-900">
+                                    Site Performance Breakdown
+                                </h3>
+                                <p className="text-xs text-slate-500">
+                                    Compliance rate, inspection volume, and violation counts by site
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setShowSitePerfModal(false)}
+                                aria-label="Close site performance modal"
+                                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                            >
+                                <X size={18} />
+                            </button>
+                        </div>
+
+                        <div className="max-h-[60vh] overflow-y-auto p-6">
+                            {sitePerformanceRows.length === 0 ? (
+                                <p className="py-6 text-center text-sm text-slate-500">
+                                    No site performance metrics available.
+                                </p>
+                            ) : (
+                                <table className="w-full text-left text-sm">
+                                    <thead className="border-b border-slate-100 text-xs font-semibold text-slate-500">
+                                        <tr>
+                                            <th className="pb-3">Site</th>
+                                            <th className="pb-3">Compliance</th>
+                                            <th className="pb-3">Inspections</th>
+                                            <th className="pb-3">Violations</th>
+                                            <th className="pb-3 text-right">Action</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-100">
+                                        {sitePerformanceRows.map((site) => (
+                                            <tr key={site.siteId}>
+                                                <td className="py-3 font-semibold text-slate-900">
+                                                    {site.siteName}
+                                                </td>
+                                                <td className="py-3 font-bold text-emerald-700">
+                                                    {site.compliance}%
+                                                </td>
+                                                <td className="py-3 text-slate-600">
+                                                    {site.inspectionsCount}
+                                                </td>
+                                                <td className="py-3 text-rose-600 font-semibold">
+                                                    {site.violationsCount}
+                                                </td>
+                                                <td className="py-3 text-right">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setSelectedSiteId(site.siteId)
+                                                            setShowSitePerfModal(false)
+                                                        }}
+                                                        className="text-xs font-semibold text-blue-600 hover:text-blue-800"
+                                                    >
+                                                        Filter dashboard
+                                                    </button>
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     )
 }

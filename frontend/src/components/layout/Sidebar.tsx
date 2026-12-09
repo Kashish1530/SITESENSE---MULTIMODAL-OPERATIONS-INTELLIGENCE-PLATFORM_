@@ -205,6 +205,7 @@ export default function Sidebar({
     const roleConfig = getRoleConfig(currentUser.role)
     const isAdmin = currentUser.role === 'admin'
     const isReviewer = currentUser.role === 'reviewer'
+    const isManager = currentUser.role === 'manager'
     const isFieldSupervisor = currentUser.role === 'employee'
     const roleLabel = isFieldSupervisor ? 'Field Supervisor' : roleConfig.name || currentUser.role
 
@@ -226,11 +227,15 @@ export default function Sidebar({
             ? 'bg-gradient-to-r from-indigo-500 via-violet-500 to-purple-500 text-white shadow-md shadow-indigo-950/50 font-semibold'
             : isReviewer
               ? 'bg-gradient-to-r from-orange-500 to-amber-600 text-white shadow-md shadow-orange-950/40 font-semibold'
-              : 'bg-gradient-to-r from-emerald-500 to-green-500 text-white shadow-md shadow-emerald-950/40 font-semibold'
+              : isManager
+                ? 'bg-gradient-to-r from-blue-600 to-blue-500 text-white shadow-md shadow-blue-950/50 font-semibold'
+                : 'bg-gradient-to-r from-emerald-500 to-green-500 text-white shadow-md shadow-emerald-950/40 font-semibold'
 
         const inactiveButtonClass = isAdmin || isReviewer
             ? 'text-indigo-100/80 hover:bg-white/10 hover:text-white'
-            : 'text-emerald-100/80 hover:bg-white/10 hover:text-white'
+            : isManager
+              ? 'text-sky-100/85 hover:bg-white/10 hover:text-white'
+              : 'text-emerald-100/80 hover:bg-white/10 hover:text-white'
 
         return (
             <button
@@ -257,7 +262,9 @@ export default function Sidebar({
                         className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
                             active
                                 ? 'bg-white/20 text-white'
-                                : 'border border-emerald-400/30 bg-emerald-400/20 text-emerald-200'
+                                : isManager
+                                  ? 'border border-blue-400/35 bg-blue-400/20 text-sky-100'
+                                  : 'border border-emerald-400/30 bg-emerald-400/20 text-emerald-200'
                         }`}
                     >
                         <Sparkles size={10} />
@@ -282,7 +289,9 @@ export default function Sidebar({
                 className={`fixed inset-y-0 left-0 z-50 flex h-full shrink-0 w-64 flex-col border-r text-emerald-50 transition-all duration-200 lg:static lg:z-auto ${
                     isAdmin || isReviewer
                         ? 'border-indigo-950/70 bg-gradient-to-b from-[#172245] via-[#121a36] to-[#0c1329] text-indigo-50'
-                        : 'border-emerald-950/60 bg-gradient-to-b from-[#0b3b2e] via-[#083025] to-[#052119]'
+                        : isManager
+                          ? 'border-[#10274d] bg-gradient-to-b from-[#132c56] via-[#0e2347] to-[#091834] text-sky-50'
+                          : 'border-emerald-950/60 bg-gradient-to-b from-[#0b3b2e] via-[#083025] to-[#052119]'
                 } ${
                     collapsed ? 'lg:w-[78px]' : 'lg:w-64'
                 } ${
@@ -295,14 +304,14 @@ export default function Sidebar({
                 <div className="flex h-[72px] items-center justify-between border-b border-white/10 px-5">
                     <div className="flex items-center gap-3 overflow-hidden">
                         <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-400/15 text-amber-400 ring-1 ring-amber-400/30">
-                            {isFieldSupervisor || isAdmin || isReviewer ? <HardHat size={22} /> : <Activity size={21} />}
+                            {isFieldSupervisor || isAdmin || isReviewer || isManager ? <HardHat size={22} /> : <Activity size={21} />}
                         </div>
 
                         <div className={collapsed ? 'lg:hidden' : ''}>
                             <h1 className="whitespace-nowrap text-lg font-bold tracking-tight text-white">
                                 SiteSense
                             </h1>
-                            <p className={`whitespace-nowrap text-[10px] font-medium tracking-wide ${isAdmin || isReviewer ? 'text-indigo-200/75' : 'text-emerald-200/75'}`}>
+                            <p className={`whitespace-nowrap text-[10px] font-medium tracking-wide ${isAdmin || isReviewer ? 'text-indigo-200/75' : isManager ? 'text-sky-200/80' : 'text-emerald-200/75'}`}>
                                 Operations Intelligence
                             </p>
                         </div>
@@ -310,7 +319,7 @@ export default function Sidebar({
 
                     <button
                         onClick={onMobileClose}
-                        className="rounded-lg p-2 text-emerald-200 hover:bg-white/10 lg:hidden"
+                        className={`rounded-lg p-2 hover:bg-white/10 lg:hidden ${isManager ? 'text-sky-200' : 'text-emerald-200'}`}
                         aria-label="Close sidebar"
                     >
                         <X size={19} />
@@ -318,7 +327,9 @@ export default function Sidebar({
 
                     <button
                         onClick={onToggle}
-                        className={`hidden rounded-lg p-2 text-emerald-200/80 hover:bg-white/10 hover:text-white lg:block ${
+                        className={`hidden rounded-lg p-2 hover:bg-white/10 hover:text-white lg:block ${
+                            isManager ? 'text-sky-200/80' : 'text-emerald-200/80'
+                        } ${
                             collapsed ? 'lg:hidden' : ''
                         }`}
                         aria-label="Collapse sidebar"
@@ -331,7 +342,7 @@ export default function Sidebar({
                 {collapsed && (
                     <button
                         onClick={onToggle}
-                        className="mt-2 hidden self-center rounded-lg p-2 text-emerald-200 hover:bg-white/10 lg:block"
+                        className={`mt-2 hidden self-center rounded-lg p-2 hover:bg-white/10 lg:block ${isManager ? 'text-sky-200' : 'text-emerald-200'}`}
                         aria-label="Expand sidebar"
                         title="Expand sidebar"
                     >
@@ -348,10 +359,12 @@ export default function Sidebar({
                                     ? 'border-indigo-400/35 bg-gradient-to-r from-indigo-700/75 to-violet-700/60'
                                     : isReviewer
                                       ? 'border-amber-500/40 bg-gradient-to-r from-[#92431f] to-[#743419]'
-                                      : 'border-emerald-400/25 bg-gradient-to-r from-emerald-800/80 to-emerald-700/60'
+                                      : isManager
+                                        ? 'border-blue-400/35 bg-gradient-to-r from-[#1d458a] to-[#16356d]'
+                                        : 'border-emerald-400/25 bg-gradient-to-r from-emerald-800/80 to-emerald-700/60'
                             }`}
                         >
-                            {isFieldSupervisor || isAdmin || isReviewer ? (
+                            {isFieldSupervisor || isAdmin || isReviewer || isManager ? (
                                 <HardHat size={17} className="shrink-0 text-amber-400" />
                             ) : (
                                 <ShieldCheck size={17} className="shrink-0 text-emerald-300" />
@@ -368,13 +381,13 @@ export default function Sidebar({
                     </div>
                 </nav>
 
-                {/* Field Worker, Admin Skyline, or Reviewer Illustration */}
+                {/* Field Worker, Admin Skyline, Manager Construction, or Reviewer Illustration */}
                 {isFieldSupervisor && !collapsed && (
                     <div className="px-4 pt-2">
                         <FieldWorkerIllustration />
                     </div>
                 )}
-                {isAdmin && !collapsed && (
+                {(isAdmin || isManager) && !collapsed && (
                     <div className="px-3 pt-1">
                         <AdminConstructionIllustration />
                     </div>
@@ -392,7 +405,7 @@ export default function Sidebar({
                             collapsed ? 'lg:justify-center' : ''
                         }`}
                     >
-                        <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white shadow ${isAdmin ? 'bg-indigo-500' : isReviewer ? 'bg-orange-500' : 'bg-emerald-500'}`}>
+                        <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white shadow ${isAdmin ? 'bg-indigo-500' : isReviewer ? 'bg-orange-500' : isManager ? 'bg-blue-600' : 'bg-emerald-500'}`}>
                             {getInitials(currentUser.name)}
                         </div>
 
@@ -400,7 +413,7 @@ export default function Sidebar({
                             <p className="truncate text-sm font-semibold text-white">
                                 {currentUser.name}
                             </p>
-                            <p className={`text-xs capitalize ${isAdmin || isReviewer ? 'text-indigo-200/75' : 'text-emerald-200/75'}`}>
+                            <p className={`text-xs capitalize ${isAdmin || isReviewer ? 'text-indigo-200/75' : isManager ? 'text-sky-200/80' : 'text-emerald-200/75'}`}>
                                 {roleLabel}
                             </p>
                         </div>

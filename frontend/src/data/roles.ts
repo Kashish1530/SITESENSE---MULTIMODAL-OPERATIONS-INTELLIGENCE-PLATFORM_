@@ -65,7 +65,6 @@ export const ROLE_CONFIGS: RoleConfig[] = [
             'Review Queue',
             'Intelligence Chat',
             'Report Viewer',
-            'Team',
         ],
     },
     {

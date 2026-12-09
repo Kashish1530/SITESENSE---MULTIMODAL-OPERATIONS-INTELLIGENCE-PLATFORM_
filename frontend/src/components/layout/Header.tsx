@@ -102,6 +102,7 @@ export default function Header({
 
     const isAdmin = currentUser.role === 'admin'
     const isReviewer = currentUser.role === 'reviewer'
+    const isManager = currentUser.role === 'manager'
     const isFieldSupervisor = currentUser.role === 'employee'
     const headerTitle =
         isFieldSupervisor && activePage === 'My Dashboard'
@@ -348,7 +349,9 @@ export default function Header({
                               ? 'border-indigo-200/80 bg-indigo-50 text-indigo-600'
                               : isReviewer
                                 ? 'border-amber-200/80 bg-amber-50 text-orange-600'
-                                : 'border-emerald-200/80 bg-emerald-50 text-emerald-600'
+                                : isManager
+                                  ? 'border-blue-200/80 bg-blue-50 text-blue-600'
+                                  : 'border-emerald-200/80 bg-emerald-50 text-emerald-600'
                     }`}
                 >
                     {isAdmin ? <Crown size={21} /> : isReviewer ? <Search size={20} /> : <HardHat size={22} />}
@@ -374,7 +377,9 @@ export default function Header({
                                 ? 'from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700'
                                 : isReviewer
                                   ? 'from-orange-500 to-amber-600 hover:from-orange-600 hover:to-amber-700'
-                                  : 'from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700'
+                                  : isManager
+                                    ? 'from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700'
+                                    : 'from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700'
                         }`}
                     >
                         <Bot size={15} />
@@ -599,7 +604,7 @@ export default function Header({
                         aria-expanded={profileOpen}
                         aria-label="Open account menu"
                     >
-                        <div className={`flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold text-white ${isAdmin ? 'bg-indigo-600' : isReviewer ? 'bg-orange-500' : 'bg-emerald-500'}`}>
+                        <div className={`flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold text-white ${isAdmin ? 'bg-indigo-600' : isReviewer ? 'bg-orange-500' : isManager ? 'bg-blue-600' : 'bg-emerald-500'}`}>
                             {getInitials(currentUser.name)}
                         </div>
 

@@ -181,7 +181,12 @@ describe('Feature 6.10: Loading, empty and error states across every main screen
             vi.spyOn(apiClient, 'getPoliciesApi').mockResolvedValue([])
             vi.spyOn(apiClient, 'getReviewQueueApi').mockResolvedValue([])
             vi.spyOn(apiClient, 'getReviewHistoryApi').mockResolvedValue([])
-            vi.spyOn(apiClient, 'listChatSessionsApi').mockResolvedValue([])
+            vi.spyOn(apiClient, 'listChatSessionsApi').mockResolvedValue({
+                items: [],
+                total: 0,
+                limit: 25,
+                offset: 0,
+            })
 
             const { container } = render(
                 <UiStateProvider initialMode="normal">
@@ -313,7 +318,7 @@ describe('Feature 6.10: Loading, empty and error states across every main screen
                     item_type: 'extraction',
                     title: 'OCR Signboard',
                     confidence_score: 0.42,
-                    status: 'pending',
+                    flagged_reason: 'Low OCR confidence score',
                 },
             ])
 

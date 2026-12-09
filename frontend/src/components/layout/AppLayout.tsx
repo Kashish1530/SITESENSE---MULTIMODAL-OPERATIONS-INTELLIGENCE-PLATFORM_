@@ -31,14 +31,15 @@ export default function AppLayout({
     const [mobileOpen, setMobileOpen] = useState(false)
     const isAdmin = currentUser.role === 'admin'
     const isReviewer = currentUser.role === 'reviewer'
+    const isManager = currentUser.role === 'manager'
     const isFieldSupervisor = currentUser.role === 'employee'
     const { mode: uiStateMode, resetMode } = useUiState()
 
     return (
-        <div className={`relative h-screen overflow-hidden lg:flex ${isAdmin ? 'bg-[#f4f6fc]' : isReviewer ? 'bg-[#fdf9f4]' : 'bg-[#f4f7f6]'}`}>
+        <div className={`relative h-screen overflow-hidden lg:flex ${isAdmin ? 'bg-[#f4f6fc]' : isReviewer ? 'bg-[#fdf9f4]' : isManager ? 'bg-[#eef4fc]' : 'bg-[#f4f7f6]'}`}>
             {/* Subtle Ambient Operations Mesh */}
-            <div className={`pointer-events-none fixed -top-40 -right-40 h-96 w-96 rounded-full blur-3xl ${isAdmin ? 'bg-indigo-500/10' : isReviewer ? 'bg-orange-400/10' : 'bg-emerald-500/8'}`} />
-            <div className={`pointer-events-none fixed top-1/2 -left-40 h-96 w-96 rounded-full blur-3xl ${isAdmin ? 'bg-violet-500/10' : isReviewer ? 'bg-amber-400/10' : 'bg-teal-500/8'}`} />
+            <div className={`pointer-events-none fixed -top-40 -right-40 h-96 w-96 rounded-full blur-3xl ${isAdmin ? 'bg-indigo-500/10' : isReviewer ? 'bg-orange-400/10' : isManager ? 'bg-blue-500/12' : 'bg-emerald-500/8'}`} />
+            <div className={`pointer-events-none fixed top-1/2 -left-40 h-96 w-96 rounded-full blur-3xl ${isAdmin ? 'bg-violet-500/10' : isReviewer ? 'bg-amber-400/10' : isManager ? 'bg-sky-400/12' : 'bg-teal-500/8'}`} />
 
             <Sidebar
                 collapsed={collapsed}
@@ -113,7 +114,7 @@ export default function AppLayout({
                     <div className="mx-auto w-full max-w-[1600px] space-y-5">
                         {/* Operational Telemetry Header */}
                         {!isFieldSupervisor && activePage !== 'Intelligence Chat' && (
-                            <div className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border bg-white/90 px-4 py-2.5 shadow-xs backdrop-blur-md ${isAdmin ? 'border-indigo-200/80' : isReviewer ? 'border-amber-200/80' : 'border-emerald-200/80'}`}>
+                            <div className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border bg-white/90 px-4 py-2.5 shadow-xs backdrop-blur-md ${isAdmin ? 'border-indigo-200/80' : isReviewer ? 'border-amber-200/80' : isManager ? 'border-[#d6e2f5]' : 'border-emerald-200/80'}`}>
                                 <div className="flex items-center gap-2.5">
                                     <span className="relative flex h-2.5 w-2.5">
                                         <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75"></span>

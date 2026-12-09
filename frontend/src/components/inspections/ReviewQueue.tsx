@@ -5,7 +5,6 @@ import {
     ClipboardCheck,
     FileSearch,
     History,
-    LoaderCircle,
     Pencil,
     RefreshCw,
     ScanSearch,
@@ -449,41 +448,23 @@ function ReviewQueue({
 
     return (
         <div className="space-y-6 pb-8">
-            {/* Hero Header */}
-            <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-amber-100/90 bg-white px-6 py-4 shadow-xs">
-                <div className="flex items-center gap-3.5">
-                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-orange-500 to-amber-500 text-white shadow-sm shadow-orange-500/25">
-                        <ScanSearch className="h-6 w-6" />
-                    </div>
-                    <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                            <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
-                                Human Review Queue
-                            </h1>
-                            <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
-                                <UserCheck className="h-3.5 w-3.5" />
-                                Reviewer: {currentUser.name}
-                            </span>
-                        </div>
-                        <p className="mt-0.5 text-sm text-slate-500">
-                            Review and verify AI results, correct extractions and approve findings side by side with source media
-                        </p>
-                    </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                    <button
-                        type="button"
-                        onClick={loadReviewData}
-                        disabled={isLoadingQueue}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-60"
-                    >
-                        <RefreshCw
-                            className={`h-3.5 w-3.5 ${isLoadingQueue ? 'animate-spin' : ''}`}
-                        />
-                        Refresh Queue
-                    </button>
-                </div>
+            {/* Action Bar */}
+            <div className="flex justify-end">
+                <button
+                    type="button"
+                    onClick={loadReviewData}
+                    disabled={isLoadingQueue}
+                    className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold disabled:opacity-60 ${
+                        currentUser.role === 'manager'
+                            ? 'border-blue-200 bg-blue-50/70 text-blue-900 hover:bg-blue-100'
+                            : 'border-amber-200 bg-amber-50/70 text-amber-900 hover:bg-amber-100'
+                    }`}
+                >
+                    <RefreshCw
+                        className={`h-3.5 w-3.5 ${isLoadingQueue ? 'animate-spin' : ''}`}
+                    />
+                    Refresh Queue
+                </button>
             </div>
 
             {uiStateMode !== 'normal' ? (

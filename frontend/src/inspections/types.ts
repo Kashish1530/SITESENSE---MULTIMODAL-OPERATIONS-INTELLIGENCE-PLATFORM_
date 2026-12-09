@@ -165,6 +165,7 @@ export type CorrectiveAction = {
 
 export type InspectionRecord = {
     id: string
+    serialNo?: number | null
     title: string
     description: string
     type: InspectionType
@@ -173,6 +174,7 @@ export type InspectionRecord = {
     siteName?: string
     zone: string
     status: InspectionStatus
+    passRate?: number | null
     assignedToUserId: string
     assignedByUserId: string
     createdAt: string

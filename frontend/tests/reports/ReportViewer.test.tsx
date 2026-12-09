@@ -45,7 +45,10 @@ describe('ReportViewer', () => {
         renderViewer(admin)
 
         expect(
-            screen.getByRole('heading', { name: 'Report Viewer' }),
+            screen.queryByRole('heading', { name: 'Report Viewer' }),
+        ).not.toBeInTheDocument()
+        expect(
+            screen.getByRole('button', { name: /Print \/ Save as PDF/i }),
         ).toBeInTheDocument()
 
         const selector = screen.getByRole('combobox', {

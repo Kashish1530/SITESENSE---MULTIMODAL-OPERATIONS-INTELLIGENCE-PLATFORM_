@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from '@testing-library/react'
+import { cleanup, render, screen, fireEvent } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as apiClient from '../../src/api/client'
 import UploadPage from '../../src/components/upload/UploadPage'
@@ -9,6 +9,7 @@ describe('UploadPage component', () => {
     const adminUser = DEMO_USERS.find(u => u.role === 'admin') || DEMO_USERS[0]
 
     afterEach(() => {
+        cleanup()
         vi.restoreAllMocks()
     })
 
@@ -444,4 +445,29 @@ describe('UploadPage component', () => {
             Object.defineProperty(window, 'innerHeight', { writable: true, configurable: true, value: origInnerHeight })
         }
     }, 15000)
+
+    it('renders only required upload sections (Inspection Details and Upload Files) for managers', () => {
+        const managerUser = DEMO_USERS.find(u => u.role === 'manager')!
+
+        render(
+            <UploadPage
+                currentUser={managerUser}
+                inspections={INSPECTIONS}
+                evidence={[]}
+                onInspect={vi.fn()}
+                onNavigate={vi.fn()}
+            />,
+        )
+
+        expect(screen.getByRole('button', { name: /Reset Form/i })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: /Go to Reports/i })).toBeInTheDocument()
+        expect(screen.getByText('Total Uploads')).toBeInTheDocument()
+        expect(screen.getByText('Inspection Details')).toBeInTheDocument()
+        expect(screen.getByText('Upload Files')).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: /Browse Files/i })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: /Capture Photo/i })).toBeInTheDocument()
+
+        expect(screen.queryByText('Information & Upload Instructions')).not.toBeInTheDocument()
+        expect(screen.queryByText('Report Generation on All Inspection Points')).not.toBeInTheDocument()
+    })
 })

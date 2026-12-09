@@ -9,18 +9,6 @@ type Props = {
 export default function HelpSupportPage({ currentUser, onNavigate }: Props) {
     return (
         <div className="space-y-6">
-            <div>
-                <p className="text-xs font-semibold uppercase tracking-wider text-emerald-700">
-                    Field Supervisor Support
-                </p>
-                <h1 className="mt-1 text-2xl font-bold text-slate-900">
-                    Help &amp; Support
-                </h1>
-                <p className="mt-1 text-sm text-slate-500">
-                    Get instant guidance from the SiteSense AI Operations Agent, review safety guidelines, or reach site operations support.
-                </p>
-            </div>
-
             <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
                 <div className="rounded-2xl border border-emerald-200 bg-gradient-to-br from-emerald-50 to-white p-5 shadow-xs">
                     <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-600 text-white">

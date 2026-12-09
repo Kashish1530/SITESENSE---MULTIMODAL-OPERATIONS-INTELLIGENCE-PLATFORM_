@@ -9,6 +9,7 @@ import {
 import { INSPECTION_TEMPLATES } from '../../data/inspectionData'
 import type { DemoUser } from '../../data/users'
 import type {
+    ChecklistAnswer,
     CorrectiveAction,
     InspectionEvidence,
     InspectionFinding,
@@ -242,8 +243,8 @@ export default function ReportViewer({
             }))
             : []
 
-        const dbAnswers = Array.isArray(liveDetail.findings) && liveDetail.findings.length > 0
-            ? liveDetail.findings.map((f: any) => ({
+        const dbAnswers: ChecklistAnswer[] = Array.isArray(liveDetail.findings) && liveDetail.findings.length > 0
+            ? liveDetail.findings.map((f: any): ChecklistAnswer => ({
                 questionId: f.rule_name || String(f.rule_id),
                 result:
                     String(f.status || '').toLowerCase() === 'fail'
@@ -252,6 +253,7 @@ export default function ReportViewer({
                           ? ('Passed' as const)
                           : ('Not Applicable' as const),
                 comment: f.reasoning || '',
+                evidenceIds: f.media_id ? [String(f.media_id)] : [],
             }))
             : baseReport.inspection.answers
 
@@ -339,34 +341,23 @@ export default function ReportViewer({
 
     return (
         <div className="space-y-6">
-            <div className="report-controls flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
-                <div>
-                    <h1 className="text-2xl font-bold text-slate-900">
-                        Report Viewer
-                    </h1>
-                    <p className="mt-1 text-sm text-slate-500">
-                        Preview inspection reports and print or save them as PDF.
-                    </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                    <button
-                        type="button"
-                        onClick={handleExportPdf}
-                        disabled={!report || exportingPdf}
-                        className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                        {exportingPdf ? 'Exporting PDF...' : 'Export PDF'}
-                    </button>
-                    <button
-                        type="button"
-                        onClick={handlePrint}
-                        disabled={!report}
-                        className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                        Print / Save as PDF
-                    </button>
-                </div>
+            <div className="report-controls flex flex-wrap items-center justify-end gap-2">
+                <button
+                    type="button"
+                    onClick={handleExportPdf}
+                    disabled={!report || exportingPdf}
+                    className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                    {exportingPdf ? 'Exporting PDF...' : 'Export PDF'}
+                </button>
+                <button
+                    type="button"
+                    onClick={handlePrint}
+                    disabled={!report}
+                    className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                    Print / Save as PDF
+                </button>
             </div>
 
             {exportStatus && (

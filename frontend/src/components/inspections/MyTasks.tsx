@@ -42,16 +42,6 @@ export default function MyTasks({
 
     return (
         <div className="space-y-6">
-            <div>
-                <p className="text-sm text-slate-500">Employee Workspace</p>
-                <h1 className="mt-1 text-2xl font-bold text-slate-900">
-                    My Tasks
-                </h1>
-                <p className="mt-1 text-sm text-slate-500">
-                    Complete your assigned work and submit photo evidence.
-                </p>
-            </div>
-
             {uiStateMode !== 'normal' ? (
                 <ScreenState
                     kind={uiStateMode}
@@ -71,7 +61,6 @@ export default function MyTasks({
                 />
             ) : (
             <>
-
             <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-4">
                 <div className="rounded-lg bg-blue-50 p-2 text-blue-600">
                     <ClipboardList className="h-5 w-5" />

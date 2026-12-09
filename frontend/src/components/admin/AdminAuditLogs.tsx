@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { RefreshCw, ScrollText, Search } from 'lucide-react'
+import { RefreshCw, Search } from 'lucide-react'
 import {
   getAdminAuditLogsApi,
   getStoredAccessToken,
@@ -52,19 +52,10 @@ export default function AdminAuditLogs() {
 
   return (
     <div className="space-y-6 pb-8">
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-indigo-100 bg-white p-6 shadow-xs">
-        <div className="flex items-center gap-3.5">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600">
-            <ScrollText className="h-6 w-6" />
-          </div>
-          <div>
-            <h2 className="text-xl font-bold text-slate-900">Audit Logs</h2>
-            <p className="text-sm text-slate-500">
-              Immutable trail of user provisioning, policy updates, inspection reviews, and agent runs ({total} entries)
-            </p>
-          </div>
-        </div>
-
+      <div className="flex items-center justify-between gap-3">
+        <span className="text-xs font-medium text-slate-500">
+          {total} entries recorded
+        </span>
         <button
           type="button"
           onClick={() => fetchLogs(entityFilter)}

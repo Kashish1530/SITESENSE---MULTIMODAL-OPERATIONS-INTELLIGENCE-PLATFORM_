@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Bell, CheckCircle2, Lock, Settings, Shield } from 'lucide-react'
+import { Bell, CheckCircle2, Lock, Shield } from 'lucide-react'
 
 type AdminSettingsState = {
   organizationName: string
@@ -43,20 +43,6 @@ export default function AdminSettings() {
 
   return (
     <div className="space-y-6 pb-8">
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-indigo-100 bg-white p-6 shadow-xs">
-        <div className="flex items-center gap-3.5">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600">
-            <Settings className="h-6 w-6" />
-          </div>
-          <div>
-            <h2 className="text-xl font-bold text-slate-900">Settings</h2>
-            <p className="text-sm text-slate-500">
-              Configure organization governance, compliance escalation thresholds, and notification defaults
-            </p>
-          </div>
-        </div>
-      </div>
-
       {savedMessage && (
         <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-800">
           <CheckCircle2 className="h-4 w-4" />

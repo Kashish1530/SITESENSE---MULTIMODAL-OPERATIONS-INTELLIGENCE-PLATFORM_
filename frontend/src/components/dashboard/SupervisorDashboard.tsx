@@ -1,4 +1,5 @@
 
+import { useState } from 'react'
 import {
     Activity,
     AlertTriangle,
@@ -11,6 +12,8 @@ import {
     type DemoUser,
 } from '../../data/users'
 import MetricCard from './MetricCard'
+import ScreenState from '../common/ScreenState'
+import { useUiState } from '../../contexts/UiStateContext'
 
 type SupervisorDashboardProps = {
     currentUser: DemoUser
@@ -28,6 +31,8 @@ export default function SupervisorDashboard({
     currentUser,
     users,
 }: SupervisorDashboardProps) {
+    const { mode: uiStateMode, resetMode } = useUiState()
+    const [inspectionStatusFilter, setInspectionStatusFilter] = useState<'all' | 'Passed' | 'Review'>('all')
     const site = getDemoSite(currentUser.siteId)
 
     const managers = users.filter(
@@ -139,6 +144,45 @@ export default function SupervisorDashboard({
         success: CheckCircle2,
         warning: AlertTriangle,
         info: Activity,
+    }
+
+    const visibleSiteInspections = siteInspections.filter(
+        item => inspectionStatusFilter === 'all' || item.status === inspectionStatusFilter,
+    )
+
+    if (uiStateMode !== 'normal') {
+        return (
+            <div className="space-y-6 pb-8">
+                <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
+                    Site Supervisor Workspace
+                </h1>
+                <ScreenState
+                    kind={uiStateMode}
+                    title={
+                        uiStateMode === 'loading'
+                            ? 'Loading site compliance telemetry...'
+                            : uiStateMode === 'empty'
+                              ? 'No site inspections recorded yet'
+                              : uiStateMode === 'no_results'
+                                ? 'No site inspections match selected filter'
+                                : uiStateMode === 'service_unavailable'
+                                  ? 'Site telemetry service unavailable'
+                                  : 'Supervisor workspace permission denied'
+                    }
+                    actionLabel={
+                        uiStateMode === 'no_results'
+                            ? 'Clear filter'
+                            : uiStateMode === 'service_unavailable'
+                              ? 'Retry'
+                              : 'Return to live view'
+                    }
+                    onAction={() => {
+                        setInspectionStatusFilter('all')
+                        resetMode()
+                    }}
+                />
+            </div>
+        )
     }
 
     return (
@@ -275,13 +319,25 @@ export default function SupervisorDashboard({
             {/* Site inspections and activity */}
             <section className="grid grid-cols-1 gap-5 xl:grid-cols-3">
                 <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs xl:col-span-2">
-                    <div className="border-b border-slate-100 px-6 py-4">
-                        <h2 className="text-lg font-bold text-slate-900">
-                            Recent Site Inspections
-                        </h2>
-                        <p className="mt-0.5 text-xs text-slate-500">
-                            Latest inspection records for your site
-                        </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-6 py-4">
+                        <div>
+                            <h2 className="text-lg font-bold text-slate-900">
+                                Recent Site Inspections
+                            </h2>
+                            <p className="mt-0.5 text-xs text-slate-500">
+                                Latest inspection records for your site
+                            </p>
+                        </div>
+                        <select
+                            aria-label="Filter site inspections"
+                            value={inspectionStatusFilter}
+                            onChange={e => setInspectionStatusFilter(e.target.value as any)}
+                            className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700"
+                        >
+                            <option value="all">All statuses</option>
+                            <option value="Passed">Passed</option>
+                            <option value="Review">Review</option>
+                        </select>
                     </div>
 
                     <div className="overflow-x-auto">
@@ -294,7 +350,19 @@ export default function SupervisorDashboard({
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-100">
-                                {siteInspections.map((inspection) => (
+                                {visibleSiteInspections.length === 0 ? (
+                                    <tr>
+                                        <td colSpan={3} className="p-4">
+                                            <ScreenState
+                                                kind="no_results"
+                                                compact
+                                                actionLabel="Clear filter"
+                                                onAction={() => setInspectionStatusFilter('all')}
+                                            />
+                                        </td>
+                                    </tr>
+                                ) : (
+                                    visibleSiteInspections.map((inspection) => (
                                     <tr key={inspection.id} className="transition hover:bg-slate-50/70">
                                         <td className="px-6 py-3.5">
                                             <p className="font-semibold text-slate-900">
@@ -313,7 +381,7 @@ export default function SupervisorDashboard({
                                             </span>
                                         </td>
                                     </tr>
-                                ))}
+                                )))}
                             </tbody>
                         </table>
                     </div>

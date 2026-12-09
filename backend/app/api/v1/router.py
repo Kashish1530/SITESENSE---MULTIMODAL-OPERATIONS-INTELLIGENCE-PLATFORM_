@@ -10,12 +10,15 @@ from app.api.v1.endpoints import (
     jobs,
     media,
     modules,
+    notifications,
+    platform,
     policies,  # harsh changes
     reports,
     reviews,
     rules,
     sites,
     tickets,
+    traces,
     zones,
 )
 
@@ -41,12 +44,13 @@ api_router.include_router(findings.router, prefix="/findings", tags=["Compliance
 api_router.include_router(chat.router, prefix="/chat", tags=["Intelligence Chat"])
 api_router.include_router(reviews.router, prefix="/reviews", tags=["Human Review Queue"])
 api_router.include_router(reports.router, prefix="/reports", tags=["Inspection Reports"])
+api_router.include_router(notifications.router, prefix="/notifications", tags=["Notifications"])
+api_router.include_router(traces.router, prefix="/traces", tags=["End-to-End Tracing"])
 api_router.include_router(admin.router, prefix="/admin", tags=["Admin & System Audit"])
+api_router.include_router(platform.router, prefix="/platform", tags=["Platform Super Admin"])
 
 # Domain & Orchestration Engines
 api_router.include_router(rules.router, prefix="/rules", tags=["Compliance Rules"])
 api_router.include_router(zones.router, prefix="/zones", tags=["Zone Engine & Geometries"])
 api_router.include_router(tickets.router, prefix="/tickets", tags=["Tickets & Approvals"])
-
-# Company Admin invitation delivery & activation
 api_router.include_router(invitations.router, tags=["Company Invitations"])

@@ -23,7 +23,7 @@ def setup_logging(log_level: str = "INFO") -> None:
     level = getattr(logging, log_level.upper(), logging.INFO)
 
     log_format = "%(asctime)s | %(levelname)-7s | %(name)s | %(correlation_id)s%(message)s"
-    date_format = "%Y-%m-%d %H:%M:%S"
+    date_format = "%d-%m-%Y %H:%M:%S"
 
     formatter = StructuredFormatter(log_format, date_format)
 

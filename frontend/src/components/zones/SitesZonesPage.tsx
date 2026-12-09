@@ -1,28 +1,41 @@
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-    Building2,
+    AlertCircle,
     Camera,
     Check,
     ChevronDown,
     Clock3,
+    Plus,
     RotateCcw,
     Save,
     ShieldCheck,
 } from 'lucide-react'
 
 import { DEMO_SITES, type DemoSite, type DemoUser } from '../../data/users'
-import { getSitesApi } from '../../api/client'
+import { formatStandardDateTime } from '../../data/platformSettings'
+import {
+    deleteZoneApi,
+    getSitesApi,
+    getStoredAccessToken,
+    getZonesApi,
+    saveZoneApi,
+    updateZoneApi,
+} from '../../api/client'
 import BackgroundAssetEditor from './BackgroundAssetEditor'
 import ZoneDrawingEditor from './ZoneDrawingEditor'
+import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
+import { useUiState } from '../../contexts/UiStateContext'
 import {
     DEMO_MODEL_COMPATIBILITY,
     createWorkingCopy,
     createClassSnapshots,
     discardWorkingCopy,
+    fromBackendClassName,
     getAvailableDetectionClasses,
     replaceBackground,
     saveWorkingCopy,
+    toBackendClassName,
     updateWorkingCopy,
     type BackgroundAsset,
     type CountingLineDefinition,
@@ -43,8 +56,9 @@ export type DemoCamera = {
     status: 'online' | 'offline'
 }
 
-function createConfigurationsForSites(sites: DemoSite[]): ZoneConfiguration[] {
-    return sites.flatMap(site => [
+function createDefaultCameraConfigsForSite(site: DemoSite): ZoneConfiguration[] {
+    const now = new Date().toISOString()
+    return [
         {
             id: `CONFIG-${site.id}-CAM-01`,
             siteId: site.id,
@@ -56,8 +70,8 @@ function createConfigurationsForSites(sites: DemoSite[]): ZoneConfiguration[] {
             zones: [],
             countingLines: [],
             detectionClasses: [],
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
+            createdAt: now,
+            updatedAt: now,
         },
         {
             id: `CONFIG-${site.id}-CAM-02`,
@@ -70,18 +84,35 @@ function createConfigurationsForSites(sites: DemoSite[]): ZoneConfiguration[] {
             zones: [],
             countingLines: [],
             detectionClasses: [],
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
+            createdAt: now,
+            updatedAt: now,
         },
-    ])
+    ]
+}
+
+function createConfigurationsForSites(sites: DemoSite[]): ZoneConfiguration[] {
+    return sites.flatMap(createDefaultCameraConfigsForSite)
+}
+
+function parseCoordinatePoints(rawCoords: unknown): Array<{ x: number; y: number }> {
+    if (!Array.isArray(rawCoords)) return []
+    return rawCoords
+        .map(pt => {
+            if (Array.isArray(pt) && pt.length >= 2) {
+                return { x: Number(pt[0]), y: Number(pt[1]) }
+            }
+            if (pt && typeof pt === 'object' && 'x' in pt && 'y' in pt) {
+                return { x: Number((pt as any).x), y: Number((pt as any).y) }
+            }
+            return null
+        })
+        .filter((pt): pt is { x: number; y: number } =>
+            pt !== null && Number.isFinite(pt.x) && Number.isFinite(pt.y),
+        )
 }
 
 function formatDate(value: string): string {
-    const date = new Date(value)
-
-    if (Number.isNaN(date.getTime())) return 'Not available'
-
-    return date.toLocaleString()
+    return formatStandardDateTime(value, 'Not available')
 }
 
 export default function SitesZonesPage({ currentUser }: Props) {
@@ -89,23 +120,52 @@ export default function SitesZonesPage({ currentUser }: Props) {
     const canEdit = isAdmin
 
     const [loadedSites, setLoadedSites] = useState<DemoSite[]>([])
+    const [customCamerasBySite, setCustomCamerasBySite] = useState<Record<string, DemoCamera[]>>({})
+    const [showAddCameraForm, setShowAddCameraForm] = useState(false)
+    const [newCameraName, setNewCameraName] = useState('')
+    const [isSaving, setIsSaving] = useState(false)
+    const [isLoadingZones, setIsLoadingZones] = useState(false)
+    const [zoneLoadError, setZoneLoadError] = useState<ClassifiedApiError | null>(null)
+    const [retryNonce, setRetryNonce] = useState(0)
+    const [saveMessage, setSaveMessage] = useState('')
+    const [saveError, setSaveError] = useState('')
+    const persistedIdsRef = useRef<Record<string, Set<string>>>({})
+    const { mode: uiStateMode, resetMode } = useUiState()
 
     useEffect(() => {
+        if (!getStoredAccessToken()) return
         getSitesApi()
             .then(sites => {
                 if (Array.isArray(sites) && sites.length > 0) {
-                    setLoadedSites(sites.map((s: any) => ({
+                    const mappedSites: DemoSite[] = sites.map((s: any) => ({
                         id: s.id,
                         name: s.name,
                         region: s.region || 'Default Region',
                         type: s.type,
                         location: s.location,
                         active: s.active !== false,
-                    })))
+                    }))
+                    setLoadedSites(mappedSites)
+                    setConfigurations(prev => {
+                        const existingCameraIds = new Set(prev.map(c => c.cameraId))
+                        const additions = mappedSites.flatMap(site =>
+                            createDefaultCameraConfigsForSite(site).filter(
+                                cfg => !existingCameraIds.has(cfg.cameraId),
+                            ),
+                        )
+                        return additions.length > 0 ? [...prev, ...additions] : prev
+                    })
                 }
             })
-            .catch(() => { })
-    }, [])
+            .catch(err => {
+                setZoneLoadError(
+                    classifyApiError(
+                        err,
+                        'Site catalog service is temporarily unavailable.',
+                    ),
+                )
+            })
+    }, [retryNonce])
 
     const availableSites = useMemo(() => {
         const sites = loadedSites.length > 0 ? loadedSites : DEMO_SITES
@@ -132,7 +192,7 @@ export default function SitesZonesPage({ currentUser }: Props) {
     const cameras = useMemo(() => {
         const currentSite = availableSites.find(s => s.id === selectedSiteId)
         if (!currentSite) return []
-        return [
+        const baseCameras: DemoCamera[] = [
             {
                 id: `${currentSite.id}-CAM-01`,
                 siteId: currentSite.id,
@@ -148,7 +208,10 @@ export default function SitesZonesPage({ currentUser }: Props) {
                 status: 'online' as const,
             },
         ]
-    }, [availableSites, selectedSiteId])
+        const extra = customCamerasBySite[currentSite.id] ?? []
+        const seen = new Set(baseCameras.map(c => c.id))
+        return [...baseCameras, ...extra.filter(c => !seen.has(c.id))]
+    }, [availableSites, selectedSiteId, customCamerasBySite])
 
     const [selectedCameraId, setSelectedCameraId] = useState<string>(() =>
         `${initialSiteId}-CAM-01`
@@ -159,6 +222,164 @@ export default function SitesZonesPage({ currentUser }: Props) {
             setSelectedCameraId(cameras[0].id)
         }
     }, [cameras, selectedCameraId])
+
+    // Hydrate saved polygon zones & counting lines from backend whenever authenticated & site changes
+    useEffect(() => {
+        const token = getStoredAccessToken()
+        const currentSite = availableSites.find(s => s.id === selectedSiteId)
+        if (!token || !currentSite) return
+
+        let cancelled = false
+        setIsLoadingZones(true)
+        setZoneLoadError(null)
+        getZonesApi(selectedSiteId)
+            .then(summary => {
+                if (cancelled) return
+                const backendZones = Array.isArray(summary?.zones) ? summary.zones : []
+                const backendLines = Array.isArray(summary?.lines) ? summary.lines : []
+                const defaultCamId = `${selectedSiteId}-CAM-01`
+
+                const zonesByCamera = new Map<string, ZoneDefinition[]>()
+                const linesByCamera = new Map<string, CountingLineDefinition[]>()
+                const classIdsByCamera = new Map<string, Set<string>>()
+                const backendIdsByCamera = new Map<string, Set<string>>()
+                const discoveredCameraIds = new Set<string>()
+
+                const ensureCamBucket = (camId: string) => {
+                    if (!zonesByCamera.has(camId)) zonesByCamera.set(camId, [])
+                    if (!linesByCamera.has(camId)) linesByCamera.set(camId, [])
+                    if (!classIdsByCamera.has(camId)) classIdsByCamera.set(camId, new Set())
+                    if (!backendIdsByCamera.has(camId)) backendIdsByCamera.set(camId, new Set())
+                }
+
+                for (const bz of backendZones) {
+                    const camId = (bz.camera_id && String(bz.camera_id).trim()) || defaultCamId
+                    discoveredCameraIds.add(camId)
+                    ensureCamBucket(camId)
+                    const uiClassIds = (Array.isArray(bz.applicable_classes) ? bz.applicable_classes : [])
+                        .map((c: string) => fromBackendClassName(String(c)))
+                        .filter((c: string | undefined): c is string => Boolean(c))
+                    uiClassIds.forEach((cid: string) => classIdsByCamera.get(camId)!.add(cid))
+                    backendIdsByCamera.get(camId)!.add(String(bz.id))
+                    zonesByCamera.get(camId)!.push({
+                        id: String(bz.id),
+                        name: bz.name,
+                        description: bz.rules_config?.description,
+                        points: parseCoordinatePoints(bz.coordinates),
+                        detectionClassIds: uiClassIds,
+                        enabled: bz.is_active !== false,
+                    })
+                }
+
+                for (const bl of backendLines) {
+                    const camId = (bl.camera_id && String(bl.camera_id).trim()) || defaultCamId
+                    discoveredCameraIds.add(camId)
+                    ensureCamBucket(camId)
+                    const pts = parseCoordinatePoints(bl.coordinates)
+                    if (pts.length < 2) continue
+                    const uiClassIds = (Array.isArray(bl.applicable_classes) ? bl.applicable_classes : [])
+                        .map((c: string) => fromBackendClassName(String(c)))
+                        .filter((c: string | undefined): c is string => Boolean(c))
+                    uiClassIds.forEach((cid: string) => classIdsByCamera.get(camId)!.add(cid))
+                    backendIdsByCamera.get(camId)!.add(String(bl.id))
+                    const dir = bl.rules_config?.direction
+                    linesByCamera.get(camId)!.push({
+                        id: String(bl.id),
+                        name: bl.name,
+                        start: pts[0],
+                        end: pts[1],
+                        direction: dir === 'forward' || dir === 'backward' ? dir : 'both',
+                        ...(uiClassIds.length > 0 ? { detectionClassIds: uiClassIds } : {}),
+                        enabled: bl.is_active !== false,
+                    })
+                }
+
+                for (const [camId, idSet] of backendIdsByCamera.entries()) {
+                    persistedIdsRef.current[camId] = idSet
+                }
+
+                // Register any custom camera_ids discovered in DB
+                const customDiscovered: DemoCamera[] = []
+                for (const camId of discoveredCameraIds) {
+                    if (camId !== `${selectedSiteId}-CAM-01` && camId !== `${selectedSiteId}-CAM-02`) {
+                        customDiscovered.push({
+                            id: camId,
+                            siteId: selectedSiteId,
+                            name: camId,
+                            location: 'Configured Camera',
+                            status: 'online',
+                        })
+                    }
+                }
+                if (customDiscovered.length > 0) {
+                    setCustomCamerasBySite(prev => {
+                        const existing = prev[selectedSiteId] ?? []
+                        const existingIds = new Set(existing.map(c => c.id))
+                        const merged = [...existing, ...customDiscovered.filter(c => !existingIds.has(c.id))]
+                        return { ...prev, [selectedSiteId]: merged }
+                    })
+                }
+
+                setConfigurations(prev => {
+                    const now = new Date().toISOString()
+                    const existingByCam = new Map(prev.map(c => [c.cameraId, c]))
+                    for (const camId of discoveredCameraIds) {
+                        if (!existingByCam.has(camId)) {
+                            existingByCam.set(camId, {
+                                id: `CONFIG-${camId}`,
+                                siteId: selectedSiteId,
+                                siteName: currentSite.name,
+                                cameraId: camId,
+                                cameraName: camId,
+                                modelVersion: 'demo-model-v1',
+                                background: null,
+                                zones: [],
+                                countingLines: [],
+                                detectionClasses: [],
+                                createdAt: now,
+                                updatedAt: now,
+                            })
+                        }
+                    }
+
+                    return Array.from(existingByCam.values()).map(cfg => {
+                        if (cfg.siteId !== selectedSiteId) return cfg
+                        if (!discoveredCameraIds.has(cfg.cameraId)) return cfg
+                        const camClassIds = Array.from(classIdsByCamera.get(cfg.cameraId) ?? [])
+                        const mergedClassIds = Array.from(
+                            new Set([
+                                ...cfg.detectionClasses.map(c => c.id),
+                                ...camClassIds,
+                            ]),
+                        )
+                        return {
+                            ...cfg,
+                            zones: zonesByCamera.get(cfg.cameraId) ?? [],
+                            countingLines: linesByCamera.get(cfg.cameraId) ?? [],
+                            detectionClasses: createClassSnapshots(mergedClassIds, cfg.modelVersion),
+                            updatedAt: now,
+                        }
+                    })
+                })
+            })
+            .catch(err => {
+                if (!cancelled) {
+                    setZoneLoadError(
+                        classifyApiError(
+                            err,
+                            'Zone configuration service is temporarily unavailable.',
+                        ),
+                    )
+                }
+            })
+            .finally(() => {
+                if (!cancelled) setIsLoadingZones(false)
+            })
+
+        return () => {
+            cancelled = true
+        }
+    }, [selectedSiteId, availableSites, retryNonce])
 
     const selectedConfiguration = configurations.find(
         item => item.cameraId === selectedCameraId,
@@ -192,6 +413,8 @@ export default function SitesZonesPage({ currentUser }: Props) {
 
         setSelectedCameraId(cameraId)
         setWorkingCopy(null)
+        setSaveMessage('')
+        setSaveError('')
     }
 
     const selectSite = (siteId: string) => {
@@ -203,13 +426,67 @@ export default function SitesZonesPage({ currentUser }: Props) {
         )
 
         setSelectedSiteId(siteId)
-        setSelectedCameraId(firstCamera?.id ?? '')
+        setSelectedCameraId(firstCamera?.id ?? `${siteId}-CAM-01`)
         setWorkingCopy(null)
+        setSaveMessage('')
+        setSaveError('')
+    }
+
+    const handleAddCamera = () => {
+        const trimmed = newCameraName.trim()
+        const currentSite = availableSites.find(s => s.id === selectedSiteId)
+        if (!trimmed || !currentSite || !canEdit) return
+        if (!confirmLeavingEditor()) return
+
+        const slug = trimmed
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/(^-|-$)/g, '') || `cam-${Date.now()}`
+        const cameraId = `${currentSite.id}-${slug}`.slice(0, 90)
+
+        if (!cameras.some(c => c.id === cameraId)) {
+            const newCam: DemoCamera = {
+                id: cameraId,
+                siteId: currentSite.id,
+                name: trimmed,
+                location: 'Custom Camera',
+                status: 'online',
+            }
+            setCustomCamerasBySite(prev => ({
+                ...prev,
+                [currentSite.id]: [...(prev[currentSite.id] ?? []), newCam],
+            }))
+            const now = new Date().toISOString()
+            setConfigurations(prev => [
+                ...prev,
+                {
+                    id: `CONFIG-${cameraId}`,
+                    siteId: currentSite.id,
+                    siteName: currentSite.name,
+                    cameraId,
+                    cameraName: trimmed,
+                    modelVersion: 'demo-model-v1',
+                    background: null,
+                    zones: [],
+                    countingLines: [],
+                    detectionClasses: [],
+                    createdAt: now,
+                    updatedAt: now,
+                },
+            ])
+        }
+
+        setSelectedCameraId(cameraId)
+        setWorkingCopy(null)
+        setNewCameraName('')
+        setShowAddCameraForm(false)
     }
 
     const beginEditing = () => {
         if (!selectedConfiguration || !canEdit) return
 
+        setSaveMessage('')
+        setSaveError('')
         setWorkingCopy(createWorkingCopy(selectedConfiguration))
     }
 
@@ -294,22 +571,127 @@ export default function SitesZonesPage({ currentUser }: Props) {
         })
     }
 
-    const handleSave = () => {
+    const handleSave = async () => {
         if (!workingCopy || !canEdit) return
 
-        const savedState = saveWorkingCopy(
-            workingCopy,
-            new Date().toISOString(),
-        )
+        const token = getStoredAccessToken()
+        const currentConfig = workingCopy.working
+        setSaveError('')
+        setSaveMessage('')
 
-        setConfigurations(previous => previous.map(configuration =>
-            configuration.id === savedState.saved.id
-                ? savedState.saved
-                : configuration,
-        ))
+        if (!token) {
+            const savedState = saveWorkingCopy(
+                workingCopy,
+                new Date().toISOString(),
+            )
+            setConfigurations(previous => previous.map(configuration =>
+                configuration.id === savedState.saved.id
+                    ? savedState.saved
+                    : configuration,
+            ))
+            setWorkingCopy(null)
+            return
+        }
 
-        // The saved configuration is now the source of truth.
-        setWorkingCopy(null)
+        setIsSaving(true)
+        try {
+            const camId = currentConfig.cameraId
+            const prevIds = persistedIdsRef.current[camId] ?? new Set<string>()
+            const nextPersistedIds = new Set<string>()
+            const defaultCameraClasses = currentConfig.detectionClasses.map(c =>
+                toBackendClassName(c.id),
+            )
+
+            const syncedZones: ZoneDefinition[] = []
+            for (const zone of currentConfig.zones) {
+                const payload = {
+                    site_id: currentConfig.siteId,
+                    camera_id: camId,
+                    name: zone.name,
+                    zone_type: 'polygon' as const,
+                    coordinates: zone.points.map(p => [
+                        Number(p.x.toFixed(2)),
+                        Number(p.y.toFixed(2)),
+                    ]),
+                    applicable_classes: zone.detectionClassIds.map(toBackendClassName),
+                    rules_config: {
+                        coordinate_space: 'normalized_100',
+                        clear_required: true,
+                        zone_type: 'exclusion',
+                        ...(zone.description ? { description: zone.description } : {}),
+                    },
+                    is_active: zone.enabled,
+                }
+                const saved = prevIds.has(zone.id)
+                    ? await updateZoneApi(zone.id, payload)
+                    : await saveZoneApi(payload)
+                const savedId = String(saved.id)
+                nextPersistedIds.add(savedId)
+                syncedZones.push({ ...zone, id: savedId })
+            }
+
+            const syncedLines: CountingLineDefinition[] = []
+            for (const line of currentConfig.countingLines) {
+                const lineClasses = line.detectionClassIds?.length
+                    ? line.detectionClassIds.map(toBackendClassName)
+                    : defaultCameraClasses
+                const payload = {
+                    site_id: currentConfig.siteId,
+                    camera_id: camId,
+                    name: line.name,
+                    zone_type: 'counting_line' as const,
+                    coordinates: [
+                        [Number(line.start.x.toFixed(2)), Number(line.start.y.toFixed(2))],
+                        [Number(line.end.x.toFixed(2)), Number(line.end.y.toFixed(2))],
+                    ],
+                    applicable_classes: lineClasses,
+                    rules_config: {
+                        coordinate_space: 'normalized_100',
+                        direction: line.direction,
+                    },
+                    is_active: line.enabled,
+                }
+                const saved = prevIds.has(line.id)
+                    ? await updateZoneApi(line.id, payload)
+                    : await saveZoneApi(payload)
+                const savedId = String(saved.id)
+                nextPersistedIds.add(savedId)
+                syncedLines.push({ ...line, id: savedId })
+            }
+
+            for (const oldId of prevIds) {
+                if (!nextPersistedIds.has(oldId)) {
+                    await deleteZoneApi(oldId)
+                }
+            }
+
+            persistedIdsRef.current[camId] = nextPersistedIds
+
+            const syncedWorkingCopy: ZoneConfigurationWorkingCopy = {
+                ...workingCopy,
+                working: {
+                    ...currentConfig,
+                    zones: syncedZones,
+                    countingLines: syncedLines,
+                },
+            }
+            const savedState = saveWorkingCopy(
+                syncedWorkingCopy,
+                new Date().toISOString(),
+            )
+
+            setConfigurations(previous => previous.map(configuration =>
+                configuration.id === savedState.saved.id
+                    ? savedState.saved
+                    : configuration,
+            ))
+            setWorkingCopy(null)
+            setSaveMessage('Configuration saved and active in the detection pipeline.')
+        } catch (err: any) {
+            setSaveError(err?.message || 'Failed to save zone configuration to backend.')
+        } finally {
+            setIsSaving(false)
+        }
     }
 
     const handleDiscard = () => {
@@ -319,34 +701,82 @@ export default function SitesZonesPage({ currentUser }: Props) {
         setWorkingCopy(null)
     }
 
+    if (uiStateMode !== 'normal') {
+        return (
+            <div className="space-y-6">
+                <h1 className="text-2xl font-bold text-slate-900">
+                    Sites &amp; Zones
+                </h1>
+                <ScreenState
+                    kind={uiStateMode}
+                    title={
+                        uiStateMode === 'loading'
+                            ? 'Loading camera zones and counting lines...'
+                            : uiStateMode === 'empty'
+                              ? 'No zones or cameras configured yet'
+                              : uiStateMode === 'no_results'
+                                ? 'No zones match the selected camera'
+                                : uiStateMode === 'service_unavailable'
+                                  ? 'Zone configuration service unavailable'
+                                  : 'Zone editor permission denied'
+                    }
+                    actionLabel={
+                        uiStateMode === 'service_unavailable'
+                            ? 'Retry'
+                            : 'Return to live view'
+                    }
+                    onAction={() => {
+                        resetMode()
+                        if (uiStateMode === 'service_unavailable') {
+                            setRetryNonce(n => n + 1)
+                        }
+                    }}
+                />
+            </div>
+        )
+    }
+
     if (!availableSites.length) {
         return (
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-6">
-                <h2 className="font-semibold text-amber-900">
-                    No assigned site
-                </h2>
-                <p className="mt-1 text-sm text-amber-800">
-                    Your account does not currently have an assigned site.
-                </p>
-            </div>
+            <ScreenState
+                kind="empty"
+                title="No assigned site"
+                description="Your account does not currently have an assigned site."
+            />
         )
     }
 
     return (
         <div className="space-y-6">
-            <div className="flex flex-wrap items-start justify-between gap-4">
-                <div>
-                    <div className="flex items-center gap-2">
-                        <Building2 className="h-6 w-6 text-indigo-600" />
-                        <h1 className="text-2xl font-bold text-slate-900">
-                            Sites &amp; Zones
-                        </h1>
-                    </div>
-                    <p className="mt-1 text-sm text-slate-500">
-                        Configure camera detection areas and counting rules.
-                    </p>
-                </div>
-
+            {zoneLoadError && (
+                <ScreenState
+                    kind={zoneLoadError.kind}
+                    compact
+                    title={
+                        zoneLoadError.kind === 'permission_denied'
+                            ? 'Permission denied for site zones'
+                            : 'Zone configuration service unavailable'
+                    }
+                    description={zoneLoadError.message}
+                    actionLabel={
+                        zoneLoadError.kind === 'service_unavailable' ? 'Retry' : undefined
+                    }
+                    onAction={
+                        zoneLoadError.kind === 'service_unavailable'
+                            ? () => setRetryNonce(n => n + 1)
+                            : undefined
+                    }
+                />
+            )}
+            {isLoadingZones && (
+                <ScreenState
+                    kind="loading"
+                    compact
+                    title="Syncing site zones & counting lines..."
+                    description="Fetching saved polygons and counting rules from backend config."
+                />
+            )}
+            <div className="flex justify-end">
                 <span className="inline-flex items-center gap-2 rounded-full bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-600">
                     <ShieldCheck className="h-4 w-4" />
                     {canEdit ? 'Admin · Edit access' : 'Supervisor · View only'}
@@ -374,25 +804,70 @@ export default function SitesZonesPage({ currentUser }: Props) {
                     </span>
                 </label>
 
-                <label className="block">
-                    <span className="mb-2 block text-sm font-medium text-slate-700">
-                        Camera
-                    </span>
-                    <span className="relative block">
-                        <select
-                            value={selectedCameraId}
-                            onChange={event => selectCamera(event.target.value)}
-                            className="w-full appearance-none rounded-lg border border-slate-300 bg-white px-3 py-2.5 pr-9 text-sm text-slate-800 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
-                        >
-                            {cameras.map(camera => (
-                                <option key={camera.id} value={camera.id}>
-                                    {camera.name}
-                                </option>
-                            ))}
-                        </select>
-                        <ChevronDown className="pointer-events-none absolute right-3 top-3 h-4 w-4 text-slate-400" />
-                    </span>
-                </label>
+                <div>
+                    <label className="block">
+                        <span className="mb-2 block text-sm font-medium text-slate-700">
+                            Camera
+                        </span>
+                        <span className="relative block">
+                            <select
+                                value={selectedCameraId}
+                                onChange={event => selectCamera(event.target.value)}
+                                className="w-full appearance-none rounded-lg border border-slate-300 bg-white px-3 py-2.5 pr-9 text-sm text-slate-800 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                            >
+                                {cameras.map(camera => (
+                                    <option key={camera.id} value={camera.id}>
+                                        {camera.name}
+                                    </option>
+                                ))}
+                            </select>
+                            <ChevronDown className="pointer-events-none absolute right-3 top-3 h-4 w-4 text-slate-400" />
+                        </span>
+                    </label>
+                    {canEdit && (
+                        <div className="mt-2">
+                            {!showAddCameraForm ? (
+                                <button
+                                    type="button"
+                                    onClick={() => setShowAddCameraForm(true)}
+                                    className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-700"
+                                >
+                                    <Plus className="h-3.5 w-3.5" />
+                                    Add camera
+                                </button>
+                            ) : (
+                                <div className="mt-1 flex items-center gap-2">
+                                    <input
+                                        type="text"
+                                        value={newCameraName}
+                                        onChange={e => setNewCameraName(e.target.value)}
+                                        placeholder="e.g. Loading Dock Cam 03"
+                                        aria-label="New camera name"
+                                        className="flex-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-800 outline-none focus:border-indigo-500"
+                                    />
+                                    <button
+                                        type="button"
+                                        onClick={handleAddCamera}
+                                        disabled={!newCameraName.trim()}
+                                        className="rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                                    >
+                                        Create
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setShowAddCameraForm(false)
+                                            setNewCameraName('')
+                                        }}
+                                        className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-600 hover:bg-slate-50"
+                                    >
+                                        Cancel
+                                    </button>
+                                </div>
+                            )}
+                        </div>
+                    )}
+                </div>
             </section>
 
             {activeConfiguration && (
@@ -503,6 +978,35 @@ export default function SitesZonesPage({ currentUser }: Props) {
                             showPreview={false}
                         />
 
+                        {!activeConfiguration.background &&
+                            (activeConfiguration.zones.length > 0 ||
+                                activeConfiguration.countingLines.length > 0) && (
+                                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+                                    <p className="font-semibold text-slate-800">
+                                        Saved configuration loaded from backend
+                                    </p>
+                                    <p className="mt-0.5">
+                                        Attach a site image or video frame above to preview or edit{' '}
+                                        {activeConfiguration.zones.length} zone(s) and{' '}
+                                        {activeConfiguration.countingLines.length} counting line(s).
+                                    </p>
+                                    <ul className="mt-2 list-disc space-y-1 pl-4">
+                                        {activeConfiguration.zones.map(z => (
+                                            <li key={z.id}>
+                                                <span className="font-medium text-slate-800">{z.name}</span>
+                                                {' '}({z.points.length} vertices · {z.detectionClassIds.length} classes)
+                                            </li>
+                                        ))}
+                                        {activeConfiguration.countingLines.map(l => (
+                                            <li key={l.id}>
+                                                <span className="font-medium text-slate-800">{l.name}</span>
+                                                {' '}(Counting line · {l.direction})
+                                            </li>
+                                        ))}
+                                    </ul>
+                                </div>
+                            )}
+
                         {activeConfiguration.background && (
                             <ZoneDrawingEditor
                                 background={activeConfiguration.background}
@@ -533,11 +1037,11 @@ export default function SitesZonesPage({ currentUser }: Props) {
                                 </button>
                                 <button
                                     onClick={handleSave}
-                                    disabled={!workingCopy.hasUnsavedChanges}
+                                    disabled={!workingCopy.hasUnsavedChanges || isSaving}
                                     className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
                                 >
                                     <Save className="h-4 w-4" />
-                                    Save changes
+                                    {isSaving ? 'Saving...' : 'Save changes'}
                                 </button>
                             </div>
                         )}
@@ -554,6 +1058,20 @@ export default function SitesZonesPage({ currentUser }: Props) {
                         <p className="flex items-center gap-2 text-xs text-emerald-700">
                             <Check className="h-4 w-4" />
                             Working copy matches the saved configuration.
+                        </p>
+                    )}
+
+                    {saveMessage && (
+                        <p role="status" className="flex items-center gap-2 rounded-lg bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+                            <Check className="h-4 w-4" />
+                            {saveMessage}
+                        </p>
+                    )}
+
+                    {saveError && (
+                        <p role="alert" className="flex items-center gap-2 rounded-lg bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                            <AlertCircle className="h-4 w-4" />
+                            {saveError}
                         </p>
                     )}
                 </section>

@@ -22,6 +22,17 @@ type PlatformCompanyRequestsProps = {
   onRecordAuditEvent: (event: NewPlatformAuditEvent) => void
   dateFormat?: PlatformDateFormat
   now?: () => Date
+  isSynced?: boolean
+  onTransitionRequest?: (
+    request: PlatformCompanyRequest,
+    status: PlatformCompanyRequestStatus,
+    type: 'status_change' | 'information_requested' | 'rejection',
+    messageText?: string,
+  ) => Promise<PlatformCompanyRequest>
+  onRecordReminderRequest?: (
+    request: PlatformCompanyRequest,
+    days: ReminderMilestoneDays,
+  ) => Promise<PlatformCompanyRequest>
 }
 
 type RequestFilter = 'all' | PlatformCompanyRequestStatus
@@ -45,8 +56,11 @@ export default function PlatformCompanyRequests({
   requests,
   onRequestsChange,
   onRecordAuditEvent,
-  dateFormat = 'YYYY-MM-DD',
+  dateFormat = 'DD-MM-YYYY',
   now = () => new Date(),
+  isSynced = false,
+  onTransitionRequest,
+  onRecordReminderRequest,
 }: PlatformCompanyRequestsProps) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<RequestFilter>('all')
@@ -54,6 +68,7 @@ export default function PlatformCompanyRequests({
   const [messageAction, setMessageAction] = useState<MessageAction | null>(null)
   const [message, setMessage] = useState('')
   const [messageError, setMessageError] = useState('')
+  const [apiError, setApiError] = useState('')
 
   const counts = useMemo(() => Object.fromEntries(
     PLATFORM_COMPANY_REQUEST_STATUSES.map(status => [
@@ -78,7 +93,20 @@ export default function PlatformCompanyRequests({
     onRequestsChange(requests.map(request => request.id === requestId ? update(request) : request))
   }
 
-  function transition(request: PlatformCompanyRequest, status: PlatformCompanyRequestStatus, type: 'status_change' | 'rejection', messageText?: string) {
+  async function transition(request: PlatformCompanyRequest, status: PlatformCompanyRequestStatus, type: 'status_change' | 'rejection', messageText?: string) {
+    setApiError('')
+    if (onTransitionRequest) {
+      try {
+        const updated = await onTransitionRequest(request, status, type, messageText)
+        updateRequest(request.id, () => updated)
+        setMessageAction(null)
+        setMessage('')
+        setMessageError('')
+      } catch (err: any) {
+        setApiError(err?.message || 'Unable to update company request.')
+      }
+      return
+    }
     const date = toRequestDateKey(now())
     const action = status === 'under_review' ? 'request_marked_under_review'
       : status === 'approved' ? 'request_approved'
@@ -116,7 +144,7 @@ export default function PlatformCompanyRequests({
     setMessageError('')
   }
 
-  function submitMessageAction(event: FormEvent<HTMLFormElement>) {
+  async function submitMessageAction(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!selectedRequest || !messageAction) return
     const purpose = messageAction === 'information' ? 'information request' : 'rejection reason'
@@ -126,8 +154,25 @@ export default function PlatformCompanyRequests({
       return
     }
 
-    const date = toRequestDateKey(now())
     if (messageAction === 'information') {
+      if (onTransitionRequest) {
+        try {
+          const updated = await onTransitionRequest(
+            selectedRequest,
+            'more_information_required',
+            'information_requested',
+            message.trim(),
+          )
+          updateRequest(selectedRequest.id, () => updated)
+          setMessageAction(null)
+          setMessage('')
+          setMessageError('')
+        } catch (err: any) {
+          setApiError(err?.message || 'Unable to record information request.')
+        }
+        return
+      }
+      const date = toRequestDateKey(now())
       updateRequest(selectedRequest.id, request => ({
         ...request,
         status: 'more_information_required',
@@ -156,19 +201,29 @@ export default function PlatformCompanyRequests({
       setMessageError('')
       return
     }
-    transition(selectedRequest, 'rejected', 'rejection', message.trim())
+    await transition(selectedRequest, 'rejected', 'rejection', message.trim())
   }
 
-  function approveRequest(request: PlatformCompanyRequest) {
+  async function approveRequest(request: PlatformCompanyRequest) {
     if (!window.confirm(`Approve the request from ${request.companyName}? This will not create a company or invite a Company Admin.`)) return
-    transition(request, 'approved', 'status_change', 'Request approved in the demo workflow. No company or admin account was created.')
+    await transition(request, 'approved', 'status_change', 'Request approved in the demo workflow. No company or admin account was created.')
   }
 
-  function closeRequest(request: PlatformCompanyRequest) {
-    transition(request, 'closed', 'status_change', 'Request closed.')
+  async function closeRequest(request: PlatformCompanyRequest) {
+    await transition(request, 'closed', 'status_change', 'Request closed.')
   }
 
-  function recordReminder(request: PlatformCompanyRequest, days: ReminderMilestoneDays) {
+  async function recordReminder(request: PlatformCompanyRequest, days: ReminderMilestoneDays) {
+    setApiError('')
+    if (onRecordReminderRequest) {
+      try {
+        const updated = await onRecordReminderRequest(request, days)
+        updateRequest(request.id, () => updated)
+      } catch (err: any) {
+        setApiError(err?.message || 'Unable to record reminder milestone.')
+      }
+      return
+    }
     const referenceDate = now()
     const updated = recordCompanyRequestReminder(request, days, referenceDate)
     if (updated === request) return
@@ -290,8 +345,13 @@ export default function PlatformCompanyRequests({
           <h2 className="text-2xl font-bold tracking-tight text-slate-900">Company Requests</h2>
           <p className="mt-1 text-sm text-slate-500">Review and track demo company access requests.</p>
         </div>
-        <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">Demo-only data. Changes reset when the app reloads.</div>
+        <div className={`rounded-lg border px-3 py-2 text-xs font-medium ${isSynced ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
+          {isSynced
+            ? 'Synced with PostgreSQL & System Audit Log.'
+            : 'Demo-only data. Changes reset when the app reloads.'}
+        </div>
       </section>
+      {apiError && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{apiError}</p>}
 
       <section aria-label="Request status counts" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
         {PLATFORM_COMPANY_REQUEST_STATUSES.map(status => (

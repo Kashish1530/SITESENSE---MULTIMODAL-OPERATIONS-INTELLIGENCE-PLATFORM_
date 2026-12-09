@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import re
 from typing import List, Optional
 import uuid
 from sqlalchemy.orm import Session
@@ -32,14 +33,63 @@ class AuthService:
         return identifier.strip().lower()
 
     @classmethod
+    def _build_user_summary(cls, user: User) -> UserSummary:
+        ordered_sites: list[uuid.UUID] = []
+        for mem in getattr(user, "site_memberships", None) or []:
+            if mem.site_id not in ordered_sites:
+                ordered_sites.append(mem.site_id)
+
+        role_low = (user.role or "").strip().lower()
+        multi_site = role_low in ("admin", "super_admin", "supervisor", "reviewer")
+        primary_site_id = None if multi_site else (ordered_sites[0] if ordered_sites else None)
+
+        return UserSummary(
+            id=user.id,
+            user_id=user.id,
+            serial_no=user.serial_no,
+            first_name=user.first_name,
+            last_name=user.last_name,
+            name=user.name,
+            email=user.email,
+            role=user.role,
+            company_id=getattr(user, "company_id", None),
+            company_name=getattr(user, "company_name", None)
+            or (user.company.name if getattr(user, "company", None) else None),
+            site_id=primary_site_id,
+            site_ids=ordered_sites,
+            supervision=user.supervision,
+            gender=user.gender,
+            country=user.country,
+            state=user.state,
+            city=user.city,
+            pincode=user.pincode,
+            is_active=bool(user.is_active),
+            address=user.address if isinstance(user.address, dict) else None,
+            last_login_at=user.last_login_at,
+        )
+
+    @classmethod
     def authenticate_user(cls, db: Session, email: str, password: str) -> User:
-        """Authenticate user credentials and return the active User record."""
-        normalized_email = cls.normalize_login_identifier(email)
-        user = db.query(User).filter(User.email == normalized_email).first()
+        """Authenticate user credentials (email or serial employee ID) and return the active valid User."""
+        normalized = cls.normalize_login_identifier(email)
+        user = db.query(User).filter(User.email == normalized).first()
+        if not user and "@" not in normalized:
+            match = re.match(r"^(?:emp|adm|mgr|sup|rev|usr)-?0*(\d+)$", normalized)
+            if not match and normalized.isdigit():
+                match = re.match(r"^0*(\d+)$", normalized)
+            if match:
+                user = db.query(User).filter(User.serial_no == int(match.group(1))).first()
+
         if not user:
             logger.warning(f"Failed login attempt: email '{email}' not found")
             raise UnauthorizedError(
                 message="Invalid email or password",
+                detail={"field": "credentials"},
+            )
+
+        if (user.role or "").lower() == "super_admin":
+            raise UnauthorizedError(
+                message="Use the Platform Super Admin portal to sign in with this account.",
                 detail={"field": "credentials"},
             )
 
@@ -61,12 +111,14 @@ class AuthService:
 
     @classmethod
     def create_token_pair(cls, db: Session, user: User) -> TokenResponse:
-        """Issue access and refresh tokens, recording the refresh token in the database."""
+        """Issue access and refresh tokens, recording the refresh token and stamping last_login_at."""
+        now_utc = datetime.now(timezone.utc)
+        user.last_login_at = now_utc
+
         access_token = create_access_token(
             subject=user.id,
             email=user.email,
             role=user.role,
-            token_version=user.token_version,
         )
         refresh_token_str = create_refresh_token(subject=user.id)
 
@@ -83,13 +135,7 @@ class AuthService:
         )
         db.add(db_refresh_token)
         db.commit()
-
-        user_summary = UserSummary(
-            id=user.id,
-            name=user.name,
-            email=user.email,
-            role=user.role,
-        )
+        db.refresh(user)
 
         return TokenResponse(
             token=access_token,
@@ -97,7 +143,7 @@ class AuthService:
             refresh_token=refresh_token_str,
             token_type="bearer",
             expires_in_minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES,
-            user=user_summary,
+            user=cls._build_user_summary(user),
         )
 
     @classmethod
@@ -152,7 +198,6 @@ class AuthService:
             subject=user.id,
             email=user.email,
             role=user.role,
-            token_version=user.token_version,
         )
         new_refresh_token = create_refresh_token(subject=user.id)
         new_payload = decode_token(new_refresh_token)
@@ -199,7 +244,6 @@ class AuthService:
             raise BadRequestError(message="Current password does not match.")
 
         user.password_hash = hash_password(new_password)
-        user.token_version += 1
 
         # Revoke all active refresh tokens for this user
         db.query(RefreshToken).filter(

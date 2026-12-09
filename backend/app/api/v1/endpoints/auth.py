@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import Any, Dict, Optional
 from fastapi import APIRouter, Body, Depends, Request, status
 from sqlalchemy.orm import Session
 from app.api.deps import (
@@ -43,7 +43,7 @@ async def login(
     if "application/json" in content_type:
         try:
             body = await request.json()
-            email = body.get("email") or body.get("username")
+            email = body.get("email") or body.get("username") or body.get("identifier")
             password = body.get("password")
         except Exception:
             raise BadRequestError(message="Invalid JSON payload.")
@@ -108,12 +108,7 @@ def get_me(
     current_user: User = Depends(get_current_user),
 ) -> UserSummary:
     """Return authenticated caller identity."""
-    return UserSummary(
-        id=current_user.id,
-        name=current_user.name,
-        email=current_user.email,
-        role=current_user.role,
-    )
+    return AuthService._build_user_summary(current_user)
 
 
 @router.post(
@@ -168,3 +163,16 @@ def admin_only_endpoint(
         "user_id": str(current_user.id),
         "role": current_user.role,
     }
+
+
+@router.get(
+    "/quotas",
+    response_model=Dict[str, Any],
+    summary="Get Current User Rate Limit & Quota Status",
+    description="Returns remaining per-endpoint rate limits and daily quotas for the authenticated user.",
+)
+def get_my_quotas(current_user: User = Depends(get_current_user)) -> Dict[str, Any]:
+    """Return live per-user rate limit windows and daily quotas."""
+    from app.services.rate_limit_service import RateLimitService
+
+    return RateLimitService.get_user_status(f"user:{current_user.id}")

@@ -6,6 +6,7 @@ from app.models import (
     Base,
     ChatMessage,
     ChatSession,
+    Company,
     Detection,
     Extraction,
     Finding,
@@ -13,6 +14,7 @@ from app.models import (
     Job,
     Media,
     Notification,
+    ObstacleClassification,
     Policy,
     PolicyChunk,
     RefreshToken,
@@ -34,6 +36,7 @@ from app.models import (
 
 __all__ = [
     "Base",
+    "Company",
     "User",
     "Site",
     "SiteMembership",
@@ -43,6 +46,7 @@ __all__ = [
     "Media",
     "Job",
     "Detection",
+    "ObstacleClassification",
     "TrackingResult",
     "ZoneConfig",
     "Policy",

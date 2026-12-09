@@ -1,4 +1,4 @@
-export type UserRole = 'admin' | 'supervisor' | 'manager' | 'employee'
+export type UserRole = 'admin' | 'supervisor' | 'manager' | 'reviewer' | 'employee'
 export type DemoRole = UserRole
 
 export type RoleConfig = {
@@ -19,16 +19,17 @@ export const ROLE_CONFIGS: RoleConfig[] = [
         description: 'Organization-wide access and management.',
         navigation: [
             'Overview',
-            'Search',
+            'Team',
+            'Sites & Zones',
+            'Policies & Knowledge',
             'Inspections',
             'Upload',
-            'Policies & Knowledge',
             'Review Queue',
             'Intelligence Chat',
-            'Agent Trace Viewer',
+            'Model Management',
+            'System Configuration',
+            'Audit Logs',
             'Report Viewer',
-            'Sites & Zones',
-            'Team',
             'Settings',
         ],
     },
@@ -40,7 +41,6 @@ export const ROLE_CONFIGS: RoleConfig[] = [
         description: 'Oversee assigned sites, managers and teams.',
         navigation: [
             'Overview',
-            'Search',
             'Inspections',
             'Upload',
             'Policies & Knowledge',
@@ -59,14 +59,31 @@ export const ROLE_CONFIGS: RoleConfig[] = [
         description: 'Manage assigned employees and operations.',
         navigation: [
             'Overview',
-            'Search',
             'Inspections',
             'Upload',
             'Policies & Knowledge',
             'Review Queue',
             'Intelligence Chat',
             'Report Viewer',
-            'Team',
+        ],
+    },
+    {
+        id: 'reviewer',
+        name: 'Reviewer',
+        title: 'Compliance Reviewer',
+        initials: 'RV',
+        description: 'Verify flagged findings, low-confidence detections, and inspection submissions.',
+        navigation: [
+            'Review Queue',
+            'Detections Review',
+            'Document Review',
+            'My Reviews',
+            'Review History',
+            'Inspections',
+            'Policies & Knowledge',
+            'Intelligence Chat',
+            'Report Viewer',
+            'Help & Support',
         ],
     },
     {
@@ -83,7 +100,6 @@ export const ROLE_CONFIGS: RoleConfig[] = [
             'My History',
             'Policies & Knowledge',
             'Intelligence Chat',
-            'Search',
             'Help & Support',
         ],
     },

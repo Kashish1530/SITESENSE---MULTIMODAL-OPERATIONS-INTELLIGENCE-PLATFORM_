@@ -1,12 +1,36 @@
-import type { ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+    CheckCircle2,
+    Download,
+    Eye,
+    FileSearch,
+    FileText,
+    Image as ImageIcon,
+    LoaderCircle,
+    ScanSearch,
+    ShieldAlert,
+    Sparkles,
+} from 'lucide-react'
+import {
+    API_BASE_URL,
+    generateReportApi,
+    getInspectionDetailApi,
+    getReportsApi,
+    getStoredAccessToken,
+} from '../../api/client'
+import { formatStandardDateTime } from '../../data/platformSettings'
 import { INSPECTION_TEMPLATES } from '../../data/inspectionData'
 import { DEMO_SITES, type DemoUser } from '../../data/users'
 import type {
     CorrectiveAction,
+    InspectionDetectionItem,
     InspectionEvidence,
+    InspectionExtractionItem,
     InspectionFinding,
     InspectionRecord,
+    InspectionReportData,
 } from '../../inspections/types'
+import ImageLightboxModal, { type LightboxImage } from '../common/ImageLightboxModal'
 
 type Props = {
     inspection: InspectionRecord
@@ -14,23 +38,16 @@ type Props = {
     evidence: InspectionEvidence[]
     findings: InspectionFinding[]
     correctiveActions: CorrectiveAction[]
+    detections?: InspectionDetectionItem[]
+    extractions?: InspectionExtractionItem[]
+    report?: InspectionReportData | null
     onBack: () => void
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 function formatDate(value?: string) {
-    if (!value) return '—'
-
-    const date = new Date(value)
-
-    if (Number.isNaN(date.getTime())) return '—'
-
-    return date.toLocaleString('en-IN', {
-        day: 'numeric',
-        month: 'short',
-        year: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit',
-    })
+    return formatStandardDateTime(value)
 }
 
 function getUserName(users: DemoUser[], userId?: string) {
@@ -38,29 +55,149 @@ function getUserName(users: DemoUser[], userId?: string) {
     return users.find(user => user.id === userId)?.name ?? 'Unknown user'
 }
 
+function resolveApiMediaUrl(path?: string | null): string {
+    if (!path) return ''
+    if (
+        path.startsWith('http://') ||
+        path.startsWith('https://') ||
+        path.startsWith('blob:') ||
+        path.startsWith('data:')
+    ) {
+        return path
+    }
+    const base = API_BASE_URL.replace(/\/api\/v1\/?$/, '')
+    return `${base}${path.startsWith('/') ? '' : '/'}${path}`
+}
+
+function useAuthenticatedMediaSrc(rawUrl?: string | null): string {
+    const [resolvedSrc, setResolvedSrc] = useState('')
+
+    useEffect(() => {
+        if (!rawUrl) {
+            setResolvedSrc('')
+            return
+        }
+        if (
+            rawUrl.startsWith('data:') ||
+            rawUrl.startsWith('blob:') ||
+            !rawUrl.includes('/api/v1/')
+        ) {
+            setResolvedSrc(resolveApiMediaUrl(rawUrl))
+            return
+        }
+
+        const fullUrl = resolveApiMediaUrl(rawUrl)
+        const token = getStoredAccessToken()
+        if (!token) {
+            setResolvedSrc(fullUrl)
+            return
+        }
+
+        let cancelled = false
+        let objectUrl = ''
+        fetch(fullUrl, { headers: { Authorization: `Bearer ${token}` } })
+            .then(res => (res.ok ? res.blob() : null))
+            .then(blob => {
+                if (!blob || cancelled) return
+                objectUrl = URL.createObjectURL(blob)
+                setResolvedSrc(objectUrl)
+            })
+            .catch(() => {
+                if (!cancelled) setResolvedSrc('')
+            })
+
+        return () => {
+            cancelled = true
+            if (objectUrl) URL.revokeObjectURL(objectUrl)
+        }
+    }, [rawUrl])
+
+    return resolvedSrc
+}
+
+function MediaPane({
+    title,
+    badge,
+    rawUrl,
+    filename,
+    emptyLabel,
+    onZoom,
+}: {
+    title: string
+    badge: string
+    rawUrl?: string | null
+    filename: string
+    emptyLabel: string
+    onZoom?: (url: string) => void
+}) {
+    const resolvedSrc = useAuthenticatedMediaSrc(rawUrl)
+
+    return (
+        <div className="flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-slate-50/70">
+            <div className="flex items-center justify-between border-b border-slate-200/80 bg-white px-3 py-2">
+                <span className="text-xs font-semibold text-slate-700">{title}</span>
+                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                    {badge}
+                </span>
+            </div>
+            <div className="relative flex min-h-[190px] items-center justify-center bg-slate-900/5 p-2">
+                {resolvedSrc ? (
+                    <>
+                        <img
+                            src={resolvedSrc}
+                            alt={`${title} - ${filename}`}
+                            className="max-h-56 w-full rounded-lg object-contain"
+                        />
+                        {onZoom && (
+                            <button
+                                type="button"
+                                onClick={() => onZoom(resolvedSrc)}
+                                className="absolute right-3 bottom-3 inline-flex items-center gap-1 rounded-lg bg-slate-900/80 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-slate-900"
+                            >
+                                <Eye size={12} />
+                                Inspect
+                            </button>
+                        )}
+                    </>
+                ) : (
+                    <div className="flex flex-col items-center px-4 py-6 text-center text-xs text-slate-500">
+                        <ImageIcon size={24} className="mb-1.5 text-slate-400" />
+                        <span>{emptyLabel}</span>
+                    </div>
+                )}
+            </div>
+        </div>
+    )
+}
+
 function Section({
     title,
     description,
+    actions,
     children,
 }: {
     title: string
     description?: string
+    actions?: ReactNode
     children: ReactNode
 }) {
     return (
         <section className="rounded-xl border border-slate-200 bg-white">
-            <div className="border-b border-slate-100 px-5 py-4">
-                <h2 className="font-semibold text-slate-900">{title}</h2>
-                {description && (
-                    <p className="mt-1 text-sm text-slate-500">{description}</p>
-                )}
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 px-5 py-4">
+                <div>
+                    <h2 className="font-semibold text-slate-900">{title}</h2>
+                    {description && (
+                        <p className="mt-1 text-sm text-slate-500">{description}</p>
+                    )}
+                </div>
+                {actions}
             </div>
             <div className="p-5">{children}</div>
         </section>
     )
 }
 
-function EmptyState({ children }: { children: React.ReactNode }) {
+function EmptyState({ children }: { children: ReactNode }) {
     return (
         <p className="rounded-lg bg-slate-50 px-4 py-6 text-center text-sm text-slate-500">
             {children}
@@ -74,25 +211,200 @@ function InspectionDetail({
     evidence,
     findings,
     correctiveActions,
+    detections: propDetections,
+    extractions: propExtractions,
+    report: propReport,
     onBack,
 }: Props) {
+    const [remoteMedia, setRemoteMedia] = useState<InspectionEvidence[]>([])
+    const [remoteDetections, setRemoteDetections] = useState<InspectionDetectionItem[]>([])
+    const [remoteExtractions, setRemoteExtractions] = useState<InspectionExtractionItem[]>([])
+    const [remoteFindings, setRemoteFindings] = useState<InspectionFinding[]>([])
+    const [remoteReport, setRemoteReport] = useState<InspectionReportData | null>(null)
+    const [remotePassRate, setRemotePassRate] = useState<number | null>(null)
+    const [isGeneratingReport, setIsGeneratingReport] = useState(false)
+    const [reportNotice, setReportNotice] = useState('')
+    const [highlightedMediaId, setHighlightedMediaId] = useState<string | null>(null)
+    const [lightboxState, setLightboxState] = useState<{
+        images: LightboxImage[]
+        index: number
+    } | null>(null)
+
+    const mediaCardRefs = useRef<Record<string, HTMLDivElement | null>>({})
+
+    useEffect(() => {
+        const token = getStoredAccessToken()
+        const isBackendInspection = UUID_REGEX.test(inspection.id)
+        if (!isBackendInspection || !token) return
+
+        let cancelled = false
+        async function loadFullInspection() {
+            try {
+                const detail = await getInspectionDetailApi(inspection.id)
+                if (cancelled || !detail) return
+
+                if (detail.inspection?.pass_rate != null) {
+                    setRemotePassRate(Number(detail.inspection.pass_rate))
+                }
+
+                const mappedMedia: InspectionEvidence[] = (detail.media || []).map((m: any) => ({
+                    id: String(m.id),
+                    inspectionId: String(m.inspection_id || inspection.id),
+                    type:
+                        m.type === 'video'
+                            ? 'Video'
+                            : m.type === 'doc'
+                              ? 'Document'
+                              : 'Photo',
+                    fileName: m.filename || m.path || `media-${String(m.id).slice(0, 8)}`,
+                    fileSizeLabel: 'Stored media',
+                    mimeType: m.type === 'doc' ? 'application/pdf' : 'image/jpeg',
+                    uploadedByUserId: String(detail.inspection?.user_id || inspection.assignedToUserId || ''),
+                    uploadedAt: m.created_at || inspection.createdAt,
+                    previewUrl: `${API_BASE_URL}/media/${m.id}/download`,
+                    annotatedPreviewUrl:
+                        m.is_annotated || m.annotated_path
+                            ? `${API_BASE_URL}/media/${m.id}/annotated`
+                            : undefined,
+                    isAnnotated: Boolean(m.is_annotated || m.annotated_path),
+                    obstacleClassification: m.obstacle_classification || null,
+                }))
+                setRemoteMedia(mappedMedia)
+
+                const mappedDets: InspectionDetectionItem[] = (detail.detections || []).map((d: any) => ({
+                    id: String(d.id),
+                    mediaId: String(d.media_id),
+                    className: d.class_name,
+                    bbox: Array.isArray(d.bbox) ? d.bbox : [],
+                    confidence: Number(d.confidence ?? 0),
+                    zone: d.zone ?? null,
+                    frameNo: d.frame_no ?? null,
+                }))
+                setRemoteDetections(mappedDets)
+
+                const mappedExts: InspectionExtractionItem[] = (detail.extractions || []).map((e: any) => ({
+                    id: String(e.id),
+                    mediaId: String(e.media_id),
+                    fieldName: e.field_name,
+                    value: String(e.value ?? ''),
+                    confidence: Number(e.confidence ?? 0),
+                    status: e.status || 'pending_review',
+                    reviewedBy: e.reviewed_by ? String(e.reviewed_by) : null,
+                }))
+                setRemoteExtractions(mappedExts)
+
+                const mappedFindings: InspectionFinding[] = (detail.findings || []).map((f: any) => ({
+                    id: String(f.id),
+                    inspectionId: String(f.inspection_id || inspection.id),
+                    ruleId: f.rule_id ? String(f.rule_id) : undefined,
+                    ruleName: f.rule_name || 'Compliance Rule',
+                    ruleStatus: f.status || 'fail',
+                    evidenceIds: Array.isArray(f.evidence_ids)
+                        ? f.evidence_ids.map((id: any) => String(id))
+                        : [],
+                    title: f.rule_name || 'Compliance Rule Evaluation',
+                    description: f.reasoning || 'Automated compliance evaluation result.',
+                    location: inspection.zone || inspection.siteName || 'Inspection Site',
+                    severity:
+                        String(f.severity || 'medium').toLowerCase() === 'critical'
+                            ? 'Critical'
+                            : String(f.severity || 'medium').toLowerCase() === 'high'
+                              ? 'High'
+                              : String(f.severity || 'medium').toLowerCase() === 'low'
+                                ? 'Low'
+                                : 'Medium',
+                    status: f.status === 'pass' ? 'Verified' : 'Open',
+                    recommendedAction:
+                        f.status === 'fail'
+                            ? 'Review evidencing media and remediate non-compliance.'
+                            : 'No remediation required.',
+                    requiresCorrectiveAction: f.status === 'fail',
+                    reportedByUserId: String(detail.inspection?.user_id || inspection.assignedToUserId || ''),
+                    createdAt: inspection.createdAt,
+                }))
+                setRemoteFindings(mappedFindings)
+
+                const reps = await getReportsApi(inspection.id)
+                if (!cancelled && Array.isArray(reps) && reps.length > 0) {
+                    const latest = reps[0]
+                    setRemoteReport({
+                        id: String(latest.id),
+                        inspectionId: String(latest.inspection_id || inspection.id),
+                        title: `Compliance Report · ${inspection.title}`,
+                        summary: latest.summary || 'Automated inspection report.',
+                        passRate: latest.pass_rate ?? detail.inspection?.pass_rate ?? null,
+                        status: latest.status || 'completed',
+                        fileUrl: `${API_BASE_URL}/reports/${latest.id}/download`,
+                        filePath: latest.file_path,
+                        generatedAt: latest.created_at,
+                    })
+                }
+            } catch {
+                // Keep prop-supplied inspection data cleanly if API is unavailable
+            }
+        }
+        void loadFullInspection()
+        return () => {
+            cancelled = true
+        }
+    }, [inspection.id, inspection.title, inspection.zone, inspection.siteName, inspection.assignedToUserId, inspection.createdAt])
+
     const template = INSPECTION_TEMPLATES.find(
         item => item.id === inspection.templateId,
     )
 
-    const site = { name: inspection.siteName || DEMO_SITES.find(item => item.id === inspection.siteId)?.name || inspection.siteId || 'Site' }
+    const site = {
+        name:
+            inspection.siteName ||
+            DEMO_SITES.find(item => item.id === inspection.siteId)?.name ||
+            inspection.siteId ||
+            'Site',
+    }
 
-    const inspectionEvidence = evidence.filter(
-        item =>
-            item.inspectionId === inspection.id ||
-            inspection.evidenceIds.includes(item.id),
+    const inspectionEvidence = useMemo(() => {
+        const merged = new Map<string, InspectionEvidence>()
+        for (const item of evidence) {
+            if (
+                item.inspectionId === inspection.id ||
+                inspection.evidenceIds.includes(item.id)
+            ) {
+                merged.set(item.id, item)
+            }
+        }
+        for (const item of remoteMedia) {
+            const existing = merged.get(item.id)
+            merged.set(item.id, existing ? { ...existing, ...item } : item)
+        }
+        return Array.from(merged.values())
+    }, [evidence, remoteMedia, inspection.id, inspection.evidenceIds])
+
+    const inspectionFindings = useMemo(() => {
+        const merged = new Map<string, InspectionFinding>()
+        for (const f of findings) {
+            if (
+                f.inspectionId === inspection.id ||
+                inspection.findingIds.includes(f.id)
+            ) {
+                merged.set(f.id, f)
+            }
+        }
+        for (const f of remoteFindings) {
+            merged.set(f.id, f)
+        }
+        return Array.from(merged.values())
+    }, [findings, remoteFindings, inspection.id, inspection.findingIds])
+
+    const inspectionDetections = useMemo(
+        () => (propDetections && propDetections.length > 0 ? propDetections : remoteDetections),
+        [propDetections, remoteDetections],
     )
 
-    const inspectionFindings = findings.filter(
-        finding =>
-            finding.inspectionId === inspection.id ||
-            inspection.findingIds.includes(finding.id),
+    const inspectionExtractions = useMemo(
+        () => (propExtractions && propExtractions.length > 0 ? propExtractions : remoteExtractions),
+        [propExtractions, remoteExtractions],
     )
+
+    const activeReport = propReport ?? remoteReport
 
     const findingIds = new Set(inspectionFindings.map(item => item.id))
 
@@ -102,9 +414,69 @@ function InspectionDetail({
             findingIds.has(action.findingId),
     )
 
-    const evidenceById = new Map(
-        inspectionEvidence.map(item => [item.id, item]),
+    const evidenceById = useMemo(
+        () => new Map(inspectionEvidence.map(item => [item.id, item])),
+        [inspectionEvidence],
     )
+
+    const detectionsByMedia = useMemo(() => {
+        const counts = new Map<string, number>()
+        for (const d of inspectionDetections) {
+            counts.set(d.mediaId, (counts.get(d.mediaId) || 0) + 1)
+        }
+        return counts
+    }, [inspectionDetections])
+
+    const ruleEvaluations = useMemo(() => {
+        const rows: Array<{
+            id: string
+            ruleName: string
+            status: 'PASS' | 'FAIL' | 'REVIEW'
+            severity?: string
+            reasoning: string
+            evidenceIds: string[]
+        }> = []
+
+        for (const f of inspectionFindings) {
+            const linkedIds = new Set<string>(f.evidenceIds || [])
+            for (const ev of inspectionEvidence) {
+                if (ev.findingId === f.id) linkedIds.add(ev.id)
+            }
+            const rawStatus = String(f.ruleStatus || f.status || '').toLowerCase()
+            const mappedStatus: 'PASS' | 'FAIL' | 'REVIEW' =
+                rawStatus === 'pass' || rawStatus === 'verified' || rawStatus === 'resolved'
+                    ? 'PASS'
+                    : rawStatus === 'review' || rawStatus === 'under review'
+                      ? 'REVIEW'
+                      : 'FAIL'
+            rows.push({
+                id: f.id,
+                ruleName: f.ruleName || `Compliance Rule · ${f.title}`,
+                status: mappedStatus,
+                severity: f.severity,
+                reasoning: f.ruleName ? f.description : `Finding evaluation (${f.severity})`,
+                evidenceIds: Array.from(linkedIds),
+            })
+        }
+
+        for (const ans of inspection.answers) {
+            const q = template?.checklist.find(c => c.id === ans.questionId)
+            const mappedStatus: 'PASS' | 'FAIL' | 'REVIEW' =
+                ans.result === 'Passed'
+                    ? 'PASS'
+                    : ans.result === 'Failed'
+                      ? 'FAIL'
+                      : 'REVIEW'
+            rows.push({
+                id: `chk-${ans.questionId}`,
+                ruleName: q?.question ? `Rule · ${q.question}` : `Rule · ${ans.questionId}`,
+                status: mappedStatus,
+                reasoning: `Checklist evaluation status: ${ans.result}`,
+                evidenceIds: ans.evidenceIds || [],
+            })
+        }
+        return rows
+    }, [inspectionFindings, inspectionEvidence, inspection.answers, template])
 
     const passedCount = inspection.answers.filter(
         answer => answer.result === 'Passed',
@@ -130,9 +502,67 @@ function InspectionDetail({
                         : 'bg-slate-100 text-slate-700'
 
     const resultClass = (result: string) => {
-        if (result === 'Passed') return 'bg-green-100 text-green-700'
-        if (result === 'Failed') return 'bg-red-100 text-red-700'
+        if (result === 'Passed' || result === 'PASS') return 'bg-green-100 text-green-700'
+        if (result === 'Failed' || result === 'FAIL') return 'bg-red-100 text-red-700'
         return 'bg-slate-100 text-slate-700'
+    }
+
+    function handleJumpToMedia(mediaId: string) {
+        setHighlightedMediaId(mediaId)
+        const el = mediaCardRefs.current[mediaId]
+        if (el && typeof el.scrollIntoView === 'function') {
+            el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        }
+    }
+
+    async function handleGenerateReport() {
+        setIsGeneratingReport(true)
+        setReportNotice('')
+        try {
+            const created = await generateReportApi(inspection.id, 'pdf')
+            setRemoteReport({
+                id: String(created.id),
+                inspectionId: String(created.inspection_id || inspection.id),
+                title: `Compliance Report · ${inspection.title}`,
+                summary: created.summary || 'Generated compliance report.',
+                passRate: created.pass_rate ?? remotePassRate ?? null,
+                status: created.status || 'completed',
+                fileUrl: `${API_BASE_URL}/reports/${created.id}/download`,
+                filePath: created.file_path,
+                generatedAt: created.created_at,
+            })
+            setReportNotice('Inspection PDF report generated successfully.')
+        } catch (err: any) {
+            setReportNotice(err?.message || 'Could not generate report.')
+        } finally {
+            setIsGeneratingReport(false)
+        }
+    }
+
+    async function handleDownloadReportPdf(reportItem: InspectionReportData) {
+        const targetUrl = reportItem.fileUrl
+        if (!targetUrl) return
+        const token = getStoredAccessToken()
+        const fullUrl = resolveApiMediaUrl(targetUrl)
+        if (!token) {
+            window.open(fullUrl, '_blank', 'noopener,noreferrer')
+            return
+        }
+        try {
+            const res = await fetch(fullUrl, { headers: { Authorization: `Bearer ${token}` } })
+            if (!res.ok) throw new Error('Download failed')
+            const blob = await res.blob()
+            const blobUrl = URL.createObjectURL(blob)
+            const a = document.createElement('a')
+            a.href = blobUrl
+            a.download = `inspection-${inspection.id.slice(0, 8)}-report.pdf`
+            document.body.appendChild(a)
+            a.click()
+            a.remove()
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
+        } catch {
+            window.open(`${fullUrl}?token=${encodeURIComponent(token)}`, '_blank', 'noopener,noreferrer')
+        }
     }
 
     const renderEvidenceList = (ids: string[]) => {
@@ -141,37 +571,27 @@ function InspectionDetail({
             .filter((item): item is InspectionEvidence => Boolean(item))
 
         if (linkedEvidence.length === 0) {
-            return <p className="text-xs text-slate-400">No linked evidence.</p>
+            return <p className="mt-2 text-xs text-slate-400">No linked evidence.</p>
         }
 
         return (
-            <ul className="mt-2 space-y-2">
+            <div className="mt-2.5 flex flex-wrap gap-2">
                 {linkedEvidence.map(item => (
-                    <li
+                    <button
                         key={item.id}
-                        className="flex flex-wrap items-center gap-2 text-sm"
+                        type="button"
+                        onClick={() => handleJumpToMedia(item.id)}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50 px-3 py-1 text-xs font-medium text-blue-700 transition hover:bg-blue-100"
                     >
-                        <span className="font-medium text-slate-700">
-                            {item.fileName}
-                        </span>
-                        <span className="text-xs text-slate-400">
-                            {item.type} · {item.fileSizeLabel}
-                        </span>
-                        {item.previewUrl && (
-                            <a
-                                href={item.previewUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-xs font-medium text-blue-600 hover:underline"
-                            >
-                                Open preview
-                            </a>
-                        )}
-                    </li>
+                        <ImageIcon size={12} />
+                        <span>View evidence: {item.fileName}</span>
+                    </button>
                 ))}
-            </ul>
+            </div>
         )
     }
+
+    const highlightedMedia = highlightedMediaId ? evidenceById.get(highlightedMediaId) : undefined
 
     return (
         <div className="space-y-6">
@@ -198,11 +618,18 @@ function InspectionDetail({
                         </p>
                     </div>
 
-                    <span
-                        className={`w-fit rounded-full px-3 py-1.5 text-sm font-semibold ${statusClass}`}
-                    >
-                        {inspection.status}
-                    </span>
+                    <div className="flex items-center gap-2">
+                        {remotePassRate != null && (
+                            <span className="rounded-full bg-blue-50 px-3 py-1.5 text-sm font-semibold text-blue-700">
+                                Pass rate: {remotePassRate}%
+                            </span>
+                        )}
+                        <span
+                            className={`w-fit rounded-full px-3 py-1.5 text-sm font-semibold ${statusClass}`}
+                        >
+                            {inspection.status}
+                        </span>
+                    </div>
                 </div>
             </div>
 
@@ -324,6 +751,334 @@ function InspectionDetail({
             </Section>
 
             <Section
+                title="Media Comparison (Original vs Annotated)"
+                description={`${inspectionEvidence.length} media item(s) linked to this inspection`}
+            >
+                {highlightedMedia && (
+                    <div
+                        role="status"
+                        className="mb-4 flex items-center justify-between rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs font-medium text-blue-800"
+                    >
+                        <span>
+                            Focused evidence: <strong>{highlightedMedia.fileName}</strong> ({highlightedMedia.id})
+                        </span>
+                        <button
+                            type="button"
+                            onClick={() => setHighlightedMediaId(null)}
+                            className="text-blue-700 underline"
+                        >
+                            Clear focus
+                        </button>
+                    </div>
+                )}
+
+                {inspectionEvidence.length === 0 ? (
+                    <EmptyState>
+                        No evidence metadata is linked to this inspection.
+                    </EmptyState>
+                ) : (
+                    <div className="space-y-5">
+                        {inspectionEvidence.map(item => {
+                            const isHighlighted = highlightedMediaId === item.id
+                            const detCount = detectionsByMedia.get(item.id) || 0
+                            const annotatedSrc =
+                                item.annotatedPreviewUrl ||
+                                (item.isAnnotated ? `${API_BASE_URL}/media/${item.id}/annotated` : null)
+
+                            return (
+                                <div
+                                    key={item.id}
+                                    id={`evidence-media-${item.id}`}
+                                    ref={el => {
+                                        mediaCardRefs.current[item.id] = el
+                                    }}
+                                    data-highlighted={isHighlighted ? 'true' : 'false'}
+                                    className={`rounded-2xl border p-4 transition ${
+                                        isHighlighted
+                                            ? 'border-blue-500 bg-blue-50/30 ring-2 ring-blue-300'
+                                            : 'border-slate-200 bg-white'
+                                    }`}
+                                >
+                                    <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+                                        <div className="min-w-0">
+                                            <p className="break-words font-semibold text-slate-900">
+                                                {item.fileName}
+                                            </p>
+                                            <p className="mt-0.5 text-xs text-slate-500">
+                                                {item.type} · {item.mimeType} · {item.fileSizeLabel}
+                                                {detCount > 0 ? ` · ${detCount} detection(s)` : ''}
+                                            </p>
+                                            {item.caption && (
+                                                <p className="mt-1 text-sm text-slate-600">
+                                                    {item.caption}
+                                                </p>
+                                            )}
+                                            <p className="mt-1 text-xs text-slate-400">
+                                                Uploaded by {getUserName(users, item.uploadedByUserId)}
+                                                {' · '}
+                                                {formatDate(item.uploadedAt)}
+                                            </p>
+                                            {item.obstacleClassification?.available && (
+                                                <div className="mt-2 flex flex-wrap items-center gap-2">
+                                                    <span
+                                                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                                                            item.obstacleClassification.is_obstacle
+                                                                ? 'border border-amber-200 bg-amber-50 text-amber-800'
+                                                                : 'border border-emerald-200 bg-emerald-50 text-emerald-700'
+                                                        }`}
+                                                    >
+                                                        ResNet-50:{' '}
+                                                        {item.obstacleClassification.is_obstacle
+                                                            ? 'Obstacles Detected'
+                                                            : 'No Obstacles'}
+                                                        {' · '}
+                                                        {(Number(item.obstacleClassification.confidence || 0) * 100).toFixed(1)}%
+                                                    </span>
+                                                    {item.obstacleClassification.probabilities && (
+                                                        <span className="text-[11px] text-slate-500">
+                                                            obstacles{' '}
+                                                            {(Number(item.obstacleClassification.probabilities.obstacles ?? 0) * 100).toFixed(1)}%
+                                                            {' · '}
+                                                            clear{' '}
+                                                            {(Number(item.obstacleClassification.probabilities.no_obstacles ?? 0) * 100).toFixed(1)}%
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            )}
+                                        </div>
+
+                                        {item.previewUrl ? (
+                                            <a
+                                                href={resolveApiMediaUrl(item.previewUrl)}
+                                                target="_blank"
+                                                rel="noreferrer"
+                                                className="text-xs font-medium text-blue-600 hover:underline"
+                                            >
+                                                Open preview
+                                            </a>
+                                        ) : (
+                                            <span className="text-xs text-slate-400">
+                                                Metadata only · preview unavailable
+                                            </span>
+                                        )}
+                                    </div>
+
+                                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                                        <MediaPane
+                                            title="Original Media"
+                                            badge="Raw Capture"
+                                            rawUrl={item.previewUrl}
+                                            filename={item.fileName}
+                                            emptyLabel="Original preview unavailable"
+                                            onZoom={url =>
+                                                setLightboxState({
+                                                    images: [
+                                                        {
+                                                            url,
+                                                            name: `${item.fileName} (Original)`,
+                                                            subtitle: 'Original uploaded media',
+                                                            mediaType: 'image',
+                                                        },
+                                                    ],
+                                                    index: 0,
+                                                })
+                                            }
+                                        />
+                                        <MediaPane
+                                            title="Annotated Media"
+                                            badge={detCount > 0 ? `${detCount} Boxes` : 'CV Overlay'}
+                                            rawUrl={annotatedSrc}
+                                            filename={item.fileName}
+                                            emptyLabel="No annotated output generated yet"
+                                            onZoom={url =>
+                                                setLightboxState({
+                                                    images: [
+                                                        {
+                                                            url,
+                                                            name: `${item.fileName} (Annotated)`,
+                                                            subtitle: 'YOLO detections & zone overlays',
+                                                            mediaType: 'image',
+                                                        },
+                                                    ],
+                                                    index: 0,
+                                                })
+                                            }
+                                        />
+                                    </div>
+                                </div>
+                            )
+                        })}
+                    </div>
+                )}
+            </Section>
+
+            <Section
+                title="Detections Listed"
+                description={`${inspectionDetections.length} object detection(s) identified by vision pipeline`}
+            >
+                {inspectionDetections.length === 0 ? (
+                    <EmptyState>No vision object detections recorded for this inspection.</EmptyState>
+                ) : (
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-left text-sm">
+                            <thead>
+                                <tr className="border-b border-slate-200 text-xs uppercase text-slate-400">
+                                    <th className="py-2 pr-4">Class</th>
+                                    <th className="py-2 pr-4">Confidence</th>
+                                    <th className="py-2 pr-4">Zone</th>
+                                    <th className="py-2 pr-4">Bounding Box [x1,y1,x2,y2]</th>
+                                    <th className="py-2">Evidence</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                                {inspectionDetections.map(det => {
+                                    const media = evidenceById.get(det.mediaId)
+                                    return (
+                                        <tr key={det.id}>
+                                            <td className="py-2.5 pr-4 font-semibold text-slate-900">
+                                                <span className="inline-flex items-center gap-1.5">
+                                                    <ScanSearch size={13} className="text-blue-600" />
+                                                    {det.className}
+                                                </span>
+                                            </td>
+                                            <td className="py-2.5 pr-4 text-slate-700">
+                                                {(det.confidence * 100).toFixed(1)}%
+                                            </td>
+                                            <td className="py-2.5 pr-4 text-slate-600">
+                                                {det.zone || 'Unassigned Zone'}
+                                            </td>
+                                            <td className="py-2.5 pr-4 font-mono text-xs text-slate-500">
+                                                [{det.bbox.map(v => Math.round(v)).join(', ')}]
+                                            </td>
+                                            <td className="py-2.5">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleJumpToMedia(det.mediaId)}
+                                                    className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline"
+                                                >
+                                                    <ImageIcon size={12} />
+                                                    {media?.fileName || det.mediaId.slice(0, 8)}
+                                                </button>
+                                            </td>
+                                        </tr>
+                                    )
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </Section>
+
+            <Section
+                title="Extracted Document Fields"
+                description={`${inspectionExtractions.length} structured field(s) extracted from delivery notes, permits, and invoices`}
+            >
+                {inspectionExtractions.length === 0 ? (
+                    <EmptyState>No extracted document fields recorded for this inspection.</EmptyState>
+                ) : (
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-left text-sm">
+                            <thead>
+                                <tr className="border-b border-slate-200 text-xs uppercase text-slate-400">
+                                    <th className="py-2 pr-4">Field</th>
+                                    <th className="py-2 pr-4">Value</th>
+                                    <th className="py-2 pr-4">Confidence</th>
+                                    <th className="py-2 pr-4">Review Status</th>
+                                    <th className="py-2">Source Document</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                                {inspectionExtractions.map(ext => {
+                                    const media = evidenceById.get(ext.mediaId)
+                                    const badgeCls =
+                                        ext.status === 'approved'
+                                            ? 'bg-emerald-100 text-emerald-700'
+                                            : ext.status === 'corrected'
+                                              ? 'bg-blue-100 text-blue-700'
+                                              : 'bg-amber-100 text-amber-800'
+                                    return (
+                                        <tr key={ext.id}>
+                                            <td className="py-2.5 pr-4 font-medium text-slate-800">
+                                                <span className="inline-flex items-center gap-1.5">
+                                                    <FileSearch size={13} className="text-indigo-600" />
+                                                    {ext.fieldName}
+                                                </span>
+                                            </td>
+                                            <td className="py-2.5 pr-4 font-semibold text-slate-900">
+                                                {ext.value}
+                                            </td>
+                                            <td className="py-2.5 pr-4 text-slate-700">
+                                                {(ext.confidence * 100).toFixed(1)}%
+                                            </td>
+                                            <td className="py-2.5 pr-4">
+                                                <span
+                                                    className={`rounded-full px-2 py-0.5 text-xs font-semibold ${badgeCls}`}
+                                                >
+                                                    {ext.status || 'pending_review'}
+                                                </span>
+                                            </td>
+                                            <td className="py-2.5">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleJumpToMedia(ext.mediaId)}
+                                                    className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline"
+                                                >
+                                                    <FileText size={12} />
+                                                    {media?.fileName || ext.mediaId.slice(0, 8)}
+                                                </button>
+                                            </td>
+                                        </tr>
+                                    )
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </Section>
+
+            <Section
+                title="Rule Results"
+                description={`${ruleEvaluations.length} compliance rule evaluation(s) with Pass / Fail status and one-click evidence links`}
+            >
+                {ruleEvaluations.length === 0 ? (
+                    <EmptyState>No rule evaluations recorded for this inspection.</EmptyState>
+                ) : (
+                    <div className="space-y-3">
+                        {ruleEvaluations.map(rule => (
+                            <article
+                                key={rule.id}
+                                className="rounded-lg border border-slate-100 p-4"
+                            >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2">
+                                        {rule.status === 'PASS' ? (
+                                            <CheckCircle2 size={16} className="text-emerald-600" />
+                                        ) : (
+                                            <ShieldAlert size={16} className="text-red-600" />
+                                        )}
+                                        <h3 className="font-semibold text-slate-900">
+                                            {rule.ruleName}
+                                        </h3>
+                                    </div>
+                                    <span
+                                        className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${resultClass(
+                                            rule.status,
+                                        )}`}
+                                    >
+                                        {rule.status}
+                                    </span>
+                                </div>
+                                <p className="mt-1.5 text-sm text-slate-600">
+                                    {rule.reasoning}
+                                </p>
+                                {renderEvidenceList(rule.evidenceIds)}
+                            </article>
+                        ))}
+                    </div>
+                )}
+            </Section>
+
+            <Section
                 title="Checklist results"
                 description={`${inspection.answers.length} recorded answer(s)`}
             >
@@ -387,68 +1142,19 @@ function InspectionDetail({
                 )}
             </Section>
 
-            <Section
-                title="Evidence"
-                description={`${inspectionEvidence.length} evidence record(s) linked to this inspection`}
-            >
-                {inspectionEvidence.length === 0 ? (
-                    <EmptyState>
-                        No evidence metadata is linked to this inspection.
-                    </EmptyState>
-                ) : (
-                    <div className="divide-y divide-slate-100">
-                        {inspectionEvidence.map(item => (
-                            <div
-                                key={item.id}
-                                className="flex flex-col gap-3 py-4 first:pt-0 last:pb-0 sm:flex-row sm:items-start sm:justify-between"
-                            >
-                                <div className="min-w-0">
-                                    <p className="break-words font-medium text-slate-800">
-                                        {item.fileName}
-                                    </p>
-                                    <p className="mt-1 text-xs text-slate-500">
-                                        {item.type} · {item.mimeType} · {item.fileSizeLabel}
-                                    </p>
-                                    {item.caption && (
-                                        <p className="mt-1 text-sm text-slate-600">
-                                            {item.caption}
-                                        </p>
-                                    )}
-                                    <p className="mt-1 text-xs text-slate-400">
-                                        Uploaded by {getUserName(users, item.uploadedByUserId)}
-                                        {' · '}
-                                        {formatDate(item.uploadedAt)}
-                                    </p>
-                                </div>
-                                {item.previewUrl ? (
-                                    <a
-                                        href={item.previewUrl}
-                                        target="_blank"
-                                        rel="noreferrer"
-                                        className="text-sm font-medium text-blue-600 hover:underline"
-                                    >
-                                        Open preview
-                                    </a>
-                                ) : (
-                                    <span className="text-xs text-slate-400">
-                                        Metadata only · preview unavailable
-                                    </span>
-                                )}
-                            </div>
-                        ))}
-                    </div>
-                )}
-            </Section>
-
             <Section title="Findings">
                 {inspectionFindings.length === 0 ? (
                     <EmptyState>No findings are linked to this inspection.</EmptyState>
                 ) : (
                     <div className="space-y-4">
                         {inspectionFindings.map(finding => {
-                            const findingEvidence = inspectionEvidence
-                                .filter(item => item.findingId === finding.id)
-                                .map(item => item.id)
+                            const linkedSet = new Set<string>(finding.evidenceIds ?? [])
+                            for (const item of inspectionEvidence) {
+                                if (item.findingId === finding.id) {
+                                    linkedSet.add(item.id)
+                                }
+                            }
+                            const findingEvidence = Array.from(linkedSet)
 
                             return (
                                 <article
@@ -495,6 +1201,71 @@ function InspectionDetail({
                             )
                         })}
                     </div>
+                )}
+            </Section>
+
+            <Section
+                title="Generated Report"
+                description="Structured inspection compliance report and PDF artifact"
+                actions={
+                    activeReport?.fileUrl ? (
+                        <button
+                            type="button"
+                            onClick={() => void handleDownloadReportPdf(activeReport)}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-blue-700"
+                        >
+                            <Download size={14} />
+                            Download PDF Report
+                        </button>
+                    ) : UUID_REGEX.test(inspection.id) ? (
+                        <button
+                            type="button"
+                            disabled={isGeneratingReport}
+                            onClick={() => void handleGenerateReport()}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-blue-700 transition hover:bg-blue-100 disabled:opacity-50"
+                        >
+                            {isGeneratingReport ? (
+                                <LoaderCircle size={14} className="animate-spin" />
+                            ) : (
+                                <Sparkles size={14} />
+                            )}
+                            {isGeneratingReport ? 'Generating...' : 'Generate PDF Report'}
+                        </button>
+                    ) : null
+                }
+            >
+                {reportNotice && (
+                    <p className="mb-3 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-medium text-blue-800">
+                        {reportNotice}
+                    </p>
+                )}
+                {activeReport ? (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <h3 className="font-semibold text-slate-900">
+                                {activeReport.title || `Inspection Report · ${inspection.title}`}
+                            </h3>
+                            <div className="flex items-center gap-2">
+                                {activeReport.passRate != null && (
+                                    <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
+                                        {activeReport.passRate}% Pass Rate
+                                    </span>
+                                )}
+                                <span className="rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-semibold text-blue-700">
+                                    {activeReport.status || 'completed'}
+                                </span>
+                            </div>
+                        </div>
+                        <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-slate-700">
+                            {activeReport.summary}
+                        </p>
+                        <p className="mt-2 text-xs text-slate-400">
+                            {activeReport.generatedAt ? `Generated ${formatDate(activeReport.generatedAt)}` : ''}
+                            {activeReport.filePath ? ` · Artifact: ${activeReport.filePath}` : ''}
+                        </p>
+                    </div>
+                ) : (
+                    <EmptyState>No generated report is attached to this inspection yet.</EmptyState>
                 )}
             </Section>
 
@@ -576,6 +1347,16 @@ function InspectionDetail({
                     </div>
                 )}
             </Section>
+
+            <ImageLightboxModal
+                images={lightboxState?.images || []}
+                currentIndex={lightboxState?.index ?? 0}
+                isOpen={Boolean(lightboxState && lightboxState.images.length > 0)}
+                onClose={() => setLightboxState(null)}
+                onChangeIndex={index =>
+                    setLightboxState(prev => (prev ? { ...prev, index } : null))
+                }
+            />
         </div>
     )
 }

@@ -153,7 +153,7 @@ describe('PlatformCompanies', () => {
     renderCompanies()
     fireEvent.click(screen.getByRole('button', { name: 'View Northstar Logistics Group' }))
     expect(screen.getByRole('heading', { name: 'Northstar Logistics Group' })).toBeInTheDocument()
-    for (const value of ['NORTHSTAR', 'Avery Thompson', 'avery.thompson@northstar.demo', '+1 555 010 1001', '1200 Harbor Avenue, Seattle, WA', 'Active', '2025-01-15']) {
+    for (const value of ['NORTHSTAR', 'Avery Thompson', 'avery.thompson@northstar.demo', '+1 555 010 1001', '1200 Harbor Avenue, Seattle, WA', 'Active', '15-01-2025']) {
       expect(screen.getByText(value)).toBeInTheDocument()
     }
     fireEvent.click(screen.getByRole('button', { name: 'Back to companies' }))
@@ -219,7 +219,7 @@ describe('PlatformCompanies', () => {
     // Creation awaits the delivery call before rendering the invitation.
     expect(await screen.findByText('Jamie Admin')).toBeInTheDocument()
     expect(screen.getByText('jamie@northstar.demo')).toBeInTheDocument()
-    expect(screen.getByText('Expires: 2026-06-08')).toBeInTheDocument()
+    expect(screen.getByText('Expires: 08-06-2026')).toBeInTheDocument()
     expect(await screen.findByText('Status: Sent')).toBeInTheDocument()
     expect(recordedEvents).toHaveLength(1)
     expect(recordedEvents[0]).toMatchObject({
@@ -250,13 +250,13 @@ describe('PlatformCompanies', () => {
     fireEvent.change(screen.getByLabelText('Invitee name'), { target: { value: 'Jamie Admin' } })
     fireEvent.change(screen.getByLabelText('Invitee email'), { target: { value: 'jamie@northstar.demo' } })
     fireEvent.click(screen.getByRole('button', { name: 'Create Invitation' }))
-    expect(await screen.findByText('Expires: 2026-06-08')).toBeInTheDocument()
+    expect(await screen.findByText('Expires: 08-06-2026')).toBeInTheDocument()
     fireEvent.click(await screen.findByRole('button', { name: 'Resend' }))
 
     expect(await screen.findByText('Status: Resent')).toBeInTheDocument()
     // The displayed expiry now matches the freshly issued token.
-    expect(await screen.findByText('Expires: 2026-06-15')).toBeInTheDocument()
-    expect(screen.queryByText('Expires: 2026-06-08')).not.toBeInTheDocument()
+    expect(await screen.findByText('Expires: 15-06-2026')).toBeInTheDocument()
+    expect(screen.queryByText('Expires: 08-06-2026')).not.toBeInTheDocument()
     expect(screen.getByText(/expiry refreshed with the new link/)).toBeInTheDocument()
     expect(recordedEvents).toHaveLength(2)
     expect(recordedEvents[1]).toMatchObject({
@@ -275,11 +275,11 @@ describe('PlatformCompanies', () => {
     fireEvent.change(screen.getByLabelText('Invitee name'), { target: { value: 'Jamie Admin' } })
     fireEvent.change(screen.getByLabelText('Invitee email'), { target: { value: 'jamie@northstar.demo' } })
     fireEvent.click(screen.getByRole('button', { name: 'Create Invitation' }))
-    expect(await screen.findByText('Expires: 2026-06-08')).toBeInTheDocument()
+    expect(await screen.findByText('Expires: 08-06-2026')).toBeInTheDocument()
     fireEvent.click(await screen.findByRole('button', { name: 'Resend' }))
 
     expect(await screen.findByText('Status: Resent')).toBeInTheDocument()
-    expect(screen.getByText('Expires: 2026-06-08')).toBeInTheDocument()
+    expect(screen.getByText('Expires: 08-06-2026')).toBeInTheDocument()
     expect(screen.getByText(/expiry unchanged/)).toBeInTheDocument()
     expect(recordedEvents[1]).toMatchObject({
       action: 'company_admin_invitation_resent',

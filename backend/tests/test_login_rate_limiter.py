@@ -233,13 +233,16 @@ def test_redis_unavailable_returns_generic_503(
     assert rate_limit_test_user not in response.text
 
 
-def test_nonlocal_settings_require_explicit_redis_url():
+def test_nonlocal_settings_require_explicit_redis_url(monkeypatch):
+    monkeypatch.delenv("REDIS_URL", raising=False)
     with pytest.raises(ValueError, match="REDIS_URL must be explicitly configured"):
         Settings(_env_file=None, ENVIRONMENT="production")
 
     settings = Settings(
         _env_file=None,
         ENVIRONMENT="production",
+        SECRET_KEY="test-production-secret-key-at-least-32-bytes",
+        STORAGE_BACKEND="local",
         REDIS_URL="rediss://shared-redis.example.test:6380/0",
     )
     assert settings.REDIS_URL.startswith("rediss://")

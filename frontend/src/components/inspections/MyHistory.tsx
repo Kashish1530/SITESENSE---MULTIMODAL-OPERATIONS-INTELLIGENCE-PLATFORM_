@@ -6,6 +6,9 @@ import type {
     InspectionRecord,
 } from '../../inspections/types'
 import { getCompletedTasks } from '../../inspections/taskUtils'
+import ScreenState from '../common/ScreenState'
+import { useUiState } from '../../contexts/UiStateContext'
+import { formatStandardDateTime } from '../../data/platformSettings'
 
 type Props = {
     currentUser: DemoUser
@@ -14,19 +17,7 @@ type Props = {
 }
 
 function formatDate(value?: string) {
-    if (!value) return 'Date not available'
-
-    const date = new Date(value)
-
-    if (Number.isNaN(date.getTime())) return 'Date not available'
-
-    return date.toLocaleString('en-IN', {
-        day: 'numeric',
-        month: 'short',
-        year: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit',
-    })
+    return formatStandardDateTime(value, 'Date not available')
 }
 
 export default function MyHistory({
@@ -38,19 +29,29 @@ export default function MyHistory({
         inspections,
         currentUser.id,
     )
+    const { mode: uiStateMode, resetMode } = useUiState()
 
     return (
         <div className="space-y-6">
-            <div>
-                <p className="text-sm text-slate-500">Employee Workspace</p>
-                <h1 className="mt-1 text-2xl font-bold text-slate-900">
-                    My History
-                </h1>
-                <p className="mt-1 text-sm text-slate-500">
-                    Your completed tasks and submitted photo evidence.
-                </p>
-            </div>
-
+            {uiStateMode !== 'normal' ? (
+                <ScreenState
+                    kind={uiStateMode}
+                    title={
+                        uiStateMode === 'loading'
+                            ? 'Loading completed inspection history...'
+                            : uiStateMode === 'empty'
+                              ? 'No completed tasks yet'
+                              : uiStateMode === 'no_results'
+                                ? 'No completed history matches filter'
+                                : uiStateMode === 'service_unavailable'
+                                  ? 'Inspection history service unavailable'
+                                  : 'History view permission denied'
+                    }
+                    actionLabel="Return to live view"
+                    onAction={resetMode}
+                />
+            ) : (
+            <>
             <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-4">
                 <div className="rounded-lg bg-green-50 p-2 text-green-600">
                     <CalendarCheck className="h-5 w-5" />
@@ -166,6 +167,8 @@ export default function MyHistory({
             <p className="text-xs text-slate-400">
                 Demo history is stored in app memory and resets when the app is reloaded.
             </p>
+            </>
+            )}
         </div>
     )
 }

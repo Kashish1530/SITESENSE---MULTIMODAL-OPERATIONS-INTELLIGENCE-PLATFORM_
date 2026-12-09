@@ -37,12 +37,12 @@ describe('PlatformSettings', () => {
     render(<Harness />)
     expect(screen.getByLabelText('Platform name')).toHaveValue('SiteSense')
     expect(screen.getByLabelText('Validity period in days (1–30)')).toHaveValue(7)
-    expect(screen.getByLabelText('YYYY-MM-DD')).toBeChecked()
+    expect(screen.getByLabelText('DD-MM-YYYY')).toBeChecked()
     expect(screen.getByLabelText('Comfortable')).toBeChecked()
     expect(screen.getByLabelText('Platform activity notifications')).toBeChecked()
     expect(screen.getByLabelText('Company request notifications')).toBeChecked()
     expect(screen.getByLabelText('Super Admin activity notifications')).toBeChecked()
-    for (const format of ['DD/MM/YYYY', 'MM/DD/YYYY', 'YYYY-MM-DD']) {
+    for (const format of ['DD-MM-YYYY', 'DD/MM/YYYY', 'MM/DD/YYYY', 'YYYY-MM-DD']) {
       expect(screen.getByLabelText(format)).toBeInTheDocument()
     }
   })
@@ -67,10 +67,10 @@ describe('PlatformSettings', () => {
     expect(screen.getByTestId('save-count')).toHaveTextContent('0')
   })
 
-  it.each(['DD/MM/YYYY', 'MM/DD/YYYY', 'YYYY-MM-DD'] as const)('saves the selected date format %s', format => {
+  it.each(['DD-MM-YYYY', 'DD/MM/YYYY', 'MM/DD/YYYY', 'YYYY-MM-DD'] as const)('saves the selected date format %s', format => {
     render(<Harness />)
     fireEvent.click(screen.getByLabelText(format))
-    if (format === 'YYYY-MM-DD') {
+    if (format === 'DD-MM-YYYY') {
       expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled()
       expect(screen.getByTestId('save-count')).toHaveTextContent('0')
       return
@@ -114,7 +114,7 @@ describe('PlatformSettings', () => {
     expect(screen.getByTestId('saved-settings')).toHaveTextContent('"dateFormat":"DD/MM/YYYY"')
     expect(screen.getByTestId('save-count')).toHaveTextContent('1')
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
-    expect(screen.getByTestId('saved-settings')).toHaveTextContent('"dateFormat":"YYYY-MM-DD"')
+    expect(screen.getByTestId('saved-settings')).toHaveTextContent('"dateFormat":"DD-MM-YYYY"')
     expect(screen.getByTestId('saved-settings')).toHaveTextContent('"platformName":"SiteSense"')
     expect(screen.getByTestId('saved-settings')).toHaveTextContent('"companyAdminInvitationValidityDays":7')
     expect(screen.getByTestId('save-count')).toHaveTextContent('2')

@@ -15,11 +15,18 @@ Transforms raw OCR extractions into structured Site Intelligence:
 from __future__ import annotations
 
 import re
+import sys
 from datetime import datetime, timedelta, timezone
 from enum import Enum
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
+_BACKEND_DIR = str(Path(__file__).resolve().parents[2] / "backend")
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
+
+from app.config.settings import get_settings as _get_settings
 from ocr_module.models import OCRTextResult
 
 
@@ -167,9 +174,18 @@ CERT_KEYWORDS = ["CE", "ISO", "UL", "ANSI", "OSHA", "TUV", "BIS", "ISI"]
 class SiteIntelligenceExtractor:
     """Analyzes raw OCR text regions and builds structured site intelligence."""
 
-    def __init__(self, review_threshold: float = 0.70, reject_threshold: float = 0.30):
-        self.review_threshold = review_threshold
-        self.reject_threshold = reject_threshold
+    def __init__(
+        self,
+        review_threshold: Optional[float] = None,
+        reject_threshold: Optional[float] = None,
+    ):
+        s = _get_settings()
+        self.review_threshold = (
+            s.OCR_REVIEW_THRESHOLD if review_threshold is None else review_threshold
+        )
+        self.reject_threshold = (
+            s.OCR_REJECT_THRESHOLD if reject_threshold is None else reject_threshold
+        )
 
     def analyze(
         self,

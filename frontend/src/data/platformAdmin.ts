@@ -193,6 +193,36 @@ export function savePlatformSession(admin: PlatformAdmin): void {
   sessionStorage.setItem(PLATFORM_SESSION_KEY, JSON.stringify(identity))
 }
 
+export function restorePersistedPlatformSession(): PlatformAdmin | null {
+  try {
+    const serialized = sessionStorage.getItem(PLATFORM_SESSION_KEY)
+    if (!serialized) return null
+    const session = JSON.parse(serialized) as Partial<PlatformAdmin> | null
+    if (
+      !session ||
+      typeof session !== 'object' ||
+      'password' in session ||
+      !session.id ||
+      !session.email ||
+      !session.name ||
+      session.role !== 'super_admin' ||
+      session.isActive !== true
+    ) {
+      return null
+    }
+    return {
+      id: String(session.id),
+      name: String(session.name),
+      email: normalizePlatformAdminEmail(String(session.email)),
+      role: 'super_admin',
+      isActive: true,
+      isOwner: Boolean(session.isOwner),
+    }
+  } catch {
+    return null
+  }
+}
+
 export function clearPlatformSession(): void {
   try {
     sessionStorage.removeItem(PLATFORM_SESSION_KEY)

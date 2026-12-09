@@ -64,6 +64,48 @@ class ChatMessageResponse(BaseModel):
     attachment_metadata: Optional[List[Dict[str, Any]]] = None
     citations: Optional[List[Dict[str, Any]]] = None
     created_at: Optional[datetime] = None
+    audit_run_id: Optional[uuid.UUID] = None
+    route: Optional[str] = None
+    total_tokens: Optional[int] = None
+    estimated_cost_usd: Optional[float] = None
+    latency_ms: Optional[float] = None
+    tools_called: Optional[List[Dict[str, Any]]] = None
+    trace_id: Optional[str] = None
+    trace_spans: List[Dict[str, Any]] = Field(default_factory=list)
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AgentToolCallAuditItem(BaseModel):
+    id: uuid.UUID
+    tool_name: str
+    arguments: Dict[str, Any] = Field(default_factory=dict)
+    result: Optional[Dict[str, Any]] = None
+    status: str = "success"
+    latency_ms: float = 0.0
+    created_at: Optional[datetime] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AgentRunAuditResponse(BaseModel):
+    id: uuid.UUID
+    user_id: Optional[uuid.UUID] = None
+    session_id: Optional[uuid.UUID] = None
+    question: str
+    route: str = "multimodal"
+    status: str = "completed"
+    output: Optional[str] = None
+    total_tokens: int = 0
+    estimated_cost_usd: float = 0.0
+    latency_ms: float = 0.0
+    error: Optional[str] = None
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    tool_count: int = 0
+    tool_calls: List[AgentToolCallAuditItem] = Field(default_factory=list)
+    trace_id: Optional[str] = None
+    trace_spans: List[Dict[str, Any]] = Field(default_factory=list)
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -74,3 +116,23 @@ class ChatQueryResponse(BaseModel):
     assistant_message: ChatMessageResponse
     route: str = Field(default="multimodal", description="Routing decision: vision | policy | database | multimodal | direct")
     citations: List[Dict[str, Any]] = Field(default_factory=list)
+    audit_run_id: Optional[uuid.UUID] = None
+    total_tokens: int = 0
+    estimated_cost_usd: float = 0.0
+    latency_ms: float = 0.0
+    tools_called: List[Dict[str, Any]] = Field(default_factory=list)
+    trace_id: Optional[str] = None
+    trace_spans: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class MultimodalVQAResponse(BaseModel):
+    question: str
+    answer: str
+    vlm_used: bool
+    vision_provider: str
+    compliance_verdict: str = Field(default="INFO", description="ACCEPTABLE | VIOLATION | NEEDS_POLICY | INFO")
+    image_metadata: Dict[str, Any] = Field(default_factory=dict)
+    visual_detections: List[Dict[str, Any]] = Field(default_factory=list)
+    obstacle_classification: Optional[Dict[str, Any]] = None
+    policy_citations: List[Dict[str, Any]] = Field(default_factory=list)
+    trace_id: Optional[str] = None

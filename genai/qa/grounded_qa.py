@@ -1,24 +1,33 @@
 
 import json
+import sys
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Any
 
+_BACKEND_DIR = str(Path(__file__).resolve().parents[2] / "backend")
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
+
+from app.config.settings import get_settings as _get_settings
+from agentic.tracing_bridge import trace_span
 from genai.retrieval.hybrid_search import HybridSearch
 from genai.qa.prompt_templates import SYSTEM_PROMPT, build_user_prompt
 
 
 # ============================================================
-# CONFIGURATION
+# CONFIGURATION (defaults backed by centralized Settings)
 # ============================================================
 
-OLLAMA_BASE_URL = "http://localhost:11434"
-DEFAULT_MODEL = "qwen2.5:1.5b"
+_SETTINGS = _get_settings()
+OLLAMA_BASE_URL = _SETTINGS.OLLAMA_BASE_URL
+DEFAULT_MODEL = _SETTINGS.OLLAMA_MODEL
 
-DEFAULT_TOP_K = 5
-REQUEST_TIMEOUT = 180
-MAX_CONTEXT_CHARS = 14000
+DEFAULT_TOP_K = _SETTINGS.RETRIEVAL_TOP_K
+REQUEST_TIMEOUT = _SETTINGS.QA_REQUEST_TIMEOUT
+MAX_CONTEXT_CHARS = _SETTINGS.QA_MAX_CONTEXT_CHARS
 
 INSUFFICIENT_EVIDENCE_PHRASES = [
     "the available documents do not provide sufficient evidence",
@@ -38,11 +47,14 @@ class OllamaClient:
 
     def __init__(
         self,
-        base_url: str = OLLAMA_BASE_URL,
-        model: str = DEFAULT_MODEL,
-        timeout: int = REQUEST_TIMEOUT,
+        base_url: str | None = None,
+        model: str | None = None,
+        timeout: int | None = None,
     ):
-        self.base_url = base_url.rstrip("/")
+        s = _get_settings()
+        self.base_url = (base_url or s.OLLAMA_BASE_URL).rstrip("/")
+        self.model = model or s.OLLAMA_MODEL
+        self.timeout = s.QA_REQUEST_TIMEOUT if timeout is None else timeout
         self.model = model
         self.timeout = timeout
 
@@ -121,13 +133,21 @@ class OllamaClient:
         start_time = time.perf_counter()
 
         try:
-            with urllib.request.urlopen(
-                request,
-                timeout=self.timeout,
-            ) as response:
-                result = json.loads(
-                    response.read().decode("utf-8")
-                )
+            with trace_span(
+                "model",
+                f"model.ollama.{self.model}",
+                {"model": self.model, "phase": "grounded_qa"},
+            ) as model_span:
+                with urllib.request.urlopen(
+                    request,
+                    timeout=self.timeout,
+                ) as response:
+                    result = json.loads(
+                        response.read().decode("utf-8")
+                    )
+                if model_span is not None:
+                    model_span.set_attribute("prompt_tokens", result.get("prompt_eval_count", 0))
+                    model_span.set_attribute("completion_tokens", result.get("eval_count", 0))
 
         except urllib.error.URLError as error:
             raise RuntimeError(
@@ -188,9 +208,12 @@ class GroundedQA:
 
     def __init__(
         self,
-        model: str = DEFAULT_MODEL,
-        top_k: int = DEFAULT_TOP_K,
+        model: str | None = None,
+        top_k: int | None = None,
     ):
+        s = _get_settings()
+        model = model or s.OLLAMA_MODEL
+        top_k = s.RETRIEVAL_TOP_K if top_k is None else top_k
         if not isinstance(top_k, int) or top_k <= 0:
             raise ValueError("top_k must be a positive integer.")
 
@@ -247,7 +270,7 @@ class GroundedQA:
                 f"Content:\n{content}\n"
             )
 
-            if current_length + len(passage) > MAX_CONTEXT_CHARS:
+            if current_length + len(passage) > _get_settings().QA_MAX_CONTEXT_CHARS:
                 break
 
             context_parts.append(passage)
@@ -644,6 +667,7 @@ if __name__ == "__main__":
 # ============================================================
 
 import os
+import re
 from pathlib import Path
 from typing import Optional, Dict, List, Any
 from dotenv import load_dotenv
@@ -657,12 +681,122 @@ from genai.qa.prompt_templates import (
 )
 
 
+def _normalize_doc_ref(value: Optional[str]) -> str:
+    """Normalize a source filename or document title for case-insensitive citation matching."""
+    text = str(value or "").strip().lower()
+    text = re.sub(r"^source:\s*", "", text)
+    text = re.sub(r"\.pdf$", "", text)
+    text = re.sub(r"[_\-\s]+", " ", text).strip()
+    return text
+
+
+def validate_grounded_citations(
+    answer_text: str,
+    retrieved_citations: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """
+    Validate cited `[source_file, Page X]` references in an answer against retrieved chunks.
+
+    - Strips fabricated markdown link targets like `(policy/...)` while keeping bracketed text.
+    - Removes any bracketed page citation whose `(source, page)` is absent from `retrieved_citations`.
+    - Appends verified `[source_file, Page X]` tags only when a non-refusal answer omitted them.
+    """
+    cleaned = (answer_text or "").strip()
+    # Strip fabricated local pseudo-links while keeping real /api/ or http links intact.
+    cleaned = re.sub(r"(\[[^\]\n]+\])\((?!https?://|/api/)[^)\n]+\)", r"\1", cleaned)
+
+    valid_lookup = {}
+    for c in retrieved_citations or []:
+        try:
+            page_int = int(c.get("page_number") or c.get("page") or 1)
+        except (TypeError, ValueError):
+            page_int = 1
+        candidates = {
+            _normalize_doc_ref(c.get("source_file")),
+            _normalize_doc_ref(c.get("policy_document")),
+            _normalize_doc_ref(c.get("document_title")),
+            _normalize_doc_ref(c.get("document_id")),
+        }
+        candidates.discard("")
+        for cand in candidates:
+            valid_lookup.setdefault((cand, page_int), c)
+
+    citation_pattern = re.compile(
+        r"\[([^\[\]\n]+?)\s*(?:,|–|—|-|\|)\s*Page\s*(\d+)(?:[^\]\n]*)\]",
+        re.IGNORECASE,
+    )
+    cited_sources: List[Dict[str, Any]] = []
+    seen_cited = set()
+    invalid_citations: List[str] = []
+
+    for match in citation_pattern.finditer(cleaned):
+        raw_bracket = match.group(0)
+        doc_norm = _normalize_doc_ref(match.group(1))
+        page_num = int(match.group(2))
+        matched_chunk = valid_lookup.get((doc_norm, page_num))
+        if matched_chunk is None:
+            # Allow substring match when model shortened or formatted document title slightly
+            for (cand_doc, cand_page), chunk_meta in valid_lookup.items():
+                if cand_page == page_num and cand_doc and (cand_doc in doc_norm or doc_norm in cand_doc):
+                    matched_chunk = chunk_meta
+                    break
+        if matched_chunk is not None:
+            dedup_key = (matched_chunk.get("source_file") or matched_chunk.get("document_id"), page_num)
+            if dedup_key not in seen_cited:
+                seen_cited.add(dedup_key)
+                cited_sources.append(matched_chunk)
+        else:
+            invalid_citations.append(raw_bracket)
+
+    for bad in dict.fromkeys(invalid_citations):
+        cleaned = cleaned.replace(bad, "").replace("  ", " ").strip()
+
+    low = cleaned.lower()
+    refusal_markers = (
+        "no governing policy clause",
+        "could not find any clause",
+        "couldn't find any clause",
+        "do not provide sufficient evidence",
+        "don't have any uploaded documents",
+    )
+    is_refusal = any(m in low for m in refusal_markers) and (
+        not cited_sources or low.lstrip("* ").startswith("no governing policy clause")
+    )
+
+    if not is_refusal and not cited_sources and retrieved_citations:
+        top_cites = retrieved_citations[:3]
+        tags = ", ".join(
+            f"[{c.get('source_file') or c.get('document_id') or 'Policy'}, Page {c.get('page_number') or c.get('page') or 1}]"
+            for c in top_cites
+        )
+        cleaned = f"{cleaned}\n\nSources cited: {tags}."
+        cited_sources = list(top_cites)
+
+    return {
+        "answer": cleaned,
+        "cited_sources": cited_sources,
+        "invalid_citations": invalid_citations,
+        "is_refusal": is_refusal,
+    }
+
+
 class GroundedPolicyQA:
-    def __init__(self, model_name: Optional[str] = None):
-        self.model_name = model_name or os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
-        self.api_key = os.getenv("GROQ_API_KEY")
+    def __init__(
+        self,
+        model_name: Optional[str] = None,
+        min_rerank_threshold: Optional[float] = None,
+    ):
+        s = _get_settings()
+        self.model_name = model_name or s.GROQ_MODEL
+        self.api_key = s.GROQ_API_KEY or os.getenv("GROQ_API_KEY")
         self.hybrid_engine = None
-        self.min_rerank_threshold = -4.0
+        self.min_rerank_threshold = (
+            s.RETRIEVAL_MIN_RERANK_SCORE
+            if min_rerank_threshold is None
+            else float(min_rerank_threshold)
+        )
+        self.temperature = s.QA_TEMPERATURE
+        self.max_tokens = s.QA_MAX_TOKENS
 
     def _get_engine(self):
         if self.hybrid_engine is None:
@@ -674,19 +808,33 @@ class GroundedPolicyQA:
         for i, chunk in enumerate(chunks, 1):
             chunk_id = chunk.get("chunk_id", "UNKNOWN")
             doc_id = chunk.get("document_id", "UNKNOWN")
-            source = chunk.get("source_file", "")
+            source = chunk.get("source_file") or doc_id
             page = chunk.get("page_number", 1)
+            heading = chunk.get("section_heading") or f"Page {page}"
             text = chunk.get("text") or chunk.get("content", "")
             rerank_score = chunk.get("rerank_score", 0.0)
 
-            header = f"--- Chunk {i} [{doc_id}, Page {page}, {chunk_id}] (Source: {source}, Relevance: {rerank_score:.2f}) ---"
+            header = (
+                f"--- Chunk {i} [Source: {source}, Page {page}, Section: {heading}] "
+                f"(Doc ID: {doc_id}, Chunk ID: {chunk_id}, Relevance: {rerank_score:.2f}) ---"
+            )
             formatted.append(f"{header}\n{text}\n")
         return "\n".join(formatted)
 
-    def answer_question(self, query: str, top_k: int = 5) -> Dict[str, Any]:
+    @staticmethod
+    def validate_citations(
+        answer_text: str,
+        citations: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Validate cited `[source_file, Page X]` references against retrieved chunk metadata."""
+        return validate_grounded_citations(answer_text, citations)
+
+    def answer_question(self, query: str, top_k: Optional[int] = None) -> Dict[str, Any]:
         """
         Executes hybrid retrieval, validates relevance threshold, and synthesizes grounded answer.
         """
+        if top_k is None:
+            top_k = _get_settings().RETRIEVAL_TOP_K
         engine = self._get_engine()
         try:
             candidates = engine.search(query, top_k=top_k)
@@ -696,11 +844,14 @@ class GroundedPolicyQA:
                 "found": False,
                 "answer": f"Retrieval error: {e}",
                 "citations": [],
-                "chunks": []
+                "cited_sources": [],
+                "invalid_citations": [],
+                "evidence_status": "error",
+                "chunks": [],
             }
 
         # Gating on relevance score
-        valid_chunks = [c for c in candidates if c.get("rerank_score", -999.0) >= self.min_rerank_threshold]
+        valid_chunks = [c for c in candidates if float(c.get("rerank_score", -999.0)) >= self.min_rerank_threshold]
 
         if not valid_chunks:
             return {
@@ -708,7 +859,10 @@ class GroundedPolicyQA:
                 "found": False,
                 "answer": NO_MATCH_REFUSAL_MESSAGE,
                 "citations": [],
-                "chunks": []
+                "cited_sources": [],
+                "invalid_citations": [],
+                "evidence_status": "insufficient",
+                "chunks": [],
             }
 
         context_str = self.format_context(valid_chunks)
@@ -716,46 +870,78 @@ class GroundedPolicyQA:
             {
                 "chunk_id": c.get("chunk_id"),
                 "document_id": c.get("document_id"),
-                "source_file": c.get("source_file"),
-                "page_number": c.get("page_number", 1),
-                "rerank_score": round(float(c.get("rerank_score", 0.0)), 3)
+                "source_file": c.get("source_file") or c.get("document_id"),
+                "page_number": int(c.get("page_number") or 1),
+                "section_heading": c.get("section_heading") or f"Page {c.get('page_number', 1)}",
+                "rerank_score": round(float(c.get("rerank_score", 0.0)), 3),
             }
             for c in valid_chunks
         ]
 
+        raw_answer = ""
         if self.api_key:
             try:
                 from groq import Groq
+
                 client = Groq(api_key=self.api_key)
                 prompt = GROUNDED_QA_USER_TEMPLATE.format(context=context_str, question=query)
-
-                completion = client.chat.completions.create(
-                    model=self.model_name,
-                    messages=[
-                        {"role": "system", "content": GROUNDED_QA_SYSTEM_PROMPT},
-                        {"role": "user", "content": prompt}
-                    ],
-                    temperature=0.1,
-                    max_tokens=1024
+                models_to_try = list(
+                    dict.fromkeys([self.model_name, "openai/gpt-oss-120b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile"])
                 )
-                answer_text = completion.choices[0].message.content
+                for model_candidate in models_to_try:
+                    try:
+                        completion = client.chat.completions.create(
+                            model=model_candidate,
+                            messages=[
+                                {"role": "system", "content": GROUNDED_QA_SYSTEM_PROMPT},
+                                {"role": "user", "content": prompt},
+                            ],
+                            temperature=self.temperature,
+                            max_tokens=self.max_tokens,
+                        )
+                        raw_answer = (completion.choices[0].message.content or "").strip()
+                        if raw_answer:
+                            break
+                    except Exception:
+                        continue
+            except Exception:
+                raw_answer = ""
+
+        if raw_answer:
+            validation = self.validate_citations(raw_answer, citations)
+            if validation["is_refusal"]:
                 return {
                     "query": query,
-                    "found": True,
-                    "answer": answer_text,
-                    "citations": citations,
-                    "chunks": valid_chunks
+                    "found": False,
+                    "answer": NO_MATCH_REFUSAL_MESSAGE,
+                    "citations": [],
+                    "cited_sources": [],
+                    "invalid_citations": validation["invalid_citations"],
+                    "evidence_status": "insufficient",
+                    "chunks": [],
                 }
-            except Exception as e:
-                pass
+            return {
+                "query": query,
+                "found": True,
+                "answer": validation["answer"],
+                "citations": citations,
+                "cited_sources": validation["cited_sources"],
+                "invalid_citations": validation["invalid_citations"],
+                "evidence_status": "retrieval_backed",
+                "chunks": valid_chunks,
+            }
 
-        # Fallback synthesis using grounded extracted context
+        # Fallback synthesis using grounded extracted context with source_file + page_number
         top_c = citations[0]
-        excerpt = valid_chunks[0].get("text", "")[:350].strip()
-        cited_strs = [f"[{c.get('document_id', 'DOC')}, Page {c.get('page_number', 1)}]" for c in citations[:3]]
-        sources_text = ", ".join(cited_strs)
+        top_source = top_c.get("source_file") or top_c.get("document_id")
+        excerpt = (valid_chunks[0].get("text") or valid_chunks[0].get("content", ""))[:350].strip()
+        cited_strs = [
+            f"[{c.get('source_file') or c.get('document_id')}, Page {c.get('page_number', 1)}]"
+            for c in citations[:3]
+        ]
+        sources_text = ", ".join(dict.fromkeys(cited_strs))
         answer_text = (
-            f"According to [{top_c['document_id']}, Page {top_c['page_number']}]: {excerpt}\n\n"
+            f"According to [{top_source}, Page {top_c['page_number']}]: {excerpt}\n\n"
             f"Sources cited: {sources_text}."
         )
 
@@ -764,10 +950,13 @@ class GroundedPolicyQA:
             "found": True,
             "answer": answer_text,
             "citations": citations,
-            "chunks": valid_chunks
+            "cited_sources": citations[:3],
+            "invalid_citations": [],
+            "evidence_status": "retrieval_backed",
+            "chunks": valid_chunks,
         }
 
 
-def answer_policy_question(query: str, top_k: int = 5) -> Dict[str, Any]:
+def answer_policy_question(query: str, top_k: Optional[int] = None) -> Dict[str, Any]:
     qa = GroundedPolicyQA()
     return qa.answer_question(query, top_k=top_k)

@@ -3,6 +3,7 @@ import os
 import sys
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -12,12 +13,15 @@ from sqlalchemy.orm import Session
 
 from app.config.settings import get_settings
 from app.core.exceptions import NotFoundError
-from app.models.computer_vision import Detection, TrackingResult, ZoneConfig
+from app.core.tracing import trace_span
+from app.models.computer_vision import Detection, ObstacleClassification, TrackingResult, ZoneConfig
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Finding
 from app.models.users_sites import User
+from app.services.classification_service import ClassificationService
 from app.services.detection_service import DetectionService
 from app.services.ocr_service import OCRService
+from app.services.preprocessing_service import PreprocessingService
 from app.services.storage_service import storage_service
 
 logger = logging.getLogger("app.video")
@@ -113,37 +117,52 @@ class VideoService:
     """
 
     @staticmethod
-    def _build_zone_config_dict(zones: List[ZoneConfig]) -> Dict[str, Any]:
-        """Convert Neon ZoneConfig rows into the dictionary format expected by ZoneEngine."""
+    def _build_zone_config_dict(
+        zones: List[ZoneConfig],
+        frame_width: int = 640,
+        frame_height: int = 480,
+    ) -> Dict[str, Any]:
+        """Convert Neon ZoneConfig rows into the pixel-scaled dictionary format expected by ZoneEngine."""
+        from app.services.zone_service import ZoneService
+
         zones_dict: Dict[str, Any] = {}
         lines_dict: Dict[str, Any] = {}
 
         for z in zones:
-            coords = z.coordinates or []
-            clean_coords: List[List[int]] = []
-            for pt in coords:
-                if isinstance(pt, dict) and "x" in pt and "y" in pt:
-                    clean_coords.append([int(round(float(pt["x"]))), int(round(float(pt["y"])))])
-                elif isinstance(pt, (list, tuple)) and len(pt) >= 2:
-                    clean_coords.append([int(round(float(pt[0]))), int(round(float(pt[1])))])
+            if getattr(z, "is_active", True) is False:
+                continue
+
+            rules_cfg = z.rules_config if isinstance(z.rules_config, dict) else {}
+            scaled_pts = ZoneService.scale_coordinates_to_pixels(
+                z.coordinates, frame_width, frame_height, rules_cfg
+            )
+            clean_coords: List[List[int]] = [
+                [int(round(pt[0])), int(round(pt[1]))] for pt in scaled_pts
+            ]
+            class_ids = ZoneService.class_names_to_ids(getattr(z, "applicable_classes", None))
 
             if z.zone_type == "counting_line" and len(clean_coords) >= 2:
                 lines_dict[str(z.id)] = {
                     "line_id": str(z.id),
                     "name": z.name,
                     "coordinates": clean_coords[:2],
-                    "count_classes": [0, 11, 12],
+                    "count_classes": class_ids or [0, 11, 12],
+                    "direction": rules_cfg.get("direction", "both"),
                 }
             elif len(clean_coords) >= 3:
-                rules_cfg = z.rules_config if isinstance(z.rules_config, dict) else {}
+                default_dwell = 0.0 if rules_cfg.get("clear_required", True) else 2.0
+                dwell_raw = rules_cfg.get(
+                    "blockage_threshold_seconds",
+                    rules_cfg.get("max_dwell_time_seconds", default_dwell),
+                )
                 zones_dict[str(z.id)] = {
                     "zone_id": str(z.id),
                     "zone_name": z.name,
                     "zone_type": rules_cfg.get("zone_type", "exclusion"),
-                    "alert_severity": rules_cfg.get("alert_severity", "HIGH"),
+                    "alert_severity": str(rules_cfg.get("alert_severity", "HIGH")).upper(),
                     "coordinates": clean_coords,
-                    "prohibited_classes": rules_cfg.get("prohibited_classes", [0, 11, 12, 14]),
-                    "blockage_threshold_seconds": float(rules_cfg.get("blockage_threshold_seconds", 2.0)),
+                    "prohibited_classes": class_ids or rules_cfg.get("prohibited_classes", [0, 11, 12, 14]),
+                    "blockage_threshold_seconds": float(dwell_raw),
                     "description": f"Site zone: {z.name}",
                 }
 
@@ -167,8 +186,8 @@ class VideoService:
         db: Session,
         media_id: uuid.UUID,
         current_user: User,
-        conf_threshold: float = 0.25,
-        iou_threshold: float = 0.45,
+        conf_threshold: Optional[float] = None,
+        iou_threshold: Optional[float] = None,
         sample_stride: Optional[int] = None,
         max_ocr_snapshots: int = 5,
         progress_callback=None,
@@ -177,6 +196,11 @@ class VideoService:
         import torch
         from annotator import VisualAnnotator
         from zone_engine import ZoneEngine
+        active_settings = get_settings()
+        if conf_threshold is None:
+            conf_threshold = active_settings.YOLO_CONFIDENCE_THRESHOLD
+        if iou_threshold is None:
+            iou_threshold = active_settings.YOLO_IOU_THRESHOLD
 
         t0 = time.time()
         media = db.query(Media).filter(Media.id == media_id).first()
@@ -202,11 +226,18 @@ class VideoService:
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 640)
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 480)
 
-        # Adaptive stride (~5 detections/sec) & smaller imgsz on CPU for 3x faster inference
+        # Use centralized frame sampling rate (PREPROCESS_VIDEO_SAMPLE_FPS or explicit stride)
         use_cuda = torch.cuda.is_available()
         infer_imgsz = 640 if use_cuda else 480
-        if sample_stride is None:
-            sample_stride = 2 if use_cuda else max(4, int(round(fps / 5.0)))
+        sample_plan = PreprocessingService.compute_video_sample_indices(
+            total_frames=total_frames_est,
+            source_fps=fps,
+            sample_fps=settings.PREPROCESS_VIDEO_SAMPLE_FPS if sample_stride is None else None,
+            sample_stride=sample_stride,
+        )
+        sampled_indices = set(sample_plan["indices"])
+        snapshot_persist_step = max(1, len(sample_plan["indices"]) // 12)
+        sampled_counter = 0
 
         video_dir = os.path.dirname(abs_video_path)
         annotated_video_name = f"annotated_{media.id}.mp4"
@@ -225,13 +256,26 @@ class VideoService:
         fourcc = cv2.VideoWriter_fourcc(*"mp4v")
         writer = cv2.VideoWriter(annotated_video_abs, fourcc, fps, (width, height))
 
-        site_zones = db.query(ZoneConfig).filter(ZoneConfig.site_id == inspection.site_id).all()
-        zone_engine = ZoneEngine(config_source=cls._build_zone_config_dict(site_zones))
-        tracker = _SimpleIoUTracker(iou_threshold=0.30, max_missed=15)
+        from app.services.zone_service import ZoneService
 
-        # Clear any prior detections / tracking for idempotency
+        camera_id = media.metadata_json.get("camera_id") if isinstance(media.metadata_json, dict) else None
+        site_zones = ZoneService.get_active_zones_for_evaluation(
+            db, inspection.site_id, camera_id=camera_id
+        )
+        zone_engine = ZoneEngine(
+            config_source=cls._build_zone_config_dict(
+                site_zones, frame_width=width, frame_height=height
+            )
+        )
+        tracker = _SimpleIoUTracker(
+            iou_threshold=active_settings.VIDEO_TRACKER_IOU_THRESHOLD,
+            max_missed=active_settings.VIDEO_TRACKER_MAX_MISSED,
+        )
+
+        # Clear any prior detections / tracking / classifications for idempotency
         db.query(Detection).filter(Detection.media_id == media.id).delete()
         db.query(TrackingResult).filter(TrackingResult.media_id == media.id).delete()
+        db.query(ObstacleClassification).filter(ObstacleClassification.media_id == media.id).delete()
 
         all_tracks_history: Dict[int, Dict[str, Any]] = {}
         class_counts: Dict[str, int] = {}
@@ -239,6 +283,8 @@ class VideoService:
         captured_alert_sigs = set()
         captured_snapshot_frames = set()
         violations_list: List[Dict[str, Any]] = []
+        sampled_detections_log: List[Dict[str, Any]] = []
+        frame_classifications_log: List[Dict[str, Any]] = []
         line_crossings_count = 0
         total_detections_count = 0
 
@@ -247,6 +293,12 @@ class VideoService:
         fallback_frame_path: Optional[str] = None
         frame_idx = 0
 
+        _vid_cm = trace_span(
+            "cv",
+            "cv.yolo_video_inference",
+            {"media_id": str(media_id), "sampled_frames": len(sampled_indices), "imgsz": infer_imgsz},
+        )
+        vid_span = _vid_cm.__enter__()
         try:
             while True:
                 ret, frame = cap.read()
@@ -255,43 +307,68 @@ class VideoService:
 
                 timestamp = frame_idx / fps
 
-                if frame_idx % max(1, sample_stride) == 0 and models:
+                if frame_idx in sampled_indices and models:
+                    sampled_counter += 1
                     raw_all: List[Dict[str, Any]] = []
+                    std_frame = PreprocessingService.standardize_video_frame(frame)
+                    sh, sw = std_frame.shape[:2]
+                    scale_x = float(width) / float(sw) if sw else 1.0
+                    scale_y = float(height) / float(sh) if sh else 1.0
                     active_name, active_model = next(iter(models.items()))
-                    try:
-                        with torch.inference_mode():
-                            results = active_model(
-                                frame,
-                                conf=conf_threshold,
-                                iou=iou_threshold,
-                                imgsz=infer_imgsz,
-                                verbose=False,
-                            )
-                    except Exception as primary_exc:
-                        logger.warning(f"Primary model '{active_name}' failed on frame {frame_idx} ({primary_exc}); switching to best_2.pt fallback.")
-                        fb_models = DetectionService.get_fallback_models()
-                        if fb_models:
-                            models = fb_models
-                            active_name, active_model = next(iter(models.items()))
+
+                    def _run_yolo_frame():
+                        nonlocal models, active_name, active_model
+                        try:
                             with torch.inference_mode():
-                                results = active_model(
-                                    frame,
+                                return active_model(
+                                    std_frame,
                                     conf=conf_threshold,
                                     iou=iou_threshold,
                                     imgsz=infer_imgsz,
                                     verbose=False,
                                 )
-                        else:
-                            results = []
+                        except Exception as primary_exc:
+                            logger.warning(f"Primary model '{active_name}' failed on frame {frame_idx} ({primary_exc}); switching to best_2.pt fallback.")
+                            fb_models = DetectionService.get_fallback_models()
+                            if fb_models:
+                                models = fb_models
+                                active_name, active_model = next(iter(models.items()))
+                                with torch.inference_mode():
+                                    return active_model(
+                                        std_frame,
+                                        conf=conf_threshold,
+                                        iou=iou_threshold,
+                                        imgsz=infer_imgsz,
+                                        verbose=False,
+                                    )
+                            return []
+
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        yolo_future = pool.submit(_run_yolo_frame)
+                        cls_future = pool.submit(ClassificationService.classify_bgr_frame, std_frame)
+                        results = yolo_future.result()
+                        frame_cls = cls_future.result()
+
+                    frame_classifications_log.append({
+                        "frame_no": frame_idx,
+                        "timestamp_sec": round(timestamp, 2),
+                        **frame_cls,
+                    })
 
                     if results and len(results) > 0:
                         for box in results[0].boxes:
                             xyxy = box.xyxy[0].tolist()
+                            scaled_xyxy = [
+                                round(xyxy[0] * scale_x, 1),
+                                round(xyxy[1] * scale_y, 1),
+                                round(xyxy[2] * scale_x, 1),
+                                round(xyxy[3] * scale_y, 1),
+                            ]
                             conf = float(box.conf[0].item())
                             cls_id = int(box.cls[0].item())
                             cname = active_model.names.get(cls_id, f"class_{cls_id}")
                             raw_all.append({
-                                "bbox": [round(c, 1) for c in xyxy],
+                                "bbox": scaled_xyxy,
                                 "confidence": round(conf, 4),
                                 "class_id": cls_id,
                                 "class_name": cname,
@@ -306,19 +383,34 @@ class VideoService:
                         cname = trk_obj["class_name"]
                         class_counts[cname] = class_counts.get(cname, 0) + 1
                         total_detections_count += 1
+                        sampled_detections_log.append({
+                            "frame_no": frame_idx,
+                            "timestamp_sec": round(timestamp, 2),
+                            "track_id": tid,
+                            "class_name": cname,
+                            "confidence": trk_obj["confidence"],
+                            "bbox": trk_obj["bbox"],
+                        })
 
                         if tid in tracker.tracks:
                             all_tracks_history[tid] = dict(tracker.tracks[tid])
 
-                        # Persist sampled detection row
-                        if frame_idx % (max(1, sample_stride) * 5) == 0:
+                        # Persist sampled detection row with matched ZoneEngine zone name
+                        if sampled_counter % snapshot_persist_step == 0:
+                            matched_zone_name = "Video Tracked Zone"
+                            g_pt = zone_engine.get_ground_contact_point(trk_obj["bbox"])
+                            for z_meta in zone_engine.zones.values():
+                                if z_meta["polygon"].contains(g_pt):
+                                    matched_zone_name = z_meta["name"]
+                                    break
                             db.add(
                                 Detection(
                                     media_id=media.id,
+                                    site_id=media.site_id or inspection.site_id,
                                     class_name=cname,
                                     bbox=[float(v) for v in trk_obj["bbox"]],
                                     confidence=trk_obj["confidence"],
-                                    zone="Video Tracked Zone",
+                                    zone=matched_zone_name,
                                     frame_no=frame_idx,
                                     track_id=tid,
                                     model_version="yolo_best3_best2_ensemble",
@@ -353,6 +445,18 @@ class VideoService:
                                 "dwell_time_seconds": 0.0,
                                 "alert_type": f"{trk_obj['class_name']}_detected",
                             })
+
+                    if frame_cls.get("available") and frame_cls.get("is_obstacle") and float(frame_cls.get("confidence", 0.0)) >= 0.65:
+                        combined_alerts.append({
+                            "zone_id": "resnet_obstacle",
+                            "zone_name": "Obstacle Clearance Zone",
+                            "track_id": 0,
+                            "class_id": 13,
+                            "class_name": "obstacle",
+                            "severity": "HIGH",
+                            "dwell_time_seconds": 0.0,
+                            "alert_type": "obstacle_classified",
+                        })
 
                     # Also flag PPE violations (person missing safety_helmet or safety_vest)
                     persons_in_frame = [t for t in tracked if t["class_name"] == "person"]
@@ -444,6 +548,11 @@ class VideoService:
         finally:
             cap.release()
             writer.release()
+            if vid_span is not None:
+                vid_span.set_attribute("frames_processed", frame_idx)
+                vid_span.set_attribute("total_detections", total_detections_count)
+                vid_span.set_attribute("violations_detected", len(violations_list))
+            _vid_cm.__exit__(*sys.exc_info())
 
         # If no violation snapshots were triggered, use fallback annotated frame so OCR still inspects keyframe
         if not evidence_snapshots and fallback_frame_path and os.path.exists(fallback_frame_path):
@@ -488,11 +597,13 @@ class VideoService:
                 db.add(
                     Finding(
                         inspection_id=inspection.id,
+                        site_id=inspection.site_id,
                         rule_id=rule_video.id,
+                        media_id=media.id,
                         status="fail",
                         severity=str(v.get("severity", "high")).lower(),
                         reasoning=f"Video alert in {v.get('zone_name', 'Site Zone')} (Track {v.get('track_id')}, class={v.get('class_name')}).",
-                        evidence_ids=[s["relative_path"] for s in evidence_snapshots],
+                        evidence_ids=[s["relative_path"] for s in evidence_snapshots] or [str(media.id)],
                     )
                 )
 
@@ -522,14 +633,94 @@ class VideoService:
             except Exception as ocr_exc:
                 logger.warning(f"OCR failed on video snapshot {snap['path']}: {ocr_exc}")
 
+        # Save BOTH video detection JSON and video classification JSON, then persist classifications to Neon
+        detection_json_path = ClassificationService.save_json_artifact(
+            payload={
+                "media_id": str(media.id),
+                "inspection_id": str(inspection.id),
+                "site_id": str(media.site_id or inspection.site_id),
+                "model_version": "yolo_best3_best2_ensemble",
+                "frames_processed": frame_idx,
+                "sampled_frames_count": len(sampled_indices),
+                "total_detections": total_detections_count,
+                "class_counts": class_counts,
+                "detections": sampled_detections_log,
+            },
+            output_dir=video_dir,
+            filename=f"video_detections_{media.id}.json",
+        )
+
+        obstacle_frames = [fc for fc in frame_classifications_log if fc.get("is_obstacle")]
+        total_cls_frames = len(frame_classifications_log)
+        avg_obs_prob = round(
+            sum(float((fc.get("probabilities") or {}).get("obstacles", 0.0)) for fc in frame_classifications_log)
+            / max(1, total_cls_frames),
+            4,
+        ) if total_cls_frames else 0.0
+        avg_no_obs_prob = round(max(0.0, 1.0 - avg_obs_prob), 4) if total_cls_frames else 0.0
+        video_is_obstacle = len(obstacle_frames) > 0
+        video_pred_class = "obstacles" if video_is_obstacle else "no_obstacles"
+        video_cls_conf = (
+            round(max(float(fc.get("confidence", 0.0)) for fc in obstacle_frames), 4)
+            if obstacle_frames
+            else (round(max(float(fc.get("confidence", 0.0)) for fc in frame_classifications_log), 4) if frame_classifications_log else 0.0)
+        )
+        video_cls_summary: Dict[str, Any] = {
+            "available": any(fc.get("available") for fc in frame_classifications_log),
+            "predicted_class": video_pred_class,
+            "is_obstacle": video_is_obstacle,
+            "confidence": video_cls_conf,
+            "probabilities": {"no_obstacles": avg_no_obs_prob, "obstacles": avg_obs_prob},
+            "model_version": "resnet50_obstacle_v1",
+            "total_frames_classified": total_cls_frames,
+            "obstacle_frames_count": len(obstacle_frames),
+        }
+        classification_json_path = ClassificationService.save_json_artifact(
+            payload={
+                "media_id": str(media.id),
+                "inspection_id": str(inspection.id),
+                "site_id": str(media.site_id or inspection.site_id),
+                **video_cls_summary,
+                "frame_predictions": frame_classifications_log,
+            },
+            output_dir=video_dir,
+            filename=f"video_classification_{media.id}.json",
+        )
+        video_cls_summary["json_path"] = classification_json_path
+
+        for fc in frame_classifications_log:
+            ClassificationService.persist_classification_record(
+                db=db,
+                media=media,
+                classification=fc,
+                json_path=classification_json_path,
+                site_id=media.site_id or inspection.site_id,
+                frame_no=int(fc.get("frame_no", 0)),
+                metadata_extra={"timestamp_sec": fc.get("timestamp_sec")},
+                clear_existing=False,
+                commit=False,
+            )
+
         meta = dict(media.metadata_json) if isinstance(media.metadata_json, dict) else {}
         meta["evidence_snapshots"] = [s["relative_path"] for s in evidence_snapshots]
         meta["ocr_report_ids"] = [r["report_id"] for r in ocr_reports if r.get("report_id")]
+        meta["detection_json_path"] = detection_json_path
+        meta["classification_json_path"] = classification_json_path
+        meta["obstacle_classification"] = video_cls_summary
         media.metadata_json = meta
 
         inspection.status = "completed"
         db.commit()
         db.refresh(media)
+
+        try:
+            from app.services.notification_service import NotificationService
+
+            NotificationService.notify_inspection_completed(
+                db, inspection, actor=current_user
+            )
+        except Exception:
+            pass
 
         severity_rank = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "INFO": 4}
         violation_snapshots = [
@@ -561,6 +752,8 @@ class VideoService:
             "annotated_path": media.annotated_path,
             "annotated_media_url": f"{settings.API_V1_PREFIX}/media/{media.id}/annotated",
             "frames_processed": frame_idx,
+            "sampled_frames_count": len(sampled_indices),
+            "configured_sample_fps": sample_plan["sample_fps"],
             "unique_tracks": len(all_tracks_history),
             "total_detections": total_detections_count,
             "class_counts": class_counts,
@@ -570,5 +763,8 @@ class VideoService:
             "top_violation_snapshots": top_violation_snapshots,
             "ocr_reports_count": len(ocr_reports),
             "ocr_reports": ocr_reports,
+            "obstacle_classification": video_cls_summary,
+            "detection_json_path": detection_json_path,
+            "classification_json_path": classification_json_path,
             "processing_time_ms": elapsed_ms,
         }

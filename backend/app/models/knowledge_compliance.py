@@ -40,13 +40,6 @@ class Policy(Base):
         nullable=False,
         doc="Primary UUID identifier (policy_id)",
     )
-    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("sites.site_id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
-        doc="Owning site; NULL means unassigned/global policy",
-    )
     title: Mapped[str] = mapped_column(
         String(255), index=True, nullable=False, doc="Policy document title"
     )
@@ -80,6 +73,14 @@ class Policy(Base):
         onupdate=datetime.utcnow,
         nullable=False,
         doc="Record last update timestamp in UTC",
+    )
+    # Foreign key at end of table
+    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sites.site_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        doc="Owning site; NULL means unassigned/global policy",
     )
 
     def __init__(self, **kwargs: Any) -> None:
@@ -119,12 +120,6 @@ class PolicyChunk(Base):
         nullable=False,
         doc="Primary UUID identifier (policy_chunk_id)",
     )
-    policy_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("policies.policy_id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
     chunk_index: Mapped[int] = mapped_column(
         Integer, nullable=False, doc="Zero-indexed chunk sequence order"
     )
@@ -151,6 +146,13 @@ class PolicyChunk(Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow, nullable=False
+    )
+    # Foreign key at end of table
+    policy_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("policies.policy_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
 
     def __init__(self, **kwargs: Any) -> None:
@@ -185,7 +187,7 @@ class PolicyChunk(Base):
     policy: Mapped["Policy"] = relationship("Policy", back_populates="chunks")
 
 
-class Extraction(Base, UUIDMixin):
+class Extraction(Base):
     """Structured fields extracted from documents (delivery notes, permits, invoices)."""
 
     __tablename__ = "extractions"
@@ -193,11 +195,12 @@ class Extraction(Base, UUIDMixin):
     serial_no: Mapped[Optional[int]] = mapped_column(
         Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
     )
-    media_id: Mapped[uuid.UUID] = mapped_column(
+    id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("media.media_id", ondelete="CASCADE"),
+        primary_key=True,
+        default=uuid.uuid4,
         nullable=False,
-        index=True,
+        doc="Unique UUID primary key",
     )
     field_name: Mapped[str] = mapped_column(
         String(100),
@@ -217,17 +220,24 @@ class Extraction(Base, UUIDMixin):
     status: Mapped[str] = mapped_column(
         String(50), default="pending_review", server_default="pending_review", nullable=True
     )
-    reviewed_by: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("users.user_id", ondelete="SET NULL"),
-        nullable=True,
-        doc="Reviewer user ID if manually verified or corrected",
-    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=datetime.utcnow,
         nullable=False,
         doc="Creation timestamp in UTC",
+    )
+    # Foreign keys at end of table
+    media_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("media.media_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    reviewed_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="SET NULL"),
+        nullable=True,
+        doc="Reviewer user ID if manually verified or corrected",
     )
 
     def __init__(self, **kwargs: Any) -> None:
@@ -263,12 +273,6 @@ class Rule(Base):
         default=uuid.uuid4,
         nullable=False,
         doc="Primary UUID identifier (rules_id)",
-    )
-    policy_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("policies.policy_id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
     )
     name: Mapped[str] = mapped_column(
         "rule_name", String(255), unique=True, nullable=False, doc="Rule identifier name"
@@ -307,6 +311,13 @@ class Rule(Base):
         default=datetime.utcnow,
         onupdate=datetime.utcnow,
         nullable=False,
+    )
+    # Foreign key at end of table
+    policy_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("policies.policy_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
     )
 
     def __init__(self, **kwargs: Any) -> None:
@@ -349,18 +360,6 @@ class Finding(Base):
         nullable=False,
         doc="Primary UUID identifier (findings_id)",
     )
-    inspection_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("inspections.inspection_id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-    rule_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("rules.rules_id", ondelete="RESTRICT"),
-        nullable=False,
-        index=True,
-    )
     title: Mapped[Optional[str]] = mapped_column(
         String(255), nullable=True, doc="Finding headline summary"
     )
@@ -375,12 +374,6 @@ class Finding(Base):
         nullable=False,
         index=True,
         doc="Compliance outcome: pass | fail | review",
-    )
-    media_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("media.media_id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
     )
     evidence_ids: Mapped[List[str]] = mapped_column(
         "evidence_reference",
@@ -398,6 +391,32 @@ class Finding(Base):
         default=datetime.utcnow,
         onupdate=datetime.utcnow,
         nullable=False,
+    )
+    # Foreign keys at end of table
+    inspection_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("inspections.inspection_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sites.site_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+        doc="Site ownership for multi-site reporting & access control",
+    )
+    rule_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("rules.rules_id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    media_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("media.media_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
     )
 
     def __init__(self, **kwargs: Any) -> None:
@@ -424,6 +443,9 @@ class Finding(Base):
 
     # Relationships
     inspection: Mapped["Inspection"] = relationship("Inspection", back_populates="findings")
+    site: Mapped[Optional["Site"]] = relationship(
+        "Site", back_populates="findings", foreign_keys=[site_id]
+    )
     rule: Mapped["Rule"] = relationship("Rule", back_populates="findings")
     tickets: Mapped[List["Ticket"]] = relationship(
         "Ticket", back_populates="finding"

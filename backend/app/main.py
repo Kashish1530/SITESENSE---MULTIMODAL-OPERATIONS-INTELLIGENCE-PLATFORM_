@@ -1,3 +1,4 @@
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncGenerator
@@ -6,16 +7,109 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse, RedirectResponse
 from app.api.deps import get_download_user
 from app.api.v1.router import api_router
-from app.models.users_sites import User
 from app.config.settings import get_settings
 from app.core.handlers import register_exception_handlers
 from app.core.logging import get_logger, setup_logging
 from app.core.middleware import RequestLoggingMiddleware
-from app.db.session import check_database_connection
+from app.core.openapi import configure_openapi
+from app.db.session import SessionLocal, check_database_connection, engine
+from app.models.users_sites import User
 from app.services.login_rate_limiter import LoginRateLimiter
+from sqlalchemy import inspect as sa_inspect, text
 
 settings = get_settings()
 logger = get_logger("app.main")
+
+
+def _run_document_retention_cleanup() -> None:
+    """Purge expired (>30 days) rows from document_chunks and orphaned document records."""
+    db = SessionLocal()
+    try:
+        from app.services.document_ingestion_service import DocumentIngestionService
+
+        DocumentIngestionService.cleanup_expired_document_chunks(db)
+    except Exception as exc:
+        logger.warning(f"Document retention cleanup skipped: {exc}")
+    finally:
+        db.close()
+
+
+def _ensure_media_columns() -> None:
+    """Idempotently ensure `media.metadata` and `media.site_id` (plus backfill/index) exist in older DBs."""
+    try:
+        inspector = sa_inspect(engine)
+        if not inspector.has_table("media"):
+            return
+        cols = {c["name"] for c in inspector.get_columns("media")}
+        is_pg = "postgres" in engine.dialect.name.lower()
+
+        with engine.begin() as conn:
+            if "metadata" not in cols:
+                conn.execute(text(
+                    "ALTER TABLE media ADD COLUMN IF NOT EXISTS metadata JSONB DEFAULT '{}'::jsonb"
+                    if is_pg
+                    else "ALTER TABLE media ADD COLUMN metadata JSON"
+                ))
+                logger.info("Added missing `media.metadata` column.")
+
+            if "site_id" not in cols:
+                conn.execute(text(
+                    "ALTER TABLE media ADD COLUMN IF NOT EXISTS site_id UUID REFERENCES sites(site_id) ON DELETE CASCADE"
+                    if is_pg
+                    else "ALTER TABLE media ADD COLUMN site_id CHAR(36)"
+                ))
+                if is_pg:
+                    conn.execute(text(
+                        """
+                        UPDATE media m
+                        SET site_id = i.site_id
+                        FROM inspections i
+                        WHERE m.inspection_id = i.inspection_id
+                          AND m.site_id IS NULL
+                        """
+                    ))
+                    conn.execute(text(
+                        "CREATE INDEX IF NOT EXISTS ix_media_site_created ON media (site_id, created_at)"
+                    ))
+                else:
+                    conn.execute(text(
+                        """
+                        UPDATE media
+                        SET site_id = (
+                            SELECT i.site_id FROM inspections i WHERE i.inspection_id = media.inspection_id
+                        )
+                        WHERE site_id IS NULL
+                        """
+                    ))
+                logger.info("Added and backfilled missing `media.site_id` column.")
+
+        from app.services.migration_service import MultiSiteMigrationService
+
+        migration_res = MultiSiteMigrationService.ensure_multi_site_schema_and_backfill(engine)
+        if migration_res["added_columns"] or any(v > 0 for v in migration_res["backfilled"].values()):
+            logger.info(f"Multi-site schema & backfill applied: {migration_res}")
+    except Exception as exc:
+        logger.warning(f"Media schema check skipped: {exc}")
+
+
+def _ensure_classification_table() -> None:
+    """Idempotently ensure the `obstacle_classifications` table exists in PostgreSQL/Neon."""
+    try:
+        from app.models.computer_vision import ObstacleClassification
+
+        ObstacleClassification.__table__.create(bind=engine, checkfirst=True)
+    except Exception as exc:
+        logger.warning(f"Classification table check skipped: {exc}")
+
+
+def _ensure_platform_sync_schema() -> None:
+    """Idempotently ensure Super Admin platform tables, columns, and initial records exist."""
+    try:
+        from app.services.platform_service import PlatformService
+
+        PlatformService.ensure_schema_and_seed(engine)
+    except Exception as exc:
+        logger.warning(f"Platform sync schema check skipped: {exc}")
 
 
 @asynccontextmanager
@@ -31,8 +125,21 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.info(
             f"Database connected successfully: {db_status['dialect']} (latency: {db_status['latency_ms']}ms)"
         )
+        _ensure_media_columns()
+        _ensure_classification_table()
+        _ensure_platform_sync_schema()
     else:
         logger.error(f"Database connection failed on startup: {db_status.get('error')}")
+
+    stop_event = threading.Event()
+
+    def _retention_loop() -> None:
+        if db_status.get("connected"):
+            _run_document_retention_cleanup()
+        while not stop_event.wait(6 * 3600):
+            _run_document_retention_cleanup()
+
+    threading.Thread(target=_retention_loop, daemon=True, name="doc-retention-cleanup").start()
 
     logger.info(f"API v1 endpoints mounted under {settings.API_V1_PREFIX}")
     logger.info(f"Swagger Documentation available at /docs")
@@ -40,7 +147,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     try:
         yield
     finally:
-        await app.state.login_rate_limiter.aclose()
+        # Shutdown
+        stop_event.set()
+        if hasattr(app.state, "login_rate_limiter"):
+            await app.state.login_rate_limiter.aclose()
         logger.info("Shutting down SiteSense backend...")
 
 
@@ -135,11 +245,16 @@ The backend serves as the **central integration and orchestration layer** connec
             },
         ],
     )
+
     app.state.login_rate_limiter = LoginRateLimiter(
         settings.REDIS_URL,
         max_ip_attempts=settings.LOGIN_RATE_LIMIT_IP_MAX_ATTEMPTS,
         max_account_attempts=settings.LOGIN_RATE_LIMIT_ACCOUNT_MAX_ATTEMPTS,
         window_seconds=settings.LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+        allow_dev_fallback=(
+            settings.ENVIRONMENT.strip().lower() in {"development", "dev", "local"}
+            and "REDIS_URL" not in settings.model_fields_set
+        ),
     )
 
     # Configure CORS
@@ -161,26 +276,20 @@ The backend serves as the **central integration and orchestration layer** connec
     # Mount API v1 router
     app.include_router(api_router, prefix=settings.API_V1_PREFIX)
 
-    # Serve agent-generated PDF reports at /reports/{filename} as well
+    # Enrich OpenAPI schema with request/response examples and uniform ErrorResponse docs
+    configure_openapi(app)
+
+    # Serve agent-generated PDF reports at /reports/{filename} with auth required
     @app.get("/reports/{filename}", include_in_schema=False)
-    def serve_agent_report(
-        filename: str,
-        _user: User = Depends(get_download_user),
-    ):
+    def serve_agent_report(filename: str, _user: User = Depends(get_download_user)):
         from fastapi.responses import FileResponse
         from app.api.v1.endpoints.reports import resolve_agent_report_path
         from app.core.exceptions import NotFoundError
         safe_name = Path(filename).name
         target = resolve_agent_report_path(filename)
         if target is not None:
-            media_type = (
-                "application/pdf"
-                if target.suffix.lower() == ".pdf"
-                else "application/octet-stream"
-            )
-            return FileResponse(
-                path=str(target), filename=safe_name, media_type=media_type
-            )
+            media_type = "application/pdf" if target.suffix.lower() == ".pdf" else "application/octet-stream"
+            return FileResponse(path=str(target), filename=safe_name, media_type=media_type)
         raise NotFoundError(message=f"Report '{safe_name}' not found.")
 
     # Home API page — Default opening page

@@ -9,28 +9,26 @@ from app.api.deps import (
     get_current_user,
     get_db,
     get_download_user,
+    limit_report_requests,
     require_manager,
     verify_site_access,
 )
 from app.config.settings import get_settings
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import NotFoundError, UnauthorizedError
+from app.core.security import decode_token
 from app.models.inspections_media import Inspection
 from app.models.users_sites import User
 from app.schemas.common import PaginatedResponse
-from app.schemas.reports import ReportGenerateRequest, ReportResponse
+from app.schemas.reports import CrossSiteSummaryResponse, ReportGenerateRequest, ReportResponse
 from app.services.report_service import ReportService
 
 router = APIRouter()
 _PROJECT_ROOT = Path(__file__).resolve().parents[5]
+_resolve_download_user = get_download_user
 
 
 def resolve_agent_report_path(filename: str) -> Optional[Path]:
-    """Locate an agent-generated report by basename only.
-
-    Stripping the basename prevents traversal sequences or absolute paths from
-    escaping the two supported report directories. The resolved candidate must
-    still live under its directory, which also blocks symlink escapes.
-    """
+    """Locate an agent-generated report by basename only, confined to approved report dirs."""
     safe_name = Path(filename).name
     for directory in (
         _PROJECT_ROOT / "storage" / "reports",
@@ -53,12 +51,7 @@ def _report_storage_roots() -> list[Path]:
 
 
 def resolve_stored_report_path(stored_path: str) -> Optional[Path]:
-    """Resolve a stored report path, returning it only if it is confined.
-
-    Report paths originate in the database, but are still confined to the
-    configured media root or the legacy report directories so a bad or
-    malicious row cannot expose arbitrary files.
-    """
+    """Resolve a stored report path, returning it only if confined to approved roots."""
     candidate = Path(stored_path).resolve()
     for root in _report_storage_roots():
         if candidate.is_relative_to(root) and candidate.is_file():
@@ -76,12 +69,12 @@ def list_reports(
     inspection_id: Optional[uuid.UUID] = Query(None, description="Filter by inspection ID"),
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
-    _user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[ReportResponse]:
     """List generated inspection reports."""
     items, total = ReportService.list_reports(
-        db, inspection_id=inspection_id, limit=limit, offset=offset
+        db, current_user=current_user, inspection_id=inspection_id, limit=limit, offset=offset
     )
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
 
@@ -96,6 +89,7 @@ def list_reports(
 def generate_report(
     payload: ReportGenerateRequest,
     current_user: User = Depends(require_manager),
+    _rate_limit: User = Depends(limit_report_requests),
     db: Session = Depends(get_db),
 ) -> ReportResponse:
     """Generate a new inspection compliance report."""
@@ -115,15 +109,26 @@ def download_agent_report_file(
     safe_name = Path(filename).name
     candidate = resolve_agent_report_path(filename)
     if candidate is not None:
-        media_type = (
-            "application/pdf"
-            if candidate.suffix.lower() == ".pdf"
-            else "application/octet-stream"
-        )
-        return FileResponse(
-            path=str(candidate), filename=safe_name, media_type=media_type
-        )
+        media_type = "application/pdf" if candidate.suffix.lower() == ".pdf" else "application/octet-stream"
+        return FileResponse(path=str(candidate), filename=safe_name, media_type=media_type)
     raise NotFoundError(message=f"Generated report file '{safe_name}' not found.")
+
+
+@router.get(
+    "/cross-site-summary",
+    response_model=CrossSiteSummaryResponse,
+    summary="Cross-Site Operations Summary",
+    description="Summarises recurring rule failures and worst-trending sites across recent inspections, grounded strictly in DB figures (Feature 3.8).",
+)
+def get_cross_site_summary(
+    limit_inspections: int = Query(20, ge=1, le=200, description="Number of latest inspections to analyse"),
+    current_user: User = Depends(require_manager),
+    db: Session = Depends(get_db),
+) -> CrossSiteSummaryResponse:
+    """Return DB-grounded cross-site compliance summary for managers and admins."""
+    return ReportService.get_cross_site_summary(
+        db=db, current_user=current_user, limit_inspections=limit_inspections
+    )
 
 
 @router.get(
@@ -134,11 +139,11 @@ def download_agent_report_file(
 )
 def get_report(
     report_id: uuid.UUID,
-    _user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ReportResponse:
     """Retrieve report metadata by ID."""
-    return ReportService.get_report(db, report_id)
+    return ReportService.get_report(db, report_id, current_user=current_user)
 
 
 @router.get(
@@ -156,23 +161,15 @@ def download_report(
 
     inspection_id = getattr(report, "inspection_id", None)
     if inspection_id is None:
-        # Fail closed: without an inspection we cannot prove site authorization.
-        raise NotFoundError(
-            message=f"Report '{report_id}' is not associated with an inspection."
-        )
-
+        raise NotFoundError(message=f"Report '{report_id}' is not associated with an inspection.")
     inspection = db.query(Inspection).filter(Inspection.id == inspection_id).first()
     if not inspection:
-        raise NotFoundError(
-            message=f"Inspection for report '{report_id}' not found."
-        )
+        raise NotFoundError(message=f"Inspection for report '{report_id}' not found.")
     verify_site_access(inspection.site_id, current_user, db)
 
     file_path = resolve_stored_report_path(report.file_path)
     if file_path is None:
-        raise NotFoundError(
-            message=f"Report file '{Path(report.file_path).name}' not found on storage disk."
-        )
+        raise NotFoundError(message=f"Report file '{Path(report.file_path).name}' not found on storage disk.")
 
     suffix = file_path.suffix.lower()
     if suffix == ".pdf":

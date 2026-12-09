@@ -19,15 +19,24 @@ import {
   Layers,
 } from 'lucide-react'
 import type { DemoSite, DemoUser } from '../../data/users'
-import { DEMO_SITES } from '../../data/users'
+import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
+import { useUiState } from '../../contexts/UiStateContext'
 import {
+  API_BASE_URL,
   getPoliciesApi,
   getPolicyDocumentApi,
-  getPolicyFileUrl,
+  getStoredAccessToken,
   uploadPolicyApi,
+  uploadPoliciesBatchApi,
   deletePolicyApi,
   getSitesApi,
 } from '../../api/client'
+
+type QueuedPolicyFile = {
+  id: string
+  file: File
+  title: string
+}
 
 type Props = {
   currentUser?: DemoUser
@@ -55,134 +64,21 @@ export type DocumentSection = {
   text: string
 }
 
-const DEFAULT_DOCUMENTS: PolicyItem[] = [
-  {
-    id: '96276253-93e6-4053-b999-8e953266ac39',
-    title: 'Warehouse Safety & Daily Operations Handbook',
-    version: '1.0',
-    source_file: 'SHB-01_Warehouse_Safety_and_Daily_Operations_Handbook.pdf',
-    effective_date: '2026-01-15',
-    description: 'Core facility safety standard covering PPE compliance, forklift speed zones, loading dock clearances, and stacking limits.',
-    chunks_count: 11,
-    sections_count: 7,
-    pages_count: 22,
-    file_size: '2.4 MB',
-    site_id: 'SITE-001',
-  },
-  {
-    id: 'f7735021-98bd-40ff-9a87-eabf6c6c0c30',
-    title: 'Occupational Health, Safety & Storage Handbook',
-    version: '2026.1',
-    source_file: 'ohs_guidelines_2026.pdf',
-    effective_date: '2026-02-01',
-    description: 'Industrial site health and safety standards for assembly areas, emergency egress routes, and fire safety systems.',
-    chunks_count: 14,
-    sections_count: 9,
-    pages_count: 36,
-    file_size: '3.8 MB',
-    site_id: 'SITE-002',
-  },
-  {
-    id: 'a9117aaf-32ca-48cf-916d-8c8e759d53e6',
-    title: 'Physical Site & Field Operations Safety Policy',
-    version: '2.0',
-    source_file: 'SITE_SAFETY_AND_OPERATIONS_POLICY.pdf',
-    effective_date: '2026-01-01',
-    description: 'Field inspection guidelines, perimeter security, PPE enforcement, and spill containment protocols.',
-    chunks_count: 9,
-    sections_count: 6,
-    pages_count: 18,
-    file_size: '1.9 MB',
-    site_id: 'SITE-003',
-  },
-  {
-    id: '4f6b274e-0fa0-4d7d-8f27-4f7d7844628f',
-    title: 'Hazardous Materials Storage & Chemical Protocols',
-    version: '1.2',
-    source_file: 'HAZMAT_STORAGE_STANDARD_2026.pdf',
-    effective_date: '2026-03-01',
-    description: 'Chemical depot ventilation requirements, secondary containment, and eye-wash station clearance rules.',
-    chunks_count: 8,
-    sections_count: 5,
-    pages_count: 14,
-    file_size: '1.5 MB',
-    site_id: 'SITE-001',
-  },
-]
-
-const SAMPLE_DOCUMENT_TEXTS: Record<string, DocumentSection[]> = {
-  '96276253-93e6-4053-b999-8e953266ac39': [
-    {
-      heading: 'Chapter 1: Executive Scope & Regulatory Authority',
-      page: 1,
-      text: 'This authoritative handbook defines mandatory health, safety, and equipment operation standards for all warehouse personnel, third-party logistics contractors, and visiting drivers. Adherence to these operational guidelines is strictly enforced across all shifts.',
-    },
-    {
-      heading: 'Chapter 2: Mandatory Personal Protective Equipment (PPE)',
-      page: 4,
-      text: 'High-visibility safety vests (EN ISO 20471 Class 2) and approved impact safety helmets (ANSI Z89.1) must be worn at all times by any personnel entering active machinery bays, high-bay storage aisles, or truck loading docks. Steel-toed boots (ASTM F2413) are mandatory throughout all operating areas. Any individual observed without required PPE will be immediately escorted from active zones.',
-    },
-    {
-      heading: 'Chapter 3: Powered Industrial Truck & Forklift Speed Controls',
-      page: 7,
-      text: 'Forklifts, order pickers, and automated tuggers must not exceed a maximum speed of 10 km/h in primary drive aisles and 5 km/h when approaching blind intersections, pedestrian crossing points, or trailer loading bays. Operators must sound audible horns and come to a complete halt at all doorway transitions.',
-    },
-    {
-      heading: 'Chapter 4: Walkway Clearances & Emergency Egress Corridors',
-      page: 11,
-      text: 'Designated pedestrian walkways and emergency egress corridors must maintain an unobstructed clear width of at least 1.2 meters. Pallets, loose packaging debris, staging carts, or equipment left in marked corridors represent an immediate critical safety violation and must be cleared without delay.',
-    },
-    {
-      heading: 'Chapter 5: Pallet Stacking & Vertical Storage Limits',
-      page: 16,
-      text: 'Standard Euro and GMA pallets shall not be stacked higher than 4 vertical tiers or 2.5 meters in active staging bays unless stored within engineered pallet racking featuring seismic-rated load restraints. Damaged pallets or leaning stacks must be depalletized immediately.',
-    },
-    {
-      heading: 'Chapter 6: Fire Equipment Clearances & Electrical Access',
-      page: 20,
-      text: 'Fire hose reels, chemical extinguishers, manual alarm pull stations, and main electrical disconnect panels must maintain a 360-degree clear operational perimeter of at least 1.0 meter. Storing materials or parking carts in front of emergency equipment is prohibited under federal safety codes.',
-    },
-    {
-      heading: 'Chapter 7: Spill Containment & Incident Escalation',
-      page: 22,
-      text: 'Any spill of hydraulic fluid, battery acid, or industrial solvent exceeding 1 liter must be cordoned off with safety cones immediately. Spill response kits located at Pillars 4, 12, and 28 must be deployed, and the on-duty safety supervisor notified within 10 minutes.',
-    },
-  ],
-  default: [
-    {
-      heading: 'Section 1: General Operational Safety Scope',
-      page: 1,
-      text: 'This operational standard establishes baseline requirements for facilities management, employee health, hazard prevention, and environmental compliance across company operations.',
-    },
-    {
-      heading: 'Section 2: Protective Equipment & Safety Attire',
-      page: 3,
-      text: 'Approved personal protective equipment (PPE) including hard hats, high-visibility vests, safety glasses, and protective footwear are mandatory in designated operational zones.',
-    },
-    {
-      heading: 'Section 3: Facility Egress & Corridor Maintenance',
-      page: 6,
-      text: 'Emergency egress corridors, fire exits, and main arterial walkways must be kept clean, dry, and unobstructed at all times. Storage of materials in corridors is strictly forbidden.',
-    },
-    {
-      heading: 'Section 4: Hazardous Substances & Chemical Handling',
-      page: 10,
-      text: 'Chemical substances must be labeled with GHS pictograms, stored in approved secondary containment units, and handled solely by certified staff utilizing appropriate protective equipment.',
-    },
-  ],
-}
-
 export default function PolicyManagementPage({ currentUser }: Props) {
-  const [policies, setPolicies] = useState<PolicyItem[]>(DEFAULT_DOCUMENTS)
-  const [sites, setSites] = useState<DemoSite[]>(DEMO_SITES)
+  const [policies, setPolicies] = useState<PolicyItem[]>([])
+  const [sites, setSites] = useState<DemoSite[]>([])
   const [isLoading, setIsLoading] = useState(true)
+  const [fetchErrorState, setFetchErrorState] = useState<ClassifiedApiError | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedSiteFilter, setSelectedSiteFilter] = useState('all')
+  const { mode: uiStateMode, resetMode } = useUiState()
 
   // Document Reader Modal State
   const [selectedDocForView, setSelectedDocForView] = useState<PolicyItem | null>(null)
   const [docSections, setDocSections] = useState<DocumentSection[]>([])
   const [activeViewTab, setActiveViewTab] = useState<'document' | 'pdf'>('document')
+  const [modalPdfBlobUrl, setModalPdfBlobUrl] = useState<string>('')
+  const [modalPdfError, setModalPdfError] = useState<string>('')
   const [isLoadingDoc, setIsLoadingDoc] = useState(false)
   const [docSearchQuery, setDocSearchQuery] = useState('')
 
@@ -194,33 +90,33 @@ export default function PolicyManagementPage({ currentUser }: Props) {
 
   // Upload modal state
   const [isUploadOpen, setIsUploadOpen] = useState(false)
-  const [uploadSiteId, setUploadSiteId] = useState(DEMO_SITES[0]?.id || '')
+  const [uploadSiteId, setUploadSiteId] = useState('')
   const [title, setTitle] = useState('')
   const [version, setVersion] = useState('1.0')
   const [description, setDescription] = useState('')
   const [effectiveDate, setEffectiveDate] = useState(
     new Date().toISOString().split('T')[0]
   )
-  const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [selectedFiles, setSelectedFiles] = useState<QueuedPolicyFile[]>([])
   const [isIngesting, setIsIngesting] = useState(false)
   const [ingestStep, setIngestStep] = useState('')
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null)
 
-  const isAdmin = useMemo(() => {
-    if (!currentUser) return true
-    return currentUser.role?.toLowerCase() === 'admin'
-  }, [currentUser])
+  const roleLow = (currentUser?.role || '').toLowerCase()
+  const isAdmin = roleLow === 'admin'
+  const canViewPdf = ['admin', 'super_admin', 'supervisor'].includes(roleLow)
 
   const loadData = async () => {
     setIsLoading(true)
+    setFetchErrorState(null)
     try {
       const [polData, siteData] = await Promise.all([
-        getPoliciesApi().catch(() => []),
-        getSitesApi().catch(() => DEMO_SITES),
+        getPoliciesApi(),
+        getSitesApi().catch(() => []),
       ])
 
-      if (Array.isArray(polData) && polData.length > 0) {
+      if (Array.isArray(polData)) {
         const mapped: PolicyItem[] = polData.map((p: any) => ({
           id: p.id,
           title: p.title,
@@ -228,15 +124,15 @@ export default function PolicyManagementPage({ currentUser }: Props) {
           source_file: p.source_file || 'policy.pdf',
           effective_date: p.effective_date || null,
           description: p.description || null,
-          chunks_count: p.chunks_count || 8,
-          sections_count: Math.max(3, Math.ceil((p.chunks_count || 8) / 2)),
-          pages_count: Math.max(5, (p.chunks_count || 8) * 2),
+          chunks_count: p.chunks_count ?? 0,
+          sections_count: Math.max(1, Math.ceil((p.chunks_count ?? 0) / 2)),
+          pages_count: Math.max(1, (p.chunks_count ?? 0) * 2),
           file_size: p.file_path ? 'PDF Document' : 'Standard Document',
           site_id: p.site_id || undefined,
         }))
         setPolicies(mapped)
       } else {
-        setPolicies(DEFAULT_DOCUMENTS)
+        setPolicies([])
       }
 
       if (Array.isArray(siteData) && siteData.length > 0) {
@@ -244,8 +140,14 @@ export default function PolicyManagementPage({ currentUser }: Props) {
         if (!uploadSiteId) setUploadSiteId(siteData[0].id)
       }
     } catch (err) {
-      console.warn('Backend policy fetch fallback to authoritative standards:', err)
-      setPolicies(DEFAULT_DOCUMENTS)
+      console.warn('Backend policy fetch failed:', err)
+      setPolicies([])
+      setFetchErrorState(
+        classifyApiError(
+          err,
+          'Unable to load policy documents from the SiteSense backend.',
+        ),
+      )
     } finally {
       setIsLoading(false)
     }
@@ -259,73 +161,137 @@ export default function PolicyManagementPage({ currentUser }: Props) {
   const handleOpenDocReader = async (policy: PolicyItem) => {
     setSelectedDocForView(policy)
     setDocSearchQuery('')
-    setActiveViewTab(policy.blobUrl ? 'pdf' : 'document')
+    setModalPdfError('')
+    setModalPdfBlobUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev)
+      return ''
+    })
+    setActiveViewTab(policy.blobUrl && canViewPdf ? 'pdf' : 'document')
     setIsLoadingDoc(true)
     try {
-      const docData = await getPolicyDocumentApi(policy.id).catch(() => null)
-      if (docData && Array.isArray(docData.sections) && docData.sections.length > 0) {
+      if (canViewPdf && !policy.blobUrl) {
+        const token = getStoredAccessToken()
+        fetch(`${API_BASE_URL}/policies/${policy.id}/file`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        })
+          .then(async (res) => {
+            if (!res.ok) {
+              throw new Error(
+                res.status === 403
+                  ? 'Only Supervisors and Administrators can open cited PDFs.'
+                  : 'Original PDF file could not be loaded.'
+              )
+            }
+            const blob = await res.blob()
+            const pdfBlob = blob.type === 'application/pdf' ? blob : new Blob([blob], { type: 'application/pdf' })
+            setModalPdfBlobUrl(URL.createObjectURL(pdfBlob))
+          })
+          .catch((pdfErr: any) => {
+            setModalPdfError(pdfErr?.message || 'Original PDF preview unavailable.')
+          })
+      }
+
+      const docData = canViewPdf ? await getPolicyDocumentApi(policy.id).catch(() => null) : null
+      if (docData && Array.isArray(docData.sections)) {
         setDocSections(docData.sections)
       } else {
-        setDocSections(
-          SAMPLE_DOCUMENT_TEXTS[policy.id] || SAMPLE_DOCUMENT_TEXTS.default
-        )
+        setDocSections([])
       }
     } catch {
-      setDocSections(
-        SAMPLE_DOCUMENT_TEXTS[policy.id] || SAMPLE_DOCUMENT_TEXTS.default
-      )
+      setDocSections([])
     } finally {
       setIsLoadingDoc(false)
     }
   }
 
-  // Delete Policy Action
+  // Delete Policy Action (Admin only — permanently removes from Postgres, chunks, storage & cache)
   const handleDeletePolicy = async () => {
     if (!policyToDelete) return
     setIsDeleting(true)
     setDeleteError(null)
 
     try {
-      await deletePolicyApi(policyToDelete.id).catch(() => ({}))
+      await deletePolicyApi(policyToDelete.id)
 
-      setPolicies((prev) => prev.filter((p) => p.id !== policyToDelete.id))
-      setToastMessage(`Policy "${policyToDelete.title}" was permanently deleted.`)
+      const deletedTitle = policyToDelete.title
+      const deletedId = policyToDelete.id
+      setPolicies((prev) => prev.filter((p) => p.id !== deletedId))
+      setToastMessage(`Policy "${deletedTitle}" was permanently deleted.`)
 
-      if (selectedDocForView?.id === policyToDelete.id) {
+      if (selectedDocForView?.id === deletedId) {
         setSelectedDocForView(null)
       }
       setPolicyToDelete(null)
 
+      await loadData()
       setTimeout(() => setToastMessage(null), 4000)
     } catch (err: any) {
-      setDeleteError(err.message || 'Failed to delete policy document.')
+      setDeleteError(err?.message || 'Failed to delete policy document from backend.')
     } finally {
       setIsDeleting(false)
     }
   }
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      const file = e.target.files[0]
-      if (!file.name.toLowerCase().endsWith('.pdf')) {
-        setUploadError('Only PDF policy documents are currently supported.')
-        return
+  const derivePolicyTitleFromFile = (filename: string) =>
+    filename.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim()
+
+  const appendPolicyFiles = (incoming: FileList | File[]) => {
+    const fileArray = Array.from(incoming || [])
+    if (fileArray.length === 0) return
+
+    const rejected: string[] = []
+    const validPdfs: File[] = []
+    for (const f of fileArray) {
+      if (!f.name.toLowerCase().endsWith('.pdf')) {
+        rejected.push(f.name)
+      } else {
+        validPdfs.push(f)
       }
-      setSelectedFile(file)
+    }
+
+    if (rejected.length > 0) {
+      setUploadError(`Skipped non-PDF file(s): ${rejected.join(', ')}. Only PDF files are supported.`)
+    } else {
       setUploadError(null)
-      if (!title) {
-        setTitle(file.name.replace(/\.[^/.]+$/, '').replace(/[_-]/g, ' '))
+    }
+
+    if (validPdfs.length === 0) return
+
+    setSelectedFiles((prev) => {
+      const existingKeys = new Set(prev.map((q) => `${q.file.name}-${q.file.size}-${q.file.lastModified}`))
+      const additions: QueuedPolicyFile[] = []
+      for (const file of validPdfs) {
+        const key = `${file.name}-${file.size}-${file.lastModified}`
+        if (existingKeys.has(key)) continue
+        existingKeys.add(key)
+        additions.push({
+          id: `${key}-${Math.random().toString(36).slice(2, 7)}`,
+          file,
+          title: derivePolicyTitleFromFile(file.name),
+        })
       }
+      const next = [...prev, ...additions]
+      if (next.length === 1 && !title) {
+        setTitle(next[0].title)
+      }
+      return next
+    })
+  }
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files.length > 0) {
+      appendPolicyFiles(e.target.files)
+      e.target.value = ''
     }
   }
 
   const handleUploadSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!selectedFile) {
-      setUploadError('Please select a PDF file to upload.')
+    if (selectedFiles.length === 0) {
+      setUploadError('Please select at least one PDF file to upload.')
       return
     }
-    if (!title.trim()) {
+    if (selectedFiles.length === 1 && !title.trim()) {
       setUploadError('Please enter a policy title.')
       return
     }
@@ -335,55 +301,103 @@ export default function PolicyManagementPage({ currentUser }: Props) {
     setUploadSuccess(null)
 
     try {
-      setIngestStep('1. Uploading PDF to secure storage...')
-      await new Promise((r) => setTimeout(r, 400))
-
-      setIngestStep('2. Extracting text, chapters & structured clauses...')
-      await new Promise((r) => setTimeout(r, 500))
-
-      setIngestStep('3. Indexing document into PostgreSQL Knowledge Base...')
-      const res = await uploadPolicyApi({
-        siteId: uploadSiteId,
-        title: title.trim(),
-        version: version.trim() || '1.0',
-        effectiveDate,
-        description: description.trim() || undefined,
-        file: selectedFile,
-      })
-
-      setIngestStep('4. Document successfully indexed!')
-      setUploadSuccess(
-        `Successfully indexed "${title}" into authoritative knowledge base.`
+      setIngestStep(
+        selectedFiles.length === 1
+          ? '1. Uploading PDF to secure storage...'
+          : `1. Uploading ${selectedFiles.length} PDF files to secure storage...`
       )
+      await new Promise((r) => setTimeout(r, 250))
 
-      // Retain local blobUrl for instant visual PDF previewing in this browser session
-      const blobUrl = URL.createObjectURL(selectedFile)
+      setIngestStep('2. Extracting text, chapters & vector chunks...')
+      await new Promise((r) => setTimeout(r, 250))
 
-      const newDoc: PolicyItem = {
-        id: res?.policy_id || String(Date.now()),
-        title: title.trim(),
-        version: version.trim() || '1.0',
-        source_file: selectedFile.name,
-        effective_date: effectiveDate,
-        description: description.trim() || undefined,
-        chunks_count: res?.chunks_created || 8,
-        sections_count: Math.max(3, Math.ceil((res?.chunks_created || 8) / 2)),
-        pages_count: res?.pages_extracted || 12,
-        file_size: `${(selectedFile.size / 1024 / 1024).toFixed(1)} MB`,
-        site_id: uploadSiteId,
-        blobUrl,
+      setIngestStep(`3. Indexing ${selectedFiles.length} document(s) into PostgreSQL Knowledge Base...`)
+
+      const createdPolicies: PolicyItem[] = []
+      const effVersion = version.trim() || '1.0'
+      const effDesc = description.trim() || undefined
+
+      if (selectedFiles.length === 1) {
+        const single = selectedFiles[0]
+        const resolvedTitle = title.trim() || single.title
+        const res = await uploadPolicyApi({
+          siteId: uploadSiteId,
+          title: resolvedTitle,
+          version: effVersion,
+          effectiveDate,
+          description: effDesc,
+          file: single.file,
+        })
+        createdPolicies.push({
+          id: res?.policy_id || String(Date.now()),
+          title: resolvedTitle,
+          version: effVersion,
+          source_file: single.file.name,
+          effective_date: effectiveDate,
+          description: effDesc,
+          chunks_count: res?.chunks_created || 8,
+          sections_count: Math.max(3, Math.ceil((res?.chunks_created || 8) / 2)),
+          pages_count: res?.pages_extracted || 12,
+          file_size: `${(single.file.size / 1024 / 1024).toFixed(1)} MB`,
+          site_id: uploadSiteId,
+          blobUrl: URL.createObjectURL(single.file),
+        })
+        setUploadSuccess(`Successfully indexed "${resolvedTitle}" into authoritative knowledge base.`)
+      } else {
+        const batchRes = await uploadPoliciesBatchApi({
+          siteId: uploadSiteId,
+          version: effVersion,
+          effectiveDate,
+          description: effDesc,
+          items: selectedFiles.map((q) => ({
+            file: q.file,
+            title: q.title.trim() || derivePolicyTitleFromFile(q.file.name),
+          })),
+        })
+
+        const fileByName = new Map(selectedFiles.map((q) => [q.file.name, q.file]))
+        for (const item of batchRes.uploaded || []) {
+          const origFile = fileByName.get(item.filename)
+          createdPolicies.push({
+            id: item.policy_id || `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            title: item.title || derivePolicyTitleFromFile(item.filename || 'Policy'),
+            version: effVersion,
+            source_file: item.filename || 'policy.pdf',
+            effective_date: effectiveDate,
+            description: effDesc,
+            chunks_count: item.chunks_created || 8,
+            sections_count: Math.max(3, Math.ceil((item.chunks_created || 8) / 2)),
+            pages_count: item.pages_extracted || 12,
+            file_size: origFile ? `${(origFile.size / 1024 / 1024).toFixed(1)} MB` : 'PDF',
+            site_id: uploadSiteId,
+            blobUrl: origFile ? URL.createObjectURL(origFile) : undefined,
+          })
+        }
+
+        if (batchRes.failed && batchRes.failed.length > 0) {
+          const failedNames = batchRes.failed.map((f) => `${f.filename} (${f.error})`).join('; ')
+          setUploadError(`Some files failed: ${failedNames}`)
+        }
+        setUploadSuccess(
+          batchRes.message ||
+            `Successfully indexed ${createdPolicies.length} policy document(s) into authoritative knowledge base.`
+        )
       }
 
-      setPolicies((prev) => [newDoc, ...prev.filter((p) => p.id !== newDoc.id)])
+      setIngestStep('4. Documents successfully indexed!')
+      if (createdPolicies.length > 0) {
+        const newIds = new Set(createdPolicies.map((p) => p.id))
+        setPolicies((prev) => [...createdPolicies, ...prev.filter((p) => !newIds.has(p.id))])
+      }
 
       setTimeout(() => {
         setIsUploadOpen(false)
         setTitle('')
         setDescription('')
-        setSelectedFile(null)
+        setSelectedFiles([])
         setUploadSuccess(null)
         loadData()
-      }, 1500)
+      }, 1400)
     } catch (err: any) {
       setUploadError(err.message || 'Failed to ingest policy.')
     } finally {
@@ -449,27 +463,8 @@ export default function PolicyManagementPage({ currentUser }: Props) {
         </div>
       )}
 
-      {/* Header banner */}
-      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-        <div className="flex items-center gap-3">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-50 text-blue-600 dark:bg-blue-950/40 dark:text-blue-400">
-            <BookOpen className="h-6 w-6" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-2xl font-bold text-slate-900 dark:text-white">
-                Policies & Knowledge Base
-              </h1>
-              <span className="rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-semibold text-blue-700 dark:bg-blue-900/40 dark:text-blue-300">
-                Authoritative Standards
-              </span>
-            </div>
-            <p className="text-sm text-slate-500 dark:text-slate-400">
-              Browse company policy handbooks, read operational guidelines, and upload safety standards.
-            </p>
-          </div>
-        </div>
-
+      {/* Action bar */}
+      <div className="flex flex-wrap items-center justify-end gap-3">
         {/* Single Primary Upload Action */}
         <div className="flex items-center gap-3">
           <button
@@ -631,24 +626,88 @@ export default function PolicyManagementPage({ currentUser }: Props) {
           </div>
         </div>
 
-        {isLoading ? (
-          <div className="flex min-h-[220px] flex-col items-center justify-center p-8 text-center">
-            <Loader2 className="h-8 w-8 animate-spin text-blue-600" />
-            <p className="mt-3 text-sm text-slate-500">Loading uploaded policy documents...</p>
+        {uiStateMode !== 'normal' ? (
+          <div className="p-6">
+            <ScreenState
+              kind={uiStateMode}
+              title={
+                uiStateMode === 'loading'
+                  ? 'Indexing and loading policy handbooks...'
+                  : uiStateMode === 'empty'
+                    ? 'No policy documents uploaded yet'
+                    : uiStateMode === 'no_results'
+                      ? 'No policy documents match your search'
+                      : uiStateMode === 'service_unavailable'
+                        ? 'Policy knowledge service unavailable'
+                        : 'Policy access permission denied'
+              }
+              actionLabel={
+                uiStateMode === 'no_results'
+                  ? 'Clear filters'
+                  : uiStateMode === 'service_unavailable'
+                    ? 'Retry'
+                    : 'Return to live view'
+              }
+              onAction={() => {
+                setSearchQuery('')
+                setSelectedSiteFilter('all')
+                resetMode()
+                if (uiStateMode === 'service_unavailable') void loadData()
+              }}
+            />
+          </div>
+        ) : fetchErrorState ? (
+          <div className="p-6">
+            <ScreenState
+              kind={fetchErrorState.kind}
+              title={
+                fetchErrorState.kind === 'permission_denied'
+                  ? 'Permission denied for policy documents'
+                  : 'Policy service unavailable'
+              }
+              description={fetchErrorState.message}
+              actionLabel={
+                fetchErrorState.kind === 'service_unavailable' ? 'Retry' : undefined
+              }
+              onAction={
+                fetchErrorState.kind === 'service_unavailable' ? loadData : undefined
+              }
+            />
+          </div>
+        ) : isLoading ? (
+          <div className="p-6">
+            <ScreenState
+              kind="loading"
+              title="Loading uploaded policy documents..."
+              description="Fetching authoritative standards and indexed vector clauses."
+            />
           </div>
         ) : filteredPolicies.length === 0 ? (
-          <div className="flex min-h-[240px] flex-col items-center justify-center p-8 text-center">
-            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-50 text-blue-600 dark:bg-blue-950/40 dark:text-blue-400">
-              <FileText className="h-7 w-7" />
-            </div>
-            <h3 className="mt-4 text-base font-semibold text-slate-900 dark:text-white">
-              No policy documents match your criteria
-            </h3>
-            <p className="mt-1 max-w-md text-sm text-slate-500 dark:text-slate-400">
-              {searchQuery
-                ? `No documents matching "${searchQuery}". Clear your search or upload a new policy.`
-                : 'Upload your company safety manual or warehouse standards using the top-right button to begin.'}
-            </p>
+          <div className="p-6">
+            <ScreenState
+              kind={policies.length === 0 ? 'empty' : 'no_results'}
+              title={
+                policies.length === 0
+                  ? 'No policy documents uploaded yet'
+                  : 'No policy documents match your criteria'
+              }
+              description={
+                searchQuery || selectedSiteFilter !== 'all'
+                  ? 'Clear your search query or facility filter to view available standards.'
+                  : 'Upload your company safety manual or warehouse standards using the top-right button to begin.'
+              }
+              actionLabel={
+                searchQuery || selectedSiteFilter !== 'all' ? 'Clear filters' : undefined
+              }
+              onAction={
+                searchQuery || selectedSiteFilter !== 'all'
+                  ? () => {
+                      setSearchQuery('')
+                      setSelectedSiteFilter('all')
+                    }
+                  : undefined
+              }
+            />
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -772,7 +831,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
 
               <div className="flex items-center gap-2">
                 {/* View Mode Toggle */}
-                {(selectedDocForView.blobUrl || selectedDocForView.id) && (
+                {(selectedDocForView.blobUrl || canViewPdf) && (
                   <div className="flex items-center rounded-xl bg-slate-100 p-1 text-xs dark:bg-slate-800">
                     <button
                       onClick={() => setActiveViewTab('document')}
@@ -785,17 +844,19 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                       <BookOpen className="h-3.5 w-3.5" />
                       Document Reading
                     </button>
-                    <button
-                      onClick={() => setActiveViewTab('pdf')}
-                      className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
-                        activeViewTab === 'pdf'
-                          ? 'bg-white text-blue-600 shadow-sm dark:bg-slate-900 dark:text-blue-400'
-                          : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
-                      }`}
-                    >
-                      <FileCode className="h-3.5 w-3.5" />
-                      Original PDF
-                    </button>
+                    {canViewPdf && (
+                      <button
+                        onClick={() => setActiveViewTab('pdf')}
+                        className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+                          activeViewTab === 'pdf'
+                            ? 'bg-white text-blue-600 shadow-sm dark:bg-slate-900 dark:text-blue-400'
+                            : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                        }`}
+                      >
+                        <FileCode className="h-3.5 w-3.5" />
+                        Original PDF
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -849,13 +910,19 @@ export default function PolicyManagementPage({ currentUser }: Props) {
 
             {/* Document Content Display */}
             <div className="flex-1 overflow-y-auto p-6 md:p-8 bg-slate-100/60 dark:bg-slate-950/60">
-              {activeViewTab === 'pdf' ? (
+              {activeViewTab === 'pdf' && canViewPdf ? (
                 <div className="mx-auto h-[640px] max-w-4xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
-                  <iframe
-                    src={selectedDocForView.blobUrl || getPolicyFileUrl(selectedDocForView.id)}
-                    className="h-full w-full border-0"
-                    title={selectedDocForView.title}
-                  />
+                  {selectedDocForView.blobUrl || modalPdfBlobUrl ? (
+                    <iframe
+                      src={selectedDocForView.blobUrl || modalPdfBlobUrl}
+                      className="h-full w-full border-0"
+                      title={selectedDocForView.title}
+                    />
+                  ) : (
+                    <div className="flex h-full items-center justify-center p-6 text-sm text-slate-500">
+                      {modalPdfError || 'Loading original PDF...'}
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="mx-auto max-w-3xl rounded-2xl border border-slate-200/90 bg-white p-8 md:p-12 shadow-sm dark:border-slate-800 dark:bg-slate-900">
@@ -993,7 +1060,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
       {/* Upload Policy Document Modal */}
       {isUploadOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
-          <div className="relative w-full max-w-lg rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+          <div className="relative max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-center justify-between border-b border-slate-100 pb-4 dark:border-slate-800">
               <div className="flex items-center gap-2.5">
                 <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-950/40 dark:text-blue-400">
@@ -1036,20 +1103,22 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                 </select>
               </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Document Title *
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. Warehouse Operations & Egress Policy 2026"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  disabled={isIngesting}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2 text-sm text-slate-800 outline-none focus:border-blue-500 focus:bg-white dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
-                  required
-                />
-              </div>
+              {selectedFiles.length <= 1 && (
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Document Title *
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Warehouse Operations & Egress Policy 2026"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    disabled={isIngesting}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2 text-sm text-slate-800 outline-none focus:border-blue-500 focus:bg-white dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+                    required={selectedFiles.length <= 1}
+                  />
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -1093,51 +1162,105 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                 />
               </div>
 
-              {/* PDF file dropzone */}
+              {/* PDF multi-file dropzone */}
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Policy Document (PDF) *
-                </label>
+                <div className="mb-1 flex items-center justify-between">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Policy Documents (PDF, multiple allowed) *
+                  </label>
+                  {selectedFiles.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={isIngesting}
+                      onClick={() => setSelectedFiles([])}
+                      className="text-[11px] font-medium text-slate-400 hover:text-red-500"
+                    >
+                      Clear all ({selectedFiles.length})
+                    </button>
+                  )}
+                </div>
                 <label
-                  className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-5 text-center transition cursor-pointer ${
-                    selectedFile
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault()
+                    if (!isIngesting && e.dataTransfer.files?.length) {
+                      appendPolicyFiles(e.dataTransfer.files)
+                    }
+                  }}
+                  className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-4 text-center transition cursor-pointer ${
+                    selectedFiles.length > 0
                       ? 'border-emerald-500/50 bg-emerald-50/20 dark:bg-emerald-950/10'
                       : 'border-slate-300 bg-slate-50/50 hover:border-blue-500 dark:border-slate-700 dark:bg-slate-900'
                   }`}
                 >
                   <input
                     type="file"
+                    multiple
                     accept=".pdf,application/pdf"
                     onChange={handleFileChange}
                     disabled={isIngesting}
                     className="hidden"
                   />
-                  {selectedFile ? (
-                    <div className="flex items-center gap-3">
-                      <div className="rounded-xl bg-emerald-500/10 p-2 text-emerald-600 dark:text-emerald-400">
-                        <Check className="h-5 w-5" />
-                      </div>
-                      <div className="text-left">
-                        <div className="font-semibold text-slate-900 dark:text-white">
-                          {selectedFile.name}
-                        </div>
-                        <div className="text-xs text-slate-400">
-                          {(selectedFile.size / 1024 / 1024).toFixed(2)} MB PDF
-                        </div>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="flex flex-col items-center">
-                      <UploadCloud className="h-8 w-8 text-slate-400" />
-                      <span className="mt-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
-                        Click to browse or drop standard PDF here
-                      </span>
-                      <span className="mt-1 text-[11px] text-slate-400">
-                        PDF format up to 50 MB
-                      </span>
-                    </div>
-                  )}
+                  <div className="flex flex-col items-center">
+                    <UploadCloud className="h-7 w-7 text-slate-400" />
+                    <span className="mt-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      {selectedFiles.length > 0
+                        ? `${selectedFiles.length} PDF file(s) selected — click or drop to add more`
+                        : 'Click to browse or drop multiple PDFs here'}
+                    </span>
+                    <span className="mt-0.5 text-[11px] text-slate-400">
+                      Select one or many PDF manuals (up to 50 MB each)
+                    </span>
+                  </div>
                 </label>
+
+                {selectedFiles.length > 0 && (
+                  <div className="mt-2.5 max-h-44 space-y-2 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50/60 p-2.5 dark:border-slate-800 dark:bg-slate-950/40">
+                    {selectedFiles.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex items-center gap-2 rounded-lg border border-slate-200/80 bg-white px-2.5 py-2 text-xs dark:border-slate-800 dark:bg-slate-900"
+                      >
+                        <Check className="h-4 w-4 shrink-0 text-emerald-600" />
+                        <div className="min-w-0 flex-1">
+                          {selectedFiles.length > 1 ? (
+                            <input
+                              type="text"
+                              value={item.title}
+                              onChange={(e) => {
+                                const val = e.target.value
+                                setSelectedFiles((prev) =>
+                                  prev.map((q) => (q.id === item.id ? { ...q, title: val } : q))
+                                )
+                              }}
+                              disabled={isIngesting}
+                              placeholder="Policy title..."
+                              className="w-full rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-semibold text-slate-800 outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                            />
+                          ) : (
+                            <div className="truncate font-semibold text-slate-900 dark:text-white">
+                              {item.file.name}
+                            </div>
+                          )}
+                          <div className="mt-0.5 truncate text-[11px] text-slate-400">
+                            {item.file.name} • {(item.file.size / 1024 / 1024).toFixed(2)} MB
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isIngesting}
+                          aria-label={`Remove ${item.file.name}`}
+                          onClick={() =>
+                            setSelectedFiles((prev) => prev.filter((q) => q.id !== item.id))
+                          }
+                          className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Ingestion progress */}
@@ -1178,7 +1301,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                 </button>
                 <button
                   type="submit"
-                  disabled={isIngesting || !selectedFile}
+                  disabled={isIngesting || selectedFiles.length === 0}
                   className="flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 px-5 py-2 text-sm font-semibold text-white shadow-md shadow-blue-500/20 hover:from-blue-700 hover:to-indigo-700 disabled:opacity-50"
                 >
                   {isIngesting ? (
@@ -1189,7 +1312,9 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                   ) : (
                     <>
                       <UploadCloud className="h-4 w-4" />
-                      Ingest Policy Document
+                      {selectedFiles.length > 1
+                        ? `Ingest ${selectedFiles.length} Policy Documents`
+                        : 'Ingest Policy Document'}
                     </>
                   )}
                 </button>

@@ -52,11 +52,11 @@ def get_rule(
 )
 def create_rule(
     payload: RuleCreate,
-    _user=Depends(require_admin),
+    current_user=Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> RuleResponse:
     """Register a new compliance rule."""
-    return RuleService.create_rule(db, payload)
+    return RuleService.create_rule(db, payload, actor_user_id=current_user.id)
 
 
 @router.put(
@@ -68,9 +68,9 @@ def create_rule(
 def update_rule(
     rule_id: uuid.UUID,
     payload: RuleUpdate,
-    _user=Depends(require_admin),
+    current_user=Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> RuleResponse:
     """Update rule configuration."""
-    return RuleService.update_rule(db, rule_id, payload)
+    return RuleService.update_rule(db, rule_id, payload, actor_user_id=current_user.id)
 

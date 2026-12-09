@@ -13,14 +13,15 @@ from sqlalchemy import (
     Text,
     Uuid,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base
-from sqlalchemy import text
-from sqlalchemy.dialects.postgresql import JSONB
+
+JSONVariant = JSON().with_variant(JSONB(), "postgresql")
 
 if TYPE_CHECKING:
     from app.models.users_sites import Site, User
-    from app.models.computer_vision import Detection, TrackingResult
+    from app.models.computer_vision import Detection, ObstacleClassification, TrackingResult
     from app.models.knowledge_compliance import Extraction, Finding
     from app.models.system import Report
 
@@ -40,20 +41,6 @@ class Inspection(Base):
         default=uuid.uuid4,
         nullable=False,
         doc="Primary UUID identifier (inspection_id)",
-    )
-    site_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("sites.site_id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-        doc="Inspected site ID",
-    )
-    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("users.user_id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
-        doc="Uploading field user / inspector",
     )
     status: Mapped[str] = mapped_column(
         String(50),
@@ -90,6 +77,21 @@ class Inspection(Base):
         nullable=False,
         doc="Record last update timestamp in UTC",
     )
+    # Foreign keys at end of table
+    site_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sites.site_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+        doc="Inspected site ID",
+    )
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        doc="Uploading field user / inspector",
+    )
 
     def __init__(self, **kwargs: Any) -> None:
         if "inspection_id" in kwargs and "id" not in kwargs:
@@ -121,54 +123,28 @@ class Inspection(Base):
     )
 
 
-
 class Media(Base):
-    """Uploaded files aligned with the deployed Neon media schema."""
+    """Uploaded files aligned strictly with Neon media schema."""
 
     __tablename__ = "media"
 
-    # Neon uses serial_no as the physical primary key.
-    serial_no: Mapped[int] = mapped_column(
-        Integer,
-        primary_key=True,
-        autoincrement=True,
-        server_default=FetchedValue(),
-        doc="Sequential database primary key",
+    serial_no: Mapped[Optional[int]] = mapped_column(
+        Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
     )
-
-    # Keep the application-facing UUID attribute and all existing references.
-    # This is unique, but it is not the physical primary key.
     id: Mapped[uuid.UUID] = mapped_column(
         "media_id",
         Uuid(as_uuid=True),
-        unique=True,
-        nullable=False,
+        primary_key=True,
         default=uuid.uuid4,
-        doc="Unique UUID identifier (media_id)",
-    )
-
-    inspection_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("inspections.inspection_id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
+        doc="Primary UUID identifier (media_id)",
     )
-
     filename: Mapped[Optional[str]] = mapped_column(
-        "file_name",
-        String(255),
-        nullable=True,
-        default="",
-        doc="Original uploaded filename",
+        "file_name", String(255), nullable=True, default="", doc="Original uploaded filename"
     )
-
     path: Mapped[str] = mapped_column(
-        "file_path",
-        Text,
-        nullable=False,
-        doc="Storage path / key for the file",
+        "file_path", Text, nullable=False, doc="Storage path / key for the file"
     )
-
     type: Mapped[str] = mapped_column(
         "media_type",
         String(50),
@@ -176,22 +152,39 @@ class Media(Base):
         index=True,
         doc="Media type: image | video | doc",
     )
-
     mime_type: Mapped[Optional[str]] = mapped_column(
-        String(100),
-        nullable=True,
-        default="image/jpeg",
-        doc="MIME type",
+        String(100), nullable=True, default="image/jpeg", doc="MIME type"
     )
-
     file_size_bytes: Mapped[Optional[int]] = mapped_column(
-        "file_size",
-        Integer,
-        nullable=True,
-        default=0,
-        doc="File size in bytes",
+        "file_size", Integer, nullable=True, default=0, doc="File size in bytes"
     )
-
+    metadata_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(
+        "metadata",
+        JSONVariant,
+        default=dict,
+        nullable=True,
+        doc="Upload & storage metadata (sha256, dimensions, storage_backend, minio keys)",
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=datetime.utcnow,
+        nullable=False,
+        doc="Upload timestamp in UTC",
+    )
+    # Foreign keys at end of table
+    inspection_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("inspections.inspection_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sites.site_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+        doc="Site identifier associated with this media asset",
+    )
     uploaded_by: Mapped[Optional[uuid.UUID]] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("users.user_id", ondelete="SET NULL"),
@@ -199,49 +192,26 @@ class Media(Base):
         doc="User who uploaded this media item",
     )
 
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        default=datetime.utcnow,
-        nullable=False,
-        doc="Upload timestamp in UTC",
-    )
-
-    # Physical Neon column: metadata JSONB.
-    # SQLite receives generic JSON for isolated tests.
-    metadata_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(
-        "metadata",
-        JSON().with_variant(JSONB(), "postgresql"),
-        nullable=True,
-        default=dict,
-        server_default=text("'{}'"),
-        doc="Persistent media metadata",
-    )
-
     def __init__(self, **kwargs: Any) -> None:
         if "media_id" in kwargs and "id" not in kwargs:
             kwargs["id"] = kwargs.pop("media_id")
         else:
             kwargs.pop("media_id", None)
-
         if "storage_path" in kwargs and "path" not in kwargs:
             kwargs["path"] = kwargs.pop("storage_path")
-
         if "file_path" in kwargs and "path" not in kwargs:
             kwargs["path"] = kwargs.pop("file_path")
-
         if "file_name" in kwargs and "filename" not in kwargs:
             kwargs["filename"] = kwargs.pop("file_name")
-
         if "media_type" in kwargs and "type" not in kwargs:
             kwargs["type"] = kwargs.pop("media_type")
-
         if "file_size" in kwargs and "file_size_bytes" not in kwargs:
             kwargs["file_size_bytes"] = kwargs.pop("file_size")
-
+        if "metadata" in kwargs and "metadata_json" not in kwargs:
+            kwargs["metadata_json"] = kwargs.pop("metadata")
         self._transient_annotated_path = kwargs.pop("annotated_path", None)
         self._transient_is_annotated = kwargs.pop("is_annotated", None)
         self._transient_quality_flag = kwargs.pop("quality_flag", None)
-
         super().__init__(**kwargs)
 
     @property
@@ -261,27 +231,21 @@ class Media(Base):
         explicit = getattr(self, "_transient_annotated_path", None)
         if explicit:
             return explicit
-
         if not self.path or not self.id:
             return None
-
         from app.services.storage_service import storage_service
 
         rel_dir = os.path.dirname(self.path).replace("\\", "/")
         ext = ".mp4" if (self.type or "").lower() == "video" else ".jpg"
-        candidate = (
-            f"{rel_dir}/annotated_{self.id}{ext}"
-            if rel_dir
-            else f"annotated_{self.id}{ext}"
-        )
-
+        candidate = f"{rel_dir}/annotated_{self.id}{ext}" if rel_dir else f"annotated_{self.id}{ext}"
         try:
-            abs_p = storage_service.get_absolute_path(candidate)
-            if abs_p.exists():
+            abs_p = storage_service.resolve_safe_path(candidate)
+            if abs_p.exists() and abs_p.is_file():
+                return candidate
+            if storage_service.file_exists(candidate):
                 return candidate
         except Exception:
             pass
-
         return None
 
     @annotated_path.setter
@@ -301,34 +265,53 @@ class Media(Base):
 
     @property
     def quality_flag(self) -> Optional[str]:
-        return getattr(self, "_transient_quality_flag", None)
+        explicit = getattr(self, "_transient_quality_flag", None)
+        if explicit is not None:
+            return explicit
+        if isinstance(self.metadata_json, dict) and self.metadata_json.get("quality_flag"):
+            return str(self.metadata_json["quality_flag"])
+        return "passed"
 
     @quality_flag.setter
     def quality_flag(self, value: Optional[str]) -> None:
         self._transient_quality_flag = value
+        if value is not None:
+            meta = dict(self.metadata_json) if isinstance(self.metadata_json, dict) else {}
+            meta["quality_flag"] = str(value)
+            self.metadata_json = meta
+
+    @property
+    def quality_reason(self) -> Optional[str]:
+        if isinstance(self.metadata_json, dict):
+            return self.metadata_json.get("quality_reason")
+        return None
+
+    @quality_reason.setter
+    def quality_reason(self, value: Optional[str]) -> None:
+        meta = dict(self.metadata_json) if isinstance(self.metadata_json, dict) else {}
+        if value is None:
+            meta.pop("quality_reason", None)
+        else:
+            meta["quality_reason"] = str(value)
+        self.metadata_json = meta
 
     # Relationships
-    inspection: Mapped["Inspection"] = relationship(
-        "Inspection",
-        back_populates="media_items",
+    inspection: Mapped["Inspection"] = relationship("Inspection", back_populates="media_items")
+    site: Mapped[Optional["Site"]] = relationship(
+        "Site", back_populates="media_items", foreign_keys=[site_id]
     )
     detections: Mapped[List["Detection"]] = relationship(
-        "Detection",
-        back_populates="media",
-        cascade="all, delete-orphan",
+        "Detection", back_populates="media", cascade="all, delete-orphan"
     )
     extractions: Mapped[List["Extraction"]] = relationship(
-        "Extraction",
-        back_populates="media",
-        cascade="all, delete-orphan",
+        "Extraction", back_populates="media", cascade="all, delete-orphan"
     )
     tracking_results: Mapped[List["TrackingResult"]] = relationship(
-        "TrackingResult",
-        back_populates="media",
-        cascade="all, delete-orphan",
+        "TrackingResult", back_populates="media", cascade="all, delete-orphan"
     )
-
-
+    classifications: Mapped[List["ObstacleClassification"]] = relationship(
+        "ObstacleClassification", back_populates="media", cascade="all, delete-orphan"
+    )
 
 
 class Job(Base):
@@ -337,12 +320,8 @@ class Job(Base):
     __tablename__ = "jobs"
 
     serial_no: Mapped[Optional[int]] = mapped_column(
-        Integer,
-        server_default=FetchedValue(),
-        nullable=True,
-        doc="Sequential display serial number",
+        Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
     )
-
     id: Mapped[uuid.UUID] = mapped_column(
         "job_id",
         Uuid(as_uuid=True),
@@ -351,21 +330,12 @@ class Job(Base):
         nullable=False,
         doc="Primary UUID identifier (job_id)",
     )
-
-    inspection_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("inspections.inspection_id", ondelete="CASCADE"),
-        nullable=True,
-        index=True,
-    )
-
     job_type: Mapped[str] = mapped_column(
         String(50),
         default="inspection_ingestion",
         nullable=False,
-        doc="Job type",
+        doc="Job type (inspection_ingestion, document_extraction, report_generation)",
     )
-
     status: Mapped[str] = mapped_column(
         String(50),
         default="queued",
@@ -373,44 +343,30 @@ class Job(Base):
         index=True,
         doc="Job status: queued | processing | completed | failed",
     )
-
     progress: Mapped[int] = mapped_column(
-        Integer,
-        default=0,
-        nullable=False,
-        doc="Progress indicator percentage (0 - 100)",
+        Integer, default=0, nullable=False, doc="Progress indicator percentage (0 - 100)"
     )
-
     result_payload: Mapped[Optional[Dict[str, Any]]] = mapped_column(
-        "result",
-        JSON,
-        nullable=True,
-        doc="Structured result payload and current stage",
+        "result", JSON, nullable=True, doc="Structured result payload on completion"
     )
-
     error_message: Mapped[Optional[str]] = mapped_column(
-        "error",
-        Text,
-        nullable=True,
-        doc="Error message on job failure",
+        "error", Text, nullable=True, doc="Error message on job failure"
     )
-
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        default=datetime.utcnow,
-        nullable=False,
+        DateTime(timezone=True), default=datetime.utcnow, nullable=False
     )
-
     started_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True),
-        nullable=True,
-        doc="Job processing start timestamp",
+        DateTime(timezone=True), nullable=True, doc="Job processing start timestamp"
     )
-
     completed_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True),
+        DateTime(timezone=True), nullable=True, doc="Job completion timestamp"
+    )
+    # Foreign key at end of table
+    inspection_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("inspections.inspection_id", ondelete="CASCADE"),
         nullable=True,
-        doc="Job completion timestamp",
+        index=True,
     )
 
     def __init__(self, **kwargs: Any) -> None:
@@ -418,45 +374,42 @@ class Job(Base):
             kwargs["id"] = kwargs.pop("job_id")
         else:
             kwargs.pop("job_id", None)
-
         if "result" in kwargs and "result_payload" not in kwargs:
             kwargs["result_payload"] = kwargs.pop("result")
-
         if "error" in kwargs and "error_message" not in kwargs:
             kwargs["error_message"] = kwargs.pop("error")
-
-        initial_stage = kwargs.pop("current_stage", None)
-
+        stage_val = kwargs.pop("current_stage", None)
+        if stage_val is not None:
+            payload = dict(kwargs.get("result_payload") or {})
+            payload["stage"] = str(stage_val)
+            kwargs["result_payload"] = payload
+        self._transient_stage = stage_val
+        kwargs.pop("updated_at", None)
         super().__init__(**kwargs)
-
-        if initial_stage is not None:
-            self.current_stage = initial_stage
 
     @property
     def job_id(self) -> uuid.UUID:
         return self.id
 
     @property
-    def current_stage(self) -> Optional[str]:
-        if isinstance(self.result_payload, dict):
-            stage = self.result_payload.get("stage")
-            if stage is not None:
-                return str(stage)
+    def updated_at(self) -> Optional[datetime]:
+        return self.completed_at or self.started_at or self.created_at
 
+    @property
+    def current_stage(self) -> Optional[str]:
+        if getattr(self, "_transient_stage", None):
+            return self._transient_stage
+        if isinstance(self.result_payload, dict) and self.result_payload.get("stage"):
+            return str(self.result_payload["stage"])
         return self.status
 
     @current_stage.setter
     def current_stage(self, value: Optional[str]) -> None:
-        payload = dict(self.result_payload or {})
-
-        if value is None:
-            payload.pop("stage", None)
-        else:
+        self._transient_stage = value
+        if value is not None:
+            payload = dict(self.result_payload) if isinstance(self.result_payload, dict) else {}
             payload["stage"] = str(value)
+            self.result_payload = payload
 
-        self.result_payload = payload
-
-    inspection: Mapped[Optional["Inspection"]] = relationship(
-        "Inspection",
-        back_populates="jobs",
-    )
+    # Relationships
+    inspection: Mapped[Optional["Inspection"]] = relationship("Inspection", back_populates="jobs")

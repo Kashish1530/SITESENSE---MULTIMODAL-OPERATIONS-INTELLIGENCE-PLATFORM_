@@ -1,9 +1,10 @@
 
 import { useState } from 'react'
-import { Eye, X } from 'lucide-react'
+import { AlertTriangle, Eye, RotateCcw, X } from 'lucide-react'
 import Sidebar from './Sidebar'
 import Header from './Header'
 import type { DemoUser } from '../../data/users'
+import { UI_STATE_LABELS, useUiState } from '../../contexts/UiStateContext'
 
 type AppLayoutProps = {
     children: React.ReactNode
@@ -28,13 +29,17 @@ export default function AppLayout({
 }: AppLayoutProps) {
     const [collapsed, setCollapsed] = useState(false)
     const [mobileOpen, setMobileOpen] = useState(false)
+    const isAdmin = currentUser.role === 'admin'
+    const isReviewer = currentUser.role === 'reviewer'
+    const isManager = currentUser.role === 'manager'
     const isFieldSupervisor = currentUser.role === 'employee'
+    const { mode: uiStateMode, resetMode } = useUiState()
 
     return (
-        <div className="relative h-screen overflow-hidden bg-[#f4f7f6] lg:flex">
-            {/* Subtle Ambient Emerald Operations Mesh */}
-            <div className="pointer-events-none fixed -top-40 -right-40 h-96 w-96 rounded-full bg-emerald-500/8 blur-3xl" />
-            <div className="pointer-events-none fixed top-1/2 -left-40 h-96 w-96 rounded-full bg-teal-500/8 blur-3xl" />
+        <div className={`relative h-screen overflow-hidden lg:flex ${isAdmin ? 'bg-[#f4f6fc]' : isReviewer ? 'bg-[#fdf9f4]' : isManager ? 'bg-[#eef4fc]' : 'bg-[#f4f7f6]'}`}>
+            {/* Subtle Ambient Operations Mesh */}
+            <div className={`pointer-events-none fixed -top-40 -right-40 h-96 w-96 rounded-full blur-3xl ${isAdmin ? 'bg-indigo-500/10' : isReviewer ? 'bg-orange-400/10' : isManager ? 'bg-blue-500/12' : 'bg-emerald-500/8'}`} />
+            <div className={`pointer-events-none fixed top-1/2 -left-40 h-96 w-96 rounded-full blur-3xl ${isAdmin ? 'bg-violet-500/10' : isReviewer ? 'bg-amber-400/10' : isManager ? 'bg-sky-400/12' : 'bg-teal-500/8'}`} />
 
             <Sidebar
                 collapsed={collapsed}
@@ -47,6 +52,29 @@ export default function AppLayout({
             />
 
             <div className="relative z-10 flex h-screen min-w-0 flex-1 flex-col overflow-hidden">
+                {uiStateMode !== 'normal' && (
+                    <div
+                        role="status"
+                        className="shrink-0 flex flex-wrap items-center justify-between gap-3 border-b border-indigo-200 bg-indigo-50 px-4 py-2 sm:px-6"
+                    >
+                        <div className="flex items-center gap-2 text-xs text-indigo-900">
+                            <AlertTriangle size={15} className="text-indigo-700" />
+                            <span>
+                                Non-happy state preview active:{' '}
+                                <strong>{UI_STATE_LABELS[uiStateMode]}</strong>
+                            </span>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={resetMode}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-white px-2.5 py-1 text-xs font-semibold text-indigo-900 transition hover:bg-indigo-100"
+                        >
+                            <RotateCcw size={13} />
+                            Return to live view
+                        </button>
+                    </div>
+                )}
+
                 {isPreviewMode && (
                     <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 border-b border-amber-200 bg-amber-50 px-4 py-3 sm:px-6">
                         <div className="flex items-center gap-3">
@@ -86,7 +114,7 @@ export default function AppLayout({
                     <div className="mx-auto w-full max-w-[1600px] space-y-5">
                         {/* Operational Telemetry Header */}
                         {!isFieldSupervisor && activePage !== 'Intelligence Chat' && (
-                            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200/80 bg-white/90 px-4 py-2.5 shadow-xs backdrop-blur-md">
+                            <div className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border bg-white/90 px-4 py-2.5 shadow-xs backdrop-blur-md ${isAdmin ? 'border-indigo-200/80' : isReviewer ? 'border-amber-200/80' : isManager ? 'border-[#d6e2f5]' : 'border-emerald-200/80'}`}>
                                 <div className="flex items-center gap-2.5">
                                     <span className="relative flex h-2.5 w-2.5">
                                         <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75"></span>

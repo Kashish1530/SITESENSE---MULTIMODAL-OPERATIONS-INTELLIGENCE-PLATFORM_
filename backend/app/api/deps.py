@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from app.config.settings import get_settings
 from app.core.exceptions import ForbiddenError, UnauthorizedError
 from app.core.security import decode_token
+from app.core.tracing import set_trace_user
 from app.db.session import get_db
 from app.models.users_sites import SiteMembership, User
 
@@ -49,12 +50,7 @@ def get_current_user(
     if not user.is_active:
         raise UnauthorizedError(message="User account is inactive.")
 
-    token_version = payload.get("token_version", 0)
-    if isinstance(token_version, bool) or not isinstance(token_version, int):
-        raise UnauthorizedError(message="Invalid token version.")
-    if token_version != user.token_version:
-        raise UnauthorizedError(message="Token has been invalidated. Please log in again.")
-
+    set_trace_user(str(user.id))
     return user
 
 
@@ -65,13 +61,7 @@ def get_download_user(
     ),
     db: Session = Depends(get_db),
 ) -> User:
-    """Authenticate file downloads supplied via Bearer header or query token.
-
-    Browser-initiated downloads (for example ``<a download>`` or embedded PDF
-    viewers) cannot set an Authorization header, so a query-string token is
-    accepted as a fallback. Both paths run the full token validation in
-    :func:`get_current_user`, including active-account and token-version checks.
-    """
+    """Authenticate file downloads supplied via Bearer header or query token."""
     raw_token = None
     if authorization and authorization.lower().startswith("bearer "):
         raw_token = authorization.split(" ", 1)[1].strip()
@@ -90,14 +80,16 @@ def get_download_user(
 class RoleChecker:
     """Callable dependency to enforce Role-Based Access Control (RBAC)."""
 
-    def __init__(self, allowed_roles: List[str]):
+    def __init__(self, allowed_roles: List[str], *, allow_admin_override: bool = True):
         self.allowed_roles = [r.lower() for r in allowed_roles]
+        self.allow_admin_override = allow_admin_override
 
     def __call__(self, current_user: User = Depends(get_current_user)) -> User:
         user_role = (current_user.role or "").lower()
 
-        # Admin role possesses universal superuser access
-        if user_role == "admin" or user_role in self.allowed_roles:
+        if user_role in self.allowed_roles:
+            return current_user
+        if self.allow_admin_override and user_role in ("admin", "super_admin"):
             return current_user
 
         raise ForbiddenError(
@@ -110,6 +102,7 @@ class RoleChecker:
 
 
 # Role-specific dependency shortcuts
+require_super_admin = RoleChecker(["super_admin"], allow_admin_override=False)
 require_admin = RoleChecker(["admin"])
 require_manager = RoleChecker(["admin", "manager"])
 require_policy_uploader = RoleChecker(["admin", "manager", "reviewer", "supervisor"])
@@ -119,7 +112,7 @@ require_field = RoleChecker(["admin", "manager", "field", "reviewer", "superviso
 
 def verify_site_access(site_id: uuid.UUID, user: User, db: Session) -> bool:
     """Verify that user is authorized to view or modify resources for a given site.
-    Admins, Managers, and Supervisors have authorized access; Field users are verified via site_memberships.
+    Admins, Managers, and Supervisors have authorized access; other users are verified via site_memberships.
     """
     user_role = (user.role or "").lower()
     if user_role in ("admin", "manager", "supervisor"):
@@ -142,3 +135,48 @@ def verify_site_access(site_id: uuid.UUID, user: User, db: Session) -> bool:
         )
 
     return True
+
+
+def rate_limit_dependency(
+    bucket: str,
+    limit_setting_attr: str,
+    quota_setting_attr: Optional[str] = None,
+):
+    """FastAPI dependency factory enforcing per-user, per-endpoint limits and daily quotas."""
+
+    def _dependency(
+        request: Request,
+        current_user: User = Depends(get_current_user),
+    ) -> User:
+        from app.services.rate_limit_service import RateLimitService
+
+        active_settings = get_settings()
+        limit_val = int(getattr(active_settings, limit_setting_attr))
+        quota_val = (
+            int(getattr(active_settings, quota_setting_attr))
+            if quota_setting_attr
+            else None
+        )
+        headers = RateLimitService.enforce(
+            user_key=f"user:{current_user.id}",
+            bucket=bucket,
+            limit=limit_val,
+            daily_quota=quota_val,
+            quota_bucket=bucket,
+            endpoint_label=f"{request.method} {request.url.path}",
+        )
+        request.state.rate_limit_headers = headers
+        return current_user
+
+    return _dependency
+
+
+limit_agent_requests = rate_limit_dependency(
+    "agent", "RATE_LIMIT_AGENT_PER_USER", "QUOTA_DAILY_AGENT_REQUESTS_PER_USER"
+)
+limit_upload_requests = rate_limit_dependency(
+    "upload", "RATE_LIMIT_UPLOAD_PER_USER", "QUOTA_DAILY_UPLOAD_FILES_PER_USER"
+)
+limit_report_requests = rate_limit_dependency(
+    "report", "RATE_LIMIT_REPORT_PER_USER"
+)

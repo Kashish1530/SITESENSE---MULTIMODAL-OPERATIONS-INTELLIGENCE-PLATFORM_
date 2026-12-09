@@ -1,5 +1,6 @@
 import uuid
-from typing import Optional
+from datetime import datetime
+from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 
@@ -12,9 +13,26 @@ class LoginRequest(BaseModel):
 class UserSummary(BaseModel):
     """User representation returned in auth responses."""
     id: uuid.UUID
+    user_id: Optional[uuid.UUID] = None
+    serial_no: Optional[int] = None
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
     name: str
     email: str
     role: str
+    company_id: Optional[uuid.UUID] = None
+    company_name: Optional[str] = None
+    site_id: Optional[uuid.UUID] = None
+    site_ids: List[uuid.UUID] = Field(default_factory=list)
+    supervision: Optional[str] = None
+    gender: Optional[str] = None
+    country: Optional[str] = None
+    state: Optional[str] = None
+    city: Optional[str] = None
+    pincode: Optional[str] = None
+    is_active: bool = True
+    address: Optional[Dict[str, Any]] = None
+    last_login_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)
 

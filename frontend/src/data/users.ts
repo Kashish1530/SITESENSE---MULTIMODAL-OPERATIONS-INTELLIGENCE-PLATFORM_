@@ -8,22 +8,45 @@ export type DemoSite = {
     type?: string
     location?: string
     active?: boolean
+    companyId?: string | null
+    companyName?: string | null
+    userId?: string | null
 }
 
 export type SiteRecord = DemoSite
 export type UserRecord = DemoUser
 
+export type UserAddress = {
+    city?: string
+    state?: string
+    country?: string
+    pincode?: string
+}
+
 export type DemoUser = {
     id: string
     employeeId: string
+    serialNo?: number | null
+    firstName?: string | null
+    lastName?: string | null
     name: string
     email: string
     password: string
     role: DemoRole
+    supervision?: string | null
+    companyId?: string | null
+    companyName?: string | null
     siteId: string | null
+    siteIds?: string[]
+    siteNames?: string[]
     supervisorId: string | null
     managerId: string | null
+    gender?: string | null
+    address?: UserAddress | null
     isActive: boolean
+    createdAt?: string | null
+    updatedAt?: string | null
+    lastLoginAt?: string | null
 }
 
 export const DEMO_SITES: DemoSite[] = [
@@ -75,7 +98,7 @@ export const DATABASE_USERS: DemoUser[] = [
         name: 'Compliance Reviewer 1',
         email: 'reviewer1@sitesense.io',
         password: 'SiteSense@2026',
-        role: 'supervisor',
+        role: 'reviewer',
         siteId: '3591c762-1cb9-4fd4-9be0-f15ca5514c64',
         supervisorId: null,
         managerId: null,
@@ -378,7 +401,7 @@ export const DEMO_USERS: DemoUser[] = [
         email: 'manager@sitesense.io',
         password: 'SiteSense@2026',
         role: 'manager',
-        siteId: 'SITE-001',
+        siteId: '3591c762-1cb9-4fd4-9be0-f15ca5514c64',
         supervisorId: null,
         managerId: null,
         isActive: true,
@@ -389,7 +412,7 @@ export const DEMO_USERS: DemoUser[] = [
         name: 'Compliance Reviewer 1',
         email: 'reviewer1@sitesense.io',
         password: 'SiteSense@2026',
-        role: 'supervisor',
+        role: 'reviewer',
         siteId: 'SITE-001',
         supervisorId: null,
         managerId: null,

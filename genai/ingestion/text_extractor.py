@@ -16,9 +16,9 @@ OUTPUT_DIR = PROJECT_ROOT / "data" / "extracted"
 OUTPUT_FILE = OUTPUT_DIR / "documents.json"
 
 
-def extract_pdf_text(pdf_path):
+def extract_pdf_text(pdf_path, enable_ocr_fallback: bool = True):
     """
-    Extract text from a PDF page by page.
+    Extract text from a PDF page by page, falling back to OCR when scanned/image pages lack text.
 
     Page numbers are stored as one-based numbers,
     matching the numbers users see in PDF readers.
@@ -39,6 +39,17 @@ def extract_pdf_text(pdf_path):
             "text": text.strip(),
             "has_text": bool(text.strip()),
         })
+
+    if enable_ocr_fallback and extracted_pages and any(not p["has_text"] for p in extracted_pages):
+        try:
+            from app.services.preprocessing_service import PreprocessingService
+
+            extracted_pages = PreprocessingService.extract_scanned_pdf_pages_via_ocr(
+                Path(pdf_path),
+                existing_pages=extracted_pages,
+            )
+        except Exception as exc:
+            print(f"[text_extractor] Scanned-PDF OCR fallback skipped for {Path(pdf_path).name}: {exc}")
 
     return extracted_pages
 

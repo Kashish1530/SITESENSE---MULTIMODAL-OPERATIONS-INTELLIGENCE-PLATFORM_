@@ -1,0 +1,25 @@
+User Question: '{user_query}'
+
+### USER-PROVIDED SPECIFIC SAFETY POLICY & HANDBOOK (HIGHEST PRECEDENCE):
+{user_pdf_ctx}
+
+### VISUAL EVIDENCE ANALYSIS:
+{cv_evidence_text}
+
+Instructions:
+1. You MUST evaluate the visual evidence strictly against the USER-PROVIDED POLICY RULES above.
+2. Explicitly cite '{first_doc}' with its exact page number ({first_page}) in your Policy Citations.
+3. Explicitly list the detected object classes found in the footage.
+4. If any worker or condition violates the attached custom policy rules, clearly explain the specific issues found in plain language. Do NOT use robotic labels like "FAIL", "PASS", "(FAIL)", "(PASS)", "FAIL status", or "Spatial Ground Truth".
+5. If every worker is verified compliant with no hazards, state clearly that all observed conditions comply with the attached policy rules.
+6. Structure your response with clean Markdown headers on separate lines:
+
+### Executive Summary
+
+### Evidence Analysis
+
+### Policy Citations
+
+- **{first_doc} (Page {first_page}):** {first_excerpt}
+
+### Recommendation

@@ -3,18 +3,23 @@ import {
     BookOpen,
     Building2,
     ClipboardCheck,
+    Cpu,
     FilePlus2,
+    FileSearch,
     FileText,
     HardHat,
     HelpCircle,
+    History,
     LayoutDashboard,
     MessageSquare,
+    ScanSearch,
+    ScrollText,
     Settings,
     ShieldCheck,
+    Sliders,
     Sparkles,
     Users,
     Upload,
-    Search,
     PanelLeftClose,
     PanelLeftOpen,
     X,
@@ -35,20 +40,36 @@ type SidebarProps = {
 const iconMap = {
     Overview: LayoutDashboard,
     'My Dashboard': LayoutDashboard,
-    Search,
     Inspections: ClipboardCheck,
     Upload,
     'Policies & Knowledge': BookOpen,
     'Review Queue': ShieldCheck,
+    'Detections Review': ScanSearch,
+    'Document Review': FileSearch,
+    'My Reviews': ClipboardCheck,
+    'Review History': History,
     'Intelligence Chat': MessageSquare,
-    'Agent Trace Viewer': Activity,
     'Report Viewer': FileText,
     'Sites & Zones': Building2,
     Team: Users,
+    'Model Management': Cpu,
+    'System Configuration': Sliders,
+    'Audit Logs': ScrollText,
     Settings,
     'My Tasks': FilePlus2,
     'My History': FileText,
     'Help & Support': HelpCircle,
+}
+
+const adminDisplayLabels: Record<string, string> = {
+    Overview: 'Dashboard',
+    Team: 'Users & Roles',
+    'Policies & Knowledge': 'Policies & Rules',
+    'Report Viewer': 'Reports',
+}
+
+const reviewerDisplayLabels: Record<string, string> = {
+    'Report Viewer': 'Reports',
 }
 
 const fieldSupervisorLabels: Record<string, string> = {
@@ -59,27 +80,7 @@ const fieldSupervisorLabels: Record<string, string> = {
     'My History': 'Inspection History',
     'Policies & Knowledge': 'Guidelines',
     'Intelligence Chat': 'Intelligence Chat',
-    Search: 'Site & Task Search',
     'Help & Support': 'Help & Support',
-}
-
-const sectionMap: Record<string, string> = {
-    Overview: 'WORKSPACE',
-    'My Dashboard': 'WORKSPACE',
-    Search: 'WORKSPACE',
-    Inspections: 'WORKSPACE',
-    Upload: 'WORKSPACE',
-    'My Tasks': 'WORKSPACE',
-    'My History': 'WORKSPACE',
-    'Policies & Knowledge': 'OPERATIONS',
-    'Review Queue': 'OPERATIONS',
-    'Intelligence Chat': 'INTELLIGENCE',
-    'Agent Trace Viewer': 'INTELLIGENCE',
-    'Report Viewer': 'REPORTS',
-    'Sites & Zones': 'MANAGEMENT',
-    Team: 'MANAGEMENT',
-    Settings: 'MANAGEMENT',
-    'Help & Support': 'OPERATIONS',
 }
 
 function getInitials(name: string) {
@@ -148,6 +149,50 @@ function FieldWorkerIllustration() {
     )
 }
 
+function AdminConstructionIllustration() {
+    return (
+        <svg
+            viewBox="0 0 220 92"
+            className="mx-auto h-20 w-full select-none opacity-45"
+            aria-hidden="true"
+        >
+            {/* Horizon buildings */}
+            <rect x="14" y="54" width="16" height="36" rx="2" fill="#4f64a8" fillOpacity="0.4" />
+            <rect x="34" y="42" width="20" height="48" rx="2" fill="#4f64a8" fillOpacity="0.5" />
+            <rect x="60" y="60" width="22" height="30" rx="2" fill="#4f64a8" fillOpacity="0.35" />
+            <rect x="166" y="48" width="18" height="42" rx="2" fill="#4f64a8" fillOpacity="0.45" />
+            <rect x="188" y="58" width="18" height="32" rx="2" fill="#4f64a8" fillOpacity="0.35" />
+            {/* Tower crane */}
+            <rect x="122" y="18" width="6" height="72" fill="#6d82c7" fillOpacity="0.65" />
+            <rect x="74" y="20" width="94" height="5" rx="2" fill="#8196db" fillOpacity="0.7" />
+            <line x1="125" y1="10" x2="86" y2="22" stroke="#8196db" strokeOpacity="0.6" strokeWidth="1.5" />
+            <line x1="125" y1="10" x2="156" y2="22" stroke="#8196db" strokeOpacity="0.6" strokeWidth="1.5" />
+            <line x1="150" y1="25" x2="150" y2="48" stroke="#9eb0eb" strokeOpacity="0.6" strokeWidth="1.5" />
+            <rect x="145" y="48" width="10" height="8" rx="1.5" fill="#9eb0eb" fillOpacity="0.55" />
+        </svg>
+    )
+}
+
+function ReviewerInspectorIllustration() {
+    return (
+        <svg
+            viewBox="0 0 180 120"
+            className="mx-auto h-28 w-40 select-none opacity-85"
+            aria-hidden="true"
+        >
+            <circle cx="88" cy="72" r="46" fill="#f97316" fillOpacity="0.08" />
+            <path d="M110 74 L144 65 L148 98 L114 108 Z" fill="#1e2948" stroke="#fb923c" strokeWidth="1.8" />
+            <path d="M115 78 L139 72 L142 94 L118 100 Z" fill="#fdba74" fillOpacity="0.22" />
+            <path d="M44 120 C46 90, 58 78, 80 78 C102 78, 114 90, 118 120 Z" fill="#2c3a67" />
+            <path d="M60 80 L76 80 L78 120 L54 120 Z" fill="#c25926" fillOpacity="0.85" />
+            <path d="M90 80 L104 82 L108 120 L86 120 Z" fill="#c25926" fillOpacity="0.85" />
+            <circle cx="80" cy="48" r="16" fill="#b77952" />
+            <path d="M60 44 C61 28, 99 28, 100 44 Z" fill="#ea580c" />
+            <rect x="57" y="42" width="46" height="5" rx="2.5" fill="#fb923c" />
+        </svg>
+    )
+}
+
 export default function Sidebar({
     collapsed,
     onToggle,
@@ -158,25 +203,11 @@ export default function Sidebar({
     currentUser,
 }: SidebarProps) {
     const roleConfig = getRoleConfig(currentUser.role)
+    const isAdmin = currentUser.role === 'admin'
+    const isReviewer = currentUser.role === 'reviewer'
+    const isManager = currentUser.role === 'manager'
     const isFieldSupervisor = currentUser.role === 'employee'
-    const roleLabel = isFieldSupervisor ? 'Field Supervisor' : currentUser.role
-
-    const visibleSections = [
-        'WORKSPACE',
-        'OPERATIONS',
-        'INTELLIGENCE',
-        'REPORTS',
-        'MANAGEMENT',
-    ]
-
-    const groupedNavigation = visibleSections
-        .map((section) => ({
-            section,
-            items: roleConfig.navigation.filter(
-                (item) => sectionMap[item] === section,
-            ),
-        }))
-        .filter((group) => group.items.length > 0)
+    const roleLabel = isFieldSupervisor ? 'Field Supervisor' : roleConfig.name || currentUser.role
 
     const renderNavButton = (item: string) => {
         const Icon =
@@ -184,9 +215,27 @@ export default function Sidebar({
             LayoutDashboard
         const displayLabel = isFieldSupervisor
             ? (fieldSupervisorLabels[item] ?? item)
-            : item
+            : isAdmin
+              ? (adminDisplayLabels[item] ?? item)
+              : isReviewer
+                ? (reviewerDisplayLabels[item] ?? item)
+                : item
         const active = activePage === item
         const isChat = item === 'Intelligence Chat'
+
+        const activeButtonClass = isAdmin
+            ? 'bg-gradient-to-r from-indigo-500 via-violet-500 to-purple-500 text-white shadow-md shadow-indigo-950/50 font-semibold'
+            : isReviewer
+              ? 'bg-gradient-to-r from-orange-500 to-amber-600 text-white shadow-md shadow-orange-950/40 font-semibold'
+              : isManager
+                ? 'bg-gradient-to-r from-blue-600 to-blue-500 text-white shadow-md shadow-blue-950/50 font-semibold'
+                : 'bg-gradient-to-r from-emerald-500 to-green-500 text-white shadow-md shadow-emerald-950/40 font-semibold'
+
+        const inactiveButtonClass = isAdmin || isReviewer
+            ? 'text-indigo-100/80 hover:bg-white/10 hover:text-white'
+            : isManager
+              ? 'text-sky-100/85 hover:bg-white/10 hover:text-white'
+              : 'text-emerald-100/80 hover:bg-white/10 hover:text-white'
 
         return (
             <button
@@ -198,9 +247,7 @@ export default function Sidebar({
                 aria-label={item}
                 title={collapsed ? displayLabel : undefined}
                 className={`flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-sm font-medium transition-all ${
-                    active
-                        ? 'bg-gradient-to-r from-emerald-500 to-green-500 text-white shadow-md shadow-emerald-950/40 font-semibold'
-                        : 'text-emerald-100/80 hover:bg-white/10 hover:text-white'
+                    active ? activeButtonClass : inactiveButtonClass
                 } ${collapsed ? 'lg:justify-center lg:px-2' : ''}`}
             >
                 <span className="flex min-w-0 items-center gap-3">
@@ -215,7 +262,9 @@ export default function Sidebar({
                         className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
                             active
                                 ? 'bg-white/20 text-white'
-                                : 'border border-emerald-400/30 bg-emerald-400/20 text-emerald-200'
+                                : isManager
+                                  ? 'border border-blue-400/35 bg-blue-400/20 text-sky-100'
+                                  : 'border border-emerald-400/30 bg-emerald-400/20 text-emerald-200'
                         }`}
                     >
                         <Sparkles size={10} />
@@ -237,7 +286,13 @@ export default function Sidebar({
             )}
 
             <aside
-                className={`fixed inset-y-0 left-0 z-50 flex h-full shrink-0 w-64 flex-col border-r border-emerald-950/60 bg-gradient-to-b from-[#0b3b2e] via-[#083025] to-[#052119] text-emerald-50 transition-all duration-200 lg:static lg:z-auto ${
+                className={`fixed inset-y-0 left-0 z-50 flex h-full shrink-0 w-64 flex-col border-r text-emerald-50 transition-all duration-200 lg:static lg:z-auto ${
+                    isAdmin || isReviewer
+                        ? 'border-indigo-950/70 bg-gradient-to-b from-[#172245] via-[#121a36] to-[#0c1329] text-indigo-50'
+                        : isManager
+                          ? 'border-[#10274d] bg-gradient-to-b from-[#132c56] via-[#0e2347] to-[#091834] text-sky-50'
+                          : 'border-emerald-950/60 bg-gradient-to-b from-[#0b3b2e] via-[#083025] to-[#052119]'
+                } ${
                     collapsed ? 'lg:w-[78px]' : 'lg:w-64'
                 } ${
                     mobileOpen
@@ -249,14 +304,14 @@ export default function Sidebar({
                 <div className="flex h-[72px] items-center justify-between border-b border-white/10 px-5">
                     <div className="flex items-center gap-3 overflow-hidden">
                         <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-400/15 text-amber-400 ring-1 ring-amber-400/30">
-                            {isFieldSupervisor ? <HardHat size={22} /> : <Activity size={21} />}
+                            {isFieldSupervisor || isAdmin || isReviewer || isManager ? <HardHat size={22} /> : <Activity size={21} />}
                         </div>
 
                         <div className={collapsed ? 'lg:hidden' : ''}>
                             <h1 className="whitespace-nowrap text-lg font-bold tracking-tight text-white">
                                 SiteSense
                             </h1>
-                            <p className="whitespace-nowrap text-[10px] font-medium tracking-wide text-emerald-200/75">
+                            <p className={`whitespace-nowrap text-[10px] font-medium tracking-wide ${isAdmin || isReviewer ? 'text-indigo-200/75' : isManager ? 'text-sky-200/80' : 'text-emerald-200/75'}`}>
                                 Operations Intelligence
                             </p>
                         </div>
@@ -264,7 +319,7 @@ export default function Sidebar({
 
                     <button
                         onClick={onMobileClose}
-                        className="rounded-lg p-2 text-emerald-200 hover:bg-white/10 lg:hidden"
+                        className={`rounded-lg p-2 hover:bg-white/10 lg:hidden ${isManager ? 'text-sky-200' : 'text-emerald-200'}`}
                         aria-label="Close sidebar"
                     >
                         <X size={19} />
@@ -272,7 +327,9 @@ export default function Sidebar({
 
                     <button
                         onClick={onToggle}
-                        className={`hidden rounded-lg p-2 text-emerald-200/80 hover:bg-white/10 hover:text-white lg:block ${
+                        className={`hidden rounded-lg p-2 hover:bg-white/10 hover:text-white lg:block ${
+                            isManager ? 'text-sky-200/80' : 'text-emerald-200/80'
+                        } ${
                             collapsed ? 'lg:hidden' : ''
                         }`}
                         aria-label="Collapse sidebar"
@@ -285,7 +342,7 @@ export default function Sidebar({
                 {collapsed && (
                     <button
                         onClick={onToggle}
-                        className="mt-2 hidden self-center rounded-lg p-2 text-emerald-200 hover:bg-white/10 lg:block"
+                        className={`mt-2 hidden self-center rounded-lg p-2 hover:bg-white/10 lg:block ${isManager ? 'text-sky-200' : 'text-emerald-200'}`}
                         aria-label="Expand sidebar"
                         title="Expand sidebar"
                     >
@@ -296,8 +353,18 @@ export default function Sidebar({
                 {/* Role Pill Badge */}
                 {!collapsed && (
                     <div className="px-4 pt-4">
-                        <div className="flex items-center gap-2.5 rounded-full border border-emerald-400/25 bg-gradient-to-r from-emerald-800/80 to-emerald-700/60 px-4 py-2 text-sm font-semibold capitalize text-white shadow-inner">
-                            {isFieldSupervisor ? (
+                        <div
+                            className={`flex items-center gap-2.5 rounded-full border px-4 py-2 text-sm font-semibold capitalize text-white shadow-inner ${
+                                isAdmin
+                                    ? 'border-indigo-400/35 bg-gradient-to-r from-indigo-700/75 to-violet-700/60'
+                                    : isReviewer
+                                      ? 'border-amber-500/40 bg-gradient-to-r from-[#92431f] to-[#743419]'
+                                      : isManager
+                                        ? 'border-blue-400/35 bg-gradient-to-r from-[#1d458a] to-[#16356d]'
+                                        : 'border-emerald-400/25 bg-gradient-to-r from-emerald-800/80 to-emerald-700/60'
+                            }`}
+                        >
+                            {isFieldSupervisor || isAdmin || isReviewer || isManager ? (
                                 <HardHat size={17} className="shrink-0 text-amber-400" />
                             ) : (
                                 <ShieldCheck size={17} className="shrink-0 text-emerald-300" />
@@ -307,34 +374,27 @@ export default function Sidebar({
                     </div>
                 )}
 
-                {/* Navigation Links */}
-                <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
-                    {isFieldSupervisor ? (
-                        <div className="space-y-1.5">
-                            {roleConfig.navigation.map(renderNavButton)}
-                        </div>
-                    ) : (
-                        groupedNavigation.map((group) => (
-                            <div key={group.section}>
-                                <p
-                                    className={`mb-2 px-3 text-[10px] font-bold tracking-[0.14em] text-emerald-200/60 ${
-                                        collapsed ? 'lg:hidden' : ''
-                                    }`}
-                                >
-                                    {group.section}
-                                </p>
-                                <div className="space-y-1">
-                                    {group.items.map(renderNavButton)}
-                                </div>
-                            </div>
-                        ))
-                    )}
+                {/* Navigation Links (flat ungrouped list for all users) */}
+                <nav className="flex-1 overflow-y-auto px-3 py-4">
+                    <div className="space-y-1.5">
+                        {roleConfig.navigation.map(renderNavButton)}
+                    </div>
                 </nav>
 
-                {/* Field Worker Illustration */}
+                {/* Field Worker, Admin Skyline, Manager Construction, or Reviewer Illustration */}
                 {isFieldSupervisor && !collapsed && (
                     <div className="px-4 pt-2">
                         <FieldWorkerIllustration />
+                    </div>
+                )}
+                {(isAdmin || isManager) && !collapsed && (
+                    <div className="px-3 pt-1">
+                        <AdminConstructionIllustration />
+                    </div>
+                )}
+                {isReviewer && !collapsed && (
+                    <div className="px-4 pt-1">
+                        <ReviewerInspectorIllustration />
                     </div>
                 )}
 
@@ -345,7 +405,7 @@ export default function Sidebar({
                             collapsed ? 'lg:justify-center' : ''
                         }`}
                     >
-                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-sm font-bold text-white shadow">
+                        <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white shadow ${isAdmin ? 'bg-indigo-500' : isReviewer ? 'bg-orange-500' : isManager ? 'bg-blue-600' : 'bg-emerald-500'}`}>
                             {getInitials(currentUser.name)}
                         </div>
 
@@ -353,7 +413,7 @@ export default function Sidebar({
                             <p className="truncate text-sm font-semibold text-white">
                                 {currentUser.name}
                             </p>
-                            <p className="text-xs capitalize text-emerald-200/75">
+                            <p className={`text-xs capitalize ${isAdmin || isReviewer ? 'text-indigo-200/75' : isManager ? 'text-sky-200/80' : 'text-emerald-200/75'}`}>
                                 {roleLabel}
                             </p>
                         </div>

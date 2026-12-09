@@ -53,6 +53,18 @@ export type ChecklistAnswer = {
     evidenceIds: string[]
 }
 
+export type ObstacleClassificationSummary = {
+    available?: boolean
+    predicted_class?: 'obstacles' | 'no_obstacles' | string
+    is_obstacle?: boolean
+    confidence?: number
+    probabilities?: Record<string, number>
+    model_version?: string
+    obstacle_frames_count?: number
+    total_frames_classified?: number
+    json_path?: string
+}
+
 export type InspectionEvidence = {
     id: string
     inspectionId: string
@@ -66,6 +78,41 @@ export type InspectionEvidence = {
     uploadedByUserId: string
     uploadedAt: string
     previewUrl?: string
+    annotatedPreviewUrl?: string
+    isAnnotated?: boolean
+    obstacleClassification?: ObstacleClassificationSummary | null
+}
+
+export type InspectionDetectionItem = {
+    id: string
+    mediaId: string
+    className: string
+    bbox: number[]
+    confidence: number
+    zone?: string | null
+    frameNo?: number | null
+}
+
+export type InspectionExtractionItem = {
+    id: string
+    mediaId: string
+    fieldName: string
+    value: string
+    confidence: number
+    status?: string
+    reviewedBy?: string | null
+}
+
+export type InspectionReportData = {
+    id: string
+    inspectionId: string
+    title?: string
+    summary: string
+    passRate?: number | null
+    status?: string
+    fileUrl?: string
+    filePath?: string
+    generatedAt?: string
 }
 
 export type InspectionObservation = {
@@ -81,6 +128,10 @@ export type InspectionFinding = {
     id: string
     inspectionId: string
     questionId?: string
+    ruleId?: string
+    ruleName?: string
+    ruleStatus?: 'pass' | 'fail' | 'review' | string
+    evidenceIds?: string[]
     title: string
     description: string
     location: string
@@ -114,6 +165,7 @@ export type CorrectiveAction = {
 
 export type InspectionRecord = {
     id: string
+    serialNo?: number | null
     title: string
     description: string
     type: InspectionType
@@ -122,6 +174,7 @@ export type InspectionRecord = {
     siteName?: string
     zone: string
     status: InspectionStatus
+    passRate?: number | null
     assignedToUserId: string
     assignedByUserId: string
     createdAt: string

@@ -1,6 +1,7 @@
 from typing import List, Optional, Tuple
 import uuid
-from sqlalchemy.orm import Session
+from sqlalchemy import or_
+from sqlalchemy.orm import Session, joinedload
 from app.api.deps import verify_site_access
 from app.core.exceptions import ConflictError, NotFoundError
 from app.models.inspections_media import Inspection
@@ -23,17 +24,17 @@ class SiteService:
         active_only: bool = True,
     ) -> Tuple[List[SiteResponse], int]:
         """List sites available to the user based on RBAC clearance."""
-        query = db.query(Site)
+        query = db.query(Site).options(joinedload(Site.company))
         if active_only:
             query = query.filter(Site.active.is_(True))
 
         user_role = (current_user.role or "").lower()
-        # Field and Reviewer users are filtered to sites where they have memberships
+        # Field and Reviewer users are filtered to sites via SiteMembership
         if user_role not in ("admin", "manager"):
-            query = query.join(
-                SiteMembership,
-                (SiteMembership.site_id == Site.id) & (SiteMembership.user_id == current_user.id),
+            member_site_subquery = db.query(SiteMembership.site_id).filter(
+                SiteMembership.user_id == current_user.id
             )
+            query = query.filter(Site.id.in_(member_site_subquery))
 
         total = query.count()
         sites = query.order_by(Site.name).offset(offset).limit(limit).all()
@@ -67,7 +68,12 @@ class SiteService:
         )
 
     @classmethod
-    def create_site(cls, db: Session, payload: SiteCreate) -> SiteResponse:
+    def create_site(
+        cls,
+        db: Session,
+        payload: SiteCreate,
+        actor_user_id: Optional[uuid.UUID] = None,
+    ) -> SiteResponse:
         """Create a new physical site (Admin only)."""
         existing = db.query(Site).filter(Site.name == payload.name.strip()).first()
         if existing:
@@ -76,17 +82,59 @@ class SiteService:
         site = Site(
             name=payload.name.strip(),
             type=payload.type.strip(),
-            location=payload.location.strip(),
+            location=(payload.location or "Operational Zone").strip(),
+            company_id=payload.company_id,
+            user_id=payload.user_id,
             active=payload.active,
             metadata_json=payload.metadata_json,
         )
         db.add(site)
+        db.flush()
+
+        # Link company-level admins automatically via SiteMembership
+        if site.company_id is not None:
+            company_admins = (
+                db.query(User)
+                .filter(User.company_id == site.company_id, User.role == "admin")
+                .all()
+            )
+            for adm in company_admins:
+                db.add(SiteMembership(user_id=adm.id, site_id=site.id))
+        if site.user_id is not None:
+            has_lead = (
+                db.query(SiteMembership)
+                .filter(SiteMembership.user_id == site.user_id, SiteMembership.site_id == site.id)
+                .first()
+            )
+            if not has_lead:
+                db.add(SiteMembership(user_id=site.user_id, site_id=site.id))
+        from app.services.audit_service import AuditService
+
+        AuditService.record_event(
+            db,
+            action="create_site",
+            entity_type="site",
+            entity_id=site.id,
+            user_id=actor_user_id,
+            details={
+                "name": site.name,
+                "type": site.type,
+                "location": site.location,
+                "active": site.active,
+            },
+        )
         db.commit()
         db.refresh(site)
         return SiteResponse.model_validate(site)
 
     @classmethod
-    def update_site(cls, db: Session, site_id: uuid.UUID, payload: SiteUpdate) -> SiteResponse:
+    def update_site(
+        cls,
+        db: Session,
+        site_id: uuid.UUID,
+        payload: SiteUpdate,
+        actor_user_id: Optional[uuid.UUID] = None,
+    ) -> SiteResponse:
         """Update existing site details."""
         site = db.query(Site).filter(Site.id == site_id).first()
         if not site:
@@ -98,11 +146,26 @@ class SiteService:
             site.type = payload.type.strip()
         if payload.location is not None:
             site.location = payload.location.strip()
+        if payload.company_id is not None:
+            site.company_id = payload.company_id
         if payload.active is not None:
             site.active = payload.active
         if payload.metadata_json is not None:
             site.metadata_json = payload.metadata_json
 
+        from app.services.audit_service import AuditService
+
+        AuditService.record_event(
+            db,
+            action="update_site",
+            entity_type="site",
+            entity_id=site.id,
+            user_id=actor_user_id,
+            details={
+                "name": site.name,
+                "updated_fields": payload.model_dump(exclude_unset=True, mode="json"),
+            },
+        )
         db.commit()
         db.refresh(site)
         return SiteResponse.model_validate(site)

@@ -114,6 +114,8 @@ def create_company_admin_invitation(
     name: str,
     created_by: User,
     site_id=None,
+    company_id: Optional[UUID] = None,
+    company_name: Optional[str] = None,
     validity_days: Optional[int] = None,
 ) -> InvitationIssueResult:
     """Create an inactive Company Admin account, bind a single-use token, and email it.
@@ -122,8 +124,20 @@ def create_company_admin_invitation(
     invitation validity configured in the platform UI; when omitted, the
     ``ACCOUNT_SETUP_TOKEN_EXPIRE_HOURS`` fallback applies.
     """
+    from app.models.users_sites import Company, Site, SiteMembership
+    from app.services.audit_service import AuditService
+    from app.services.platform_service import PlatformService
+
+    PlatformService._ensure_ready(db)
     normalized_email = (email or "").strip().lower()
     display_name = (name or "").strip()
+
+    resolved_company_name = (company_name or "").strip() or None
+    resolved_company_id = company_id
+    if resolved_company_id is not None and not resolved_company_name:
+        company_row = db.query(Company).filter(Company.id == resolved_company_id).first()
+        if company_row:
+            resolved_company_name = company_row.name
 
     existing_user = db.query(User).filter(User.email == normalized_email).first()
     if existing_user and existing_user.password_hash:
@@ -132,16 +146,65 @@ def create_company_admin_invitation(
         )
 
     user = existing_user
+    granter_name = (
+        f"{(created_by.first_name or '').strip()} {(created_by.last_name or '').strip()}".strip()
+        if created_by is not None
+        else ""
+    ) or (created_by.name if created_by is not None else None)
     if user is None:
         user = User(
             name=display_name or normalized_email,
             email=normalized_email,
             role="admin",
+            company_id=resolved_company_id,
+            company_name=resolved_company_name,
+            supervision=granter_name,
             password_hash=None,
             is_active=False,
         )
         db.add(user)
         db.flush()
+        target_site_ids: list[UUID] = []
+        if site_id is not None:
+            target_site_ids.append(site_id)
+        if resolved_company_id is not None:
+            for c_site in db.query(Site).filter(Site.company_id == resolved_company_id).all():
+                if c_site.id not in target_site_ids:
+                    target_site_ids.append(c_site.id)
+        for sid in target_site_ids:
+            db.add(SiteMembership(user_id=user.id, site_id=sid))
+        if target_site_ids:
+            db.flush()
+    else:
+        if resolved_company_id is not None and user.company_id is None:
+            user.company_id = resolved_company_id
+            user.company_name = resolved_company_name
+        if granter_name and user.role != "super_admin" and not (user.supervision or "").strip():
+            user.supervision = granter_name
+        db.flush()
+
+    existing_unused = (
+        db.query(AccountSetupToken)
+        .filter(
+            AccountSetupToken.user_id == user.id,
+            AccountSetupToken.used_at.is_(None),
+        )
+        .all()
+    )
+    is_resend = len(existing_unused) > 0
+    next_resend_count = (
+        max(int(getattr(tok, "resend_count", 0) or 0) for tok in existing_unused) + 1
+        if is_resend
+        else 0
+    )
+    if is_resend and not resolved_company_id:
+        prior_with_company = next(
+            (tok for tok in existing_unused if getattr(tok, "company_id", None) is not None),
+            None,
+        )
+        if prior_with_company is not None:
+            resolved_company_id = prior_with_company.company_id
+            resolved_company_name = resolved_company_name or prior_with_company.company_name
 
     # Supersede any outstanding invitation tokens for this account BEFORE
     # binding the new one; deleting afterwards would immediately remove the
@@ -153,20 +216,59 @@ def create_company_admin_invitation(
     ).delete(synchronize_session=False)
     db.commit()
 
+    now_utc = datetime.now(timezone.utc)
     token_value = generate_setup_token()
     token_hash = hash_token(token_value)
     expires_at = _invitation_expiry(validity_days)
     token = AccountSetupToken(
         user_id=user.id,
+        company_id=resolved_company_id,
+        company_name=resolved_company_name,
+        invitee_name=display_name or user.name,
+        resend_count=next_resend_count,
+        last_resent_at=now_utc if is_resend else None,
         token_hash=token_hash,
         expires_at=expires_at,
         used_at=None,
     )
     db.add(token)
     db.commit()
+    db.refresh(token)
     token_id = token.id
 
     delivery = send_invitation_email(user, token_value, expires_at)
+    token.delivery_status = "sent" if delivery.success else "delivery_failed"
+    if created_by is not None:
+        company_label = resolved_company_name or "Company Workspace"
+        AuditService.record_event(
+            db,
+            action=(
+                "company_admin_invitation_resent"
+                if is_resend
+                else "company_admin_invitation_created"
+            ),
+            entity_type="company_invitation",
+            entity_id=token_id,
+            user_id=created_by.id,
+            details={
+                "category": "company_invitations",
+                "actorId": str(created_by.id),
+                "actorName": created_by.name,
+                "actorEmail": created_by.email,
+                "targetType": "Company Admin Invitation",
+                "targetId": str(token_id),
+                "targetName": f"{company_label} — {display_name or user.name}",
+                "companyId": str(resolved_company_id or ""),
+                "companyName": company_label,
+                "inviteeName": display_name or user.name,
+                "inviteeEmail": normalized_email,
+                "expiresAt": expires_at.isoformat(),
+                "delivery": "Sent" if delivery.success else "Failed",
+                "deliveryError": delivery.error,
+            },
+            commit=False,
+        )
+    db.commit()
     logger.info(
         f"Company Admin invitation processed for '{normalized_email}' by user "
         f"'{created_by.email if created_by else 'unknown'}': success={delivery.success}"
@@ -253,6 +355,41 @@ def accept_company_admin_invitation(
     user.password_hash = hash_password(password)
     user.is_active = True
     token.used_at = datetime.now(timezone.utc)
+    from app.models.users_sites import Site, SiteMembership
+
+    sync_sites: list[UUID] = []
+    if user.role == "admin" and getattr(user, "company_id", None) is not None:
+        for c_site in db.query(Site).filter(Site.company_id == user.company_id).all():
+            if c_site.id not in sync_sites:
+                sync_sites.append(c_site.id)
+    for sid in sync_sites:
+        has_mem = (
+            db.query(SiteMembership)
+            .filter(SiteMembership.user_id == user.id, SiteMembership.site_id == sid)
+            .first()
+        )
+        if not has_mem:
+            db.add(SiteMembership(user_id=user.id, site_id=sid))
+    from app.services.audit_service import AuditService
+
+    AuditService.record_event(
+        db,
+        action="accept_invitation",
+        entity_type="company_invitation",
+        entity_id=token.id,
+        user_id=user.id,
+        details={
+            "category": "company_invitations",
+            "actorId": str(user.id),
+            "actorName": user.name,
+            "actorEmail": user.email,
+            "targetType": "Company Admin Invitation",
+            "targetId": str(token.id),
+            "targetName": f"{getattr(token, 'company_name', None) or 'Company Workspace'} — {user.name}",
+            "email": user.email,
+        },
+        commit=False,
+    )
     db.commit()
     db.refresh(user)
     return user

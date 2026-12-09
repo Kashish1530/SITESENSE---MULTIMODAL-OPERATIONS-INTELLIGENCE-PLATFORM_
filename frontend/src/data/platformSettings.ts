@@ -1,4 +1,4 @@
-export const PLATFORM_DATE_FORMATS = ['DD/MM/YYYY', 'MM/DD/YYYY', 'YYYY-MM-DD'] as const
+export const PLATFORM_DATE_FORMATS = ['DD-MM-YYYY', 'DD/MM/YYYY', 'MM/DD/YYYY', 'YYYY-MM-DD'] as const
 export const PLATFORM_DASHBOARD_DENSITIES = ['Comfortable', 'Compact'] as const
 
 export type PlatformDateFormat = typeof PLATFORM_DATE_FORMATS[number]
@@ -33,7 +33,7 @@ export function getDefaultPlatformSettings(): PlatformSettings {
   return {
     platformName: 'SiteSense',
     companyAdminInvitationValidityDays: 7,
-    dateFormat: 'YYYY-MM-DD',
+    dateFormat: 'DD-MM-YYYY',
     dashboardDensity: 'Comfortable',
     notifications: {
       platformActivity: true,
@@ -93,7 +93,7 @@ export function normalizePlatformSettings(settings: PlatformSettings): PlatformS
   }
 }
 
-export function formatPlatformDate(value: string | Date | null | undefined, format: PlatformDateFormat): string {
+export function formatPlatformDate(value: string | Date | null | undefined, format: PlatformDateFormat = 'DD-MM-YYYY'): string {
   if (value === null || value === undefined || value === '') return '—'
   let year: number
   let month: number
@@ -105,17 +105,17 @@ export function formatPlatformDate(value: string | Date | null | undefined, form
     month = value.getMonth() + 1
     day = value.getDate()
   } else {
-    const datePart = /^(\d{4})-(\d{2})-(\d{2})(?:$|T| )/.exec(value)
-    const parsed = datePart ? null : new Date(value)
-    if (datePart) {
-      year = Number(datePart[1])
-      month = Number(datePart[2])
-      day = Number(datePart[3])
+    const trimmed = value.trim()
+    const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed)
+    if (dateOnly) {
+      year = Number(dateOnly[1])
+      month = Number(dateOnly[2])
+      day = Number(dateOnly[3])
       const check = new Date(Date.UTC(year, month - 1, day))
       if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) return '—'
-      if (value.length > 10 && !Number.isFinite(new Date(value).getTime())) return '—'
     } else {
-      if (!parsed || !Number.isFinite(parsed.getTime())) return '—'
+      const parsed = new Date(trimmed)
+      if (!Number.isFinite(parsed.getTime())) return '—'
       year = parsed.getFullYear()
       month = parsed.getMonth() + 1
       day = parsed.getDate()
@@ -125,15 +125,36 @@ export function formatPlatformDate(value: string | Date | null | undefined, form
   const dd = String(day).padStart(2, '0')
   const mm = String(month).padStart(2, '0')
   const yyyy = String(year).padStart(4, '0')
+  if (format === 'DD-MM-YYYY') return `${dd}-${mm}-${yyyy}`
   if (format === 'DD/MM/YYYY') return `${dd}/${mm}/${yyyy}`
   if (format === 'MM/DD/YYYY') return `${mm}/${dd}/${yyyy}`
   return `${yyyy}-${mm}-${dd}`
 }
 
-export function formatPlatformDateTime(value: string | Date | null | undefined, format: PlatformDateFormat): string {
-  const date = value instanceof Date ? value : value ? new Date(value) : null
-  if (!date || !Number.isFinite(date.getTime())) return '—'
-  const formattedDate = formatPlatformDate(value, format)
+export function formatPlatformDateTime(value: string | Date | null | undefined, format: PlatformDateFormat = 'DD-MM-YYYY'): string {
+  if (value === null || value === undefined || value === '') return '—'
+  let date: Date
+  if (value instanceof Date) {
+    date = value
+  } else {
+    const trimmed = value.trim()
+    const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed)
+    if (dateOnly) {
+      date = new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]), 0, 0, 0)
+    } else {
+      date = new Date(trimmed)
+    }
+  }
+  if (!Number.isFinite(date.getTime())) return '—'
+  const formattedDate = formatPlatformDate(date, format)
   if (formattedDate === '—') return formattedDate
-  return `${formattedDate} ${date.toLocaleTimeString()}`
+  const hh = String(date.getHours()).padStart(2, '0')
+  const min = String(date.getMinutes()).padStart(2, '0')
+  const ss = String(date.getSeconds()).padStart(2, '0')
+  return `${formattedDate} ${hh}:${min}:${ss}`
+}
+
+export function formatStandardDateTime(value: string | Date | null | undefined, emptyFallback = '—'): string {
+  const formatted = formatPlatformDateTime(value, 'DD-MM-YYYY')
+  return formatted === '—' ? emptyFallback : formatted
 }

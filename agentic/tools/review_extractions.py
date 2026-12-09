@@ -3,27 +3,32 @@ Document extraction and review tool for the SiteSense agent.
 
 Queries structured fields extracted from delivery notes, invoices, and permits,
 identifying low-confidence items flagged for the review queue.
-
-Access is limited to review-capable roles and to documents belonging to sites
-in the caller's authorized scope.
 """
 
+from pathlib import Path
+import sys
 from typing import Dict, Any
 import psycopg2
 from psycopg2.extras import RealDictCursor
+from agentic.guardrails import scan_untrusted_content
 from agentic.security import authorization_error, get_tool_context
 from agentic.tools.registry import registry
 from agentic.tools.query_database import get_db_url
 
+_BACKEND_DIR = str(Path(__file__).resolve().parents[2] / "backend")
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
+
+from app.config.settings import get_settings as _get_settings
 
 @registry.register(
     name="review_extractions",
-    description="Query structured fields extracted from uploaded documents (delivery notes, permits, invoices) and identify low-confidence fields requiring human review. Restricted to review-capable roles and authorized sites.",
+    description="Query structured fields extracted from uploaded documents (delivery notes, permits, invoices) and identify low-confidence fields requiring human review.",
     parameters={
         "type": "object",
         "properties": {
             "media_id": {
-                "type": "string",
+                "type": ["string", "null"],
                 "description": "Optional UUID of the document media record."
             },
             "low_confidence_only": {
@@ -51,6 +56,8 @@ def review_extractions(media_id: str = None, low_confidence_only: bool = False) 
     if not db_url:
         return {"success": False, "error": "DATABASE_URL not configured."}
 
+    conn = None
+    cur = None
     try:
         conn = psycopg2.connect(db_url)
         cur = conn.cursor(cursor_factory=RealDictCursor)
@@ -62,6 +69,7 @@ def review_extractions(media_id: str = None, low_confidence_only: bool = False) 
             JOIN inspections i ON m.inspection_id = i.inspection_id
             WHERE 1=1
         """
+        threshold = float(_get_settings().EXTRACTION_REVIEW_THRESHOLD)
         params = []
         if not ctx.all_sites:
             query += " AND i.site_id::text = ANY(%s)"
@@ -70,23 +78,25 @@ def review_extractions(media_id: str = None, low_confidence_only: bool = False) 
             query += " AND e.media_id::text = %s"
             params.append(media_id)
         if low_confidence_only:
-            query += " AND e.confidence < 0.85"
+            query += " AND (e.confidence < %s OR e.status = 'pending_review')"
+            params.append(threshold)
 
         query += " ORDER BY e.created_at DESC LIMIT 20;"
 
         cur.execute(query, params)
         extractions = cur.fetchall()
-        cur.close()
-        conn.close()
 
         formatted = []
         for e in extractions:
+            clean_field = scan_untrusted_content(str(e["field_name"] or ""), source="extraction_field")[2]
+            is_clean_val, _, clean_val = scan_untrusted_content(str(e["value"] or ""), source="extraction_value")
             formatted.append({
                 "extraction_id": str(e["id"]),
-                "field_name": e["field_name"],
-                "value": e["value"],
+                "field_name": clean_field,
+                "value": clean_val,
+                "injection_neutralized": not is_clean_val,
                 "confidence": float(e["confidence"]),
-                "needs_human_review": float(e["confidence"]) < 0.85,
+                "needs_human_review": float(e["confidence"]) < threshold,
                 "reviewed": e["reviewed_by"] is not None,
                 "document_path": e["source_doc"]
             })
@@ -98,3 +108,15 @@ def review_extractions(media_id: str = None, low_confidence_only: bool = False) 
         }
     except Exception as e:
         return {"success": False, "error": str(e)}
+    finally:
+        if cur is not None:
+            try:
+                cur.close()
+            except Exception:
+                pass
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+

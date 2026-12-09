@@ -46,6 +46,7 @@ export default function ZoneDrawingEditor({
     const [draftLineName, setDraftLineName] = useState('')
     const [draftLineDirection, setDraftLineDirection] =
         useState<LineDirection>('both')
+    const [draftLineClassIds, setDraftLineClassIds] = useState<string[]>([])
     const [editingLineId, setEditingLineId] = useState<string | null>(null)
 
     const [draggingPointIndex, setDraggingPointIndex] =
@@ -108,6 +109,7 @@ export default function ZoneDrawingEditor({
         setDraftLinePoints([])
         setDraftLineName('')
         setDraftLineDirection('both')
+        setDraftLineClassIds([])
         setError('')
         setDrawingLine(true)
     }
@@ -123,6 +125,7 @@ export default function ZoneDrawingEditor({
         ])
         setDraftLineName(line.name)
         setDraftLineDirection(line.direction)
+        setDraftLineClassIds([...(line.detectionClassIds ?? [])])
         setError('')
         setDrawingLine(true)
     }
@@ -130,9 +133,18 @@ export default function ZoneDrawingEditor({
     function cancelLineDrawing() {
         setDrawingLine(false)
         setDraftLinePoints([])
+        setDraftLineClassIds([])
         setEditingLineId(null)
         resetPointerState()
         setError('')
+    }
+
+    function toggleLineClass(classId: string) {
+        setDraftLineClassIds(previous =>
+            previous.includes(classId)
+                ? previous.filter(id => id !== classId)
+                : [...previous, classId],
+        )
     }
 
     function addZonePoint(event: MouseEvent<SVGSVGElement>) {
@@ -307,6 +319,7 @@ export default function ZoneDrawingEditor({
             start: { ...start },
             end: { ...end },
             direction: draftLineDirection,
+            ...(draftLineClassIds.length > 0 ? { detectionClassIds: [...draftLineClassIds] } : {}),
             enabled: selectedLine?.enabled ?? true,
         }
 
@@ -717,6 +730,27 @@ export default function ZoneDrawingEditor({
                             <option value="backward">Backward</option>
                         </select>
                     </label>
+
+                    <div>
+                        <p className="mb-1 text-sm font-medium text-slate-700">
+                            Applies to classes (optional)
+                        </p>
+                        <div className="flex flex-wrap gap-3">
+                            {availableClasses.map(item => (
+                                <label
+                                    key={item.id}
+                                    className="flex items-center gap-1.5 text-xs text-slate-700"
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={draftLineClassIds.includes(item.id)}
+                                        onChange={() => toggleLineClass(item.id)}
+                                    />
+                                    <span>{item.displayName}</span>
+                                </label>
+                            ))}
+                        </div>
+                    </div>
 
                     <div className="flex flex-wrap gap-2">
                         <button

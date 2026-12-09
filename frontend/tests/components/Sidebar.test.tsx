@@ -50,14 +50,18 @@ describe('Sidebar', () => {
         ).toBeInTheDocument()
     })
 
-    it('renders admin navigation items', () => {
+    it('renders admin navigation items without section classification headings', () => {
         renderSidebar(admin)
 
         expect(screen.getByRole('button', { name: 'Overview' })).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: 'Search' })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Search' })).not.toBeInTheDocument()
         expect(screen.getByRole('button', { name: 'Inspections' })).toBeInTheDocument()
         expect(screen.getByRole('button', { name: 'Team' })).toBeInTheDocument()
         expect(screen.getByRole('button', { name: 'Settings' })).toBeInTheDocument()
+
+        for (const heading of ['WORKSPACE', 'OPERATIONS', 'INTELLIGENCE', 'REPORTS', 'MANAGEMENT']) {
+            expect(screen.queryByText(heading)).not.toBeInTheDocument()
+        }
     })
 
     it('does not show admin-only navigation to employees', () => {
@@ -108,8 +112,8 @@ describe('Sidebar', () => {
         ).toBeInTheDocument()
 
         expect(
-            screen.getByRole('button', { name: 'Team' }),
-        ).toBeInTheDocument()
+            screen.queryByRole('button', { name: 'Team' }),
+        ).not.toBeInTheDocument()
 
         expect(
             screen.queryByRole('button', { name: 'Settings' }),
@@ -136,8 +140,20 @@ describe('Sidebar', () => {
             name: 'Inspections',
         })
 
-        expect(inspectionsButton.className).toContain('from-emerald-500')
+        expect(inspectionsButton.className).toContain('from-indigo-500')
         expect(inspectionsButton.className).toContain('text-white')
+
+        cleanup()
+        renderSidebar(manager, { activePage: 'Inspections' })
+        expect(
+            screen.getByRole('button', { name: 'Inspections' }).className,
+        ).toContain('from-blue-600')
+
+        cleanup()
+        renderSidebar(employee, { activePage: 'Inspections' })
+        expect(
+            screen.getByRole('button', { name: 'Inspections' }).className,
+        ).toContain('from-emerald-500')
     })
 
     it('calls onToggle when the collapse button is clicked', () => {

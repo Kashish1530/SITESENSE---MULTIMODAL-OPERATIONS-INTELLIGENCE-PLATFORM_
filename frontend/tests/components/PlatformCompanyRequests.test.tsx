@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { useState } from 'react'
 import PlatformCompanyRequests from '../../src/components/platform/PlatformCompanyRequests'
+import { formatPlatformDate } from '../../src/data/platformSettings'
 import {
   getEligibleReminderMilestones,
   INITIAL_PLATFORM_COMPANY_REQUESTS,
@@ -52,7 +53,7 @@ describe('PlatformCompanyRequests', () => {
       expect(screen.getByText(request.companyName)).toBeInTheDocument()
       expect(screen.getByText(request.requesterName)).toBeInTheDocument()
       expect(screen.getByText(request.contactEmail)).toBeInTheDocument()
-      expect(screen.getByText(request.submittedAt)).toBeInTheDocument()
+      expect(screen.getByText(formatPlatformDate(request.submittedAt, 'DD-MM-YYYY'))).toBeInTheDocument()
     }
     const statusCounts = screen.getByLabelText('Request status counts')
     expect(within(statusCounts).getByText('Pending').parentElement).toHaveTextContent('1')
@@ -102,12 +103,12 @@ describe('PlatformCompanyRequests', () => {
       'Emerson Clark',
       'emerson.clark@kestrel.demo',
       '+1 555 020 1003',
-      '2026-03-10',
+      '10-03-2026',
       'We need an account for our laboratory inspection teams.',
-      '2026-03-12',
+      '12-03-2026',
       'Please provide the primary operating address.',
       'Simulated 7-day reminder recorded. No email was sent.',
-      '2026-03-19',
+      '19-03-2026',
     ]) {
       expect(screen.getAllByText(value).length).toBeGreaterThan(0)
     }
@@ -138,7 +139,7 @@ describe('PlatformCompanyRequests', () => {
     fireEvent.change(screen.getByLabelText('Message requesting more information'), { target: { value: 'Please provide your operating address.' } })
     fireEvent.click(screen.getByRole('button', { name: 'Record Information Request' }))
     expect(screen.getAllByText('More Information Required').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('2026-04-10').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('10-04-2026').length).toBeGreaterThan(0)
     expect(screen.getByText('Please provide your operating address.')).toBeInTheDocument()
     expect(screen.getByText('Simulated reminder tracking')).toBeInTheDocument()
     expect(recordedEvents).toHaveLength(1)
@@ -161,7 +162,7 @@ describe('PlatformCompanyRequests', () => {
     renderRequests()
     openRequest('Kestrel Biotech Labs')
     fireEvent.click(screen.getByRole('button', { name: 'Record simulated 14-day reminder' }))
-    expect(screen.getByText('Recorded on 2026-04-10')).toBeInTheDocument()
+    expect(screen.getByText('Recorded on 10-04-2026')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Record simulated 14-day reminder' })).not.toBeInTheDocument()
     const request = INITIAL_PLATFORM_COMPANY_REQUESTS[2]
     const firstRecord = recordCompanyRequestReminder(request, 14, FIXED_NOW)

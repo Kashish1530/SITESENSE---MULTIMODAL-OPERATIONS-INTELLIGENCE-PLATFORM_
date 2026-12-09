@@ -5,15 +5,19 @@ import {
     fireEvent,
     render,
     screen,
+    waitFor,
 } from '@testing-library/react'
 
 import SitesZonesPage from '../../src/components/zones/SitesZonesPage'
+import * as apiClient from '../../src/api/client'
 import { DEMO_USERS } from '../../src/data/users'
 
 const admin = DEMO_USERS.find(user => user.id === 'USER-001')!
 const northSupervisor = DEMO_USERS.find(user => user.id === 'USER-002')!
 
 afterEach(() => {
+    localStorage.clear()
+    sessionStorage.clear()
     cleanup()
     vi.restoreAllMocks()
 })
@@ -199,6 +203,118 @@ describe('SitesZonesPage', () => {
             expect(screen.getAllByRole('checkbox').every(
                 checkbox => (checkbox as HTMLInputElement).disabled,
             )).toBe(true)
+        })
+    })
+
+    describe('backend persistence', () => {
+        it('allows admin to add a camera, draw a zone on a frame, and persist via /zones API', async () => {
+            vi.spyOn(apiClient, 'getStoredAccessToken').mockReturnValue('fake-jwt-token')
+            vi.spyOn(apiClient, 'getSitesApi').mockResolvedValue([
+                {
+                    id: '11111111-1111-1111-1111-111111111111',
+                    name: 'Plant Delta',
+                    region: 'West',
+                    type: 'warehouse',
+                    location: 'Bay 9',
+                    active: true,
+                },
+            ])
+            vi.spyOn(apiClient, 'getZonesApi').mockResolvedValue({
+                site_id: '11111111-1111-1111-1111-111111111111',
+                zones: [],
+                lines: [],
+            })
+            const saveZoneSpy = vi.spyOn(apiClient, 'saveZoneApi').mockResolvedValue({
+                id: '22222222-2222-2222-2222-222222222222',
+                site_id: '11111111-1111-1111-1111-111111111111',
+                camera_id: '11111111-1111-1111-1111-111111111111-dock-cam-03',
+                name: 'Forklift Exclusion Zone',
+                zone_type: 'polygon',
+                coordinates: [[10, 10], [80, 10], [40, 80]],
+                applicable_classes: ['forklift'],
+                is_active: true,
+            })
+
+            const { container } = render(<SitesZonesPage currentUser={admin} />)
+
+            await waitFor(() => {
+                expect(screen.getByRole('combobox', { name: 'Site' })).toHaveValue(
+                    '11111111-1111-1111-1111-111111111111',
+                )
+            })
+
+            // Add new camera
+            fireEvent.click(screen.getByRole('button', { name: 'Add camera' }))
+            fireEvent.change(screen.getByLabelText('New camera name'), {
+                target: { value: 'Dock Cam 03' },
+            })
+            fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+
+            // Enter edit mode
+            fireEvent.click(screen.getByRole('button', { name: 'Edit configuration' }))
+
+            // Upload an image background via FileReader mock
+            const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
+            const originalFileReader = window.FileReader
+            class MockFileReader {
+                result = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+                onload: ((this: FileReader, ev: ProgressEvent<FileReader>) => any) | null = null
+                readAsDataURL() {
+                    this.onload?.call(this as unknown as FileReader, {} as ProgressEvent<FileReader>)
+                }
+            }
+            window.FileReader = MockFileReader as unknown as typeof FileReader
+            const fakeFile = new File(['img'], 'cam03.png', { type: 'image/png' })
+            fireEvent.change(fileInput, { target: { files: [fakeFile] } })
+            window.FileReader = originalFileReader
+
+            await waitFor(() => {
+                expect(screen.getByRole('button', { name: 'Add Zone' })).toBeInTheDocument()
+            })
+
+            // Draw polygon zone
+            fireEvent.click(screen.getByRole('button', { name: 'Add Zone' }))
+            const overlay = container.querySelector('svg[aria-label="Zone drawing overlay"]') as SVGSVGElement
+            Object.defineProperty(overlay, 'getBoundingClientRect', {
+                configurable: true,
+                value: () => ({ left: 0, top: 0, width: 100, height: 100, right: 100, bottom: 100 }),
+            })
+            fireEvent.click(overlay, { clientX: 10, clientY: 10 })
+            fireEvent.click(overlay, { clientX: 80, clientY: 10 })
+            fireEvent.click(overlay, { clientX: 40, clientY: 80 })
+
+            fireEvent.change(screen.getByPlaceholderText(/Loading Bay/i), {
+                target: { value: 'Forklift Exclusion Zone' },
+            })
+            const forkliftCheckboxes = screen.getAllByLabelText(/Forklift/i)
+            fireEvent.click(forkliftCheckboxes[forkliftCheckboxes.length - 1])
+            fireEvent.click(screen.getByRole('button', { name: 'Finish Zone' }))
+
+            // Save configuration -> should call POST /zones
+            fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+
+            await waitFor(() => {
+                expect(saveZoneSpy).toHaveBeenCalledTimes(1)
+            })
+            expect(saveZoneSpy).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    site_id: '11111111-1111-1111-1111-111111111111',
+                    camera_id: '11111111-1111-1111-1111-111111111111-dock-cam-03',
+                    name: 'Forklift Exclusion Zone',
+                    zone_type: 'polygon',
+                    coordinates: [[10, 10], [80, 10], [40, 80]],
+                    applicable_classes: ['forklift'],
+                    rules_config: expect.objectContaining({
+                        coordinate_space: 'normalized_100',
+                        clear_required: true,
+                    }),
+                }),
+            )
+            expect(
+                await screen.findByText(
+                    'Configuration saved and active in the detection pipeline.',
+                ),
+            ).toBeInTheDocument()
         })
     })
 })

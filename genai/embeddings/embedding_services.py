@@ -1,5 +1,6 @@
 
 import json
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -13,16 +14,23 @@ from sentence_transformers import SentenceTransformer
 # --------------------------------------------------
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_BACKEND_DIR = str(PROJECT_ROOT / "backend")
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
+
+from app.config.settings import get_settings as _get_settings
+
+_SETTINGS = _get_settings()
 
 INPUT_FILE = PROJECT_ROOT / "data" / "extracted" / "chunks.json"
 
 OUTPUT_FILE = PROJECT_ROOT / "data" / "extracted" / "embeddings.json"
 
-MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
+MODEL_NAME = _SETTINGS.EMBEDDING_MODEL
 
-BATCH_SIZE = 32
+BATCH_SIZE = _SETTINGS.EMBEDDING_BATCH_SIZE
 
-EXPECTED_DIMENSION = 384
+EXPECTED_DIMENSION = _SETTINGS.EMBEDDING_DIMENSION
 
 
 # --------------------------------------------------
@@ -45,15 +53,16 @@ def get_device():
 # LOAD EMBEDDING MODEL
 # --------------------------------------------------
 
-def load_embedding_model():
+def load_embedding_model(model_name: str | None = None):
 
     device = get_device()
+    resolved_model = model_name or _get_settings().EMBEDDING_MODEL
 
-    print(f"Loading model: {MODEL_NAME}")
+    print(f"Loading model: {resolved_model}")
     print(f"Using device: {device}")
 
     model = SentenceTransformer(
-        MODEL_NAME,
+        resolved_model,
         device=device
     )
 

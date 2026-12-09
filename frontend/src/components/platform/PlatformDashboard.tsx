@@ -12,6 +12,7 @@ type PlatformDashboardProps = {
   auditEvents: PlatformAuditEvent[]
   dateFormat: PlatformDateFormat
   density: PlatformDashboardDensity
+  isSynced?: boolean
 }
 
 const iconTones = {
@@ -21,7 +22,7 @@ const iconTones = {
   amber: 'bg-amber-50 text-amber-600',
 }
 
-export default function PlatformDashboard({ admin, companies, requests, auditEvents, dateFormat, density }: PlatformDashboardProps) {
+export default function PlatformDashboard({ admin, companies, requests, auditEvents, dateFormat, density, isSynced = false }: PlatformDashboardProps) {
   const compact = density === 'Compact'
   const activeCompanies = companies.filter(company => company.status === 'Active').length
   const inactiveCompanies = companies.filter(company => company.status === 'Inactive').length
@@ -73,9 +74,17 @@ export default function PlatformDashboard({ admin, companies, requests, auditEve
             ))}
           </ol>
         )}
-        <p className="mt-4 border-t border-slate-100 pt-4 text-xs font-medium text-slate-500">Demo-only activity for this app session; events reset on reload.</p>
+        <p className="mt-4 border-t border-slate-100 pt-4 text-xs font-medium text-slate-500">
+          {isSynced
+            ? 'Synced with PostgreSQL audit_logs and mirrored to the Company Admin portal.'
+            : 'Demo-only activity for this app session; events reset on reload.'}
+        </p>
       </section>
-      <p className="text-xs text-slate-500">Company totals and outstanding requests reflect the in-memory demo registries only; they are not live backend data.</p>
+      <p className="text-xs text-slate-500">
+        {isSynced
+          ? 'Company totals, requests, and platform settings reflect live PostgreSQL database records.'
+          : 'Company totals and outstanding requests reflect the in-memory demo registries only; they are not live backend data.'}
+      </p>
     </div>
   )
 }

@@ -13,7 +13,8 @@ type PlatformSettingsProps = {
   settings: PlatformSettings
   draft: PlatformSettings
   onDraftChange: (settings: PlatformSettings) => void
-  onSave: (settings: PlatformSettings) => boolean
+  onSave: (settings: PlatformSettings) => boolean | Promise<boolean>
+  isSynced?: boolean
 }
 
 const notificationLabels = [
@@ -22,7 +23,7 @@ const notificationLabels = [
   ['superAdminActivity', 'Super Admin activity notifications'],
 ] as const
 
-export default function PlatformSettingsPage({ settings, draft, onDraftChange, onSave }: PlatformSettingsProps) {
+export default function PlatformSettingsPage({ settings, draft, onDraftChange, onSave, isSynced = false }: PlatformSettingsProps) {
   const [statusMessage, setStatusMessage] = useState('')
   const hasUnsavedChanges = !arePlatformSettingsEqual(settings, draft)
   const errors = validatePlatformSettings(draft)
@@ -33,13 +34,30 @@ export default function PlatformSettingsPage({ settings, draft, onDraftChange, o
     setStatusMessage('')
   }
 
+  function applySaveResult(ok: boolean, normalized: PlatformSettings) {
+    if (ok) {
+      onDraftChange(normalized)
+      setStatusMessage(
+        isSynced
+          ? 'Platform settings saved to PostgreSQL and synced with the Company Admin portal.'
+          : 'Platform settings saved.',
+      )
+    } else if (isSynced) {
+      setStatusMessage('Unable to save platform settings to backend database.')
+    }
+  }
+
   function saveChanges() {
     if (!hasUnsavedChanges || !isValid) return
     const normalized = normalizePlatformSettings(draft)
-    if (onSave(normalized)) {
-      onDraftChange(normalized)
-      setStatusMessage('Platform settings saved.')
+    const result = onSave(normalized)
+    if (typeof result === 'boolean') {
+      applySaveResult(result, normalized)
+      return
     }
+    void Promise.resolve(result)
+      .then(ok => applySaveResult(ok, normalized))
+      .catch(() => applySaveResult(false, normalized))
   }
 
   return (
@@ -50,8 +68,10 @@ export default function PlatformSettingsPage({ settings, draft, onDraftChange, o
         <p className="mt-1 text-sm text-slate-600">Adjust presentation preferences for the platform administration workspace.</p>
       </header>
 
-      <aside className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-        Demo-only preferences are held in frontend application memory and reset after a full page reload. Notification options are preferences only; no notifications are delivered.
+      <aside className={`rounded-xl border px-4 py-3 text-sm ${isSynced ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-amber-200 bg-amber-50 text-amber-900'}`}>
+        {isSynced
+          ? 'Connected to PostgreSQL. Saved changes persist across reloads and appear immediately on Company Admin Settings and Audit Logs.'
+          : 'Demo-only preferences are held in frontend application memory and reset after a full page reload. Notification options are preferences only; no notifications are delivered.'}
       </aside>
 
       <div className="space-y-5">

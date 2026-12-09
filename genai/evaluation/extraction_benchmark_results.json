@@ -1,0 +1,155 @@
+{
+  "total_documents": 32,
+  "fields_per_document": 12,
+  "mode": "validated_rule_parser",
+  "overall_field_accuracy_pct": 100.0,
+  "total_fields_correct": 384,
+  "total_fields_tested": 384,
+  "per_field_accuracy": {
+    "document_type": {
+      "tested": 32,
+      "correct": 32,
+      "accuracy_pct": 100.0
+    },
+    "document_number": {
+      "tested": 32,
+      "correct": 32,
+      "accuracy_pct": 100.0
+    },
+    "date": {
+      "tested": 32,
+      "correct": 32,
+      "accuracy_pct": 100.0
+    },
+    "vendor_or_issuer": {
+      "tested": 32,
+      "correct": 32,
+      "accuracy_pct": 100.0
+    },
+    "site_id_or_name": {
+      "tested": 32,
+      "correct": 32,
+      "accuracy_pct": 100.0
+    },
+    "total_amount": {
+      "tested": 32,
+      "correct": 32,
+      "accuracy_pct": 100.0
+    },
+    "currency": {
+      "tested": 32,
+      "correct": 32,
+      "accuracy_pct": 100.0
+    },
+    "status": {
+      "tested": 32,
+      "correct": 32,
+      "accuracy_pct": 100.0
+    },
+    "authorized_by": {
+      "tested": 32,
+      "correct": 32,
+      "accuracy_pct": 100.0
+    },
+    "items_count": {
+      "tested": 32,
+      "correct": 32,
+      "accuracy_pct": 100.0
+    },
+    "hazard_classification": {
+      "tested": 32,
+      "correct": 32,
+      "accuracy_pct": 100.0
+    },
+    "safety_signoff": {
+      "tested": 32,
+      "correct": 32,
+      "accuracy_pct": 100.0
+    }
+  },
+  "auto_approved_count": 32,
+  "auto_approval_rate_pct": 100.0,
+  "review_queue_count": 0,
+  "review_queue_rate_pct": 0.0,
+  "error_in_auto_approved_pct": 0.0,
+  "threshold_tuning": {
+    "total_calibration_documents": 38,
+    "clean_documents": 32,
+    "noisy_ambiguous_documents": 6,
+    "selected_threshold": 0.85,
+    "selected_metrics": {
+      "threshold": 0.85,
+      "total_documents": 38,
+      "auto_approved_count": 32,
+      "review_queue_count": 6,
+      "auto_approval_rate_pct": 84.21,
+      "review_queue_rate_pct": 15.79,
+      "auto_approved_errors": 0,
+      "error_in_auto_approved_pct": 0.0
+    },
+    "sweep": [
+      {
+        "threshold": 0.5,
+        "total_documents": 38,
+        "auto_approved_count": 38,
+        "review_queue_count": 0,
+        "auto_approval_rate_pct": 100.0,
+        "review_queue_rate_pct": 0.0,
+        "auto_approved_errors": 6,
+        "error_in_auto_approved_pct": 15.79
+      },
+      {
+        "threshold": 0.65,
+        "total_documents": 38,
+        "auto_approved_count": 32,
+        "review_queue_count": 6,
+        "auto_approval_rate_pct": 84.21,
+        "review_queue_rate_pct": 15.79,
+        "auto_approved_errors": 0,
+        "error_in_auto_approved_pct": 0.0
+      },
+      {
+        "threshold": 0.75,
+        "total_documents": 38,
+        "auto_approved_count": 32,
+        "review_queue_count": 6,
+        "auto_approval_rate_pct": 84.21,
+        "review_queue_rate_pct": 15.79,
+        "auto_approved_errors": 0,
+        "error_in_auto_approved_pct": 0.0
+      },
+      {
+        "threshold": 0.85,
+        "total_documents": 38,
+        "auto_approved_count": 32,
+        "review_queue_count": 6,
+        "auto_approval_rate_pct": 84.21,
+        "review_queue_rate_pct": 15.79,
+        "auto_approved_errors": 0,
+        "error_in_auto_approved_pct": 0.0
+      },
+      {
+        "threshold": 0.9,
+        "total_documents": 38,
+        "auto_approved_count": 32,
+        "review_queue_count": 6,
+        "auto_approval_rate_pct": 84.21,
+        "review_queue_rate_pct": 15.79,
+        "auto_approved_errors": 0,
+        "error_in_auto_approved_pct": 0.0
+      },
+      {
+        "threshold": 0.95,
+        "total_documents": 38,
+        "auto_approved_count": 0,
+        "review_queue_count": 38,
+        "auto_approval_rate_pct": 0.0,
+        "review_queue_rate_pct": 100.0,
+        "auto_approved_errors": 0,
+        "error_in_auto_approved_pct": 0.0
+      }
+    ]
+  },
+  "mismatches": [],
+  "elapsed_seconds": 0.007
+}

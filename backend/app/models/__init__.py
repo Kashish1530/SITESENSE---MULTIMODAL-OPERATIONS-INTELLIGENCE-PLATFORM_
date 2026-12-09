@@ -9,11 +9,14 @@ F. System management (Report, Notification, AuditLog)
 """
 
 from app.models.base import Base, TimestampMixin, UUIDMixin
+from app.models.account_setup import AccountSetupToken
+from app.models.platform import PlatformCompanyRequest, PlatformSetting
 
 from app.models.account_setup import AccountSetupToken
 
 # Group A: User and site management
 from app.models.users_sites import (
+    Company,
     RefreshToken,
     Site,
     SiteMembership,
@@ -30,6 +33,7 @@ from app.models.inspections_media import (
 # Group C: Computer Vision
 from app.models.computer_vision import (
     Detection,
+    ObstacleClassification,
     TrackingResult,
     ZoneConfig,
 )
@@ -58,6 +62,7 @@ from app.models.system import (
     AuditLog,
     Notification,
     Report,
+    RequestTraceRecord,
 )
 
 # Group G: Site Text Intelligence (OCR + Intelligence)
@@ -74,6 +79,7 @@ __all__ = [
     "UUIDMixin",
     "TimestampMixin",
     # Group A
+    "Company",
     "User",
     "Site",
     "SiteMembership",
@@ -85,6 +91,7 @@ __all__ = [
     "Job",
     # Group C
     "Detection",
+    "ObstacleClassification",
     "TrackingResult",
     "ZoneConfig",
     # Group D
@@ -104,6 +111,9 @@ __all__ = [
     "Report",
     "Notification",
     "AuditLog",
+    "RequestTraceRecord",
+    "PlatformSetting",
+    "PlatformCompanyRequest",
     # Group G: Site Text Intelligence
     "SiteTextReport",
     "SiteTextEntity",

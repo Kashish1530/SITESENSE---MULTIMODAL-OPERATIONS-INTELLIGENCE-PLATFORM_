@@ -14,7 +14,7 @@ from sqlalchemy import (
     Uuid,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
-from app.models.base import Base, TimestampMixin, UUIDMixin
+from app.models.base import Base, ist_now
 
 if TYPE_CHECKING:
     from app.models.users_sites import Site, User
@@ -22,11 +22,35 @@ if TYPE_CHECKING:
     from app.models.knowledge_compliance import Finding
 
 
-class ChatSession(Base, UUIDMixin, TimestampMixin):
+class ChatSession(Base):
     """Conversational sessions between users and the agentic system."""
 
     __tablename__ = "chat_sessions"
 
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        nullable=False,
+        doc="Unique UUID primary key",
+    )
+    title: Mapped[str] = mapped_column(
+        String(255), default="New Conversation", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=ist_now,
+        nullable=False,
+        doc="Record creation timestamp in IST (UTC+05:30)",
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=ist_now,
+        onupdate=ist_now,
+        nullable=False,
+        doc="Record last update timestamp in IST (UTC+05:30)",
+    )
+    # Foreign keys at end of table
     user_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("users.user_id", ondelete="CASCADE"),
@@ -39,9 +63,6 @@ class ChatSession(Base, UUIDMixin, TimestampMixin):
         nullable=True,
         index=True,
         doc="Optional site context for the session",
-    )
-    title: Mapped[str] = mapped_column(
-        String(255), default="New Conversation", nullable=False
     )
 
     # Relationships
@@ -70,29 +91,11 @@ class ChatMessage(Base):
         nullable=False,
         doc="Primary UUID identifier (message_id)",
     )
-    session_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("chat_sessions.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("users.user_id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
-    )
     user_message: Mapped[Optional[str]] = mapped_column(
         Text, nullable=True, doc="User query prompt text"
     )
     assistant_response: Mapped[Optional[str]] = mapped_column(
         Text, nullable=True, doc="Assistant grounded reply text"
-    )
-    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("sites.site_id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
     )
     memory_used: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False
@@ -115,12 +118,6 @@ class ChatMessage(Base):
     safety_action: Mapped[Optional[str]] = mapped_column(
         Text, nullable=True
     )
-    attached_media_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("media.media_id", ondelete="SET NULL"),
-        nullable=True,
-        doc="Optional attached image/video/doc media_id",
-    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow, nullable=False
     )
@@ -128,6 +125,31 @@ class ChatMessage(Base):
         JSON,
         nullable=True,
         doc="Grounded citations JSON with file_type (safety_handbook, company_policy, notes, etc.)",
+    )
+    # Foreign keys at end of table
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("chat_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sites.site_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    attached_media_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("media.media_id", ondelete="SET NULL"),
+        nullable=True,
+        doc="Optional attached image/video/doc media_id",
     )
 
     def __init__(self, **kwargs: Any) -> None:
@@ -200,23 +222,23 @@ class AgentRun(Base):
         nullable=False,
         doc="Primary UUID identifier (agent_runs_id)",
     )
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("users.user_id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-    session_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("chat_sessions.id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
-    )
     status: Mapped[str] = mapped_column(
         String(50), default="completed", server_default="completed", nullable=False
     )
     question: Mapped[str] = mapped_column(
         "input", Text, nullable=False, doc="User prompt or run input"
+    )
+    route: Mapped[Optional[str]] = mapped_column(
+        String(50), default="multimodal", server_default="multimodal", nullable=True, doc="Query router classification"
+    )
+    total_tokens: Mapped[Optional[int]] = mapped_column(
+        Integer, default=0, server_default="0", nullable=True, doc="Total LLM tokens consumed"
+    )
+    estimated_cost_usd: Mapped[Optional[float]] = mapped_column(
+        Float, default=0.0, server_default="0.0", nullable=True, doc="Estimated USD run cost"
+    )
+    latency_ms: Mapped[Optional[float]] = mapped_column(
+        Float, default=0.0, server_default="0.0", nullable=True, doc="End-to-end execution latency in milliseconds"
     )
     output: Mapped[Optional[str]] = mapped_column(
         Text, nullable=True, doc="Agent response or run output summary"
@@ -230,6 +252,19 @@ class AgentRun(Base):
     error: Mapped[Optional[str]] = mapped_column(
         Text, nullable=True
     )
+    # Foreign keys at end of table
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    session_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("chat_sessions.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
 
     def __init__(self, **kwargs: Any) -> None:
         if "agent_runs_id" in kwargs and "id" not in kwargs:
@@ -240,16 +275,24 @@ class AgentRun(Base):
             kwargs["question"] = kwargs.pop("input")
         if "started_at" in kwargs and "created_at" not in kwargs:
             kwargs["created_at"] = kwargs.pop("started_at")
-        self._transient_route = kwargs.pop("route", "multimodal")
-        self._transient_tools_called = kwargs.pop("tools_called", [])
-        self._transient_tokens = kwargs.pop("tokens", None) or kwargs.pop("total_tokens", 0)
-        self._transient_cost = kwargs.pop("cost", None) or kwargs.pop("estimated_cost_usd", 0.0)
-        lat = kwargs.pop("latency", None)
-        if lat is None:
-            lat = kwargs.pop("latency_ms", 0.0)
+        if "tokens" in kwargs and "total_tokens" not in kwargs:
+            kwargs["total_tokens"] = kwargs.pop("tokens")
         else:
-            kwargs.pop("latency_ms", None)
-        self._transient_latency = float(lat or 0.0)
+            kwargs.pop("tokens", None)
+        if "cost" in kwargs and "estimated_cost_usd" not in kwargs:
+            kwargs["estimated_cost_usd"] = kwargs.pop("cost")
+        else:
+            kwargs.pop("cost", None)
+        if "latency" in kwargs and "latency_ms" not in kwargs:
+            lat_val = float(kwargs.pop("latency") or 0.0)
+            kwargs["latency_ms"] = round(lat_val * 1000.0, 2) if lat_val < 120.0 else round(lat_val, 2)
+        else:
+            kwargs.pop("latency", None)
+        kwargs.setdefault("route", "multimodal")
+        kwargs.setdefault("total_tokens", 0)
+        kwargs.setdefault("estimated_cost_usd", 0.0)
+        kwargs.setdefault("latency_ms", 0.0)
+        self._transient_tools_called = kwargs.pop("tools_called", None)
         if "completed_at" not in kwargs:
             kwargs["completed_at"] = datetime.utcnow()
         super().__init__(**kwargs)
@@ -267,48 +310,39 @@ class AgentRun(Base):
         return self.created_at
 
     @property
-    def route(self) -> str:
-        explicit = getattr(self, "_transient_route", None)
-        if explicit:
-            return explicit
-        names = [tc.tool_name for tc in (self.tool_calls or [])]
-        if any("media" in n or "vision" in n for n in names):
-            return "vision"
-        if any("database" in n or "sql" in n for n in names):
-            return "database"
-        if any("policy" in n or "rag" in n for n in names):
-            return "policy"
-        return "multimodal"
-
-    @property
     def tools_called(self) -> List[Dict[str, Any]]:
         explicit = getattr(self, "_transient_tools_called", None)
-        if explicit:
+        if explicit is not None:
             return explicit
         return [
-            {"name": tc.tool_name, "arguments": tc.tool_args}
+            {
+                "tool": tc.tool_name,
+                "name": tc.tool_name,
+                "arguments": tc.tool_args,
+                "result": tc.tool_result,
+                "status": tc.status,
+                "latency_ms": tc.latency_ms,
+                "created_at": tc.created_at.isoformat() if tc.created_at else None,
+            }
             for tc in (self.tool_calls or [])
         ]
 
     @property
     def tokens(self) -> int:
-        explicit = getattr(self, "_transient_tokens", None)
-        if explicit:
-            return int(explicit)
+        if self.total_tokens is not None:
+            return int(self.total_tokens)
         return (len(self.question or "") + len(self.output or "")) // 4
 
     @property
     def cost(self) -> float:
-        explicit = getattr(self, "_transient_cost", None)
-        if explicit:
-            return float(explicit)
+        if self.estimated_cost_usd is not None:
+            return float(self.estimated_cost_usd)
         return 0.0
 
     @property
     def latency(self) -> float:
-        explicit = getattr(self, "_transient_latency", None)
-        if explicit:
-            return float(explicit)
+        if self.latency_ms is not None and self.latency_ms > 0:
+            return float(self.latency_ms)
         if self.completed_at and self.created_at:
             return round(max(0.0, (self.completed_at - self.created_at).total_seconds() * 1000.0), 1)
         return 0.0
@@ -333,12 +367,6 @@ class AgentToolCall(Base):
         nullable=False,
         doc="Primary UUID identifier (agent_tool_calls_id)",
     )
-    agent_run_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("agent_runs.agent_runs_id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
     tool_name: Mapped[str] = mapped_column(
         String(100),
         nullable=False,
@@ -353,8 +381,18 @@ class AgentToolCall(Base):
     status: Mapped[str] = mapped_column(
         String(50), default="success", server_default="success", nullable=False
     )
+    latency_ms: Mapped[Optional[float]] = mapped_column(
+        Float, default=0.0, server_default="0.0", nullable=True, doc="Tool call duration in milliseconds"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow, nullable=False
+    )
+    # Foreign key at end of table
+    agent_run_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("agent_runs.agent_runs_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
 
     def __init__(self, **kwargs: Any) -> None:
@@ -369,7 +407,7 @@ class AgentToolCall(Base):
         is_err = kwargs.pop("is_error", None)
         if is_err is not None and "status" not in kwargs:
             kwargs["status"] = "failure" if is_err else "success"
-        self._transient_latency_ms = float(kwargs.pop("latency_ms", 0.0) or 0.0)
+        kwargs.setdefault("latency_ms", 0.0)
         super().__init__(**kwargs)
 
     @property
@@ -385,10 +423,6 @@ class AgentToolCall(Base):
         return self.tool_result
 
     @property
-    def latency_ms(self) -> float:
-        return getattr(self, "_transient_latency_ms", 0.0)
-
-    @property
     def is_error(self) -> bool:
         return (self.status or "").lower() in ("error", "failure", "failed")
 
@@ -396,11 +430,18 @@ class AgentToolCall(Base):
     agent_run: Mapped["AgentRun"] = relationship("AgentRun", back_populates="tool_calls")
 
 
-class Review(Base, UUIDMixin):
+class Review(Base):
     """Human review actions over low-confidence extractions, detections, or findings."""
 
     __tablename__ = "reviews"
 
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        nullable=False,
+        doc="Unique UUID primary key",
+    )
     item_type: Mapped[str] = mapped_column(
         String(50),
         nullable=False,
@@ -413,12 +454,6 @@ class Review(Base, UUIDMixin):
         index=True,
         doc="UUID of the reviewed row",
     )
-    inspection_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("inspections.inspection_id", ondelete="CASCADE"),
-        nullable=True,
-        index=True,
-    )
     original_value: Mapped[Dict[str, Any]] = mapped_column(
         JSON, nullable=False, doc="Original model output"
     )
@@ -430,6 +465,26 @@ class Review(Base, UUIDMixin):
         nullable=False,
         doc="Review action: accepted | corrected | rejected",
     )
+    reviewer_notes: Mapped[Optional[str]] = mapped_column(
+        Text, nullable=True, doc="Optional feedback or notes from reviewer"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=datetime.utcnow, nullable=False
+    )
+    # Foreign keys at end of table
+    inspection_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("inspections.inspection_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sites.site_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+        doc="Site ownership for multi-site review isolation",
+    )
     reviewer_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("users.user_id", ondelete="RESTRICT"),
@@ -437,15 +492,15 @@ class Review(Base, UUIDMixin):
         index=True,
         doc="ID of human reviewer who made the decision",
     )
-    reviewer_notes: Mapped[Optional[str]] = mapped_column(
-        Text, nullable=True, doc="Optional feedback or notes from reviewer"
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=datetime.utcnow, nullable=False
-    )
 
     # Relationships
     reviewer: Mapped["User"] = relationship("User", back_populates="reviews")
+    inspection: Mapped[Optional["Inspection"]] = relationship(
+        "Inspection", foreign_keys=[inspection_id]
+    )
+    site: Mapped[Optional["Site"]] = relationship(
+        "Site", back_populates="reviews", foreign_keys=[site_id]
+    )
 
 
 class Ticket(Base):
@@ -464,19 +519,6 @@ class Ticket(Base):
         nullable=False,
         doc="Primary UUID identifier (ticket_id)",
     )
-    finding_id: Mapped[uuid.UUID] = mapped_column(
-        "findings_id",
-        Uuid(as_uuid=True),
-        ForeignKey("findings.findings_id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-    inspection_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("inspections.inspection_id", ondelete="CASCADE"),
-        nullable=True,
-        index=True,
-    )
     title: Mapped[Optional[str]] = mapped_column(
         String(255), nullable=True, default="", doc="Ticket title"
     )
@@ -490,26 +532,8 @@ class Ticket(Base):
         index=True,
         doc="Status: proposed | approved | rejected | resolved",
     )
-    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("users.user_id", ondelete="SET NULL"),
-        nullable=True,
-        doc="User who created or triggered ticket creation",
-    )
-    assigned_to: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("users.user_id", ondelete="SET NULL"),
-        nullable=True,
-        doc="Assigned operations user",
-    )
     due_date: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
-    )
-    approved_by: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("users.user_id", ondelete="SET NULL"),
-        nullable=True,
-        doc="Human manager/admin who approved the proposed ticket",
     )
     approved_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True, doc="Approval timestamp in UTC"
@@ -522,6 +546,45 @@ class Ticket(Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
+    # Foreign keys at end of table
+    finding_id: Mapped[uuid.UUID] = mapped_column(
+        "findings_id",
+        Uuid(as_uuid=True),
+        ForeignKey("findings.findings_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    inspection_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("inspections.inspection_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sites.site_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+        doc="Site ownership for multi-site review isolation",
+    )
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="SET NULL"),
+        nullable=True,
+        doc="User who created or triggered ticket creation",
+    )
+    assigned_to: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="SET NULL"),
+        nullable=True,
+        doc="Assigned operations user",
+    )
+    approved_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="SET NULL"),
+        nullable=True,
+        doc="Human manager/admin who approved the proposed ticket",
     )
 
     def __init__(self, **kwargs: Any) -> None:

@@ -113,11 +113,11 @@ function getInspectionRows() {
 }
 
 describe('InspectionDashboard', () => {
-    it('renders the dashboard heading and initial overview', () => {
+    it('renders the initial overview without repeating the page heading', () => {
         renderDashboard()
 
-        expect(screen.getByRole('heading', { name: 'Inspections' })).toBeInTheDocument()
-        expect(screen.getByText('Viewing: Organisation-wide')).toBeInTheDocument()
+        expect(screen.queryByRole('heading', { name: 'Inspections' })).not.toBeInTheDocument()
+        expect(screen.queryByText('Viewing: Organisation-wide')).not.toBeInTheDocument()
         expect(screen.getByText('Total Inspections')).toBeInTheDocument()
         expect(screen.getByText('Inspection Completion Trend')).toBeInTheDocument()
     })
@@ -135,7 +135,7 @@ describe('InspectionDashboard', () => {
         renderDashboard(supervisor)
         openTab('All Inspections')
 
-        expect(screen.getByText('Viewing: North Warehouse')).toBeInTheDocument()
+        expect(screen.queryByText('Viewing: North Warehouse')).not.toBeInTheDocument()
         expect(getInspectionRows()).toHaveLength(2)
         expect(screen.getByText('North Warehouse Safety Inspection')).toBeInTheDocument()
         expect(screen.queryByText('South Warehouse Fire Safety Check')).not.toBeInTheDocument()
@@ -145,7 +145,10 @@ describe('InspectionDashboard', () => {
         renderDashboard(manager)
         openTab('All Inspections')
 
-        expect(screen.getByText('Viewing: Your assigned team')).toBeInTheDocument()
+        expect(screen.queryByText('Viewing: Your assigned team')).not.toBeInTheDocument()
+        expect(
+            screen.queryByText('Monitor, manage and review inspection activity.'),
+        ).not.toBeInTheDocument()
         expect(getInspectionRows()).toHaveLength(2)
         expect(screen.getByText('North Warehouse Safety Inspection')).toBeInTheDocument()
         expect(screen.getByText('North Warehouse Equipment Check')).toBeInTheDocument()
@@ -156,7 +159,7 @@ describe('InspectionDashboard', () => {
         renderDashboard(employee)
         openTab('All Inspections')
 
-        expect(screen.getByText('Viewing: Your personal inspections')).toBeInTheDocument()
+        expect(screen.queryByText('Viewing: Your personal inspections')).not.toBeInTheDocument()
         expect(getInspectionRows()).toHaveLength(1)
         expect(screen.getByText('North Warehouse Safety Inspection')).toBeInTheDocument()
         expect(screen.queryByText('North Warehouse Equipment Check')).not.toBeInTheDocument()
@@ -288,5 +291,85 @@ describe('InspectionDashboard', () => {
         expect(
             screen.getByPlaceholderText('Search inspection name or ID...'),
         ).toBeInTheDocument()
+    })
+
+    it('shows Delete button in All Inspections only to admin and removes inspection on confirm', async () => {
+        // Non-admin (supervisor) does not see Delete action
+        renderDashboard(supervisor)
+        openTab('All Inspections')
+        expect(screen.queryByRole('button', { name: /delete /i })).not.toBeInTheDocument()
+
+        cleanup()
+
+        // Admin sees Delete action and confirms deletion
+        const setInspections = vi.fn()
+        renderDashboard(admin, { setInspections })
+        openTab('All Inspections')
+
+        const firstDeleteBtn = screen.getByRole('button', {
+            name: `Delete ${INSPECTIONS[0].title}`,
+        })
+        fireEvent.click(firstDeleteBtn)
+
+        expect(
+            screen.getByRole('dialog', { name: 'Delete inspection confirmation' }),
+        ).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: /confirm & delete/i }))
+
+        expect(setInspections).toHaveBeenCalled()
+        const updater = setInspections.mock.calls[0][0]
+        const remaining = updater(INSPECTIONS)
+        expect(remaining.some((i: any) => i.id === INSPECTIONS[0].id)).toBe(false)
+    })
+
+    it('supports selecting multiple or all inspections and bulk deleting for admin only', () => {
+        // Non-admin does not see selection checkboxes or bulk delete
+        renderDashboard(supervisor)
+        openTab('All Inspections')
+        expect(screen.queryByRole('checkbox', { name: /select all inspections/i })).not.toBeInTheDocument()
+
+        cleanup()
+
+        // Admin selects two specific rows and deletes them
+        const setInspections = vi.fn()
+        renderDashboard(admin, { setInspections })
+        openTab('All Inspections')
+
+        fireEvent.click(screen.getByRole('checkbox', { name: `Select ${INSPECTIONS[0].title}` }))
+        fireEvent.click(screen.getByRole('checkbox', { name: `Select ${INSPECTIONS[1].title}` }))
+
+        expect(screen.getByText('2 inspections selected')).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Delete selected inspections' }))
+
+        expect(
+            screen.getByRole('dialog', { name: 'Delete inspection confirmation' }),
+        ).toBeInTheDocument()
+        expect(screen.getByText('Delete 2 Inspections?')).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: /confirm & delete/i }))
+
+        expect(setInspections).toHaveBeenCalled()
+        const updater = setInspections.mock.calls[0][0]
+        const remaining = updater(INSPECTIONS)
+        expect(remaining.some((i: any) => i.id === INSPECTIONS[0].id)).toBe(false)
+        expect(remaining.some((i: any) => i.id === INSPECTIONS[1].id)).toBe(false)
+        expect(remaining).toHaveLength(INSPECTIONS.length - 2)
+    })
+
+    it('supports select-all toggle and clear selection in All Inspections', () => {
+        renderDashboard(admin)
+        openTab('All Inspections')
+
+        const selectAll = screen.getByRole('checkbox', { name: 'Select all inspections' }) as HTMLInputElement
+        fireEvent.click(selectAll)
+
+        expect(screen.getByText(`${INSPECTIONS.length} inspections selected`)).toBeInTheDocument()
+        expect(selectAll.checked).toBe(true)
+
+        fireEvent.click(screen.getByRole('button', { name: 'Clear selection' }))
+        expect(screen.queryByText(/inspections selected/i)).not.toBeInTheDocument()
+        expect(selectAll.checked).toBe(false)
     })
 })

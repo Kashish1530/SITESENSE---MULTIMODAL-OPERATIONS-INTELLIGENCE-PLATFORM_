@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 import uuid
@@ -10,19 +10,24 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
+    RoleChecker,
     get_current_user,
     get_db,
     get_download_user,
+    limit_upload_requests,
     require_admin,
     require_policy_uploader,
     verify_site_access,
 )
 from app.config.settings import get_settings
-from app.models.knowledge_compliance import Policy, PolicyChunk
+from app.models.knowledge_compliance import Policy, PolicyChunk, Rule
 from app.models.users_sites import User
+from app.services.document_ingestion_service import DocumentIngestionService
 from app.services.policy_ingestion_service import PolicyIngestionService
+from app.services.storage_service import storage_service
 
 router = APIRouter()
+require_pdf_viewer = RoleChecker(["admin", "super_admin", "supervisor"])
 
 
 class PolicySummaryResponse(BaseModel):
@@ -93,6 +98,144 @@ def list_policies(
 
 
 @router.get(
+    "/documents/{doc_id}/file",
+    response_class=FileResponse,
+    summary="Stream Uploaded Document PDF",
+    description="Streams the physical PDF for an uploaded document stored in the `document` table. Restricted to Supervisors and Administrators.",
+)
+def get_uploaded_document_file(
+    doc_id: str,
+    _viewer: User = Depends(require_pdf_viewer),
+    db: Session = Depends(get_db),
+) -> FileResponse:
+    from pathlib import Path
+    from sqlalchemy import text
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=30)
+    row = db.execute(
+        text(
+            """
+            SELECT doc_id, title, source_file, file_path
+            FROM document
+            WHERE doc_id = :doc_id
+              AND created_at >= :cutoff
+            """
+        ),
+        {"doc_id": doc_id, "cutoff": cutoff},
+    ).mappings().first()
+
+    if not row or not row.get("file_path"):
+        raise HTTPException(status_code=404, detail="Uploaded document file not found or expired.")
+
+    try:
+        full_path = storage_service.get_absolute_path(str(row["file_path"]))
+    except Exception:
+        raise HTTPException(status_code=404, detail="Physical document file missing in storage.")
+
+    return FileResponse(
+        path=full_path,
+        filename=Path(row.get("source_file") or "document.pdf").name,
+        media_type="application/pdf",
+        content_disposition_type="inline",
+    )
+
+
+@router.get(
+    "/documents/{doc_id}/content",
+    summary="Get Uploaded Document Chunk Content",
+    description="Returns extracted chunks for an uploaded document in `document` / `document_chunks`. Restricted to Supervisors and Administrators.",
+)
+def get_uploaded_document_content(
+    doc_id: str,
+    _viewer: User = Depends(require_pdf_viewer),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    from sqlalchemy import text
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=30)
+    doc = db.execute(
+        text(
+            """
+            SELECT doc_id, title, source_file, description, created_at
+            FROM document
+            WHERE doc_id = :doc_id
+              AND created_at >= :cutoff
+            """
+        ),
+        {"doc_id": doc_id, "cutoff": cutoff},
+    ).mappings().first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Uploaded document not found or expired.")
+
+    chunks = db.execute(
+        text(
+            """
+            SELECT doc_index, page_number, section_heading, content
+            FROM document_chunks
+            WHERE doc_id = :doc_id
+              AND created_at >= :cutoff
+            ORDER BY page_number ASC, doc_index ASC
+            """
+        ),
+        {"doc_id": doc_id, "cutoff": cutoff},
+    ).mappings().all()
+
+    sections = [
+        {
+            "heading": c.get("section_heading") or f"Section {c.get('doc_index') or idx + 1}",
+            "page": c.get("page_number") or 1,
+            "text": c.get("content") or "",
+        }
+        for idx, c in enumerate(chunks)
+    ]
+    full_text = "\n\n".join([f"### {s['heading']} (Page {s['page']})\n{s['text']}" for s in sections])
+    return {
+        "id": doc["doc_id"],
+        "title": doc["title"],
+        "source_file": doc["source_file"],
+        "description": doc.get("description"),
+        "sections": sections,
+        "full_text": full_text,
+    }
+
+
+@router.delete(
+    "/documents/{doc_id}",
+    summary="Delete an Uploaded Document",
+    description="Permanently deletes an uploaded document, purging all associated chunks, media record, and disk/MinIO files. Restricted to Administrators.",
+)
+def delete_uploaded_document(
+    doc_id: str,
+    admin_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    res = DocumentIngestionService.delete_document_everywhere(db=db, doc_id=doc_id)
+    if not res.get("found"):
+        raise HTTPException(status_code=404, detail="Uploaded document not found.")
+    try:
+        from app.services.audit_service import AuditService
+
+        parsed_doc_uuid = uuid.UUID(str(doc_id)) if len(str(doc_id)) == 36 else None
+        AuditService.record_event(
+            db,
+            action="delete_document",
+            entity_type="document",
+            entity_id=parsed_doc_uuid,
+            user_id=admin_user.id,
+            details={"doc_id": str(doc_id), "result": res},
+            commit=True,
+        )
+    except Exception:
+        pass
+    return {
+        "success": True,
+        "message": "Uploaded document, chunks, and stored files were permanently deleted.",
+        "deleted_id": doc_id,
+        **res,
+    }
+
+
+@router.get(
     "/{policy_id}",
     summary="Get Policy Details",
     description="Returns detailed metadata and chunk counts for a specific policy document.",
@@ -129,7 +272,7 @@ def get_policy(
 )
 def get_policy_document_content(
     policy_id: uuid.UUID,
-    _user: User = Depends(get_current_user),
+    _viewer: User = Depends(require_pdf_viewer),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     policy = db.query(Policy).filter(Policy.id == policy_id).first()
@@ -200,44 +343,119 @@ def get_policy_chunks(
 
 @router.post(
     "/upload",
-    summary="Upload and ingest a policy document",
-    description="Uploads and processes an operational policy PDF/DOCX for RAG chunking and vector storage.",
+    summary="Upload and ingest one or more policy documents",
+    description="Uploads and processes one or multiple operational policy PDFs for RAG chunking and vector storage.",
 )
 def upload_policy(
     site_id: uuid.UUID = Form(...),
-    title: str = Form(...),
+    title: Optional[str] = Form(None),
+    titles_json: Optional[str] = Form(None),
     version: str = Form("1.0"),
     effective_date: Optional[date] = Form(None),
     description: Optional[str] = Form(None),
-    file: UploadFile = File(...),
+    file: Optional[UploadFile] = File(None),
+    files: Optional[List[UploadFile]] = File(None),
     current_user=Depends(require_policy_uploader),
+    _rate_limit=Depends(limit_upload_requests),
     db: Session = Depends(get_db),
 ):
-    try:
-        return PolicyIngestionService.ingest(
-            db=db,
-            site_id=site_id,
-            current_user=current_user,
-            upload=file,
-            title=title,
-            version=version,
-            effective_date=effective_date,
-            description=description,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    except Exception:
-        raise HTTPException(
-            status_code=500,
-            detail="Policy ingestion failed. Check backend logs.",
-        )
+    import json
+    from pathlib import Path
+    import re
+
+    incoming_files: List[UploadFile] = []
+    if file is not None:
+        incoming_files.append(file)
+    if files:
+        incoming_files.extend([f for f in files if f is not None])
+
+    if not incoming_files:
+        raise HTTPException(status_code=400, detail="Please attach at least one PDF policy file.")
+
+    parsed_titles: List[str] = []
+    if titles_json:
+        try:
+            raw_titles = json.loads(titles_json)
+            if isinstance(raw_titles, list):
+                parsed_titles = [str(t or "").strip() for t in raw_titles]
+        except Exception:
+            parsed_titles = []
+
+    def _resolve_title(upload_item: UploadFile, idx: int, multi: bool) -> str:
+        if idx < len(parsed_titles) and parsed_titles[idx]:
+            return parsed_titles[idx]
+        if not multi and title and title.strip():
+            return title.strip()
+        stem = Path(upload_item.filename or "Policy Document").stem
+        cleaned = re.sub(r"[_-]+", " ", stem).strip()
+        return cleaned or (title.strip() if title and title.strip() else "Policy Document")
+
+    if len(incoming_files) == 1:
+        single_file = incoming_files[0]
+        resolved_title = _resolve_title(single_file, 0, multi=False)
+        try:
+            return PolicyIngestionService.ingest(
+                db=db,
+                site_id=site_id,
+                current_user=current_user,
+                upload=single_file,
+                title=resolved_title,
+                version=version,
+                effective_date=effective_date,
+                description=description,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception:
+            raise HTTPException(
+                status_code=500,
+                detail="Policy ingestion failed. Check backend logs.",
+            )
+
+    uploaded_results: List[Dict[str, Any]] = []
+    failed_results: List[Dict[str, str]] = []
+    for idx, upload_item in enumerate(incoming_files):
+        item_title = _resolve_title(upload_item, idx, multi=True)
+        fname = Path(upload_item.filename or f"policy_{idx + 1}.pdf").name
+        try:
+            res = PolicyIngestionService.ingest(
+                db=db,
+                site_id=site_id,
+                current_user=current_user,
+                upload=upload_item,
+                title=item_title,
+                version=version,
+                effective_date=effective_date,
+                description=description,
+            )
+            uploaded_results.append(res)
+        except ValueError as exc:
+            failed_results.append({"filename": fname, "error": str(exc)})
+        except Exception:
+            failed_results.append({"filename": fname, "error": "Policy ingestion failed."})
+
+    if not uploaded_results and failed_results:
+        first_err = failed_results[0]["error"]
+        raise HTTPException(status_code=400, detail=f"All policy uploads failed. First error: {first_err}")
+
+    return {
+        "uploaded": uploaded_results,
+        "failed": failed_results,
+        "total_uploaded": len(uploaded_results),
+        "total_failed": len(failed_results),
+        "message": (
+            f"Uploaded {len(uploaded_results)} policy document(s) successfully."
+            if not failed_results
+            else f"Uploaded {len(uploaded_results)} policy document(s); {len(failed_results)} failed."
+        ),
+    }
 
 
 @router.get(
     "/{policy_id}/file",
     response_class=FileResponse,
     summary="Download or stream policy document PDF",
-    description="Streams the raw uploaded policy PDF file for in-browser PDF viewing.",
+    description="Streams the uploaded policy PDF file for in-browser PDF viewing. Restricted to Supervisors and Administrators.",
 )
 def get_policy_file(
     policy_id: uuid.UUID,
@@ -248,13 +466,9 @@ def get_policy_file(
     if not policy or not policy.file_path:
         raise HTTPException(status_code=404, detail="Policy file not found.")
 
-    # Policies owned by a site are only visible to users assigned to that site.
-    # Unassigned (global) policies are available to any authenticated user.
     if policy.site_id is not None:
         verify_site_access(policy.site_id, current_user, db)
 
-    # Resolve the stored path beneath the configured media root and refuse
-    # anything that escapes it (absolute paths, "..", symlink tricks).
     storage_root = Path(get_settings().MEDIA_STORAGE_PATH).resolve()
     full_path = (storage_root / policy.file_path).resolve()
     if not full_path.is_relative_to(storage_root):
@@ -264,43 +478,63 @@ def get_policy_file(
 
     return FileResponse(
         path=full_path,
-        filename=policy.source_file or "policy.pdf",
+        filename=Path(policy.source_file or "policy.pdf").name,
         media_type="application/pdf",
+        content_disposition_type="inline",
     )
 
 
 @router.delete(
     "/{policy_id}",
     summary="Delete a Policy Document",
-    description="Permanently deletes a policy document, purging all associated vector chunks and storage files. Restricted to Administrators.",
+    description="Permanently deletes a policy document, purging all associated vector chunks and storage/MinIO files. Restricted to Administrators.",
 )
 def delete_policy(
     policy_id: uuid.UUID,
-    _admin: User = Depends(require_admin),
+    admin_user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     policy = db.query(Policy).filter(Policy.id == policy_id).first()
     if not policy:
         raise HTTPException(status_code=404, detail="Policy document not found.")
 
-    # 1. Clean up physical file if it exists
-    if policy.file_path:
+    rel_path = policy.file_path
+    policy_title = policy.title
+    policy_src = policy.source_file
+
+    # 1. Detach any rules referencing this policy and purge all chunks + policy row
+    db.query(Rule).filter(Rule.policy_id == policy_id).update({"policy_id": None}, synchronize_session=False)
+    db.query(PolicyChunk).filter(PolicyChunk.policy_id == policy_id).delete(synchronize_session=False)
+    db.delete(policy)
+    from app.services.audit_service import AuditService
+
+    AuditService.record_event(
+        db,
+        action="delete_policy",
+        entity_type="policy",
+        entity_id=policy_id,
+        user_id=admin_user.id,
+        details={"title": policy_title, "source_file": policy_src},
+    )
+    db.commit()
+
+    # 2. Clean up disk and MinIO storage
+    if rel_path:
         try:
-            from pathlib import Path
-            from app.config.settings import get_settings
-            settings = get_settings()
-            full_path = Path(settings.MEDIA_STORAGE_PATH).resolve() / policy.file_path
-            if full_path.exists():
-                full_path.unlink(missing_ok=True)
+            storage_service.delete_file(rel_path)
         except Exception:
             pass
 
-    # 2. Delete database record (cascades to policy_chunks automatically)
-    db.delete(policy)
-    db.commit()
+    # 3. Clear in-memory BM25 index and cached responses
+    try:
+        from agentic.tools.search_policies import clear_retrieval_and_cache
+
+        clear_retrieval_and_cache()
+    except Exception:
+        pass
 
     return {
         "success": True,
-        "message": f"Policy '{policy.title}' and all associated vector chunks were deleted successfully.",
+        "message": f"Policy '{policy_title}' and all associated vector chunks were deleted from everywhere.",
         "deleted_id": str(policy_id),
     }

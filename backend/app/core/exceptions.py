@@ -1,4 +1,4 @@
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 
 
 class AppException(Exception):
@@ -10,12 +10,14 @@ class AppException(Exception):
         code: str = "INTERNAL_SERVER_ERROR",
         status_code: int = 500,
         detail: Optional[Any] = None,
+        headers: Optional[Dict[str, str]] = None,
     ):
         super().__init__(message)
         self.message = message
         self.code = code
         self.status_code = status_code
         self.detail = detail
+        self.headers = headers
 
 
 class BadRequestError(AppException):
@@ -54,7 +56,9 @@ class ConflictError(AppException):
 
 
 class TooManyRequestsError(AppException):
-    def __init__(self, message: str = "Too many login attempts. Please try again later."):
+    def __init__(
+        self, message: str = "Too many login attempts. Please try again later."
+    ):
         super().__init__(
             message=message, code="TOO_MANY_REQUESTS", status_code=429
         )
@@ -86,5 +90,21 @@ class InternalServerError(AppException):
     def __init__(self, message: str = "Internal server error", detail: Optional[Any] = None):
         super().__init__(
             message=message, code="INTERNAL_SERVER_ERROR", status_code=500, detail=detail
+        )
+
+
+class TooManyRequestsError(AppException):
+    def __init__(
+        self,
+        message: str = "Rate limit exceeded. Please retry later.",
+        detail: Optional[Any] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ):
+        super().__init__(
+            message=message,
+            code="RATE_LIMIT_EXCEEDED",
+            status_code=429,
+            detail=detail,
+            headers=headers,
         )
 

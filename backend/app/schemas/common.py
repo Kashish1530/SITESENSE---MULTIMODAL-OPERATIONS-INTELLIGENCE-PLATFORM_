@@ -13,10 +13,32 @@ class ErrorDetail(BaseModel):
     message: str = Field(..., description="Human-readable error description")
     detail: Optional[Any] = Field(default=None, description="Optional extra error context")
 
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "code": "NOT_FOUND",
+                "message": "Requested resource was not found.",
+                "detail": None,
+            }
+        }
+    )
+
 
 class ErrorResponse(BaseModel):
     """Enveloping error schema."""
     error: ErrorDetail
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "error": {
+                    "code": "NOT_FOUND",
+                    "message": "Requested resource was not found.",
+                    "detail": None,
+                }
+            }
+        }
+    )
 
 
 class StandardResponse(BaseModel, Generic[T]):

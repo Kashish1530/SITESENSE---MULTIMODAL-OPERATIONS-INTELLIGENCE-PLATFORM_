@@ -1,0 +1,584 @@
+{
+  "dataset_name": "SiteSense Hand-Keyed Structured Document Extraction Ground Truth (32 Documents)",
+  "version": "1.0.0",
+  "total_documents": 32,
+  "fields_count": 12,
+  "documents": [
+    {
+      "id": "DOC_01",
+      "raw_text": "APEX LOGISTICS SUPPLY CO.\nDOCUMENT: DELIVERY NOTE\nDocument ID: DN-2026-1001\nDate: 2026-11-01\nSite Name: Site 12 - Retail Superstore\nStatus: approved\nDispatched By: Priya Patel\nItems Dispatched: 14 pallets\nHazard Material Classification: flammable\nEHS Safety Signoff: YES\nTotal Amount Due: $1,450.00 USD",
+      "ground_truth": {
+        "document_type": "delivery_note",
+        "document_number": "DN-2026-1001",
+        "date": "2026-11-01",
+        "vendor_or_issuer": "APEX LOGISTICS SUPPLY CO.",
+        "site_id_or_name": "Site 12 - Retail Superstore",
+        "total_amount": 1450.0,
+        "currency": "USD",
+        "status": "approved",
+        "authorized_by": "Priya Patel",
+        "items_count": 14,
+        "hazard_classification": "flammable",
+        "safety_signoff": true
+      }
+    },
+    {
+      "id": "DOC_02",
+      "raw_text": "Titan Industrial Haulage\nDelivery Note Ref: DN-2026-1002\nIssue Date: 03/11/2026\nDestination Facility: Regional Distribution Center\nAuthorized By: Marcus Vance\nApproval Status: completed\nQuantity: 22 pallets\nHazard Category: heavy_machinery\nSafety Signoff: YES\nTotal Amount: \u20ac2,180.50 EUR",
+      "ground_truth": {
+        "document_type": "delivery_note",
+        "document_number": "DN-2026-1002",
+        "date": "2026-11-03",
+        "vendor_or_issuer": "Titan Industrial Haulage",
+        "site_id_or_name": "Regional Distribution Center",
+        "total_amount": 2180.5,
+        "currency": "EUR",
+        "status": "completed",
+        "authorized_by": "Marcus Vance",
+        "items_count": 22,
+        "hazard_classification": "heavy_machinery",
+        "safety_signoff": true
+      }
+    },
+    {
+      "id": "DOC_03",
+      "raw_text": "Vendor: Beacon Warehouse Supplies\nDOCUMENT: DELIVERY NOTE\nDocument Number: DN-2026-1003\nIssue Date: November 5, 2026\nLocation: Harbor Freight Depot\nApproved By: Elena Rostova\nStatus: pending\nTotal Items: 9 crates\nHazard: corrosive\nSafety Signoff: NO\nTotal Billable: \u00a3890.25 GBP",
+      "ground_truth": {
+        "document_type": "delivery_note",
+        "document_number": "DN-2026-1003",
+        "date": "2026-11-05",
+        "vendor_or_issuer": "Beacon Warehouse Supplies",
+        "site_id_or_name": "Harbor Freight Depot",
+        "total_amount": 890.25,
+        "currency": "GBP",
+        "status": "pending",
+        "authorized_by": "Elena Rostova",
+        "items_count": 9,
+        "hazard_classification": "corrosive",
+        "safety_signoff": false
+      }
+    },
+    {
+      "id": "DOC_04",
+      "raw_text": "Supplier: Bharat Industrial Packaging Ltd\nDelivery Note ID: DN-2026-1004\nIssued On: 07-11-2026\nFacility: Eastside Terminal 4\nSigned By: Rajesh Verma\nStatus: approved\nItems Count: 36 cartons\nHazard Classification: none\nEHS Safety Signoff Completed: PASS\nGrand Total: \u20b948,500.00 INR",
+      "ground_truth": {
+        "document_type": "delivery_note",
+        "document_number": "DN-2026-1004",
+        "date": "2026-11-07",
+        "vendor_or_issuer": "Bharat Industrial Packaging Ltd",
+        "site_id_or_name": "Eastside Terminal 4",
+        "total_amount": 48500.0,
+        "currency": "INR",
+        "status": "approved",
+        "authorized_by": "Rajesh Verma",
+        "items_count": 36,
+        "hazard_classification": "none",
+        "safety_signoff": true
+      }
+    },
+    {
+      "id": "DOC_05",
+      "raw_text": "Vanguard Chemical Solutions\nDELIVERY NOTE #DN-2026-1005\nDate: 2026-11-09\nSite: Site 7 - Construction Facility\nAuthorized By: Sarah Jenkins\nStatus: cancelled\nItems Dispatched: 4 drums\nHazard Category: flammable\nSafety Signoff: FAIL\nNon-billable operational clearance",
+      "ground_truth": {
+        "document_type": "delivery_note",
+        "document_number": "DN-2026-1005",
+        "date": "2026-11-09",
+        "vendor_or_issuer": "Vanguard Chemical Solutions",
+        "site_id_or_name": "Site 7 - Construction Facility",
+        "total_amount": null,
+        "currency": null,
+        "status": "cancelled",
+        "authorized_by": "Sarah Jenkins",
+        "items_count": 4,
+        "hazard_classification": "flammable",
+        "safety_signoff": false
+      }
+    },
+    {
+      "id": "DOC_06",
+      "raw_text": "Pinnacle Construction Gear\nDocument ID: DN-2026-1006\nDate: 2026-11-11\nDestination Facility: North Quay Cold Store\nAuthorizer: Daniel Cho\nStatus: approved\nTotal Items: 18 harnesses\nHazard: working_at_height\nSafety Signoff: YES\nAmount Due: $3,210.00 USD",
+      "ground_truth": {
+        "document_type": "delivery_note",
+        "document_number": "DN-2026-1006",
+        "date": "2026-11-11",
+        "vendor_or_issuer": "Pinnacle Construction Gear",
+        "site_id_or_name": "North Quay Cold Store",
+        "total_amount": 3210.0,
+        "currency": "USD",
+        "status": "approved",
+        "authorized_by": "Daniel Cho",
+        "items_count": 18,
+        "hazard_classification": "working_at_height",
+        "safety_signoff": true
+      }
+    },
+    {
+      "id": "DOC_07",
+      "raw_text": "Issuer: Metro Cold-Chain Carriers\nDOCUMENT: DELIVERY NOTE\nDocument ID: DN-2026-1007\nIssue Date: 13/11/2026\nSite: Site 12 - Retail Superstore\nApproved By: Nadia Al-Mansoor\nStatus: completed\nItems: 11 units\nHazard Classification: none\nSafety Signoff: YES\nTotal Amount Due: $760.40 USD",
+      "ground_truth": {
+        "document_type": "delivery_note",
+        "document_number": "DN-2026-1007",
+        "date": "2026-11-13",
+        "vendor_or_issuer": "Metro Cold-Chain Carriers",
+        "site_id_or_name": "Site 12 - Retail Superstore",
+        "total_amount": 760.4,
+        "currency": "USD",
+        "status": "completed",
+        "authorized_by": "Nadia Al-Mansoor",
+        "items_count": 11,
+        "hazard_classification": "none",
+        "safety_signoff": true
+      }
+    },
+    {
+      "id": "DOC_08",
+      "raw_text": "Supplier: RedLine PPE Distributors\nDOCUMENT: DELIVERY NOTE\nDocument ID: DN-2026-1008\nDate: November 15, 2026\nFacility: Harbor Freight Depot\nAuthorized By: Liam O'Connor\nStatus: approved\nItems Dispatched: 50 helmets\nHazard Material Classification: none\nEHS Safety Signoff: YES\nTotal Amount: \u00a31,125.00 GBP",
+      "ground_truth": {
+        "document_type": "delivery_note",
+        "document_number": "DN-2026-1008",
+        "date": "2026-11-15",
+        "vendor_or_issuer": "RedLine PPE Distributors",
+        "site_id_or_name": "Harbor Freight Depot",
+        "total_amount": 1125.0,
+        "currency": "GBP",
+        "status": "approved",
+        "authorized_by": "Liam O'Connor",
+        "items_count": 50,
+        "hazard_classification": "none",
+        "safety_signoff": true
+      }
+    },
+    {
+      "id": "DOC_09",
+      "raw_text": "SafeWork Compliance Ltd\nDOCUMENT: WORK PERMIT\nPermit ID: WP-2026-2001\nIssue Date: 2026-11-02\nSite: Site 7 - Construction Facility\nAuthorized By: Chief Safety Officer\nStatus: approved\nTotal Items: 6 lift platforms\nHazard Classification: working_at_height\nEHS Safety Signoff Completed: YES\nNon-billable operational permit",
+      "ground_truth": {
+        "document_type": "work_permit",
+        "document_number": "WP-2026-2001",
+        "date": "2026-11-02",
+        "vendor_or_issuer": "SafeWork Compliance Ltd",
+        "site_id_or_name": "Site 7 - Construction Facility",
+        "total_amount": null,
+        "currency": null,
+        "status": "approved",
+        "authorized_by": "Chief Safety Officer",
+        "items_count": 6,
+        "hazard_classification": "working_at_height",
+        "safety_signoff": true
+      }
+    },
+    {
+      "id": "DOC_10",
+      "raw_text": "Contractor: Industrial Rigging Services\nWORK PERMIT\nDocument Number: WP-2026-2002\nDate: 04/11/2026\nFacility: Regional Distribution Center\nApproved By: Hannah Kim\nStatus: pending\nItems Count: 3 cranes\nHazard: heavy_machinery\nSafety Signoff: NO",
+      "ground_truth": {
+        "document_type": "work_permit",
+        "document_number": "WP-2026-2002",
+        "date": "2026-11-04",
+        "vendor_or_issuer": "Industrial Rigging Services",
+        "site_id_or_name": "Regional Distribution Center",
+        "total_amount": null,
+        "currency": null,
+        "status": "pending",
+        "authorized_by": "Hannah Kim",
+        "items_count": 3,
+        "hazard_classification": "heavy_machinery",
+        "safety_signoff": false
+      }
+    },
+    {
+      "id": "DOC_11",
+      "raw_text": "Issued By: EHS Hot-Work Authority\nDOCUMENT: WORK PERMIT\nDocument ID: WP-2026-2003\nIssued On: 2026-11-06\nDestination Facility: Eastside Terminal 4\nSigned By: David Morales\nStatus: approved\nQuantity: 5 extinguishers\nHazard Category: flammable\nEHS Safety Signoff: PASS",
+      "ground_truth": {
+        "document_type": "work_permit",
+        "document_number": "WP-2026-2003",
+        "date": "2026-11-06",
+        "vendor_or_issuer": "EHS Hot-Work Authority",
+        "site_id_or_name": "Eastside Terminal 4",
+        "total_amount": null,
+        "currency": null,
+        "status": "approved",
+        "authorized_by": "David Morales",
+        "items_count": 5,
+        "hazard_classification": "flammable",
+        "safety_signoff": true
+      }
+    },
+    {
+      "id": "DOC_12",
+      "raw_text": "Contractor: ChemSafe Containment Group\nWORK PERMIT #WP-2026-2004\nDate: November 8, 2026\nSite Name: Harbor Freight Depot\nAuthorizer: Vikram Singh\nStatus: completed\nItems: 8 spill kits\nHazard Classification: corrosive\nSafety Signoff: YES",
+      "ground_truth": {
+        "document_type": "work_permit",
+        "document_number": "WP-2026-2004",
+        "date": "2026-11-08",
+        "vendor_or_issuer": "ChemSafe Containment Group",
+        "site_id_or_name": "Harbor Freight Depot",
+        "total_amount": null,
+        "currency": null,
+        "status": "completed",
+        "authorized_by": "Vikram Singh",
+        "items_count": 8,
+        "hazard_classification": "corrosive",
+        "safety_signoff": true
+      }
+    },
+    {
+      "id": "DOC_13",
+      "raw_text": "SafeWork Compliance Ltd\nPermit No: WP-2026-2005\nDate: 10-11-2026\nSite: Site 12 - Retail Superstore\nAuthorized By: Olivia Grant\nStatus: cancelled\nTotal Items: 2 forklifts\nHazard Material Classification: heavy_machinery\nSafety Signoff: NO",
+      "ground_truth": {
+        "document_type": "work_permit",
+        "document_number": "WP-2026-2005",
+        "date": "2026-11-10",
+        "vendor_or_issuer": "SafeWork Compliance Ltd",
+        "site_id_or_name": "Site 12 - Retail Superstore",
+        "total_amount": null,
+        "currency": null,
+        "status": "cancelled",
+        "authorized_by": "Olivia Grant",
+        "items_count": 2,
+        "hazard_classification": "heavy_machinery",
+        "safety_signoff": false
+      }
+    },
+    {
+      "id": "DOC_14",
+      "raw_text": "Issuer: SkyLine Scaffolding Inc.\nDOCUMENT: WORK PERMIT\nDocument ID: WP-2026-2006\nDate: 2026-11-12\nLocation: North Quay Cold Store\nApproved By: Carlos Mendez\nStatus: approved\nItems: 12 guardrails\nHazard Category: working_at_height\nEHS Safety Signoff Completed: YES",
+      "ground_truth": {
+        "document_type": "work_permit",
+        "document_number": "WP-2026-2006",
+        "date": "2026-11-12",
+        "vendor_or_issuer": "SkyLine Scaffolding Inc.",
+        "site_id_or_name": "North Quay Cold Store",
+        "total_amount": null,
+        "currency": null,
+        "status": "approved",
+        "authorized_by": "Carlos Mendez",
+        "items_count": 12,
+        "hazard_classification": "working_at_height",
+        "safety_signoff": true
+      }
+    },
+    {
+      "id": "DOC_15",
+      "raw_text": "Contractor: VoltGuard Electrical Works\nWORK PERMIT\nDocument ID: WP-2026-2007\nIssue Date: 14/11/2026\nFacility: Eastside Terminal 4\nSigned By: Mei-Ling Zhou\nStatus: approved\nItems Count: 4 lockout kits\nHazard: none\nSafety Signoff: PASS",
+      "ground_truth": {
+        "document_type": "work_permit",
+        "document_number": "WP-2026-2007",
+        "date": "2026-11-14",
+        "vendor_or_issuer": "VoltGuard Electrical Works",
+        "site_id_or_name": "Eastside Terminal 4",
+        "total_amount": null,
+        "currency": null,
+        "status": "approved",
+        "authorized_by": "Mei-Ling Zhou",
+        "items_count": 4,
+        "hazard_classification": "none",
+        "safety_signoff": true
+      }
+    },
+    {
+      "id": "DOC_16",
+      "raw_text": "EHS Site Compliance Bureau\nDOCUMENT: WORK PERMIT\nPermit ID: WP-2026-2008\nDate: 2026-11-16\nSite: Regional Distribution Center\nAuthorizer: Thomas Wright\nStatus: completed\nItems: 7 PPE kits\nHazard Classification: flammable\nSafety Signoff: YES",
+      "ground_truth": {
+        "document_type": "work_permit",
+        "document_number": "WP-2026-2008",
+        "date": "2026-11-16",
+        "vendor_or_issuer": "EHS Site Compliance Bureau",
+        "site_id_or_name": "Regional Distribution Center",
+        "total_amount": null,
+        "currency": null,
+        "status": "completed",
+        "authorized_by": "Thomas Wright",
+        "items_count": 7,
+        "hazard_classification": "flammable",
+        "safety_signoff": true
+      }
+    },
+    {
+      "id": "DOC_17",
+      "raw_text": "Apex Logistics Supply Co.\nDOCUMENT: INVOICE\nInvoice ID: INV-2026-3001\nDate: 2026-11-01\nDestination Facility: Regional Distribution Center\nAuthorized By: Finance Director\nStatus: approved\nItems Count: 15 units\nHazard Classification: none\nSafety Signoff: YES\nTotal Amount Due: $4,820.75 USD",
+      "ground_truth": {
+        "document_type": "invoice",
+        "document_number": "INV-2026-3001",
+        "date": "2026-11-01",
+        "vendor_or_issuer": "Apex Logistics Supply Co.",
+        "site_id_or_name": "Regional Distribution Center",
+        "total_amount": 4820.75,
+        "currency": "USD",
+        "status": "approved",
+        "authorized_by": "Finance Director",
+        "items_count": 15,
+        "hazard_classification": "none",
+        "safety_signoff": true
+      }
+    },
+    {
+      "id": "DOC_18",
+      "raw_text": "Vendor: EuroLift Material Handling\nINVOICE #INV-2026-3002\nIssue Date: 03/11/2026\nSite: Site 7 - Construction Facility\nApproved By: Elena Rostova\nStatus: pending\nQuantity: 3 forklifts\nHazard Category: heavy_machinery\nEHS Safety Signoff: YES\nGrand Total: \u20ac18,500.00 EUR",
+      "ground_truth": {
+        "document_type": "invoice",
+        "document_number": "INV-2026-3002",
+        "date": "2026-11-03",
+        "vendor_or_issuer": "EuroLift Material Handling",
+        "site_id_or_name": "Site 7 - Construction Facility",
+        "total_amount": 18500.0,
+        "currency": "EUR",
+        "status": "pending",
+        "authorized_by": "Elena Rostova",
+        "items_count": 3,
+        "hazard_classification": "heavy_machinery",
+        "safety_signoff": true
+      }
+    },
+    {
+      "id": "DOC_19",
+      "raw_text": "Vanguard Chemical Solutions\nDOCUMENT: INVOICE\nInvoice No: INV-2026-3003\nDate: November 6, 2026\nLocation: Harbor Freight Depot\nSigned By: Priya Patel\nStatus: completed\nItems: 20 drums\nHazard Classification: corrosive\nSafety Signoff: YES\nTotal Billable: \u00a32,499.90 GBP",
+      "ground_truth": {
+        "document_type": "invoice",
+        "document_number": "INV-2026-3003",
+        "date": "2026-11-06",
+        "vendor_or_issuer": "Vanguard Chemical Solutions",
+        "site_id_or_name": "Harbor Freight Depot",
+        "total_amount": 2499.9,
+        "currency": "GBP",
+        "status": "completed",
+        "authorized_by": "Priya Patel",
+        "items_count": 20,
+        "hazard_classification": "corrosive",
+        "safety_signoff": true
+      }
+    },
+    {
+      "id": "DOC_20",
+      "raw_text": "Supplier: Suraksha Fire Systems Pvt Ltd\nINVOICE\nDocument ID: INV-2026-3004\nIssued On: 08-11-2026\nSite Name: Eastside Terminal 4\nAuthorizer: Rajesh Verma\nStatus: approved\nTotal Items: 25 cylinders\nHazard: flammable\nEHS Safety Signoff Completed: PASS\nAmount Due: \u20b9125,000.00 INR",
+      "ground_truth": {
+        "document_type": "invoice",
+        "document_number": "INV-2026-3004",
+        "date": "2026-11-08",
+        "vendor_or_issuer": "Suraksha Fire Systems Pvt Ltd",
+        "site_id_or_name": "Eastside Terminal 4",
+        "total_amount": 125000.0,
+        "currency": "INR",
+        "status": "approved",
+        "authorized_by": "Rajesh Verma",
+        "items_count": 25,
+        "hazard_classification": "flammable",
+        "safety_signoff": true
+      }
+    },
+    {
+      "id": "DOC_21",
+      "raw_text": "Pinnacle Construction Gear\nDOCUMENT: INVOICE\nInvoice ID: INV-2026-3005\nDate: 2026-11-11\nFacility: North Quay Cold Store\nApproved By: Sarah Jenkins\nStatus: cancelled\nItems Count: 10 anchor points\nHazard: working_at_height\nSafety Signoff: NO\nTotal Amount Due: $1,950.00 USD",
+      "ground_truth": {
+        "document_type": "invoice",
+        "document_number": "INV-2026-3005",
+        "date": "2026-11-11",
+        "vendor_or_issuer": "Pinnacle Construction Gear",
+        "site_id_or_name": "North Quay Cold Store",
+        "total_amount": 1950.0,
+        "currency": "USD",
+        "status": "cancelled",
+        "authorized_by": "Sarah Jenkins",
+        "items_count": 10,
+        "hazard_classification": "working_at_height",
+        "safety_signoff": false
+      }
+    },
+    {
+      "id": "DOC_22",
+      "raw_text": "Vendor: Beacon Warehouse Supplies\nDOCUMENT: INVOICE\nDocument Number: INV-2026-3006\nDate: 15/11/2026\nSite: Site 12 - Retail Superstore\nAuthorized By: Daniel Cho\nStatus: approved\nItems Dispatched: 40 vests\nHazard Classification: none\nSafety Signoff: YES\nTotal Amount: $640.00 USD",
+      "ground_truth": {
+        "document_type": "invoice",
+        "document_number": "INV-2026-3006",
+        "date": "2026-11-15",
+        "vendor_or_issuer": "Beacon Warehouse Supplies",
+        "site_id_or_name": "Site 12 - Retail Superstore",
+        "total_amount": 640.0,
+        "currency": "USD",
+        "status": "approved",
+        "authorized_by": "Daniel Cho",
+        "items_count": 40,
+        "hazard_classification": "none",
+        "safety_signoff": true
+      }
+    },
+    {
+      "id": "DOC_23",
+      "raw_text": "Titan Industrial Haulage\nINVOICE\nInvoice No: INV-2026-3007\nDate: 2026-11-18\nDestination Facility: Regional Distribution Center\nAuthorizer: Marcus Vance\nStatus: completed\nItems: 12 pallets\nHazard Category: heavy_machinery\nSafety Signoff: YES\nTotal Amount Due: \u20ac3,340.80 EUR",
+      "ground_truth": {
+        "document_type": "invoice",
+        "document_number": "INV-2026-3007",
+        "date": "2026-11-18",
+        "vendor_or_issuer": "Titan Industrial Haulage",
+        "site_id_or_name": "Regional Distribution Center",
+        "total_amount": 3340.8,
+        "currency": "EUR",
+        "status": "completed",
+        "authorized_by": "Marcus Vance",
+        "items_count": 12,
+        "hazard_classification": "heavy_machinery",
+        "safety_signoff": true
+      }
+    },
+    {
+      "id": "DOC_24",
+      "raw_text": "Supplier: SafeRack Mezzanine Co.\nDOCUMENT: INVOICE\nDocument ID: INV-2026-3008\nDate: November 20, 2026\nLocation: Eastside Terminal 4\nSigned By: Hannah Kim\nStatus: approved\nQuantity: 6 steel racks\nHazard Material Classification: none\nEHS Safety Signoff: YES\nGrand Total: \u00a35,100.00 GBP",
+      "ground_truth": {
+        "document_type": "invoice",
+        "document_number": "INV-2026-3008",
+        "date": "2026-11-20",
+        "vendor_or_issuer": "SafeRack Mezzanine Co.",
+        "site_id_or_name": "Eastside Terminal 4",
+        "total_amount": 5100.0,
+        "currency": "GBP",
+        "status": "approved",
+        "authorized_by": "Hannah Kim",
+        "items_count": 6,
+        "hazard_classification": "none",
+        "safety_signoff": true
+      }
+    },
+    {
+      "id": "DOC_25",
+      "raw_text": "SafeWork Compliance Ltd\nDOCUMENT: INSPECTION CHECKLIST\nChecklist ID: IC-2026-4001\nInspection Date: 2026-11-04\nSite: Site 12 - Retail Superstore\nAuthorized By: Nadia Al-Mansoor\nStatus: completed\nItems Count: 32 checkpoints\nHazard Classification: none\nEHS Safety Signoff Completed: PASS",
+      "ground_truth": {
+        "document_type": "inspection_checklist",
+        "document_number": "IC-2026-4001",
+        "date": "2026-11-04",
+        "vendor_or_issuer": "SafeWork Compliance Ltd",
+        "site_id_or_name": "Site 12 - Retail Superstore",
+        "total_amount": null,
+        "currency": null,
+        "status": "completed",
+        "authorized_by": "Nadia Al-Mansoor",
+        "items_count": 32,
+        "hazard_classification": "none",
+        "safety_signoff": true
+      }
+    },
+    {
+      "id": "DOC_26",
+      "raw_text": "Issuer: FireGuard Audit Team\nINSPECTION CHECKLIST #IC-2026-4002\nDate: 09/11/2026\nFacility: Harbor Freight Depot\nApproved By: David Morales\nStatus: pending\nTotal Items: 16 hydrants\nHazard Category: flammable\nSafety Signoff: FAIL",
+      "ground_truth": {
+        "document_type": "inspection_checklist",
+        "document_number": "IC-2026-4002",
+        "date": "2026-11-09",
+        "vendor_or_issuer": "FireGuard Audit Team",
+        "site_id_or_name": "Harbor Freight Depot",
+        "total_amount": null,
+        "currency": null,
+        "status": "pending",
+        "authorized_by": "David Morales",
+        "items_count": 16,
+        "hazard_classification": "flammable",
+        "safety_signoff": false
+      }
+    },
+    {
+      "id": "DOC_27",
+      "raw_text": "EHS Site Compliance Bureau\nDOCUMENT: INSPECTION CHECKLIST\nDocument ID: IC-2026-4003\nDate: 2026-11-14\nSite Name: Site 7 - Construction Facility\nSigned By: Vikram Singh\nStatus: completed\nItems: 24 checkpoints\nHazard: working_at_height\nSafety Signoff: YES",
+      "ground_truth": {
+        "document_type": "inspection_checklist",
+        "document_number": "IC-2026-4003",
+        "date": "2026-11-14",
+        "vendor_or_issuer": "EHS Site Compliance Bureau",
+        "site_id_or_name": "Site 7 - Construction Facility",
+        "total_amount": null,
+        "currency": null,
+        "status": "completed",
+        "authorized_by": "Vikram Singh",
+        "items_count": 24,
+        "hazard_classification": "working_at_height",
+        "safety_signoff": true
+      }
+    },
+    {
+      "id": "DOC_28",
+      "raw_text": "Contractor: ChemAudit Associates\nDOCUMENT: INSPECTION CHECKLIST\nChecklist No: IC-2026-4004\nDate: 19-11-2026\nDestination Facility: Eastside Terminal 4\nAuthorizer: Olivia Grant\nStatus: approved\nItems Count: 19 storage bays\nHazard Classification: corrosive\nEHS Safety Signoff: YES",
+      "ground_truth": {
+        "document_type": "inspection_checklist",
+        "document_number": "IC-2026-4004",
+        "date": "2026-11-19",
+        "vendor_or_issuer": "ChemAudit Associates",
+        "site_id_or_name": "Eastside Terminal 4",
+        "total_amount": null,
+        "currency": null,
+        "status": "approved",
+        "authorized_by": "Olivia Grant",
+        "items_count": 19,
+        "hazard_classification": "corrosive",
+        "safety_signoff": true
+      }
+    },
+    {
+      "id": "DOC_29",
+      "raw_text": "Carrier: Atlantic Freight Lines\nDOCUMENT: BILL OF LADING\nBOL ID: BOL-2026-5001\nDate: 2026-11-07\nDestination Facility: Harbor Freight Depot\nDispatched By: Carlos Mendez\nStatus: approved\nItems Dispatched: 28 pallets\nHazard Classification: none\nSafety Signoff: YES\nTotal Amount Due: $7,400.00 USD",
+      "ground_truth": {
+        "document_type": "bill_of_lading",
+        "document_number": "BOL-2026-5001",
+        "date": "2026-11-07",
+        "vendor_or_issuer": "Atlantic Freight Lines",
+        "site_id_or_name": "Harbor Freight Depot",
+        "total_amount": 7400.0,
+        "currency": "USD",
+        "status": "approved",
+        "authorized_by": "Carlos Mendez",
+        "items_count": 28,
+        "hazard_classification": "none",
+        "safety_signoff": true
+      }
+    },
+    {
+      "id": "DOC_30",
+      "raw_text": "Titan Industrial Haulage\nBILL OF LADING #BOL-2026-5002\nIssue Date: 12/11/2026\nSite: Regional Distribution Center\nAuthorized By: Mei-Ling Zhou\nStatus: completed\nQuantity: 17 machinery crates\nHazard: heavy_machinery\nSafety Signoff: YES\nTotal Billable: \u20ac9,850.00 EUR",
+      "ground_truth": {
+        "document_type": "bill_of_lading",
+        "document_number": "BOL-2026-5002",
+        "date": "2026-11-12",
+        "vendor_or_issuer": "Titan Industrial Haulage",
+        "site_id_or_name": "Regional Distribution Center",
+        "total_amount": 9850.0,
+        "currency": "EUR",
+        "status": "completed",
+        "authorized_by": "Mei-Ling Zhou",
+        "items_count": 17,
+        "hazard_classification": "heavy_machinery",
+        "safety_signoff": true
+      }
+    },
+    {
+      "id": "DOC_31",
+      "raw_text": "Carrier: Pacific Chem-Freight Ltd\nDOCUMENT: BILL OF LADING\nDocument ID: BOL-2026-5003\nDate: November 17, 2026\nLocation: North Quay Cold Store\nApproved By: Thomas Wright\nStatus: pending\nItems Count: 9 IBC totes\nHazard Category: corrosive\nSafety Signoff: NO\nAmount Due: \u00a34,120.50 GBP",
+      "ground_truth": {
+        "document_type": "bill_of_lading",
+        "document_number": "BOL-2026-5003",
+        "date": "2026-11-17",
+        "vendor_or_issuer": "Pacific Chem-Freight Ltd",
+        "site_id_or_name": "North Quay Cold Store",
+        "total_amount": 4120.5,
+        "currency": "GBP",
+        "status": "pending",
+        "authorized_by": "Thomas Wright",
+        "items_count": 9,
+        "hazard_classification": "corrosive",
+        "safety_signoff": false
+      }
+    },
+    {
+      "id": "DOC_32",
+      "raw_text": "Apex Logistics Supply Co.\nBILL OF LADING\nBOL No: BOL-2026-5004\nDate: 2026-11-22\nSite Name: Site 12 - Retail Superstore\nSigned By: Priya Patel\nStatus: approved\nTotal Items: 30 cartons\nHazard Material Classification: flammable\nEHS Safety Signoff Completed: YES\nGrand Total: \u20b989,400.00 INR",
+      "ground_truth": {
+        "document_type": "bill_of_lading",
+        "document_number": "BOL-2026-5004",
+        "date": "2026-11-22",
+        "vendor_or_issuer": "Apex Logistics Supply Co.",
+        "site_id_or_name": "Site 12 - Retail Superstore",
+        "total_amount": 89400.0,
+        "currency": "INR",
+        "status": "approved",
+        "authorized_by": "Priya Patel",
+        "items_count": 30,
+        "hazard_classification": "flammable",
+        "safety_signoff": true
+      }
+    }
+  ]
+}

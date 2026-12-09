@@ -59,7 +59,7 @@ def create_site(
     db: Session = Depends(get_db),
 ) -> SiteResponse:
     """Register a new site."""
-    return SiteService.create_site(db, payload)
+    return SiteService.create_site(db, payload, actor_user_id=current_user.id)
 
 
 @router.put(
@@ -75,4 +75,4 @@ def update_site(
     db: Session = Depends(get_db),
 ) -> SiteResponse:
     """Update site attributes."""
-    return SiteService.update_site(db, site_id, payload)
+    return SiteService.update_site(db, site_id, payload, actor_user_id=current_user.id)

@@ -3,7 +3,14 @@ from typing import List, Optional
 import uuid
 from fastapi import APIRouter, Depends, File, Query, UploadFile, status
 from sqlalchemy.orm import Session
-from app.api.deps import get_current_user, get_db, require_field
+from app.api.deps import (
+    get_current_user,
+    get_db,
+    limit_report_requests,
+    limit_upload_requests,
+    require_admin,
+    require_field,
+)
 from app.models.users_sites import User
 from app.schemas.common import PaginatedResponse
 from app.schemas.inspections import (
@@ -92,6 +99,7 @@ def upload_inspection_media(
     inspection_id: uuid.UUID,
     file: UploadFile = File(..., description="File to upload"),
     current_user: User = Depends(require_field),
+    _rate_limit: User = Depends(limit_upload_requests),
     db: Session = Depends(get_db),
 ) -> MediaUploadResponse:
     """Upload media file to this inspection session."""
@@ -138,6 +146,7 @@ def run_inspection_detection(
     inspection_id: uuid.UUID,
     payload: DetectionRunRequest = DetectionRunRequest(),
     current_user: User = Depends(get_current_user),
+    _rate_limit: User = Depends(limit_report_requests),
     db: Session = Depends(get_db),
 ) -> InspectionDetectionRunResponse:
     """Run YOLO detection across all media in this inspection session."""
@@ -149,6 +158,39 @@ def run_inspection_detection(
         iou_threshold=payload.iou_threshold,
     )
     return InspectionDetectionRunResponse(**result)
+
+
+@router.post(
+    "/{inspection_id}/complete",
+    response_model=InspectionListItem,
+    summary="Complete Inspection & Notify Stakeholders",
+    description="Marks an inspection session as completed and notifies owners/managers plus reviewers if low-confidence items await review.",
+)
+def complete_inspection(
+    inspection_id: uuid.UUID,
+    current_user: User = Depends(require_field),
+    db: Session = Depends(get_db),
+) -> InspectionListItem:
+    """Complete an inspection session and dispatch Feature 5.5 notifications."""
+    return InspectionService.complete_inspection(
+        db=db,
+        inspection_id=inspection_id,
+        current_user=current_user,
+    )
+
+
+@router.delete(
+    "/{inspection_id}",
+    summary="Delete Inspection Session",
+    description="Permanently deletes an inspection session, its media, uploaded document chunks, findings, and stored files. Restricted to Administrators.",
+)
+def delete_inspection(
+    inspection_id: uuid.UUID,
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Permanently delete an inspection and all dependent records/files (Admin only)."""
+    return InspectionService.delete_inspection(db=db, inspection_id=inspection_id)
 
 
 

@@ -1,10 +1,11 @@
 import os
 import uuid
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from sqlalchemy import (
     DateTime,
     FetchedValue,
+    Float,
     ForeignKey,
     Integer,
     JSON,
@@ -16,7 +17,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base
 
 if TYPE_CHECKING:
-    from app.models.users_sites import User
+    from app.models.users_sites import Site, User
     from app.models.inspections_media import Inspection
 
 
@@ -36,18 +37,6 @@ class Report(Base):
         nullable=False,
         doc="Primary UUID identifier (reports_id)",
     )
-    inspection_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("inspections.inspection_id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-    generated_by: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("users.user_id", ondelete="SET NULL"),
-        nullable=True,
-        doc="User who triggered report generation",
-    )
     format: Mapped[str] = mapped_column(
         "report_type", String(20), default="pdf", nullable=False, doc="Report format: pdf | html | json"
     )
@@ -59,6 +48,26 @@ class Report(Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow, nullable=False
+    )
+    # Foreign keys at end of table
+    inspection_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("inspections.inspection_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sites.site_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+        doc="Site ownership for multi-site reporting & access control",
+    )
+    generated_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="SET NULL"),
+        nullable=True,
+        doc="User who triggered report generation",
     )
 
     def __init__(self, **kwargs: Any) -> None:
@@ -106,6 +115,9 @@ class Report(Base):
 
     # Relationships
     inspection: Mapped["Inspection"] = relationship("Inspection", back_populates="reports")
+    site: Mapped[Optional["Site"]] = relationship(
+        "Site", back_populates="reports", foreign_keys=[site_id]
+    )
     generator: Mapped[Optional["User"]] = relationship("User", foreign_keys=[generated_by])
 
 
@@ -125,13 +137,6 @@ class Notification(Base):
         nullable=False,
         doc="Primary UUID identifier (notifications_id)",
     )
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        "recipient_user_id",
-        Uuid(as_uuid=True),
-        ForeignKey("users.user_id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
     title: Mapped[str] = mapped_column(
         String(200), nullable=False, doc="Notification title"
     )
@@ -148,6 +153,14 @@ class Notification(Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow, nullable=False
+    )
+    # Foreign key at end of table
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        "recipient_user_id",
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
 
     def __init__(self, **kwargs: Any) -> None:
@@ -199,13 +212,6 @@ class AuditLog(Base):
         nullable=False,
         doc="Primary UUID identifier (audit_logs_id)",
     )
-    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("users.user_id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
-        doc="User who initiated the action",
-    )
     action: Mapped[str] = mapped_column(
         String(100),
         nullable=False,
@@ -235,6 +241,14 @@ class AuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow, nullable=False, index=True
     )
+    # Foreign key at end of table
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        doc="User who initiated the action",
+    )
 
     def __init__(self, **kwargs: Any) -> None:
         if "audit_logs_id" in kwargs and "id" not in kwargs:
@@ -249,3 +263,45 @@ class AuditLog(Base):
 
     # Relationships
     user: Mapped[Optional["User"]] = relationship("User", back_populates="audit_logs")
+
+
+class RequestTraceRecord(Base):
+    """Persisted end-to-end request traces across API, agent, tools, models, and storage."""
+
+    __tablename__ = "request_traces"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        "trace_record_id",
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        nullable=False,
+    )
+    trace_id: Mapped[str] = mapped_column(
+        String(64), unique=True, index=True, nullable=False
+    )
+    request_id: Mapped[Optional[str]] = mapped_column(
+        String(64), index=True, nullable=True
+    )
+    agent_run_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), index=True, nullable=True
+    )
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), index=True, nullable=True
+    )
+    root_name: Mapped[str] = mapped_column(
+        String(255), nullable=False
+    )
+    method: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    path: Mapped[Optional[str]] = mapped_column(String(512), index=True, nullable=True)
+    status_code: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="ok", nullable=False, index=True)
+    total_duration_ms: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    span_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    spans: Mapped[List[Dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
+    started_at: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    completed_at: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=datetime.utcnow, nullable=False, index=True
+    )

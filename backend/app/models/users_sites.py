@@ -1,22 +1,24 @@
 import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
-from sqlalchemy import Boolean, DateTime, FetchedValue, ForeignKey, Integer, JSON, String, UniqueConstraint, Uuid
+from sqlalchemy import Boolean, DateTime, FetchedValue, ForeignKey, Integer, JSON, String, UniqueConstraint, Uuid, inspect as sa_inspect
 from sqlalchemy.orm import Mapped, mapped_column, relationship
-from app.models.base import Base, TimestampMixin, UUIDMixin
+from app.models.base import Base, ist_now
 
 if TYPE_CHECKING:
-    from app.models.inspections_media import Inspection
-    from app.models.computer_vision import ZoneConfig
+    from app.models.inspections_media import Inspection, Media
+    from app.models.computer_vision import Detection, ZoneConfig
+    from app.models.knowledge_compliance import Finding
     from app.models.agent_review import ChatSession, Review
-    from app.models.system import AuditLog
+    from app.models.system import AuditLog, Report
 
 
-class User(Base, TimestampMixin):
-    """User accounts aligned strictly with Neon users schema."""
+class User(Base):
+    """User accounts aligned with normalized Neon users, companies, and site_memberships."""
 
     __tablename__ = "users"
 
+    # 1. Identity & credentials
     serial_no: Mapped[Optional[int]] = mapped_column(
         Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
     )
@@ -34,47 +36,75 @@ class User(Base, TimestampMixin):
     last_name: Mapped[Optional[str]] = mapped_column(
         String(100), nullable=True, doc="User family/surname"
     )
-    supervision: Mapped[Optional[str]] = mapped_column(
-        String(255), nullable=True, doc="Supervisory role or manager title"
-    )
-    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("sites.site_id", ondelete="SET NULL"),
-        nullable=True,
-        doc="Assigned primary site ID",
-    )
-    gender: Mapped[Optional[str]] = mapped_column(
-        String(20), default=None, nullable=True, doc="Gender identity"
-    )
-    phone_number: Mapped[Optional[str]] = mapped_column(
-        String(50), nullable=True, doc="Contact telephone number"
-    )
-    is_valid: Mapped[bool] = mapped_column(
-        Boolean, default=True, server_default="true", nullable=False, doc="Identity validity check"
-    )
-    address: Mapped[Optional[Dict[str, Any]]] = mapped_column(
-        JSON, nullable=True, doc="Address object [city, state, country, pincode]"
-    )
     email: Mapped[str] = mapped_column(
         String(255), unique=True, index=True, nullable=False, doc="Unique email address"
     )
     password_hash: Mapped[Optional[str]] = mapped_column(
         "hashed_password", String(255), nullable=True, doc="Bcrypt / Argon2 hashed password"
     )
-    token_version: Mapped[int] = mapped_column(
-        Integer, default=0, server_default="0", nullable=False
+    gender: Mapped[Optional[str]] = mapped_column(
+        String(20), default=None, nullable=True, doc="Gender identity"
     )
+
+    # 2. Role, supervision & company display name
     role: Mapped[str] = mapped_column(
         String(50),
         default="field",
         nullable=False,
-        doc="User role: admin | manager | field | reviewer",
+        doc="User role: super_admin | admin | manager | field | reviewer",
     )
+    supervision: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True, doc="Reporting supervisor name (NULL for super_admin)"
+    )
+    company_name: Mapped[Optional[str]] = mapped_column(
+        String(255),
+        default=None,
+        nullable=True,
+        doc="Company name synced with companies.name (NULL for platform super_admin)",
+    )
+
+    # 3. Location columns
+    country: Mapped[Optional[str]] = mapped_column(
+        String(100), default=None, nullable=True, doc="Country name"
+    )
+    state: Mapped[Optional[str]] = mapped_column(
+        String(100), default=None, nullable=True, doc="State, province, or region"
+    )
+    city: Mapped[Optional[str]] = mapped_column(
+        String(100), default=None, nullable=True, doc="City or locality"
+    )
+    pincode: Mapped[Optional[str]] = mapped_column(
+        String(20), default=None, nullable=True, doc="Postal or ZIP code"
+    )
+
+    # 4. Account activity & timestamps
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False, doc="Active status flag"
     )
     last_login_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True, doc="Timestamp of latest login"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=ist_now,
+        nullable=False,
+        doc="Record creation timestamp in IST (UTC+05:30)",
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=ist_now,
+        onupdate=ist_now,
+        nullable=False,
+        doc="Record last update timestamp in IST (UTC+05:30)",
+    )
+
+    # 5. Foreign keys at end of table
+    company_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("companies.company_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        doc="Owning tenant company UUID (NULL for platform super_admin)",
     )
 
     def __init__(self, **kwargs: Any) -> None:
@@ -88,12 +118,35 @@ class User(Base, TimestampMixin):
             kwargs["password_hash"] = kwargs.pop("hashed_password")
         else:
             kwargs.pop("hashed_password", None)
+        kwargs.pop("site_id", None)
         display_name = kwargs.pop("name", None)
         if display_name and "first_name" not in kwargs:
             parts = str(display_name).strip().split(None, 1)
             kwargs["first_name"] = parts[0] if parts else "User"
-            kwargs.setdefault("last_name", parts[1] if len(parts) > 1 else "SiteSense")
+            if "last_name" not in kwargs:
+                kwargs["last_name"] = parts[1] if len(parts) > 1 else ""
+        raw_addr = kwargs.pop("address", None)
+        if isinstance(raw_addr, dict):
+            for key in ("country", "state", "city", "pincode"):
+                val = raw_addr.get(key)
+                if key not in kwargs and val is not None and str(val).strip():
+                    kwargs[key] = str(val).strip()
         super().__init__(**kwargs)
+
+    @property
+    def site_id(self) -> Optional[uuid.UUID]:
+        """Derived primary site UUID from site_memberships for single-site roles only."""
+        role_low = (self.role or "").strip().lower()
+        if role_low in ("admin", "super_admin", "supervisor", "reviewer"):
+            return None
+        try:
+            state = sa_inspect(self)
+            if state.session is None and "site_memberships" in state.unloaded:
+                return None
+            memberships = list(self.site_memberships or [])
+            return memberships[0].site_id if memberships else None
+        except Exception:
+            return None
 
     @property
     def user_id(self) -> uuid.UUID:
@@ -128,7 +181,19 @@ class User(Base, TimestampMixin):
     def hashed_password(self, value: Optional[str]) -> None:
         self.password_hash = value
 
+    @property
+    def address(self) -> Optional[Dict[str, str]]:
+        data: Dict[str, str] = {}
+        for key in ("country", "state", "city", "pincode"):
+            val = getattr(self, key, None)
+            if val is not None and str(val).strip():
+                data[key] = str(val).strip()
+        return data or None
+
     # Relationships
+    company: Mapped[Optional["Company"]] = relationship(
+        "Company", back_populates="users", foreign_keys=[company_id]
+    )
     site_memberships: Mapped[List["SiteMembership"]] = relationship(
         "SiteMembership", back_populates="user", cascade="all, delete-orphan"
     )
@@ -149,7 +214,77 @@ class User(Base, TimestampMixin):
     )
 
 
-class Site(Base, TimestampMixin):
+class Company(Base):
+    """Multi-site organization / tenant grouping 1-to-many physical sites."""
+
+    __tablename__ = "companies"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        "company_id",
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        nullable=False,
+        doc="Primary UUID identifier (company_id)",
+    )
+    name: Mapped[str] = mapped_column(
+        String(255), unique=True, index=True, nullable=False, doc="Company or organization name"
+    )
+    code: Mapped[str] = mapped_column(
+        String(50), unique=True, index=True, nullable=False, doc="Short company code (e.g. APEX, SKYLINE)"
+    )
+    industry: Mapped[str] = mapped_column(
+        String(100), default="industrial", server_default="industrial", nullable=False
+    )
+    contact_person: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True, doc="Primary company contact person"
+    )
+    contact_email: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True, doc="Primary company contact email"
+    )
+    contact_phone: Mapped[Optional[str]] = mapped_column(
+        String(100), nullable=True, doc="Primary company contact telephone"
+    )
+    address: Mapped[Optional[str]] = mapped_column(
+        String(500), nullable=True, doc="Registered headquarters address"
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=ist_now,
+        nullable=False,
+        doc="Record creation timestamp in IST (UTC+05:30)",
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=ist_now,
+        onupdate=ist_now,
+        nullable=False,
+        doc="Record last update timestamp in IST (UTC+05:30)",
+    )
+
+    def __init__(self, **kwargs: Any) -> None:
+        if "company_id" in kwargs and "id" not in kwargs:
+            kwargs["id"] = kwargs.pop("company_id")
+        else:
+            kwargs.pop("company_id", None)
+        super().__init__(**kwargs)
+
+    @property
+    def company_id(self) -> uuid.UUID:
+        return self.id
+
+    sites: Mapped[List["Site"]] = relationship(
+        "Site", back_populates="company", foreign_keys="Site.company_id"
+    )
+    users: Mapped[List["User"]] = relationship(
+        "User", back_populates="company", foreign_keys="User.company_id"
+    )
+
+
+class Site(Base):
     """Physical locations aligned strictly with Neon sites schema."""
 
     __tablename__ = "sites"
@@ -165,19 +300,13 @@ class Site(Base, TimestampMixin):
         nullable=False,
         doc="Primary UUID identifier (site_id)",
     )
-    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("users.user_id", ondelete="SET NULL"),
-        nullable=True,
-        doc="Assigned site manager or lead user",
-    )
     name: Mapped[str] = mapped_column(
         String(255), index=True, nullable=False, doc="Site name or identifier"
     )
     type: Mapped[str] = mapped_column(
         String(100),
         nullable=False,
-        doc="Site type (retail, warehouse, construction, service_centre, depot)",
+        doc="Site type (warehouse, construction)",
     )
     city: Mapped[Optional[str]] = mapped_column(
         String(100), default=None, nullable=True, doc="City where site is situated"
@@ -199,6 +328,33 @@ class Site(Base, TimestampMixin):
         nullable=False,
         doc="Active status of the site",
     )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=ist_now,
+        nullable=False,
+        doc="Record creation timestamp in IST (UTC+05:30)",
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=ist_now,
+        onupdate=ist_now,
+        nullable=False,
+        doc="Record last update timestamp in IST (UTC+05:30)",
+    )
+    # Foreign keys at end of table
+    company_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("companies.company_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        doc="Owning parent company UUID",
+    )
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="SET NULL"),
+        nullable=True,
+        doc="Assigned site manager or lead user",
+    )
 
     def __init__(self, **kwargs: Any) -> None:
         if "site_id" in kwargs and "id" not in kwargs:
@@ -218,6 +374,10 @@ class Site(Base, TimestampMixin):
     @property
     def site_id(self) -> uuid.UUID:
         return self.id
+
+    @property
+    def company_name(self) -> Optional[str]:
+        return self.company.name if getattr(self, "company", None) else None
 
     @property
     def location(self) -> str:
@@ -246,18 +406,36 @@ class Site(Base, TimestampMixin):
         self._transient_metadata = value
 
     # Relationships
+    company: Mapped[Optional["Company"]] = relationship(
+        "Company", back_populates="sites", foreign_keys=[company_id]
+    )
     memberships: Mapped[List["SiteMembership"]] = relationship(
         "SiteMembership", back_populates="site", cascade="all, delete-orphan"
     )
     inspections: Mapped[List["Inspection"]] = relationship(
         "Inspection", back_populates="site"
     )
+    media_items: Mapped[List["Media"]] = relationship(
+        "Media", back_populates="site"
+    )
+    detections: Mapped[List["Detection"]] = relationship(
+        "Detection", back_populates="site"
+    )
+    findings: Mapped[List["Finding"]] = relationship(
+        "Finding", back_populates="site"
+    )
+    reports: Mapped[List["Report"]] = relationship(
+        "Report", back_populates="site"
+    )
+    reviews: Mapped[List["Review"]] = relationship(
+        "Review", back_populates="site"
+    )
     zone_configs: Mapped[List["ZoneConfig"]] = relationship(
         "ZoneConfig", back_populates="site", cascade="all, delete-orphan"
     )
 
 
-class SiteMembership(Base, UUIDMixin):
+class SiteMembership(Base):
     """Associates users with sites and defines site-scoped access control."""
 
     __tablename__ = "site_memberships"
@@ -265,6 +443,23 @@ class SiteMembership(Base, UUIDMixin):
         UniqueConstraint("user_id", "site_id", name="uq_user_site_membership"),
     )
 
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        nullable=False,
+        doc="Unique UUID primary key",
+    )
+    role_override: Mapped[Optional[str]] = mapped_column(
+        String(50), nullable=True, doc="Optional site-level role override"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=datetime.utcnow,
+        nullable=False,
+        doc="Membership assignment date in UTC",
+    )
+    # Foreign keys at end of table
     user_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("users.user_id", ondelete="CASCADE"),
@@ -277,31 +472,23 @@ class SiteMembership(Base, UUIDMixin):
         nullable=False,
         index=True,
     )
-    role_override: Mapped[Optional[str]] = mapped_column(
-        String(50), nullable=True, doc="Optional site-level role override"
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        default=datetime.utcnow,
-        nullable=False,
-        doc="Membership assignment date in UTC",
-    )
 
     # Relationships
     user: Mapped["User"] = relationship("User", back_populates="site_memberships")
     site: Mapped["Site"] = relationship("Site", back_populates="memberships")
 
 
-class RefreshToken(Base, UUIDMixin):
+class RefreshToken(Base):
     """Stores active JWT refresh tokens with revocation support."""
 
     __tablename__ = "refresh_tokens"
 
-    user_id: Mapped[uuid.UUID] = mapped_column(
+    id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("users.user_id", ondelete="CASCADE"),
+        primary_key=True,
+        default=uuid.uuid4,
         nullable=False,
-        index=True,
+        doc="Unique UUID primary key",
     )
     token: Mapped[str] = mapped_column(
         String(500), unique=True, index=True, nullable=False, doc="Cryptographic token string"
@@ -314,6 +501,13 @@ class RefreshToken(Base, UUIDMixin):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow, nullable=False
+    )
+    # Foreign key at end of table
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
 
     # Relationships

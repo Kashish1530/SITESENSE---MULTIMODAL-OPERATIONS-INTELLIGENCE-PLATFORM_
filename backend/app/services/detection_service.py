@@ -1,6 +1,7 @@
 import logging
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
 from PIL import Image, ImageDraw, ImageFont
@@ -8,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import verify_site_access
 from app.config.settings import get_settings
 from app.core.exceptions import InternalServerError, NotFoundError
+from app.core.tracing import trace_span
 from app.models.computer_vision import Detection, ZoneConfig
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Finding, Rule
@@ -94,16 +96,31 @@ class DetectionService:
         weights_dir = os.path.abspath(os.path.join(service_dir, "..", "weights"))
 
         resolved: Dict[str, str] = {}
-        for model_name in ("best_3.pt", "best_2.pt"):
-            candidates = [
-                os.path.join(repo_root, "models", model_name),
-                os.path.join(weights_dir, model_name),
-                os.path.abspath(os.path.join(os.getcwd(), "models", model_name)),
-                os.path.abspath(os.path.join(os.getcwd(), "..", "..", "models", model_name)),
-            ]
+        active_settings = get_settings()
+        primary_cfg = active_settings.YOLO_MODEL_PATH
+        secondary_cfg = active_settings.YOLO_SECONDARY_MODEL_PATH
+        model_candidates = {
+            "best_3.pt": [
+                primary_cfg,
+                os.path.join(repo_root, primary_cfg.lstrip("./")),
+                os.path.join(repo_root, "models", "best_3.pt"),
+                os.path.join(weights_dir, "best_3.pt"),
+                os.path.abspath(os.path.join(os.getcwd(), "models", "best_3.pt")),
+                os.path.abspath(os.path.join(os.getcwd(), "..", "..", "models", "best_3.pt")),
+            ],
+            "best_2.pt": [
+                secondary_cfg,
+                os.path.join(repo_root, secondary_cfg.lstrip("./")),
+                os.path.join(repo_root, "models", "best_2.pt"),
+                os.path.join(weights_dir, "best_2.pt"),
+                os.path.abspath(os.path.join(os.getcwd(), "models", "best_2.pt")),
+                os.path.abspath(os.path.join(os.getcwd(), "..", "..", "models", "best_2.pt")),
+            ],
+        }
+        for model_name, candidates in model_candidates.items():
             for p in candidates:
-                if os.path.exists(p):
-                    resolved[model_name] = p
+                if p and os.path.exists(p):
+                    resolved[model_name] = os.path.abspath(p)
                     break
 
         cls._weights_paths = resolved
@@ -176,9 +193,11 @@ class DetectionService:
 
     @classmethod
     def _merge_detections_nms(
-        cls, detections: List[Dict[str, Any]], iou_threshold: float = 0.50
+        cls, detections: List[Dict[str, Any]], iou_threshold: Optional[float] = None
     ) -> List[Dict[str, Any]]:
         """Merge detections from best_3.pt and best_2.pt using per-class NMS."""
+        if iou_threshold is None:
+            iou_threshold = get_settings().YOLO_NMS_MERGE_IOU_THRESHOLD
         ordered = sorted(detections, key=lambda d: d["confidence"], reverse=True)
         kept: List[Dict[str, Any]] = []
         for det in ordered:
@@ -194,64 +213,110 @@ class DetectionService:
     def run_inference_on_file(
         cls,
         file_path: str,
-        conf_threshold: float = 0.25,
-        iou_threshold: float = 0.45,
+        conf_threshold: Optional[float] = None,
+        iou_threshold: Optional[float] = None,
     ) -> Tuple[List[Dict[str, Any]], float]:
         """Run primary best_3.pt inference on an image file, falling back to best_2.pt if primary fails."""
-        start_time = time.time()
-        models = cls.load_models()
+        with trace_span(
+            "cv",
+            "cv.yolo_inference",
+            {"file": os.path.basename(file_path)},
+        ) as span:
+            active_settings = get_settings()
+            if conf_threshold is None:
+                conf_threshold = active_settings.YOLO_CONFIDENCE_THRESHOLD
+            if iou_threshold is None:
+                iou_threshold = active_settings.YOLO_IOU_THRESHOLD
+            start_time = time.time()
+            models = cls.load_models()
 
-        if not models or not os.path.exists(file_path):
-            latency = (time.time() - start_time) * 1000
-            return [], latency
+            if not models or not os.path.exists(file_path):
+                latency = (time.time() - start_time) * 1000
+                if span is not None:
+                    span.set_attribute("detection_count", 0)
+                    span.set_attribute("weights_loaded", bool(models))
+                return [], latency
 
-        def _predict_with(model_dict: Dict[str, Any]) -> List[Dict[str, Any]]:
-            out: List[Dict[str, Any]] = []
-            for model_name, model in model_dict.items():
-                results = model(file_path, conf=conf_threshold, iou=iou_threshold, verbose=False)
-                if results and len(results) > 0:
-                    for box in results[0].boxes:
-                        xyxy = box.xyxy[0].tolist()
-                        conf = float(box.conf[0].item())
-                        cls_id = int(box.cls[0].item())
-                        class_name = MODEL_CLASSES.get(cls_id, model.names.get(cls_id, f"class_{cls_id}"))
-                        out.append({
-                            "bbox": [round(coord, 1) for coord in xyxy],
-                            "confidence": round(conf, 4),
-                            "class_id": cls_id,
-                            "class_name": class_name,
-                            "source_model": model_name,
-                        })
-                break
-            return out
+            def _predict_with(model_dict: Dict[str, Any]) -> List[Dict[str, Any]]:
+                out: List[Dict[str, Any]] = []
+                for model_name, model in model_dict.items():
+                    results = model(file_path, conf=conf_threshold, iou=iou_threshold, verbose=False)
+                    if results and len(results) > 0:
+                        for box in results[0].boxes:
+                            xyxy = box.xyxy[0].tolist()
+                            conf = float(box.conf[0].item())
+                            cls_id = int(box.cls[0].item())
+                            class_name = MODEL_CLASSES.get(cls_id, model.names.get(cls_id, f"class_{cls_id}"))
+                            out.append({
+                                "bbox": [round(coord, 1) for coord in xyxy],
+                                "confidence": round(conf, 4),
+                                "class_id": cls_id,
+                                "class_name": class_name,
+                                "source_model": model_name,
+                            })
+                    break
+                return out
 
-        try:
-            parsed = _predict_with(models)
-            latency = (time.time() - start_time) * 1000
-            return parsed, latency
-        except Exception as e:
-            logger.warning(f"Primary model inference failed on {file_path} ({e}); falling back to best_2.pt...")
-            fallback = cls.get_fallback_models()
-            if fallback:
-                try:
-                    parsed = _predict_with(fallback)
-                    latency = (time.time() - start_time) * 1000
-                    return parsed, latency
-                except Exception as e2:
-                    logger.error(f"Fallback model best_2.pt also failed: {e2}")
-            latency = (time.time() - start_time) * 1000
-            return [], latency
+            try:
+                parsed = _predict_with(models)
+                latency = (time.time() - start_time) * 1000
+                if span is not None:
+                    span.set_attribute("detection_count", len(parsed))
+                    span.set_attribute("weights_loaded", True)
+                return parsed, latency
+            except Exception as e:
+                logger.warning(f"Primary model inference failed on {file_path} ({e}); falling back to best_2.pt...")
+                fallback = cls.get_fallback_models()
+                if fallback:
+                    try:
+                        parsed = _predict_with(fallback)
+                        latency = (time.time() - start_time) * 1000
+                        if span is not None:
+                            span.set_attribute("detection_count", len(parsed))
+                            span.set_attribute("fallback_model", "best_2.pt")
+                        return parsed, latency
+                    except Exception as e2:
+                        logger.error(f"Fallback model best_2.pt also failed: {e2}")
+                latency = (time.time() - start_time) * 1000
+                return [], latency
+
+    @classmethod
+    def run_parallel_detection_and_classification(
+        cls,
+        file_path: str,
+        conf_threshold: Optional[float] = None,
+        iou_threshold: Optional[float] = None,
+    ) -> Tuple[List[Dict[str, Any]], float, Dict[str, Any]]:
+        """Run YOLO detection and ResNet-50 obstacle classification in parallel on the same image."""
+        from app.services.classification_service import ClassificationService
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            det_future = pool.submit(
+                cls.run_inference_on_file,
+                file_path,
+                conf_threshold,
+                iou_threshold,
+            )
+            cls_future = pool.submit(ClassificationService.classify_image_file, file_path)
+            raw_detections, latency_ms = det_future.result()
+            obstacle_classification = cls_future.result()
+        return raw_detections, latency_ms, obstacle_classification
 
     @classmethod
     def detect_direct_file(
         cls,
         file_bytes: bytes,
         filename: str,
-        conf_threshold: float = 0.25,
-        iou_threshold: float = 0.45,
+        conf_threshold: Optional[float] = None,
+        iou_threshold: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Runs best_3.pt and best_2.pt directly on uploaded file bytes and returns merged detections + base64 annotated image."""
         import tempfile, base64
+        active_settings = get_settings()
+        if conf_threshold is None:
+            conf_threshold = active_settings.YOLO_DIRECT_CONFIDENCE_THRESHOLD
+        if iou_threshold is None:
+            iou_threshold = active_settings.YOLO_IOU_THRESHOLD
 
         ext = os.path.splitext(filename)[1] or ".jpg"
         with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
@@ -259,11 +324,15 @@ class DetectionService:
             tmp_path = tmp.name
 
         try:
-            with Image.open(tmp_path) as img:
+            from app.services.preprocessing_service import PreprocessingService
+
+            prep = PreprocessingService.prepare_image_for_inference(tmp_path)
+            infer_path = prep["path"]
+            with Image.open(infer_path) as img:
                 orig_w, orig_h = img.size
 
-            merged, latency = cls.run_inference_on_file(
-                tmp_path, conf_threshold=conf_threshold, iou_threshold=iou_threshold
+            merged, latency, obstacle_classification = cls.run_parallel_detection_and_classification(
+                infer_path, conf_threshold=conf_threshold, iou_threshold=iou_threshold
             )
 
             class_counts: Dict[str, int] = {}
@@ -281,14 +350,21 @@ class DetectionService:
 
             annotated_tmp = tmp_path + "_annotated.jpg"
             annotated_data_url = ""
-            if cls.annotate_and_save_image(tmp_path, annotated_tmp, merged):
-                with open(annotated_tmp, "rb") as f:
-                    b64_str = base64.b64encode(f.read()).decode("utf-8")
-                annotated_data_url = f"data:image/jpeg;base64,{b64_str}"
-                try:
-                    os.remove(annotated_tmp)
-                except OSError:
-                    pass
+            try:
+                if cls.annotate_and_save_image(infer_path, annotated_tmp, merged):
+                    with open(annotated_tmp, "rb") as f:
+                        b64_str = base64.b64encode(f.read()).decode("utf-8")
+                    annotated_data_url = f"data:image/jpeg;base64,{b64_str}"
+                    try:
+                        os.remove(annotated_tmp)
+                    except OSError:
+                        pass
+            finally:
+                if prep.get("cleanup_required") and infer_path != tmp_path:
+                    try:
+                        os.remove(infer_path)
+                    except OSError:
+                        pass
 
             return {
                 "image_width": orig_w,
@@ -296,6 +372,7 @@ class DetectionService:
                 "total_detections": len(parsed),
                 "class_counts": class_counts,
                 "detections": parsed,
+                "obstacle_classification": obstacle_classification,
                 "annotated_image_url": annotated_data_url,
                 "inference_time_ms": round(latency, 2),
             }
@@ -406,33 +483,57 @@ class DetectionService:
             logger.error(f"Failed to annotate image: {e}")
             return False
 
+    @staticmethod
+    def _get_image_dimensions(image_path: str) -> Tuple[int, int]:
+        """Return (width, height) of the inference image, falling back to (640, 480)."""
+        if image_path and os.path.exists(image_path):
+            try:
+                with Image.open(image_path) as img:
+                    return int(img.width), int(img.height)
+            except Exception:
+                pass
+        return 640, 480
+
     @classmethod
     def evaluate_spatial_zones(
         cls,
         detections: List[Dict[str, Any]],
         zones: List[ZoneConfig],
+        image_width: int = 640,
+        image_height: int = 480,
     ) -> List[Dict[str, Any]]:
-        """Assigns zone names to detections based on polygon inclusion."""
+        """Assigns zone names to detections based on active polygon inclusion and applicable classes."""
+        from app.services.zone_service import ZoneService
+
         for det in detections:
             x1, y1, x2, y2 = det["bbox"]
             cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
             det["zone"] = None
+            det.pop("zone_config_id", None)
+            det.pop("zone_rules", None)
+
+            det_cnames = ZoneService.normalize_class_names([det.get("class_name")])
+            det_cname = det_cnames[0] if det_cnames else str(det.get("class_name") or "").lower()
 
             for z in zones:
-                # Expecting [[x, y], ...]
-                points = z.coordinates
-                if points and isinstance(points, list):
-                    # In case format is [{"x": 100, "y": 200}] or [[100, 200]]
-                    clean_poly = []
-                    for pt in points:
-                        if isinstance(pt, dict) and "x" in pt and "y" in pt:
-                            clean_poly.append([float(pt["x"]), float(pt["y"])])
-                        elif isinstance(pt, (list, tuple)) and len(pt) >= 2:
-                            clean_poly.append([float(pt[0]), float(pt[1])])
+                if getattr(z, "is_active", True) is False:
+                    continue
+                if getattr(z, "zone_type", "polygon") == "counting_line":
+                    continue
 
-                    if point_in_polygon(cx, cy, clean_poly):
-                        det["zone"] = z.name
-                        break
+                applicable = ZoneService.normalize_class_names(getattr(z, "applicable_classes", None))
+                if applicable and det_cname not in applicable:
+                    continue
+
+                rules_cfg = z.rules_config if isinstance(z.rules_config, dict) else None
+                clean_poly = ZoneService.scale_coordinates_to_pixels(
+                    z.coordinates, image_width, image_height, rules_cfg
+                )
+                if len(clean_poly) >= 3 and point_in_polygon(cx, cy, clean_poly):
+                    det["zone"] = z.name
+                    det["zone_config_id"] = str(z.id)
+                    det["zone_rules"] = dict(rules_cfg) if rules_cfg else {}
+                    break
 
             if not det["zone"]:
                 det["zone"] = "General Site Area"
@@ -471,8 +572,10 @@ class DetectionService:
         db: Session,
         inspection: Inspection,
         detections: List[Dict[str, Any]],
+        media_id: Optional[uuid.UUID] = None,
+        obstacle_classification: Optional[Dict[str, Any]] = None,
     ) -> List[Finding]:
-        """Evaluates compliance rules based on detected objects (PPE, Machinery, Fire, Spill)."""
+        """Evaluates compliance rules based on detected objects and binds every Finding to its source media."""
         findings: List[Finding] = []
         rules = db.query(Rule).filter(Rule.is_active == True).all()
         rule_map = {r.name: r for r in rules}
@@ -506,20 +609,25 @@ class DetectionService:
             if unhelmeted_persons > 0:
                 f = Finding(
                     inspection_id=inspection.id,
+                    site_id=inspection.site_id,
                     rule_id=rule_ppe1.id,
+                    media_id=media_id,
                     status="fail",
                     severity="critical",
                     reasoning=f"{unhelmeted_persons} of {len(persons)} detected worker(s) observed without mandatory safety helmet.",
-                    evidence_ids=[str(p.get("id", "")) for p in persons],
+                    evidence_ids=[str(p["id"]) for p in persons if p.get("id")] or ([str(media_id)] if media_id else []),
                 )
                 findings.append(f)
             else:
                 f = Finding(
                     inspection_id=inspection.id,
+                    site_id=inspection.site_id,
                     rule_id=rule_ppe1.id,
+                    media_id=media_id,
                     status="pass",
                     severity="critical",
                     reasoning=f"All {len(persons)} detected worker(s) are compliant with safety helmets.",
+                    evidence_ids=[str(media_id)] if media_id else [],
                 )
                 findings.append(f)
 
@@ -531,36 +639,117 @@ class DetectionService:
         if fires:
             findings.append(Finding(
                 inspection_id=inspection.id,
+                site_id=inspection.site_id,
                 rule_id=rule_hazard.id,
+                media_id=media_id,
                 status="fail",
                 severity="critical",
                 reasoning="CRITICAL SAFETY HAZARD: Active fire detected in camera field of view.",
+                evidence_ids=[str(f["id"]) for f in fires if f.get("id")] or ([str(media_id)] if media_id else []),
             ))
 
         if spills:
             findings.append(Finding(
                 inspection_id=inspection.id,
+                site_id=inspection.site_id,
                 rule_id=rule_hazard.id,
+                media_id=media_id,
                 status="fail",
                 severity="high",
                 reasoning="Slip and fall hazard: Industrial liquid spill detected on surface.",
+                evidence_ids=[str(s["id"]) for s in spills if s.get("id")] or ([str(media_id)] if media_id else []),
             ))
 
-        # 3. Machinery in pedestrian clear corridors
+        # 3. Machinery in pedestrian clear corridors & configured restricted spatial zones
         rule_clear_zone = rule_map.get("Vehicle & Pedestrian Spatial Separation") or cls._get_or_create_rule(
             db, "Vehicle & Pedestrian Spatial Separation", "clear_zone", "Site Safety Manual Sec 5.3", "high"
         )
+        flagged_zone_keys = set()
 
         for fl in forklifts:
             z_name = (fl.get("zone") or "").lower()
             if "pedestrian" in z_name or "walkway" in z_name:
+                flagged_zone_keys.add((fl.get("id"), fl.get("zone")))
                 findings.append(Finding(
                     inspection_id=inspection.id,
+                    site_id=inspection.site_id,
                     rule_id=rule_clear_zone.id,
+                    media_id=media_id,
                     status="fail",
                     severity="high",
                     reasoning=f"Spatial clear zone violation: {fl['class_name']} detected operating inside {fl['zone']}.",
+                    evidence_ids=[str(fl["id"])] if fl.get("id") else ([str(media_id)] if media_id else []),
                 ))
+
+        # 3b. Dynamic violations for admin-configured polygon zones from Site/Zone Editor
+        configured_zone_dets = [d for d in detections if d.get("zone_config_id")]
+        if configured_zone_dets:
+            rule_custom_zone = rule_map.get("Configured Spatial Zone Policy") or cls._get_or_create_rule(
+                db, "Configured Spatial Zone Policy", "clear_zone", "Site Zone Configuration", "high"
+            )
+            for det in configured_zone_dets:
+                zone_name = det.get("zone") or "Configured Zone"
+                if (det.get("id"), zone_name) in flagged_zone_keys:
+                    continue
+                z_rules = det.get("zone_rules") if isinstance(det.get("zone_rules"), dict) else {}
+                if z_rules.get("clear_required") is False or z_rules.get("enforce") is False:
+                    continue
+                severity = str(z_rules.get("alert_severity", "high")).lower()
+                if severity not in ("critical", "high", "medium", "low"):
+                    severity = "high"
+                findings.append(Finding(
+                    inspection_id=inspection.id,
+                    site_id=inspection.site_id,
+                    rule_id=rule_custom_zone.id,
+                    media_id=media_id,
+                    status="fail",
+                    severity=severity,
+                    reasoning=(
+                        f"Configured zone '{zone_name}' violation: "
+                        f"'{det['class_name']}' detected inside restricted zone."
+                    ),
+                    evidence_ids=[str(det["id"])] if det.get("id") else ([str(media_id)] if media_id else []),
+                ))
+
+        # 4. Obstacle & Walkway Clearance (YOLO obstacle detections + ResNet-50 scene classifier)
+        obstacles = [d for d in detections if d["class_name"] == "obstacle"]
+        cls_is_obstacle = bool(
+            obstacle_classification
+            and obstacle_classification.get("available")
+            and obstacle_classification.get("is_obstacle")
+            and float(obstacle_classification.get("confidence", 0.0)) >= 0.65
+        )
+        if obstacles or cls_is_obstacle:
+            rule_obstacle = rule_map.get("Obstacle & Walkway Clearance") or cls._get_or_create_rule(
+                db, "Obstacle & Walkway Clearance", "clear_zone", "WHP-004 Clause 4.2", "high"
+            )
+            cls_conf = float((obstacle_classification or {}).get("confidence", 0.0))
+            cls_label = (obstacle_classification or {}).get("predicted_class", "no_obstacles")
+            if obstacles and cls_is_obstacle:
+                reason = (
+                    f"Confirmed obstacle hazard: YOLO detected {len(obstacles)} obstacle(s) "
+                    f"and ResNet-50 classifier confirmed '{cls_label}' ({cls_conf:.1%} confidence)."
+                )
+            elif obstacles:
+                reason = (
+                    f"Potential obstacle detected by YOLO ({len(obstacles)} bounding box(es)); "
+                    f"ResNet-50 scene classifier predicted '{cls_label}' ({cls_conf:.1%})."
+                )
+            else:
+                reason = (
+                    f"Scene-level obstacle detected by ResNet-50 classifier "
+                    f"('{cls_label}', {cls_conf:.1%} confidence) requiring walkway clearance verification."
+                )
+            findings.append(Finding(
+                inspection_id=inspection.id,
+                site_id=inspection.site_id,
+                rule_id=rule_obstacle.id,
+                media_id=media_id,
+                status="fail",
+                severity="high",
+                reasoning=reason,
+                evidence_ids=[str(o["id"]) for o in obstacles if o.get("id")] or ([str(media_id)] if media_id else []),
+            ))
 
         return findings
 
@@ -570,11 +759,17 @@ class DetectionService:
         db: Session,
         media_id: uuid.UUID,
         current_user: User,
-        conf_threshold: float = 0.25,
-        iou_threshold: float = 0.45,
+        conf_threshold: Optional[float] = None,
+        iou_threshold: Optional[float] = None,
         save_annotated: bool = True,
+        allow_flagged: bool = False,
     ) -> Dict[str, Any]:
         """Executes full detection workflow on a single media file."""
+        active_settings = get_settings()
+        if conf_threshold is None:
+            conf_threshold = active_settings.YOLO_CONFIDENCE_THRESHOLD
+        if iou_threshold is None:
+            iou_threshold = active_settings.YOLO_IOU_THRESHOLD
         media = db.query(Media).filter(Media.id == media_id).first()
         if not media:
             raise NotFoundError(message=f"Media {media_id} not found.")
@@ -585,73 +780,200 @@ class DetectionService:
 
         verify_site_access(inspection.site_id, current_user, db)
 
+        from app.services.quality_gate_service import FLAGGED_QUALITY_STATES
+
+        if not allow_flagged and (media.quality_flag or "passed") in FLAGGED_QUALITY_STATES:
+            existing_meta = dict(media.metadata_json) if isinstance(media.metadata_json, dict) else {}
+            return {
+                "media_id": media.id,
+                "inspection_id": inspection.id,
+                "model_version": "quality_gate_blocked",
+                "total_detections": 0,
+                "detections": [],
+                "class_counts": {},
+                "violations_detected": 0,
+                "annotated_media_url": None,
+                "annotated_abs_path": None,
+                "inference_time_ms": 0.0,
+                "skipped_by_quality_gate": True,
+                "quality_flag": media.quality_flag,
+                "quality_reason": media.quality_reason,
+                "media_metadata": existing_meta,
+            }
+
         # Resolve storage path (supports MinIO retrieval if missing locally)
+        from app.services.preprocessing_service import PreprocessingService
         from app.services.storage_service import storage_service
         abs_media_path = str(storage_service.get_absolute_path(media.path))
         storage_root = str(storage_service.base_dir)
 
-        # 1. Run YOLO inference
-        raw_detections, latency_ms = cls.run_inference_on_file(
-            abs_media_path,
-            conf_threshold=conf_threshold,
-            iou_threshold=iou_threshold,
-        )
+        prep = PreprocessingService.prepare_image_for_inference(abs_media_path) if os.path.exists(abs_media_path) else {
+            "path": abs_media_path,
+            "cleanup_required": False,
+            "steps_applied": [],
+        }
+        infer_path = prep["path"]
 
-        # 2. Fetch site spatial zones & evaluate
-        zones = db.query(ZoneConfig).filter(ZoneConfig.site_id == inspection.site_id).all()
-        evaluated_dets = cls.evaluate_spatial_zones(raw_detections, zones)
+        try:
+            from app.services.classification_service import ClassificationService
 
-        # 3. Clean up existing detections for this media
-        db.query(Detection).filter(Detection.media_id == media_id).delete()
-
-        # 4. Save new detections to DB
-        created_items: List[DetectionItem] = []
-        class_counts: Dict[str, int] = {}
-
-        for det in evaluated_dets:
-            cname = det["class_name"]
-            class_counts[cname] = class_counts.get(cname, 0) + 1
-
-            record = Detection(
-                media_id=media.id,
-                class_name=cname,
-                bbox=det["bbox"],
-                confidence=det["confidence"],
-                zone=det["zone"],
-                model_version="yolo11s_sitesense_best3",
+            # 1. Run YOLO detection + ResNet-50 obstacle classification in parallel
+            raw_detections, latency_ms, obstacle_classification = cls.run_parallel_detection_and_classification(
+                infer_path,
+                conf_threshold=conf_threshold,
+                iou_threshold=iou_threshold,
             )
-            db.add(record)
-            db.flush()
 
-            created_items.append(DetectionItem(
-                id=record.id,
-                media_id=record.media_id,
-                class_name=record.class_name,
-                bbox=record.bbox,
-                confidence=record.confidence,
-                zone=record.zone,
-                frame_no=record.frame_no,
-            ))
+            # 2. Fetch active site/camera spatial zones & evaluate with exact image pixel scaling
+            from app.services.zone_service import ZoneService
 
-        # 5. Visual annotation (save locally + upload to MinIO)
-        annotated_url = None
-        annotated_abs_path = None
-        if save_annotated and os.path.exists(abs_media_path):
-            dir_name = os.path.dirname(abs_media_path)
-            annotated_abs_path = os.path.join(dir_name, f"annotated_{media.id}.jpg")
-            if cls.annotate_and_save_image(abs_media_path, annotated_abs_path, evaluated_dets):
-                rel_annotated = os.path.relpath(annotated_abs_path, storage_root).replace("\\", "/")
-                media.annotated_path = rel_annotated
-                media.is_annotated = True
-                storage_service.upload_local_file(annotated_abs_path, rel_annotated, content_type="image/jpeg")
-                annotated_url = f"{settings.API_V1_PREFIX}/media/{media.id}/annotated"
+            camera_id = media.metadata_json.get("camera_id") if isinstance(media.metadata_json, dict) else None
+            zones = ZoneService.get_active_zones_for_evaluation(
+                db, inspection.site_id, camera_id=camera_id
+            )
+            infer_w, infer_h = cls._get_image_dimensions(infer_path)
+            evaluated_dets = cls.evaluate_spatial_zones(
+                raw_detections, zones, image_width=infer_w, image_height=infer_h
+            )
 
-        # 6. Evaluate findings & update pass rate
-        findings = cls.evaluate_ppe_and_safety_rules(db, inspection, evaluated_dets)
+            # 3. Save BOTH outputs as JSON files (detection JSON + classification JSON)
+            artifact_dir = os.path.dirname(abs_media_path) if os.path.dirname(abs_media_path) else storage_root
+            pre_class_counts: Dict[str, int] = {}
+            for det in evaluated_dets:
+                cname = det["class_name"]
+                pre_class_counts[cname] = pre_class_counts.get(cname, 0) + 1
+
+            detection_json_payload = {
+                "media_id": str(media.id),
+                "inspection_id": str(inspection.id),
+                "site_id": str(media.site_id or inspection.site_id),
+                "model_version": "yolo11s_sitesense_best3",
+                "total_detections": len(evaluated_dets),
+                "class_counts": pre_class_counts,
+                "inference_time_ms": round(latency_ms, 2),
+                "detections": evaluated_dets,
+            }
+            detection_json_path = ClassificationService.save_json_artifact(
+                payload=detection_json_payload,
+                output_dir=artifact_dir,
+                filename=f"detections_{media.id}.json",
+            )
+
+            classification_json_payload = {
+                "media_id": str(media.id),
+                "inspection_id": str(inspection.id),
+                "site_id": str(media.site_id or inspection.site_id),
+                **obstacle_classification,
+            }
+            classification_json_path = ClassificationService.save_json_artifact(
+                payload=classification_json_payload,
+                output_dir=artifact_dir,
+                filename=f"classification_{media.id}.json",
+            )
+
+            # 4. Clean up existing detections & classifications for idempotency
+            db.query(Detection).filter(Detection.media_id == media_id).delete()
+
+            # 5. Persist detections into `detections` table and classification into `obstacle_classifications` table
+            created_items: List[DetectionItem] = []
+            class_counts: Dict[str, int] = {}
+
+            for det in evaluated_dets:
+                cname = det["class_name"]
+                class_counts[cname] = class_counts.get(cname, 0) + 1
+
+                record = Detection(
+                    media_id=media.id,
+                    site_id=media.site_id or inspection.site_id,
+                    class_name=cname,
+                    bbox=det["bbox"],
+                    confidence=det["confidence"],
+                    zone=det["zone"],
+                    model_version="yolo11s_sitesense_best3",
+                    metadata_json={"detection_json_path": detection_json_path} if detection_json_path else None,
+                )
+                db.add(record)
+                db.flush()
+                det["id"] = str(record.id)
+
+                created_items.append(DetectionItem(
+                    id=record.id,
+                    media_id=record.media_id,
+                    site_id=record.site_id,
+                    class_name=record.class_name,
+                    bbox=record.bbox,
+                    confidence=record.confidence,
+                    zone=record.zone,
+                    frame_no=record.frame_no,
+                ))
+
+            cls_record = ClassificationService.persist_classification_record(
+                db=db,
+                media=media,
+                classification=obstacle_classification,
+                json_path=classification_json_path,
+                site_id=media.site_id or inspection.site_id,
+                clear_existing=True,
+                commit=False,
+            )
+            obstacle_classification_out = {
+                **obstacle_classification,
+                "classification_id": str(cls_record.id),
+                "json_path": classification_json_path,
+            }
+
+            # 5. Visual annotation (save locally + upload to MinIO) using the same oriented frame
+            annotated_url = None
+            annotated_abs_path = None
+            if save_annotated and os.path.exists(infer_path):
+                dir_name = os.path.dirname(abs_media_path)
+                annotated_abs_path = os.path.join(dir_name, f"annotated_{media.id}.jpg")
+                if cls.annotate_and_save_image(infer_path, annotated_abs_path, evaluated_dets):
+                    rel_annotated = os.path.relpath(annotated_abs_path, storage_root).replace("\\", "/")
+                    media.annotated_path = rel_annotated
+                    media.is_annotated = True
+                    storage_service.upload_local_file(annotated_abs_path, rel_annotated, content_type="image/jpeg")
+                    annotated_url = f"{settings.API_V1_PREFIX}/media/{media.id}/annotated"
+        finally:
+            if prep.get("cleanup_required") and infer_path != abs_media_path:
+                try:
+                    os.remove(infer_path)
+                except OSError:
+                    pass
+
+        # 6. Evaluate findings & propagate capture metadata through the pipeline
+        findings = cls.evaluate_ppe_and_safety_rules(
+            db,
+            inspection,
+            evaluated_dets,
+            media_id=media.id,
+            obstacle_classification=obstacle_classification_out,
+        )
         for f in findings:
             db.add(f)
 
+        existing_meta = dict(media.metadata_json) if isinstance(media.metadata_json, dict) else {}
+        media_provenance = {
+            "media_id": str(media.id),
+            "site_id": str(media.site_id or inspection.site_id),
+            "uploaded_by": str(media.uploaded_by) if media.uploaded_by else None,
+            "captured_at": existing_meta.get("captured_at") or (
+                media.created_at.isoformat() if media.created_at else None
+            ),
+            "uploaded_at": existing_meta.get("uploaded_at") or (
+                media.created_at.isoformat() if media.created_at else None
+            ),
+            "device_type": existing_meta.get("device_type"),
+            "gps": existing_meta.get("gps"),
+        }
         violations_count = sum(1 for f in findings if f.status == "fail")
+        existing_meta["total_detections"] = len(created_items)
+        existing_meta["violations_detected"] = violations_count
+        existing_meta["detection_json_path"] = detection_json_path
+        existing_meta["classification_json_path"] = classification_json_path
+        existing_meta["obstacle_classification"] = obstacle_classification_out
+        media.metadata_json = existing_meta
+
         total_evals = len(findings)
         if total_evals > 0:
             pass_rate = round(((total_evals - violations_count) / total_evals) * 100.0, 1)
@@ -659,6 +981,15 @@ class DetectionService:
         inspection.status = "completed"
 
         db.commit()
+
+        try:
+            from app.services.notification_service import NotificationService
+
+            NotificationService.notify_inspection_completed(
+                db, inspection, actor=current_user
+            )
+        except Exception:
+            pass
 
         return {
             "media_id": media.id,
@@ -671,6 +1002,10 @@ class DetectionService:
             "annotated_media_url": annotated_url,
             "annotated_abs_path": annotated_abs_path,
             "inference_time_ms": round(latency_ms, 2),
+            "obstacle_classification": obstacle_classification_out,
+            "detection_json_path": detection_json_path,
+            "classification_json_path": classification_json_path,
+            "media_metadata": media_provenance,
         }
 
     @classmethod
@@ -679,10 +1014,15 @@ class DetectionService:
         db: Session,
         inspection_id: uuid.UUID,
         current_user: User,
-        conf_threshold: float = 0.25,
-        iou_threshold: float = 0.45,
+        conf_threshold: Optional[float] = None,
+        iou_threshold: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Runs best_3.pt detection across all images and videos belonging to an inspection."""
+        active_settings = get_settings()
+        if conf_threshold is None:
+            conf_threshold = active_settings.YOLO_CONFIDENCE_THRESHOLD
+        if iou_threshold is None:
+            iou_threshold = active_settings.YOLO_IOU_THRESHOLD
         inspection = db.query(Inspection).filter(Inspection.id == inspection_id).first()
         if not inspection:
             raise NotFoundError(message=f"Inspection {inspection_id} not found.")

@@ -1,0 +1,17 @@
+User Question: '{user_query}'
+
+{cv_evidence_text}
+
+Instructions:
+1. Base your safety evaluation strictly on the visual evidence analysis above.
+2. Explicitly list the detected object classes found in the image.
+3. Describe any safety issues clearly in plain, natural language (for example, which worker is missing a helmet or vest, or what obstacles/hazards are present). Do NOT use labels like "FAIL", "PASS", "(FAIL)", "(PASS)", "FAIL status", or "Spatial Ground Truth".
+4. If no safety issues or missing PPE are observed, clearly state that the observed scene appears compliant with no hazards detected.
+5. Structure your response with clean Markdown headers on separate lines:
+
+### Executive Summary
+
+### Evidence Analysis
+
+{policy_section}
+### Recommendation

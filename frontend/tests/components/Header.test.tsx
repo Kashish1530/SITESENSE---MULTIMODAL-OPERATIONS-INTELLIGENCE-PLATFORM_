@@ -4,7 +4,11 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import Header from '../../src/components/layout/Header'
 import { DEMO_USERS } from '../../src/data/users'
 
-afterEach(cleanup)
+afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+    sessionStorage.clear()
+})
 
 const admin = DEMO_USERS.find((user) => user.role === 'admin')!
 
@@ -122,6 +126,53 @@ describe('Header', () => {
 
         expect(
             screen.getByRole('button', { name: 'Notifications' }),
+        ).toBeInTheDocument()
+    })
+
+    it('opens working header search and navigates to matching page', () => {
+        const onNavigate = vi.fn()
+        renderHeader({ onNavigate })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+        const input = screen.getByLabelText('Search input')
+        fireEvent.change(input, { target: { value: 'Policies' } })
+
+        const matchBtn = screen.getByRole('button', { name: /policies & knowledge/i })
+        fireEvent.click(matchBtn)
+
+        expect(onNavigate).toHaveBeenCalledWith('Policies & Knowledge')
+    })
+
+    it('opens notifications panel showing notification title and message', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+            new Response(
+                JSON.stringify({
+                    items: [
+                        {
+                            id: 'notif-1',
+                            title: 'Ticket Review: PPE Alert',
+                            message: 'Worker detected without helmet in Bay 2.',
+                            notification_type: 'ticket_alert',
+                            status: 'unread',
+                            is_read: false,
+                            created_at: new Date().toISOString(),
+                        },
+                    ],
+                    total: 1,
+                    unread_count: 1,
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } },
+            ),
+        )
+
+        renderHeader()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Notifications' }))
+
+        expect(await screen.findByText('Ticket Review: PPE Alert')).toBeInTheDocument()
+        expect(
+            await screen.findByText('Worker detected without helmet in Bay 2.'),
         ).toBeInTheDocument()
     })
 })

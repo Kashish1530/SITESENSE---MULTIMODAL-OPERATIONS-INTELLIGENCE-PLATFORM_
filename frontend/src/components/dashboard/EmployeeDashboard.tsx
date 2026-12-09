@@ -30,7 +30,10 @@ import {
     getSitesApi,
     getStoredAccessToken,
 } from '../../api/client'
+import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
+import { useUiState } from '../../contexts/UiStateContext'
 import FieldAgentChatWidget from '../chat/FieldAgentChatWidget'
+import { formatStandardDateTime } from '../../data/platformSettings'
 
 type Props = {
     currentUser: DemoUser
@@ -51,25 +54,12 @@ type QueuedFile = {
 
 function formatShortDateTime(value?: string): string {
     if (!value) return 'Recently'
-    const date = new Date(value)
-    if (Number.isNaN(date.getTime())) return value
-    return date.toLocaleString('en-US', {
-        month: 'short',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-    })
+    return formatStandardDateTime(value, value)
 }
 
 function formatSiteDate(value?: string): string {
-    if (!value) return 'Jan 24, 2026'
-    const date = new Date(value)
-    if (Number.isNaN(date.getTime())) return value
-    return date.toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-    })
+    if (!value) return '24-01-2026 00:00:00'
+    return formatStandardDateTime(value, value)
 }
 
 function formatBytes(bytes: number): string {
@@ -180,13 +170,20 @@ export default function EmployeeDashboard({
         useState<InspectionRecord | null>(null)
     const [chatOpenSignal, setChatOpenSignal] = useState(0)
     const [chatInitialPrompt, setChatInitialPrompt] = useState('')
+    const [sitesError, setSitesError] = useState<ClassifiedApiError | null>(null)
+    const { mode: uiStateMode, resetMode } = useUiState()
 
     const genericFileInputRef = useRef<HTMLInputElement>(null)
     const imageFileInputRef = useRef<HTMLInputElement>(null)
     const videoFileInputRef = useRef<HTMLInputElement>(null)
     const pdfFileInputRef = useRef<HTMLInputElement>(null)
 
-    useEffect(() => {
+    const fetchSites = () => {
+        if (!getStoredAccessToken()) {
+            setSitesError(null)
+            return
+        }
+        setSitesError(null)
         getSitesApi()
             .then(sites => {
                 if (Array.isArray(sites) && sites.length > 0) {
@@ -202,9 +199,18 @@ export default function EmployeeDashboard({
                     )
                 }
             })
-            .catch(() => {
-                // Demo sites fallback active
+            .catch(err => {
+                setSitesError(
+                    classifyApiError(
+                        err,
+                        'Site service temporarily unavailable; showing cached site info.',
+                    ),
+                )
             })
+    }
+
+    useEffect(() => {
+        fetchSites()
     }, [])
 
     const availableSites = useMemo(() => {
@@ -233,6 +239,7 @@ export default function EmployeeDashboard({
     }, [availableSites, currentUser.siteId])
 
     const myInspections = useMemo(() => {
+        if (inspections.length === 0) return []
         const mine = inspections.filter(
             item =>
                 item.assignedToUserId === currentUser.id ||
@@ -474,8 +481,55 @@ export default function EmployeeDashboard({
         },
     ]
 
+    if (uiStateMode !== 'normal') {
+        return (
+            <div className="space-y-5 pb-16">
+                <ScreenState
+                    kind={uiStateMode}
+                    title={
+                        uiStateMode === 'loading'
+                            ? 'Processing uploaded media & inspection findings...'
+                            : uiStateMode === 'empty'
+                              ? 'No field inspections submitted yet'
+                              : uiStateMode === 'no_results'
+                                ? 'No inspections match selected status filter'
+                                : uiStateMode === 'service_unavailable'
+                                  ? 'Field submission service unavailable'
+                                  : 'Site upload permission denied'
+                    }
+                    actionLabel={
+                        uiStateMode === 'no_results'
+                            ? 'Clear filter'
+                            : uiStateMode === 'service_unavailable'
+                              ? 'Retry'
+                              : 'Return to live view'
+                    }
+                    onAction={() => {
+                        setStatusFilter('all')
+                        resetMode()
+                        if (uiStateMode === 'service_unavailable') fetchSites()
+                    }}
+                />
+            </div>
+        )
+    }
+
     return (
         <div className="space-y-5 pb-16">
+            {sitesError && (
+                <ScreenState
+                    kind={sitesError.kind}
+                    compact
+                    title={
+                        sitesError.kind === 'permission_denied'
+                            ? 'Site list permission denied'
+                            : 'Site directory temporarily unavailable'
+                    }
+                    description={sitesError.message}
+                    actionLabel={sitesError.kind === 'service_unavailable' ? 'Retry' : undefined}
+                    onAction={sitesError.kind === 'service_unavailable' ? fetchSites : undefined}
+                />
+            )}
             {/* 1. 4-Card KPI Matrix */}
             <section
                 aria-label="Field Supervisor Inspection Metrics"
@@ -839,11 +893,24 @@ export default function EmployeeDashboard({
                             <tbody className="divide-y divide-slate-100">
                                 {filteredInspections.length === 0 ? (
                                     <tr>
-                                        <td
-                                            colSpan={5}
-                                            className="px-6 py-10 text-center text-sm text-slate-500"
-                                        >
-                                            No inspections match the selected filter.
+                                        <td colSpan={5} className="p-4">
+                                            <ScreenState
+                                                kind={myInspections.length === 0 ? 'empty' : 'no_results'}
+                                                compact
+                                                title={
+                                                    myInspections.length === 0
+                                                        ? 'No field inspections submitted yet'
+                                                        : 'No inspections match the selected status filter'
+                                                }
+                                                actionLabel={
+                                                    statusFilter !== 'all' ? 'Clear filter' : undefined
+                                                }
+                                                onAction={
+                                                    statusFilter !== 'all'
+                                                        ? () => setStatusFilter('all')
+                                                        : undefined
+                                                }
+                                            />
                                         </td>
                                     </tr>
                                 ) : (

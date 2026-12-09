@@ -1,10 +1,16 @@
 
 import json
 import re
+import sys
 from pathlib import Path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_BACKEND_DIR = str(PROJECT_ROOT / "backend")
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
+
+from app.config.settings import get_settings as _get_settings
 
 INPUT_FILE = PROJECT_ROOT / "data" / "extracted" / "documents.json"
 
@@ -13,9 +19,92 @@ OUTPUT_DIR = PROJECT_ROOT / "data" / "extracted"
 OUTPUT_FILE = OUTPUT_DIR / "chunks.json"
 
 
-# Chunking configuration
-CHUNK_SIZE = 800
-CHUNK_OVERLAP = 120
+def _resolve_chunk_params(
+    chunk_size: int | None = None,
+    chunk_overlap: int | None = None,
+) -> tuple[int, int]:
+    """Read active chunk size & overlap from centralized Settings unless explicitly overridden."""
+    s = _get_settings()
+    size = s.CHUNK_SIZE if chunk_size is None else chunk_size
+    overlap = s.CHUNK_OVERLAP if chunk_overlap is None else chunk_overlap
+    return size, overlap
+
+
+# Chunking configuration defaults from unified config (mutable via env without code edits)
+CHUNK_SIZE, CHUNK_OVERLAP = _resolve_chunk_params()
+
+_BANNER_PREFIX_RE = re.compile(
+    r"^(?:(?:SITESENSE|ABC\s+COMPANY\s+WAREHOUSE)\s*\|\s*[^|]*?(?:\|\s*[^|]*?)?)?"
+    r"Page\s+\d+(?:\s+of\s+\d+)?\s+",
+    re.IGNORECASE,
+)
+_NUMBERED_HEADING_FLAT_RE = re.compile(
+    r"^(\d+(?:\.\d+)*\.?\s+[^\n.!?]{3,100}?)"
+    r"(?=\s+(?:The|This|A|An|In|For|On|At|As|By|To|Senior|Work|Only|Each|All|Records|"
+    r"Induction|Supervisors|Materials|Inspectors|Operators|Drivers|Employees|Workers|"
+    r"Contractors|Management|Before|During|After|When|Where|While|If|Local|Important|"
+    r"Version|Defines|Sets|Establish|Applies|Purpose|Scope|Minimum|Control)\b|[.!?\n]|$)"
+)
+_APPENDIX_FLAT_RE = re.compile(
+    r"^((?:Appendix|Section|Clause|Chapter)\s+[A-Z0-9.\-]+(?:\s*[—:\-–]\s*[^\n.!?]{2,80}?)?)"
+    r"(?=\s+(?:Version|The|This|All|Each|Only|A|An|Before|During|When|Where)\b|[.!?\n]|$)",
+    re.IGNORECASE,
+)
+
+
+def extract_section_heading(
+    text: str,
+    page_number: int | None = None,
+    fallback: str | None = None,
+) -> str:
+    """Extract the most likely section heading from raw or whitespace-normalized page/chunk text."""
+    if not text or not text.strip():
+        return fallback or (f"Page {page_number}" if page_number else "General Section")
+
+    # 1. Inspect raw lines first when newlines are preserved (Markdown, DOCX, digital PDF)
+    lines = [ln.strip() for ln in re.split(r"[\r\n]+", text) if ln.strip()]
+    for ln in lines[:12]:
+        cleaned = _BANNER_PREFIX_RE.sub("", ln).strip()
+        if not cleaned:
+            continue
+        if re.match(r"^(?:SITESENSE|ABC COMPANY)\b.*\|", cleaned, re.IGNORECASE):
+            continue
+        md_m = re.match(r"^#{1,4}\s+(.+)$", cleaned)
+        if md_m:
+            md_body = md_m.group(1).strip()
+            if len(lines) > 1 and len(md_body) <= 120:
+                return md_body[:200]
+            cleaned = md_body
+        if re.match(r"^(?:Section|Clause|Appendix|Chapter)\s+[A-Z0-9.\-]+", cleaned, re.IGNORECASE) and len(cleaned) <= 120 and not cleaned.endswith("."):
+            return cleaned[:200]
+        if re.match(r"^\d+(?:\.\d+)*\.?\s+[A-Z]", cleaned) and len(cleaned) <= 120 and not cleaned.endswith("."):
+            return cleaned[:200]
+
+    # 2. Fall back to whitespace-flattened matching (common in PyPDF/stored DB chunks)
+    flat = _BANNER_PREFIX_RE.sub("", normalize_text(text)).lstrip("#").strip()
+    if flat:
+        num_m = _NUMBERED_HEADING_FLAT_RE.match(flat)
+        if num_m:
+            candidate = num_m.group(1).strip(" :-")
+            if len(candidate) >= 5:
+                return candidate[:200]
+
+        app_m = _APPENDIX_FLAT_RE.match(flat)
+        if app_m:
+            candidate = app_m.group(1).strip(" :-")
+            if len(candidate) >= 5:
+                return candidate[:200]
+
+        title_m = re.match(
+            r"^([A-Z][A-Za-z0-9,/&\-\s]{4,110}?)\s+(?:COMPANY\s+POLICY|SAFETY\s+HANDBOOK|POLICY\s+DOCUMENT)\b",
+            flat,
+        )
+        if title_m:
+            return title_m.group(1).strip()[:200]
+
+    if fallback:
+        return fallback
+    return f"Page {page_number}" if page_number else "General Section"
 
 
 def normalize_text(text: str) -> str:
@@ -62,14 +151,15 @@ def split_into_sentences(text: str) -> list:
     ]
 
 
-def split_long_sentence(sentence: str) -> list:
+def split_long_sentence(sentence: str, chunk_size: int | None = None) -> list:
     """
     Handle an unusually long sentence that exceeds CHUNK_SIZE.
 
     Prefer word boundaries instead of cutting through words.
     """
+    effective_chunk_size, _ = _resolve_chunk_params(chunk_size=chunk_size)
 
-    if len(sentence) <= CHUNK_SIZE:
+    if len(sentence) <= effective_chunk_size:
         return [sentence]
 
     words = sentence.split()
@@ -81,7 +171,7 @@ def split_long_sentence(sentence: str) -> list:
 
         candidate = " ".join(current_words + [word])
 
-        if len(candidate) <= CHUNK_SIZE:
+        if len(candidate) <= effective_chunk_size:
             current_words.append(word)
 
         else:
@@ -97,7 +187,7 @@ def split_long_sentence(sentence: str) -> list:
     return fragments
 
 
-def prepare_units(text: str) -> list:
+def prepare_units(text: str, chunk_size: int | None = None) -> list:
     """
     Convert page text into sentence-level units.
 
@@ -115,14 +205,18 @@ def prepare_units(text: str) -> list:
 
     for sentence in sentences:
 
-        fragments = split_long_sentence(sentence)
+        fragments = split_long_sentence(sentence, chunk_size=chunk_size)
 
         units.extend(fragments)
 
     return units
 
 
-def build_chunks(units: list) -> list:
+def build_chunks(
+    units: list,
+    chunk_size: int | None = None,
+    chunk_overlap: int | None = None,
+) -> list:
     """
     Build chunks using sentence-level overlap.
 
@@ -131,6 +225,10 @@ def build_chunks(units: list) -> list:
     Consecutive chunks share complete trailing sentence units
     up to approximately CHUNK_OVERLAP characters.
     """
+    effective_chunk_size, effective_chunk_overlap = _resolve_chunk_params(
+        chunk_size=chunk_size,
+        chunk_overlap=chunk_overlap,
+    )
 
     if not units:
         return []
@@ -160,7 +258,7 @@ def build_chunks(units: list) -> list:
                 + len(unit)
             )
 
-            if new_length > CHUNK_SIZE and current_units:
+            if new_length > effective_chunk_size and current_units:
                 break
 
             current_units.append(unit)
@@ -170,7 +268,7 @@ def build_chunks(units: list) -> list:
 
             # An individual oversized word is kept intact.
             # Normally, oversized sentences have already been split.
-            if current_length >= CHUNK_SIZE:
+            if current_length >= effective_chunk_size:
                 break
 
         chunk_text = " ".join(current_units).strip()
@@ -197,7 +295,7 @@ def build_chunks(units: list) -> list:
                 + unit_length
             )
 
-            if proposed_length > CHUNK_OVERLAP:
+            if proposed_length > effective_chunk_overlap:
                 # Keep at least the most recent complete unit
                 # when it is larger than the overlap target.
                 if overlap_length == 0:
@@ -217,7 +315,11 @@ def build_chunks(units: list) -> list:
     return chunks
 
 
-def split_text(text: str) -> list:
+def split_text(
+    text: str,
+    chunk_size: int | None = None,
+    chunk_overlap: int | None = None,
+) -> list:
     """
     Main chunking function.
 
@@ -228,21 +330,30 @@ def split_text(text: str) -> list:
     4. Build chunks with sentence-level overlap.
     """
 
-    units = prepare_units(text)
+    units = prepare_units(text, chunk_size=chunk_size)
 
-    return build_chunks(units)
+    return build_chunks(
+        units,
+        chunk_size=chunk_size,
+        chunk_overlap=chunk_overlap,
+    )
 
 
-def create_document_chunks(document: dict) -> list:
+def create_document_chunks(
+    document: dict,
+    chunk_size: int | None = None,
+    chunk_overlap: int | None = None,
+) -> list:
     """
     Generate chunks for every page of a document.
 
-    Preserves source metadata and page-level traceability.
+    Preserves source file, page-level, and extracted section-heading traceability.
     """
 
     document_chunks = []
 
     document_id = document["document_id"]
+    active_section: str | None = None
 
     for page in document["pages"]:
 
@@ -250,7 +361,18 @@ def create_document_chunks(document: dict) -> list:
 
         page_number = page["page_number"]
 
-        page_chunks = split_text(page_text)
+        page_heading = page.get("section_heading") or extract_section_heading(
+            page_text,
+            page_number=page_number,
+            fallback=active_section or f"Page {page_number}",
+        )
+        active_section = page_heading
+
+        page_chunks = split_text(
+            page_text,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+        )
 
         for chunk_index, chunk_text in enumerate(
             page_chunks,
@@ -262,6 +384,15 @@ def create_document_chunks(document: dict) -> list:
                 f"P{page_number:02d}-"
                 f"C{chunk_index:02d}"
             )
+            if chunk_index == 1 and page_heading and not page_heading.startswith("Page "):
+                chunk_heading = page_heading
+            else:
+                chunk_heading = extract_section_heading(
+                    chunk_text,
+                    page_number=page_number,
+                    fallback=active_section or page_heading,
+                )
+            active_section = chunk_heading
 
             document_chunks.append({
 
@@ -274,6 +405,8 @@ def create_document_chunks(document: dict) -> list:
                 "source_file": document["source_file"],
 
                 "page_number": page_number,
+
+                "section_heading": chunk_heading,
 
                 "chunk_index": chunk_index,
 

@@ -230,7 +230,6 @@ export default function ManagerDashboard({
     correctiveActions: propCorrectiveActions,
     onNavigate,
 }: ManagerDashboardProps) {
-<<<<<<< HEAD
     const hasToken = Boolean(getStoredAccessToken())
 
     const [selectedSiteId, setSelectedSiteId] = useState<string>('all')
@@ -1439,7 +1438,8 @@ export default function ManagerDashboard({
                                                 </span>
                                             </td>
                                         </tr>
-                                    ))}
+                                        ))
+                                    )}
                                 </tbody>
                             </table>
                         </div>

@@ -54,13 +54,25 @@ def test_agent_caches_exact_and_semantically_similar_policy_questions(monkeypatc
     agent.api_key = "test-key"
 
     # 1. Cold miss -> calls LLM once
-    r1 = agent.run("Is a hard hat mandatory in the warehouse?", use_cache=True, log_run=False)
+    r1 = agent.run(
+        "Is a hard hat mandatory in the warehouse?",
+        user_id="cache-test-user",
+        company_id="cache-test-company",
+        use_cache=True,
+        log_run=False,
+    )
     assert call_counter["count"] == 1
     assert r1.get("cache_hit") is None
     assert r1["cost"] > 0
 
     # 2. Exact repeat -> 0 LLM calls, $0 cost
-    r2 = agent.run("  is a hard hat mandatory in the warehouse? ", use_cache=True, log_run=False)
+    r2 = agent.run(
+        "  is a hard hat mandatory in the warehouse? ",
+        user_id="cache-test-user",
+        company_id="cache-test-company",
+        use_cache=True,
+        log_run=False,
+    )
     assert call_counter["count"] == 1
     assert r2["cache_hit"] is True
     assert r2["cache_match_type"] == "exact_match"
@@ -70,6 +82,8 @@ def test_agent_caches_exact_and_semantically_similar_policy_questions(monkeypatc
     streamed = []
     r3 = agent.run(
         "Are workers required to wear helmet head protection inside warehouse zones?",
+        user_id="cache-test-user",
+        company_id="cache-test-company",
         use_cache=True,
         log_run=False,
         event_callback=streamed.append,

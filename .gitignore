@@ -47,6 +47,13 @@ weights/
 *.zip
 *.tar.gz
 
+# Explicitly track deployed ResNet-50 and YOLO weights needed at runtime
+!resnet/outputs/
+resnet/outputs/*
+!resnet/outputs/resnet50_best.pth
+!backend/app/weights/
+!backend/app/weights/*.pt
+
 # Environment & Secrets
 .env
 .env.*

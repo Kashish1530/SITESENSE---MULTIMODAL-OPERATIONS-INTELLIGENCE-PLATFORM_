@@ -171,6 +171,7 @@ def test_conversational_agent_generates_evidence_linked_report_and_returns_downl
     agent.api_key = "test-key"
     res = agent.run(
         question=f"Generate a compliance report for inspection {insp_id}",
+        user_id="report-test-admin",
         use_cache=False,
         log_run=False,
     )
@@ -231,30 +232,36 @@ def test_generate_report_handles_prefix_and_missing_inspection(monkeypatch, tmp_
     monkeypatch.setattr(gr_mod.psycopg2, "connect", lambda *_a, **_kw: fake_conn)
     monkeypatch.setattr(gr_mod, "REPORT_OUTPUT_DIR", tmp_path)
 
-    res = registry.execute("generate_report", {"inspection_id": insp_id[:8], "export_pdf": True})
-    assert res["success"] is True
-    assert res["result"]["report_id"] == f"REP-{insp_id[:8].upper()}"
-    assert res["result"]["download_url"].endswith(f"REP-{insp_id[:8].upper()}.pdf")
+    from agentic.security import ToolContext, reset_tool_context, set_tool_context
 
-    # Missing inspection check
-    class _EmptyCur:
-        def execute(self, *_a):
-            return None
+    ctx_token = set_tool_context(ToolContext.create("report-test-admin", "admin", all_sites=True))
+    try:
+        res = registry.execute("generate_report", {"inspection_id": insp_id[:8], "export_pdf": True})
+        assert res["success"] is True
+        assert res["result"]["report_id"] == f"REP-{insp_id[:8].upper()}"
+        assert res["result"]["download_url"].endswith(f"REP-{insp_id[:8].upper()}.pdf")
 
-        def fetchone(self):
-            return None
+        # Missing inspection check
+        class _EmptyCur:
+            def execute(self, *_a):
+                return None
 
-        def close(self):
-            return None
+            def fetchone(self):
+                return None
 
-    class _EmptyConn:
-        def cursor(self, **_kw):
-            return _EmptyCur()
+            def close(self):
+                return None
 
-        def close(self):
-            return None
+        class _EmptyConn:
+            def cursor(self, **_kw):
+                return _EmptyCur()
 
-    monkeypatch.setattr(gr_mod.psycopg2, "connect", lambda *_a, **_kw: _EmptyConn())
-    missing = generate_report("nonexistent-id", export_pdf=False)
-    assert missing["success"] is False
-    assert "not found" in missing["error"].lower()
+            def close(self):
+                return None
+
+        monkeypatch.setattr(gr_mod.psycopg2, "connect", lambda *_a, **_kw: _EmptyConn())
+        missing = generate_report("nonexistent-id", export_pdf=False)
+        assert missing["success"] is False
+        assert "not found" in missing["error"].lower()
+    finally:
+        reset_tool_context(ctx_token)

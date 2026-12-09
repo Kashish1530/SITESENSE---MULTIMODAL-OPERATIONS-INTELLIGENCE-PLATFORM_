@@ -107,7 +107,7 @@ def test_agent_run_emits_live_route_tool_and_progressive_token_events(monkeypatc
     assert reconstructed == result["answer"]
 
 
-def test_streaming_chat_endpoint_emits_sse_tools_tokens_and_persists_audit_run():
+def test_streaming_chat_endpoint_emits_sse_tools_tokens_and_persists_audit_run(client: TestClient):
     db = SessionLocal()
     try:
         user = User(
@@ -125,48 +125,47 @@ def test_streaming_chat_endpoint_emits_sse_tools_tokens_and_persists_audit_run()
     finally:
         db.close()
 
-    with TestClient(app) as client:
-        tok = client.post(
-            "/api/v1/auth/login",
-            json={"email": user_email, "password": "StreamPass123!"},
-        ).json()["access_token"]
+    tok = client.post(
+        "/api/v1/auth/login",
+        json={"email": user_email, "password": "StreamPass123!"},
+    ).json()["access_token"]
 
-        with client.stream(
-            "POST",
-            f"/api/v1/chat/sessions/{session_id}/messages/stream",
-            headers={"Authorization": f"Bearer {tok}"},
-            json={"content": "What does Clause 4.2 say about emergency walkways?"},
-        ) as resp:
-            assert resp.status_code == 200
-            assert "text/event-stream" in resp.headers.get("content-type", "")
-            assert resp.headers.get("cache-control") == "no-cache"
-            raw_sse = "".join(resp.iter_text())
+    with client.stream(
+        "POST",
+        f"/api/v1/chat/sessions/{session_id}/messages/stream",
+        headers={"Authorization": f"Bearer {tok}"},
+        json={"content": "What does Clause 4.2 say about emergency walkways?"},
+    ) as resp:
+        assert resp.status_code == 200
+        assert "text/event-stream" in resp.headers.get("content-type", "")
+        assert resp.headers.get("cache-control") == "no-cache"
+        raw_sse = "".join(resp.iter_text())
 
-        events = _parse_sse_events(raw_sse)
-        event_types = [e["type"] for e in events]
-        assert "status" in event_types
-        assert "route" in event_types
-        assert any(e["type"] == "tool" and e.get("phase") == "start" for e in events)
-        assert any(e["type"] == "tool" and e.get("phase") == "complete" for e in events)
+    events = _parse_sse_events(raw_sse)
+    event_types = [e["type"] for e in events]
+    assert "status" in event_types
+    assert "route" in event_types
+    assert any(e["type"] == "tool" and e.get("phase") == "start" for e in events)
+    assert any(e["type"] == "tool" and e.get("phase") == "complete" for e in events)
 
-        token_chunks = [e["text"] for e in events if e["type"] == "token"]
-        assert len(token_chunks) >= 3
-        streamed_text = "".join(token_chunks)
+    token_chunks = [e["text"] for e in events if e["type"] == "token"]
+    assert len(token_chunks) >= 3
+    streamed_text = "".join(token_chunks)
 
-        assert "citations" in event_types
-        done_evt = next(e for e in events if e["type"] == "done")
-        assert done_evt["assistant_message"]["content"] == streamed_text
-        assert done_evt["audit_run_id"] is not None
+    assert "citations" in event_types
+    done_evt = next(e for e in events if e["type"] == "done")
+    assert done_evt["assistant_message"]["content"] == streamed_text
+    assert done_evt["audit_run_id"] is not None
 
-        # Verify persisted AgentRun exists for audit reconstruction
-        verify_db = SessionLocal()
-        try:
-            persisted = (
-                verify_db.query(AgentRun)
-                .filter(AgentRun.id == uuid.UUID(done_evt["audit_run_id"]))
-                .first()
-            )
-            assert persisted is not None
-            assert persisted.output == streamed_text
-        finally:
-            verify_db.close()
+    # Verify persisted AgentRun exists for audit reconstruction
+    verify_db = SessionLocal()
+    try:
+        persisted = (
+            verify_db.query(AgentRun)
+            .filter(AgentRun.id == uuid.UUID(done_evt["audit_run_id"]))
+            .first()
+        )
+        assert persisted is not None
+        assert persisted.output == streamed_text
+    finally:
+        verify_db.close()

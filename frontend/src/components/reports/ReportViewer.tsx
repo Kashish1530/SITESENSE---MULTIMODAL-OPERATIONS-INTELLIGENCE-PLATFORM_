@@ -242,7 +242,7 @@ export default function ReportViewer({
             }))
             : []
 
-        const dbAnswers = Array.isArray(liveDetail.findings) && liveDetail.findings.length > 0
+        const dbAnswers: InspectionRecord['answers'] = Array.isArray(liveDetail.findings) && liveDetail.findings.length > 0
             ? liveDetail.findings.map((f: any) => ({
                 questionId: f.rule_name || String(f.rule_id),
                 result:

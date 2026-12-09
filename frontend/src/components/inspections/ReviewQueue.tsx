@@ -5,7 +5,6 @@ import {
     ClipboardCheck,
     FileSearch,
     History,
-    LoaderCircle,
     Pencil,
     RefreshCw,
     ScanSearch,

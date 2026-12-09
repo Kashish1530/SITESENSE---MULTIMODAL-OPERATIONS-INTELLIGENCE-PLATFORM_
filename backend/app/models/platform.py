@@ -32,7 +32,7 @@ class PlatformSetting(Base):
     # Super Admin controlled platform governance
     platform_name: Mapped[str] = mapped_column(String(100), default="SiteSense", nullable=False)
     company_admin_invitation_validity_days: Mapped[int] = mapped_column(Integer, default=7, nullable=False)
-    date_format: Mapped[str] = mapped_column(String(20), default="YYYY-MM-DD", nullable=False)
+    date_format: Mapped[str] = mapped_column(String(20), default="DD-MM-YYYY", nullable=False)
     dashboard_density: Mapped[str] = mapped_column(String(30), default="Comfortable", nullable=False)
     notifications: Mapped[Dict[str, Any]] = mapped_column(
         JSON, default=default_platform_notifications, nullable=False
@@ -47,13 +47,13 @@ class PlatformSetting(Base):
     email_alerts_for_critical_hazards: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     audit_retention_days: Mapped[int] = mapped_column(Integer, default=365, nullable=False)
 
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
     updated_by_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("users.user_id", ondelete="SET NULL"),
         nullable=True,
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
     )
 
 

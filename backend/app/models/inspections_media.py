@@ -42,20 +42,6 @@ class Inspection(Base):
         nullable=False,
         doc="Primary UUID identifier (inspection_id)",
     )
-    site_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("sites.site_id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-        doc="Inspected site ID",
-    )
-    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("users.user_id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
-        doc="Uploading field user / inspector",
-    )
     status: Mapped[str] = mapped_column(
         String(50),
         default="pending",
@@ -90,6 +76,21 @@ class Inspection(Base):
         onupdate=datetime.utcnow,
         nullable=False,
         doc="Record last update timestamp in UTC",
+    )
+    # Foreign keys at end of table
+    site_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sites.site_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+        doc="Inspected site ID",
+    )
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        doc="Uploading field user / inspector",
     )
 
     def __init__(self, **kwargs: Any) -> None:
@@ -138,19 +139,6 @@ class Media(Base):
         nullable=False,
         doc="Primary UUID identifier (media_id)",
     )
-    inspection_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("inspections.inspection_id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("sites.site_id", ondelete="CASCADE"),
-        nullable=True,
-        index=True,
-        doc="Site identifier associated with this media asset",
-    )
     filename: Mapped[Optional[str]] = mapped_column(
         "file_name", String(255), nullable=True, default="", doc="Original uploaded filename"
     )
@@ -170,12 +158,6 @@ class Media(Base):
     file_size_bytes: Mapped[Optional[int]] = mapped_column(
         "file_size", Integer, nullable=True, default=0, doc="File size in bytes"
     )
-    uploaded_by: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("users.user_id", ondelete="SET NULL"),
-        nullable=True,
-        doc="User who uploaded this media item",
-    )
     metadata_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(
         "metadata",
         JSONVariant,
@@ -188,6 +170,26 @@ class Media(Base):
         default=datetime.utcnow,
         nullable=False,
         doc="Upload timestamp in UTC",
+    )
+    # Foreign keys at end of table
+    inspection_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("inspections.inspection_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sites.site_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+        doc="Site identifier associated with this media asset",
+    )
+    uploaded_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="SET NULL"),
+        nullable=True,
+        doc="User who uploaded this media item",
     )
 
     def __init__(self, **kwargs: Any) -> None:
@@ -328,12 +330,6 @@ class Job(Base):
         nullable=False,
         doc="Primary UUID identifier (job_id)",
     )
-    inspection_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("inspections.inspection_id", ondelete="CASCADE"),
-        nullable=True,
-        index=True,
-    )
     job_type: Mapped[str] = mapped_column(
         String(50),
         default="inspection_ingestion",
@@ -364,6 +360,13 @@ class Job(Base):
     )
     completed_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True, doc="Job completion timestamp"
+    )
+    # Foreign key at end of table
+    inspection_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("inspections.inspection_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
     )
 
     def __init__(self, **kwargs: Any) -> None:

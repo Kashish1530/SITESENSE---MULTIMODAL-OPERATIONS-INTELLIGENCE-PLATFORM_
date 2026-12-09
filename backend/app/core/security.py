@@ -32,7 +32,6 @@ def create_access_token(
     email: str,
     role: str,
     expires_delta: Optional[timedelta] = None,
-    token_version: int = 0,
 ) -> str:
     """Create a signed short-lived JWT access token."""
     if expires_delta:
@@ -46,7 +45,6 @@ def create_access_token(
         "sub": str(subject),
         "email": email,
         "role": role,
-        "token_version": token_version,
         "type": "access",
         "exp": expire,
         "iat": datetime.now(timezone.utc),

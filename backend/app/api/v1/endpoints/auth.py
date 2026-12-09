@@ -43,7 +43,7 @@ async def login(
     if "application/json" in content_type:
         try:
             body = await request.json()
-            email = body.get("email") or body.get("username")
+            email = body.get("email") or body.get("username") or body.get("identifier")
             password = body.get("password")
         except Exception:
             raise BadRequestError(message="Invalid JSON payload.")
@@ -108,12 +108,7 @@ def get_me(
     current_user: User = Depends(get_current_user),
 ) -> UserSummary:
     """Return authenticated caller identity."""
-    return UserSummary(
-        id=current_user.id,
-        name=current_user.name,
-        email=current_user.email,
-        role=current_user.role,
-    )
+    return AuthService._build_user_summary(current_user)
 
 
 @router.post(

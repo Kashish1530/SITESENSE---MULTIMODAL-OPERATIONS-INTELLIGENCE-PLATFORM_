@@ -6,6 +6,7 @@ import { getActiveTasks } from '../../inspections/taskUtils'
 import TaskPhotoSubmission from './TaskPhotoSubmission'
 import ScreenState from '../common/ScreenState'
 import { useUiState } from '../../contexts/UiStateContext'
+import { formatStandardDateTime } from '../../data/platformSettings'
 
 
 type Props = {
@@ -19,17 +20,7 @@ type Props = {
 }
 
 function formatDueDate(value: string) {
-    const date = new Date(value)
-
-    if (Number.isNaN(date.getTime())) return 'Date not available'
-
-    return date.toLocaleString('en-IN', {
-        day: 'numeric',
-        month: 'short',
-        year: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit',
-    })
+    return formatStandardDateTime(value, 'Date not available')
 }
 
 export default function MyTasks({

@@ -18,6 +18,7 @@ import {
     getReportsApi,
     getStoredAccessToken,
 } from '../../api/client'
+import { formatStandardDateTime } from '../../data/platformSettings'
 import { INSPECTION_TEMPLATES } from '../../data/inspectionData'
 import { DEMO_SITES, type DemoUser } from '../../data/users'
 import type {
@@ -46,19 +47,7 @@ type Props = {
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 function formatDate(value?: string) {
-    if (!value) return '—'
-
-    const date = new Date(value)
-
-    if (Number.isNaN(date.getTime())) return '—'
-
-    return date.toLocaleString('en-IN', {
-        day: 'numeric',
-        month: 'short',
-        year: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit',
-    })
+    return formatStandardDateTime(value)
 }
 
 function getUserName(users: DemoUser[], userId?: string) {

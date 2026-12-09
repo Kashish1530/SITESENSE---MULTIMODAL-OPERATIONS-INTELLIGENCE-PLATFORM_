@@ -504,7 +504,6 @@ class MultiSiteMigrationService:
                     hashed_password=str(u.get("password_hash") or u.get("hashed_password") or hash_password("SiteSense@2026")),
                     full_name=str(u.get("full_name") or u.get("name") or email.split("@")[0]),
                     role=str(u.get("role") or "field"),
-                    site_id=mapped_usite,
                     is_active=bool(u.get("is_active", True)),
                 )
                 target_db.add(target_user)
@@ -512,17 +511,18 @@ class MultiSiteMigrationService:
                 summary["users"] += 1
             user_id_map[raw_uid] = target_user.id
 
-            if default_site_uuid:
+            assign_site = mapped_usite or default_site_uuid
+            if assign_site:
                 has_mem = (
                     target_db.query(SiteMembership)
                     .filter(
                         SiteMembership.user_id == target_user.id,
-                        SiteMembership.site_id == default_site_uuid,
+                        SiteMembership.site_id == assign_site,
                     )
                     .first()
                 )
                 if not has_mem:
-                    target_db.add(SiteMembership(user_id=target_user.id, site_id=default_site_uuid))
+                    target_db.add(SiteMembership(user_id=target_user.id, site_id=assign_site))
 
         # 3. Rules (dedup by rule_name)
         for r in _fetch_rows("rules"):
@@ -853,7 +853,8 @@ class MultiSiteMigrationService:
                         hashed_password=hash_password("SiteSense@2026"),
                         full_name=f"{comp_spec['code']} Site {site_idx} Inspector",
                         role="field",
-                        site_id=site.id,
+                        company_id=company.id,
+                        company_name=company.name,
                         is_active=True,
                     )
                     db.add(site_user)

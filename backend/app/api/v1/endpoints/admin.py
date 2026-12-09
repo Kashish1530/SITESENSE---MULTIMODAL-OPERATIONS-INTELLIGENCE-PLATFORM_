@@ -79,11 +79,26 @@ def create_user(
     return AdminService.create_user(db, payload, admin_user)
 
 
+@router.get(
+    "/users/{user_id}",
+    response_model=AdminUserResponse,
+    summary="Get Single User Details (Admin Only)",
+    description="Returns complete user profile and all database columns for a given user ID.",
+)
+def get_user(
+    user_id: uuid.UUID,
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> AdminUserResponse:
+    """Admin endpoint to inspect a single system user."""
+    return AdminService.get_user(db, user_id)
+
+
 @router.patch(
     "/users/{user_id}",
     response_model=AdminUserResponse,
-    summary="Update User Role or Status (Admin Only)",
-    description="Updates user attributes (role, active state, site assignment). Automatically creates audit trail.",
+    summary="Update User Profile, Role, Site, or Status (Admin Only)",
+    description="Updates user attributes (name, email, password, role, supervision, company_id, site_id, site_ids, gender, address, is_active). Automatically syncs site_memberships, normalized addresses, token_version, and audit trail.",
 )
 def update_user(
     user_id: uuid.UUID,

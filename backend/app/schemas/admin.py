@@ -1,22 +1,56 @@
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 import uuid
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
 
 class AdminUserCreate(BaseModel):
-    name: str = Field(..., min_length=2, max_length=255, description="Full display name")
+    name: Optional[str] = Field(default=None, max_length=255, description="Full display name")
+    first_name: Optional[str] = Field(default=None, max_length=100, description="Given name")
+    last_name: Optional[str] = Field(default=None, max_length=100, description="Family name")
     email: EmailStr = Field(..., description="User unique login email")
     password: str = Field(..., min_length=6, description="Initial password")
     role: str = Field(default="field", description="User role: admin | manager | field | reviewer")
-    site_id: Optional[uuid.UUID] = Field(default=None, description="Initial site assignment")
+    company_id: Optional[uuid.UUID] = Field(default=None, description="Owning tenant company ID")
+    site_id: Optional[uuid.UUID] = Field(default=None, description="Primary single site assignment (for manager/field; NULL for admin/supervisor)")
+    site_ids: Optional[List[uuid.UUID]] = Field(default=None, description="Multi-site membership assignments via site_memberships")
+    supervision: Optional[str] = Field(default=None, max_length=255, description="Manager/supervisor assignment")
+    gender: Optional[str] = Field(default=None, max_length=20, description="Gender identity")
+    is_active: bool = Field(default=True, description="Account active status flag")
+    address: Optional[Dict[str, Any]] = Field(default=None, description="Address object {country, state, city, pincode}")
+    city: Optional[str] = Field(default=None, max_length=100)
+    state: Optional[str] = Field(default=None, max_length=100)
+    country: Optional[str] = Field(default=None, max_length=100)
+    pincode: Optional[str] = Field(default=None, max_length=20)
+
+    @model_validator(mode="after")
+    def _ensure_display_name(self) -> "AdminUserCreate":
+        combined = f"{(self.first_name or '').strip()} {(self.last_name or '').strip()}".strip()
+        resolved = (self.name or "").strip() or combined
+        if len(resolved) < 2:
+            raise ValueError("Either 'name' or 'first_name' must be at least 2 characters.")
+        self.name = resolved
+        return self
 
 
 class AdminUserUpdate(BaseModel):
-    name: Optional[str] = Field(default=None, description="Updated full display name")
+    name: Optional[str] = Field(default=None, max_length=255, description="Updated full display name")
+    first_name: Optional[str] = Field(default=None, max_length=100, description="Updated given name")
+    last_name: Optional[str] = Field(default=None, max_length=100, description="Updated family name")
+    email: Optional[EmailStr] = Field(default=None, description="Updated unique login email")
+    password: Optional[str] = Field(default=None, min_length=6, description="Optional replacement password")
     role: Optional[str] = Field(default=None, description="Updated role: admin | manager | field | reviewer")
     is_active: Optional[bool] = Field(default=None, description="Active status flag")
-    site_id: Optional[uuid.UUID] = Field(default=None, description="Assign site membership")
+    company_id: Optional[uuid.UUID] = Field(default=None, description="Updated company ID")
+    site_id: Optional[uuid.UUID] = Field(default=None, description="Assign or clear primary single site")
+    site_ids: Optional[List[uuid.UUID]] = Field(default=None, description="Replace multi-site memberships")
+    supervision: Optional[str] = Field(default=None, max_length=255, description="Manager/supervisor assignment")
+    gender: Optional[str] = Field(default=None, max_length=20, description="Gender identity")
+    address: Optional[Dict[str, Any]] = Field(default=None, description="Address object {country, state, city, pincode}")
+    city: Optional[str] = Field(default=None, max_length=100)
+    state: Optional[str] = Field(default=None, max_length=100)
+    country: Optional[str] = Field(default=None, max_length=100)
+    pincode: Optional[str] = Field(default=None, max_length=20)
 
 
 class AdminUserResponse(BaseModel):
@@ -27,22 +61,23 @@ class AdminUserResponse(BaseModel):
     last_name: Optional[str] = None
     name: str
     email: str
+    gender: Optional[str] = None
     role: str
     supervision: Optional[str] = None
+    company_id: Optional[uuid.UUID] = None
+    company_name: Optional[str] = None
     site_id: Optional[uuid.UUID] = None
-    gender: Optional[str] = None
-    phone_number: Optional[str] = None
-    is_valid: Optional[bool] = True
-    address: Optional[Dict[str, Any]] = None
-    city: Optional[str] = None
-    state: Optional[str] = None
+    site_ids: List[uuid.UUID] = Field(default_factory=list, description="Assigned site IDs from site_memberships")
+    site_names: List[str] = Field(default_factory=list, description="Assigned site names")
     country: Optional[str] = None
+    state: Optional[str] = None
+    city: Optional[str] = None
     pincode: Optional[str] = None
+    address: Optional[Dict[str, Any]] = None
     is_active: bool
-    site_ids: List[uuid.UUID] = Field(default_factory=list, description="Assigned site IDs")
+    last_login_at: Optional[datetime] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
-    last_login_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -88,7 +123,7 @@ class OrganizationSettingsPayload(BaseModel):
 class AdminPlatformGovernanceSummary(BaseModel):
     platform_name: str = "SiteSense"
     company_admin_invitation_validity_days: int = 7
-    date_format: str = "YYYY-MM-DD"
+    date_format: str = "DD-MM-YYYY"
     dashboard_density: str = "Comfortable"
     notifications: Dict[str, bool] = Field(default_factory=dict)
     updated_at: Optional[datetime] = None

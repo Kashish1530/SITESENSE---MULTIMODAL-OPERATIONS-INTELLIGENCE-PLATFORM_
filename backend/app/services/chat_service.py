@@ -60,8 +60,6 @@ class ChatService:
             user_role = (user.role or "").lower()
             unrestricted = user_role in ("admin", "super_admin", "manager", "supervisor")
             permitted = unrestricted or (
-                getattr(user, "site_id", None) == payload.site_id
-            ) or (
                 db.query(SiteMembership)
                 .filter(
                     SiteMembership.site_id == payload.site_id,

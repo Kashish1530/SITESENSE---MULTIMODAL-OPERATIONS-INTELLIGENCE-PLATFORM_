@@ -105,10 +105,6 @@ class ToolContext:
             if site_ids is not None:
                 sites.update(str(site_id) for site_id in site_ids if site_id)
             else:
-                primary_site = getattr(user, "site_id", None)
-                if primary_site:
-                    sites.add(str(primary_site))
-
                 try:
                     memberships = getattr(user, "site_memberships", None) or ()
                 except Exception:

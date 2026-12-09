@@ -7,6 +7,7 @@ import {
     getStoredAccessToken,
 } from '../../api/client'
 import { INSPECTION_TEMPLATES } from '../../data/inspectionData'
+import { formatStandardDateTime } from '../../data/platformSettings'
 import type { DemoUser } from '../../data/users'
 import type {
     ChecklistAnswer,
@@ -33,19 +34,7 @@ type Props = {
 }
 
 function formatDate(value?: string) {
-    if (!value) return 'Not recorded'
-
-    const date = new Date(value)
-
-    if (Number.isNaN(date.getTime())) return 'Not recorded'
-
-    return date.toLocaleString('en-IN', {
-        day: 'numeric',
-        month: 'short',
-        year: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit',
-    })
+    return formatStandardDateTime(value, 'Not recorded')
 }
 
 function Section({

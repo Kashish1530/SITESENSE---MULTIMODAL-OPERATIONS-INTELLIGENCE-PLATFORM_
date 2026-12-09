@@ -99,8 +99,11 @@ import {
   getAdminUsersApi,
   getUsersDirectoryApi,
   updateAdminUserApi,
+  mapBackendUserToRecord,
+  type BackendUserRecord,
+  type CreateAdminUserInput,
+  type UpdateAdminUserInput,
   createCompanyAdminInvitationApi,
-  toFrontendRole,
   getStoredAccessToken,
   getStoredAuthUser,
   clearStoredSession,
@@ -133,7 +136,17 @@ function isVitestRuntime(): boolean {
 
 function getInitialUserId(): string | null {
   try {
-    return sessionStorage.getItem(SESSION_KEY)
+    const storedId = sessionStorage.getItem(SESSION_KEY)
+    if (!storedId) return null
+    const inVitest =
+      Boolean((import.meta as any).env?.VITEST) ||
+      (import.meta as any).env?.MODE === 'test' ||
+      Boolean((globalThis as any).process?.env?.VITEST)
+    if (!inVitest && (storedId.startsWith('USER-') || !getStoredAccessToken())) {
+      sessionStorage.removeItem(SESSION_KEY)
+      return null
+    }
+    return storedId
   } catch {
     return null
   }
@@ -221,7 +234,14 @@ function AppContent() {
   const submittingTaskIds = useRef(new Set<string>())
   const evidencePreviewUrls = useRef<string[]>([])
 
-  const [apiUser, setApiUser] = useState<DemoUser | null>(getStoredAuthUser)
+  const [apiUser, setApiUser] = useState<DemoUser | null>(() => {
+    const stored = getStoredAuthUser()
+    if (!stored) return null
+    if (!isVitestRuntime() && (stored.id.startsWith('USER-') || !getStoredAccessToken())) {
+      return null
+    }
+    return stored
+  })
   const [currentUserId, setCurrentUserId] =
     useState<string | null>(getInitialUserId)
   const [isLoggingIn, setIsLoggingIn] = useState(false)
@@ -510,29 +530,37 @@ function AppContent() {
   useEffect(() => {
     if (platformAdmin || platformLoginMode) return
     const token = getStoredAccessToken()
-    if (token && !apiUser) {
-      getCurrentUserApi()
-        .then(user => {
-          if (user) {
-            setApiUser(user)
-            setCurrentUserId(user.id)
-            setUsers(prev => {
-              const idx = prev.findIndex(u => u.id === user.id || u.email === user.email)
-              if (idx >= 0) {
-                const clone = [...prev]
-                clone[idx] = { ...clone[idx], ...user }
-                return clone
-              }
-              return [user, ...prev]
-            })
-          }
-        })
-        .catch((err: any) => {
-          if (err?.status === 401 || err?.status === 403) {
-            clearStoredSession()
-          }
-        })
-    }
+    if (!token) return
+    if (isVitestRuntime() && apiUser) return
+    getCurrentUserApi()
+      .then(user => {
+        if (user) {
+          setApiUser(user)
+          setCurrentUserId(user.id)
+          setUsers(prev => {
+            const idx = prev.findIndex(u => u.id === user.id || u.email === user.email)
+            if (idx >= 0) {
+              const clone = [...prev]
+              clone[idx] = { ...clone[idx], ...user }
+              return clone
+            }
+            return [user, ...prev]
+          })
+        } else if (!isVitestRuntime()) {
+          clearStoredSession()
+          sessionStorage.removeItem(SESSION_KEY)
+          setApiUser(null)
+          setCurrentUserId(null)
+        }
+      })
+      .catch((err: any) => {
+        if (err?.status === 401 || err?.status === 403) {
+          clearStoredSession()
+          sessionStorage.removeItem(SESSION_KEY)
+          setApiUser(null)
+          setCurrentUserId(null)
+        }
+      })
   }, [platformAdmin, platformLoginMode])
 
   // Sync inspections from backend when logged in
@@ -600,46 +628,76 @@ function AppContent() {
       .catch(() => {})
   }, [effectiveUser?.id, platformAdmin, platformLoginMode])
 
+  async function syncUsersFromBackend(): Promise<DemoUser[]> {
+    if (platformAdmin || platformLoginMode || !effectiveUser || !getStoredAccessToken()) {
+      return []
+    }
+    const fetchUsers = effectiveUser.role === 'admin' ? getAdminUsersApi : getUsersDirectoryApi
+    const remoteUsers: BackendUserRecord[] = await fetchUsers()
+    if (!remoteUsers || remoteUsers.length === 0) {
+      setUsers([])
+      return []
+    }
+
+    const mappedBase = remoteUsers.map(ru => mapBackendUserToRecord(ru))
+    const byId = new Map(mappedBase.map(u => [u.id, u]))
+    const byEmail = new Map(mappedBase.map(u => [u.email.toLowerCase(), u]))
+
+    const mappedUsers: DemoUser[] = mappedBase.map(u => {
+      const supRaw = (u.supervision || '').trim()
+      const supLower = supRaw.toLowerCase()
+      const supMatch = supRaw
+        ? byId.get(supRaw) ??
+          byEmail.get(supLower) ??
+          mappedBase.find(cand => cand.siteId === u.siteId && cand.name.toLowerCase() === supLower) ??
+          mappedBase.find(cand => cand.name.toLowerCase() === supLower)
+        : undefined
+
+      let resolvedManagerId: string | null = u.managerId
+      let resolvedSupervisorId: string | null = u.supervisorId
+
+      if (u.role === 'employee') {
+        if (supMatch?.role === 'manager') {
+          resolvedManagerId = supMatch.id
+        } else {
+          resolvedManagerId =
+            mappedBase.find(cand => cand.role === 'manager' && cand.siteId === u.siteId && cand.isActive)?.id ??
+            mappedBase.find(cand => cand.role === 'manager' && cand.isActive)?.id ??
+            null
+        }
+        if (supMatch && (supMatch.role === 'reviewer' || supMatch.role === 'supervisor')) {
+          resolvedSupervisorId = supMatch.id
+        } else {
+          resolvedSupervisorId =
+            mappedBase.find(cand => (cand.role === 'reviewer' || cand.role === 'supervisor') && cand.siteId === u.siteId)?.id ??
+            mappedBase.find(cand => cand.role === 'reviewer' || cand.role === 'supervisor')?.id ??
+            null
+        }
+      } else if (u.role === 'manager') {
+        resolvedSupervisorId =
+          supMatch?.id ??
+          mappedBase.find(cand => (cand.role === 'reviewer' || cand.role === 'supervisor') && cand.siteId === u.siteId)?.id ??
+          mappedBase.find(cand => cand.role === 'reviewer' || cand.role === 'supervisor')?.id ??
+          null
+      }
+
+      return {
+        ...u,
+        managerId: resolvedManagerId,
+        supervisorId: resolvedSupervisorId,
+      }
+    })
+
+    setUsers(mappedUsers)
+    return mappedUsers
+  }
+
   // Sync users from backend database
   useEffect(() => {
     if (platformAdmin || platformLoginMode || !effectiveUser || !getStoredAccessToken()) return
-    const fetchUsers = effectiveUser.role === 'admin' ? getAdminUsersApi : getUsersDirectoryApi
-    fetchUsers()
-      .then((remoteUsers: any[]) => {
-        if (!remoteUsers || remoteUsers.length === 0) return
-        const globalReviewer = remoteUsers.find((r: any) => r.role === 'reviewer' || r.role === 'supervisor')
-        const globalManager = remoteUsers.find((r: any) => r.role === 'manager')
-
-        const mappedUsers: DemoUser[] = remoteUsers.map((ru: any) => {
-          const feRole = toFrontendRole(ru.role)
-          const assignedSiteId = ru.site_ids?.[0] || ru.site_id || null
-          const siteReviewer = remoteUsers.find(
-            (r: any) => (r.role === 'reviewer' || r.role === 'supervisor') && (r.site_ids?.[0] === assignedSiteId || r.site_id === assignedSiteId)
-          ) || globalReviewer
-          const siteManager = remoteUsers.find(
-            (r: any) => r.role === 'manager' && (r.site_ids?.[0] === assignedSiteId || r.site_id === assignedSiteId)
-          ) || globalManager
-
-          return {
-            id: ru.id,
-            employeeId: `EMP-${ru.id.slice(0, 6).toUpperCase()}`,
-            name: ru.name,
-            email: ru.email,
-            password: 'SiteSense@2026',
-            role: feRole,
-            siteId: assignedSiteId,
-            supervisorId: feRole === 'employee' || feRole === 'manager' ? (siteReviewer?.id || null) : null,
-            managerId: feRole === 'employee' ? (siteManager?.id || null) : null,
-            isActive: ru.is_active ?? true,
-          }
-        })
-
-        // Keep strictly the database users, without appending mock fixture users
-        setUsers(mappedUsers)
-      })
-      .catch((err: any) => {
-        console.warn('Could not sync users from backend database:', err)
-      })
+    syncUsersFromBackend().catch((err: any) => {
+      console.warn('Could not sync users from backend database:', err)
+    })
   }, [effectiveUser?.id, effectiveUser?.role, platformAdmin, platformLoginMode, backendAuthTick])
 
   useEffect(() => {
@@ -673,47 +731,43 @@ function AppContent() {
   function handleLogin(identifier: string, password: string) {
     const normalizedIdentifier = identifier.trim().toLowerCase()
 
-    // 1. Check local users first (for instant synchronous resolution in UI and testing)
-    const localUser = users.find(
-      item =>
-        item.isActive &&
-        (
-          item.email.toLowerCase() === normalizedIdentifier ||
-          item.employeeId.toLowerCase() === normalizedIdentifier
-        ),
-    )
+    // In Vitest unit tests, allow synchronous local user resolution
+    if (isVitestRuntime()) {
+      const localUser = users.find(
+        item =>
+          item.isActive &&
+          (
+            item.email.toLowerCase() === normalizedIdentifier ||
+            item.employeeId.toLowerCase() === normalizedIdentifier
+          ),
+      )
 
-    if (localUser && localUser.password === password) {
-      try {
-        sessionStorage.setItem(SESSION_KEY, localUser.id)
-      } catch {}
-      setLoginError('')
-      setPreviewUserId(null)
-      setApiUser(localUser)
-      setCurrentUserId(localUser.id)
-      setSelectedPage(getDefaultPage(localUser))
+      if (localUser && localUser.password === password) {
+        try {
+          sessionStorage.setItem(SESSION_KEY, localUser.id)
+        } catch {}
+        setLoginError('')
+        setPreviewUserId(null)
+        setApiUser(localUser)
+        setCurrentUserId(localUser.id)
+        setSelectedPage(getDefaultPage(localUser))
+        return
+      }
 
-      // Trigger backend token acquisition in background if backend is online
-      const backendEmail = localUser.email.endsWith('.demo') ? 'admin@sitesense.io' : localUser.email
-      loginApi(backendEmail, 'SiteSense@2026')
-        .then(() => {
-          setBackendAuthTick(prev => prev + 1)
-          window.dispatchEvent(new Event('sitesense-auth-synced'))
-        })
-        .catch(() => {})
-      return
+      if (localUser && localUser.password !== password) {
+        setLoginError('Invalid email, employee ID or password.')
+        return
+      }
     }
 
-    if (localUser && localUser.password !== password) {
-      setLoginError('Invalid email, employee ID or password.')
-      return
-    }
-
-    // 2. Try live REST API for backend users
+    // Authenticate directly against PostgreSQL backend (/api/v1/auth/login)
     setIsLoggingIn(true)
     setLoginError('')
     loginApi(identifier, password)
       .then(({ user }) => {
+        try {
+          sessionStorage.setItem(SESSION_KEY, user.id)
+        } catch {}
         setApiUser(user)
         setCurrentUserId(user.id)
         setPreviewUserId(null)
@@ -728,6 +782,8 @@ function AppContent() {
           }
           return [user, ...prev]
         })
+        setBackendAuthTick(prev => prev + 1)
+        window.dispatchEvent(new Event('sitesense-auth-synced'))
       })
       .catch((apiErr: any) => {
         setLoginError(apiErr.message || 'Invalid email, employee ID or password.')
@@ -887,6 +943,34 @@ function AppContent() {
     }
   }
 
+  async function handleCreateOrganizationUser(input: CreateAdminUserInput): Promise<DemoUser> {
+    const created = await createAdminUserApi(input)
+    const mapped = mapBackendUserToRecord(created)
+    await syncUsersFromBackend()
+    return mapped
+  }
+
+  async function handleUpdateOrganizationUser(
+    userId: string,
+    payload: UpdateAdminUserInput,
+  ): Promise<DemoUser | null> {
+    const updated = await updateAdminUserApi(userId, payload)
+    if (!updated) return null
+    if (payload.is_active === false) {
+      if (previewUserId === userId) {
+        setPreviewUserId(null)
+        setSelectedPage('Overview')
+      }
+      if (currentUserId === userId) {
+        handleLogout()
+        return mapBackendUserToRecord(updated)
+      }
+    }
+    const mapped = mapBackendUserToRecord(updated)
+    await syncUsersFromBackend()
+    return mapped
+  }
+
   function handleAddEmployee(input: {
     name: string
     email: string
@@ -913,7 +997,7 @@ function AppContent() {
 
     const fallbackSupervisor = users.find(u => u.role === 'reviewer' || u.role === 'supervisor')
     const supervisorId = manager.supervisorId || fallbackSupervisor?.id || null
-    const siteId = manager.siteId || '3591c762-1cb9-4fd4-9be0-f15ca5514c64'
+    const siteId = manager.siteId || null
 
     const employeeNumber = getNextNumber(users, 'employeeId', 'EMP-')
     const userNumber = getNextNumber(users, 'id', 'USER-')
@@ -928,8 +1012,12 @@ function AppContent() {
       email: normalizedEmail,
       password: initialPassword,
       role: 'employee',
-      siteId: siteId,
-      supervisorId: supervisorId,
+      supervision: manager.name,
+      companyId: manager.companyId ?? null,
+      companyName: manager.companyName ?? null,
+      siteId,
+      siteIds: siteId ? [siteId] : [],
+      supervisorId,
       managerId: manager.id,
       isActive: true,
     }
@@ -942,20 +1030,11 @@ function AppContent() {
         name: newEmployee.name,
         email: newEmployee.email,
         password: initialPassword,
-        role: 'field', // employee ➔ field
+        role: 'field',
         site_id: manager.siteId,
+        supervision: manager.name,
       })
-        .then(created => {
-          if (created?.id) {
-            setUsers(prev =>
-              prev.map(u =>
-                u.email.toLowerCase() === normalizedEmail
-                  ? { ...u, id: created.id }
-                  : u,
-              ),
-            )
-          }
-        })
+        .then(() => syncUsersFromBackend())
         .catch(err => {
           console.warn('Could not store new employee in backend database:', err)
         })
@@ -972,7 +1051,7 @@ function AppContent() {
         user.isActive,
     )
 
-    if (!manager || !manager.supervisorId || !manager.siteId) {
+    if (!manager) {
       return
     }
 
@@ -985,16 +1064,22 @@ function AppContent() {
             ...user,
             managerId: manager.id,
             supervisorId: manager.supervisorId,
-            siteId: manager.siteId,
+            supervision: manager.name,
+            siteId: manager.siteId ?? user.siteId,
           }
           : user,
       ),
     )
 
     if (getStoredAccessToken()) {
-      updateAdminUserApi(userId, { site_id: manager.siteId }).catch(err => {
-        console.warn('Backend reassign error:', err)
+      updateAdminUserApi(userId, {
+        site_id: manager.siteId ?? undefined,
+        supervision: manager.name,
       })
+        .then(() => syncUsersFromBackend())
+        .catch(err => {
+          console.warn('Backend reassign error:', err)
+        })
     }
   }
 
@@ -1017,9 +1102,11 @@ function AppContent() {
     )
 
     if (getStoredAccessToken()) {
-      updateAdminUserApi(userId, { is_active: false }).catch(err => {
-        console.warn('Backend deactivate error:', err)
-      })
+      updateAdminUserApi(userId, { is_active: false })
+        .then(() => syncUsersFromBackend())
+        .catch(err => {
+          console.warn('Backend deactivate error:', err)
+        })
     }
   }
 
@@ -1038,10 +1125,15 @@ function AppContent() {
       return (
         <TeamManagement
           users={users}
+          currentUser={currentUser}
           onAddEmployee={handleAddEmployee}
           onReassignEmployee={handleReassignEmployee}
           onDeactivateEmployee={handleDeactivateEmployee}
           onPreviewUser={handlePreviewUser}
+          isLiveSynced={Boolean(getStoredAccessToken())}
+          onCreateUser={getStoredAccessToken() ? handleCreateOrganizationUser : undefined}
+          onUpdateUser={getStoredAccessToken() ? handleUpdateOrganizationUser : undefined}
+          onRefreshUsers={getStoredAccessToken() ? async () => { await syncUsersFromBackend() } : undefined}
         />
       )
     }

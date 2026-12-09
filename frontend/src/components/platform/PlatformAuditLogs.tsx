@@ -12,7 +12,7 @@ import { formatPlatformDateTime, type PlatformDateFormat } from '../../data/plat
 type PlatformAuditLogsProps = { events: PlatformAuditEvent[]; dateFormat?: PlatformDateFormat; isSynced?: boolean }
 type CategoryFilter = 'all' | PlatformAuditCategory
 
-export default function PlatformAuditLogs({ events, dateFormat = 'YYYY-MM-DD', isSynced = false }: PlatformAuditLogsProps) {
+export default function PlatformAuditLogs({ events, dateFormat = 'DD-MM-YYYY', isSynced = false }: PlatformAuditLogsProps) {
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState<CategoryFilter>('all')
   const [action, setAction] = useState('all')

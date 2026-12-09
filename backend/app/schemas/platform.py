@@ -37,7 +37,7 @@ class PlatformNotificationPreferencesSchema(BaseModel):
 class PlatformSettingsPayload(BaseModel):
     platformName: str = Field(..., min_length=1, max_length=60)
     companyAdminInvitationValidityDays: int = Field(..., ge=1, le=30)
-    dateFormat: Literal["DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD"] = "YYYY-MM-DD"
+    dateFormat: Literal["DD-MM-YYYY", "DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD"] = "DD-MM-YYYY"
     dashboardDensity: Literal["Comfortable", "Compact"] = "Comfortable"
     notifications: PlatformNotificationPreferencesSchema = Field(
         default_factory=PlatformNotificationPreferencesSchema
@@ -46,7 +46,7 @@ class PlatformSettingsPayload(BaseModel):
 
 class PlatformPublicConfigResponse(BaseModel):
     platformName: str = "SiteSense"
-    dateFormat: Literal["DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD"] = "YYYY-MM-DD"
+    dateFormat: Literal["DD-MM-YYYY", "DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD"] = "DD-MM-YYYY"
     dashboardDensity: Literal["Comfortable", "Compact"] = "Comfortable"
 
 

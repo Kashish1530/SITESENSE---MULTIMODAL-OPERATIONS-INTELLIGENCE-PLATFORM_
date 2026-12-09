@@ -19,6 +19,7 @@ import {
     type BackendReviewQueueItem,
     type BackendReviewRecord,
 } from '../../api/client'
+import { formatStandardDateTime } from '../../data/platformSettings'
 import type { DemoUser } from '../../data/users'
 import {
     approveInspection,
@@ -60,16 +61,7 @@ type AiItemFilter = 'all' | 'extraction' | 'detection' | 'finding'
 type InspectionFilter = 'All' | 'Pending' | 'Under Review'
 
 function formatDate(value?: string | null) {
-    if (!value) return '—'
-    const date = new Date(value)
-    if (Number.isNaN(date.getTime())) return '—'
-    return date.toLocaleString('en-IN', {
-        day: 'numeric',
-        month: 'short',
-        year: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit',
-    })
+    return formatStandardDateTime(value)
 }
 
 function getUserName(users: DemoUser[], userId?: string) {

@@ -5,6 +5,7 @@ import {
   getStoredAccessToken,
   type BackendAuditLogEntry,
 } from '../../api/client'
+import { formatStandardDateTime } from '../../data/platformSettings'
 
 export default function AdminAuditLogs() {
   const [logs, setLogs] = useState<BackendAuditLogEntry[]>([])
@@ -130,7 +131,7 @@ export default function AdminAuditLogs() {
                 {filteredLogs.map((entry) => (
                   <tr key={entry.id} className="hover:bg-slate-50/70">
                     <td className="whitespace-nowrap px-6 py-3 text-xs text-slate-500">
-                      {new Date(entry.created_at).toLocaleString()}
+                      {formatStandardDateTime(entry.created_at)}
                     </td>
                     <td className="px-4 py-3">
                       <span className="rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700">

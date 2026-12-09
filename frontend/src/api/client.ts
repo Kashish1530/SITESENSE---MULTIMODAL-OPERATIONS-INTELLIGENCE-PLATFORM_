@@ -261,6 +261,104 @@ export async function apiFetch<T>(
 // AUTH API
 // ==========================================
 
+export function formatUserCode(id: string, role: string, serialNo?: number | null): string {
+  if (serialNo != null && Number.isFinite(serialNo)) {
+    const r = (role || '').toLowerCase()
+    const prefix = r === 'admin' ? 'ADM' : r === 'manager' ? 'MGR' : r === 'reviewer' || r === 'supervisor' ? 'REV' : 'EMP'
+    return `${prefix}-${String(serialNo).padStart(3, '0')}`
+  }
+  return `EMP-${String(id).slice(0, 6).toUpperCase()}`
+}
+
+export interface BackendUserRecord {
+  id: string
+  user_id?: string | null
+  serial_no?: number | null
+  first_name?: string | null
+  last_name?: string | null
+  name: string
+  email: string
+  role: string
+  supervision?: string | null
+  company_id?: string | null
+  company_name?: string | null
+  site_id?: string | null
+  site_ids?: string[]
+  site_names?: string[]
+  gender?: string | null
+  is_active?: boolean
+  address?: {
+    city?: string
+    state?: string
+    country?: string
+    pincode?: string
+  } | null
+  city?: string | null
+  state?: string | null
+  country?: string | null
+  pincode?: string | null
+  created_at?: string | null
+  updated_at?: string | null
+  last_login_at?: string | null
+  sites?: Array<{ id: string; name: string }>
+}
+
+export function mapBackendUserToRecord(
+  ru: BackendUserRecord,
+  stored?: DemoUser | null,
+): DemoUser {
+  const frontendRole = toFrontendRole(ru.role)
+  const siteId = ru.site_id !== undefined ? ru.site_id : (stored?.siteId ?? null)
+  const siteIds = Array.isArray(ru.site_ids)
+    ? ru.site_ids
+    : Array.isArray(ru.sites)
+      ? ru.sites.map(s => s.id)
+      : siteId
+        ? [siteId]
+        : []
+  const siteNames = Array.isArray(ru.site_names)
+    ? ru.site_names
+    : Array.isArray(ru.sites)
+      ? ru.sites.map(s => s.name)
+      : stored?.siteNames ?? []
+  const addr = ru.address ?? (
+    ru.city || ru.state || ru.country || ru.pincode
+      ? {
+          ...(ru.city ? { city: ru.city } : {}),
+          ...(ru.state ? { state: ru.state } : {}),
+          ...(ru.country ? { country: ru.country } : {}),
+          ...(ru.pincode ? { pincode: ru.pincode } : {}),
+        }
+      : stored?.address ?? null
+  )
+
+  return {
+    id: ru.id,
+    employeeId: formatUserCode(ru.id, ru.role, ru.serial_no),
+    serialNo: ru.serial_no ?? stored?.serialNo ?? null,
+    firstName: ru.first_name ?? stored?.firstName ?? null,
+    lastName: ru.last_name ?? stored?.lastName ?? null,
+    name: ru.name,
+    email: ru.email,
+    password: '',
+    role: frontendRole,
+    supervision: ru.supervision ?? stored?.supervision ?? null,
+    companyId: ru.company_id ?? stored?.companyId ?? null,
+    companyName: ru.company_name ?? stored?.companyName ?? null,
+    siteId,
+    siteIds,
+    siteNames,
+    supervisorId: stored?.supervisorId ?? null,
+    managerId: stored?.managerId ?? null,
+    gender: ru.gender ?? stored?.gender ?? null,
+    address: addr,
+    isActive: ru.is_active ?? true,
+    createdAt: ru.created_at ?? stored?.createdAt ?? null,
+    updatedAt: ru.updated_at ?? stored?.updatedAt ?? null,
+    lastLoginAt: ru.last_login_at ?? stored?.lastLoginAt ?? null,
+  }
+}
+
 export async function loginApi(
   identifier: string,
   password: string,
@@ -274,30 +372,13 @@ export async function loginApi(
     token: string
     access_token: string
     refresh_token: string
-    user: {
-      id: string
-      name: string
-      email: string
-      role: string
-    }
+    user: BackendUserRecord
   }>('/auth/login', {
     method: 'POST',
     body: JSON.stringify(payload),
   })
 
-  const frontendRole = toFrontendRole(data.user.role)
-  const mappedUser: DemoUser = {
-    id: data.user.id,
-    employeeId: `EMP-${data.user.id.slice(0, 6).toUpperCase()}`,
-    name: data.user.name,
-    email: data.user.email,
-    password: '',
-    role: frontendRole,
-    siteId: null,
-    supervisorId: null,
-    managerId: null,
-    isActive: true,
-  }
+  const mappedUser = mapBackendUserToRecord(data.user)
 
   setStoredSession(data.access_token || data.token, data.refresh_token, mappedUser)
   return { user: mappedUser, token: data.access_token || data.token }
@@ -315,29 +396,9 @@ export async function logoutApi(): Promise<void> {
 
 export async function getCurrentUserApi(): Promise<DemoUser | null> {
   try {
-    const data = await apiFetch<{
-      id: string
-      name: string
-      email: string
-      role: string
-      sites?: Array<{ id: string; name: string }>
-    }>('/auth/me')
-
-    const frontendRole = toFrontendRole(data.role)
+    const data = await apiFetch<BackendUserRecord>('/auth/me')
     const stored = getStoredAuthUser()
-    const mappedUser: DemoUser = {
-      id: data.id,
-      employeeId: stored?.employeeId || `EMP-${data.id.slice(0, 6).toUpperCase()}`,
-      name: data.name,
-      email: data.email,
-      password: '',
-      role: frontendRole,
-      siteId: data.sites?.[0]?.id || stored?.siteId || null,
-      supervisorId: stored?.supervisorId || null,
-      managerId: stored?.managerId || null,
-      isActive: true,
-    }
-    return mappedUser
+    return mapBackendUserToRecord(data, stored)
   } catch {
     return null
   }
@@ -353,6 +414,9 @@ export interface ApiSite {
   type: string
   location: string
   active: boolean
+  company_id?: string | null
+  company_name?: string | null
+  user_id?: string | null
   total_inspections?: number
 }
 
@@ -366,6 +430,9 @@ export async function getSitesApi(): Promise<DemoSite[]> {
     type: s.type,
     location: s.location,
     active: s.active,
+    companyId: s.company_id ?? null,
+    companyName: s.company_name ?? null,
+    userId: s.user_id ?? null,
   }))
 }
 
@@ -1131,36 +1198,72 @@ export function getReportDownloadUrl(reportId: string): string {
 // ==========================================
 
 export interface CreateAdminUserInput {
-  name: string
+  name?: string
+  first_name?: string
+  last_name?: string
   email: string
   password?: string
   role?: string
+  company_id?: string | null
   site_id?: string | null
+  site_ids?: string[]
+  supervision?: string | null
+  gender?: string | null
+  is_active?: boolean
+  address?: {
+    city?: string
+    state?: string
+    country?: string
+    pincode?: string
+  } | null
+  city?: string
+  state?: string
+  country?: string
+  pincode?: string
 }
 
-export async function createAdminUserApi(input: CreateAdminUserInput): Promise<any> {
+export async function createAdminUserApi(input: CreateAdminUserInput): Promise<BackendUserRecord> {
   const backendRole = input.role ? toBackendRole(input.role as any) : 'field'
-  const isUuid = input.site_id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.site_id)
+  const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+  const isUuid = Boolean(input.site_id && uuidRe.test(input.site_id))
 
-  return await apiFetch<any>('/admin/users', {
+  const bodyPayload: Record<string, unknown> = {
+    email: input.email.trim().toLowerCase(),
+    password: input.password || 'SiteSense@2026',
+    role: backendRole,
+    site_id: isUuid ? input.site_id : null,
+  }
+  if (input.company_id !== undefined) bodyPayload.company_id = input.company_id && uuidRe.test(input.company_id) ? input.company_id : null
+  if (Array.isArray(input.site_ids)) bodyPayload.site_ids = input.site_ids.filter(id => uuidRe.test(id))
+  if (input.name !== undefined) bodyPayload.name = input.name.trim()
+  if (input.first_name !== undefined) bodyPayload.first_name = input.first_name.trim()
+  if (input.last_name !== undefined) bodyPayload.last_name = input.last_name.trim()
+  if (input.supervision !== undefined) bodyPayload.supervision = input.supervision
+  if (input.gender !== undefined) bodyPayload.gender = input.gender
+  if (input.is_active !== undefined) bodyPayload.is_active = input.is_active
+  if (input.address !== undefined) bodyPayload.address = input.address
+  if (input.city !== undefined) bodyPayload.city = input.city
+  if (input.state !== undefined) bodyPayload.state = input.state
+  if (input.country !== undefined) bodyPayload.country = input.country
+  if (input.pincode !== undefined) bodyPayload.pincode = input.pincode
+
+  return await apiFetch<BackendUserRecord>('/admin/users', {
     method: 'POST',
-    body: JSON.stringify({
-      name: input.name.trim(),
-      email: input.email.trim().toLowerCase(),
-      password: input.password || 'SiteSense@2026',
-      role: backendRole,
-      site_id: isUuid ? input.site_id : undefined,
-    }),
+    body: JSON.stringify(bodyPayload),
   })
 }
 
-export async function getAdminUsersApi(): Promise<any[]> {
-  const data = await apiFetch<any>('/admin/users')
+export async function getAdminUsersApi(limit = 100): Promise<BackendUserRecord[]> {
+  const data = await apiFetch<any>(`/admin/users?limit=${limit}`)
   return Array.isArray(data) ? data : (data?.items || [])
 }
 
-export async function getUsersDirectoryApi(): Promise<any[]> {
-  const data = await apiFetch<any>('/admin/directory')
+export async function getAdminUserApi(userId: string): Promise<BackendUserRecord> {
+  return await apiFetch<BackendUserRecord>(`/admin/users/${encodeURIComponent(userId)}`)
+}
+
+export async function getUsersDirectoryApi(): Promise<BackendUserRecord[]> {
+  const data = await apiFetch<any>('/admin/directory?limit=200')
   return Array.isArray(data) ? data : (data?.items || [])
 }
 
@@ -1377,16 +1480,46 @@ export async function getReviewHistoryApi(limit = 50): Promise<BackendReviewReco
   return Array.isArray(data) ? data : (data?.items || [])
 }
 
+export interface UpdateAdminUserInput {
+  name?: string
+  first_name?: string
+  last_name?: string
+  email?: string
+  password?: string
+  role?: string
+  is_active?: boolean
+  company_id?: string | null
+  site_id?: string | null
+  site_ids?: string[]
+  supervision?: string | null
+  gender?: string | null
+  address?: {
+    city?: string
+    state?: string
+    country?: string
+    pincode?: string
+  } | null
+  city?: string | null
+  state?: string | null
+  country?: string | null
+  pincode?: string | null
+}
+
 export async function updateAdminUserApi(
   userId: string,
-  payload: { is_active?: boolean; role?: string; site_id?: string },
-): Promise<any> {
+  payload: UpdateAdminUserInput,
+): Promise<BackendUserRecord | null> {
   const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId)
   if (!isUuid) return null
 
-  return await apiFetch<any>(`/admin/users/${userId}`, {
+  const normalizedPayload: Record<string, unknown> = { ...payload }
+  if (typeof payload.role === 'string') {
+    normalizedPayload.role = toBackendRole(payload.role as any)
+  }
+
+  return await apiFetch<BackendUserRecord>(`/admin/users/${userId}`, {
     method: 'PATCH',
-    body: JSON.stringify(payload),
+    body: JSON.stringify(normalizedPayload),
   })
 }
 
@@ -1729,7 +1862,7 @@ export interface BackendOrganizationSettings {
 export interface BackendPlatformGovernanceSummary {
   platform_name: string
   company_admin_invitation_validity_days: number
-  date_format: 'DD/MM/YYYY' | 'MM/DD/YYYY' | 'YYYY-MM-DD'
+  date_format: 'DD-MM-YYYY' | 'DD/MM/YYYY' | 'MM/DD/YYYY' | 'YYYY-MM-DD'
   dashboard_density: 'Comfortable' | 'Compact'
   notifications: {
     platformActivity: boolean
@@ -1764,7 +1897,7 @@ export async function saveOrganizationSettingsApi(
 
 export async function getPublicPlatformConfigApi(): Promise<{
   platformName: string
-  dateFormat: 'DD/MM/YYYY' | 'MM/DD/YYYY' | 'YYYY-MM-DD'
+  dateFormat: 'DD-MM-YYYY' | 'DD/MM/YYYY' | 'MM/DD/YYYY' | 'YYYY-MM-DD'
   dashboardDensity: 'Comfortable' | 'Compact'
 }> {
   return await apiFetch('/platform/public-config')

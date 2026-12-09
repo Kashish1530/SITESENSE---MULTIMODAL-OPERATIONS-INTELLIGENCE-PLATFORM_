@@ -36,6 +36,7 @@ import {
     markNotificationReadApi,
     type BackendNotification,
 } from '../../api/client'
+import { formatStandardDateTime } from '../../data/platformSettings'
 
 type HeaderProps = {
     onMenuClick: () => void
@@ -71,7 +72,7 @@ function formatTimeAgo(iso: string | null) {
     if (diffMins < 60) return `${diffMins}m ago`
     const diffHours = Math.floor(diffMins / 60)
     if (diffHours < 24) return `${diffHours}h ago`
-    return dt.toLocaleDateString()
+    return formatStandardDateTime(dt)
 }
 
 export default function Header({

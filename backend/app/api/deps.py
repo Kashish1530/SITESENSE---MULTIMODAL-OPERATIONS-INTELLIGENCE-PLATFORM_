@@ -50,12 +50,6 @@ def get_current_user(
     if not user.is_active:
         raise UnauthorizedError(message="User account is inactive.")
 
-    token_version = payload.get("token_version", 0)
-    if isinstance(token_version, bool) or not isinstance(token_version, int):
-        raise UnauthorizedError(message="Invalid token version.")
-    if token_version != getattr(user, "token_version", 0):
-        raise UnauthorizedError(message="Token has been invalidated. Please log in again.")
-
     set_trace_user(str(user.id))
     return user
 
@@ -118,7 +112,7 @@ require_field = RoleChecker(["admin", "manager", "field", "reviewer", "superviso
 
 def verify_site_access(site_id: uuid.UUID, user: User, db: Session) -> bool:
     """Verify that user is authorized to view or modify resources for a given site.
-    Admins, Managers, and Supervisors have authorized access; Field users are verified via site_memberships.
+    Admins, Managers, and Supervisors have authorized access; other users are verified via site_memberships.
     """
     user_role = (user.role or "").lower()
     if user_role in ("admin", "manager", "supervisor"):

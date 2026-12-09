@@ -176,7 +176,9 @@ class ReportService:
                 "site": site_name,
                 "location": site_location,
                 "inspector": inspector_name,
-                "inspection_date": str(inspection.created_at)[:19] if inspection.created_at else "N/A",
+                "inspection_date": inspection.created_at.strftime("%d-%m-%Y %H:%M:%S")
+                if inspection.created_at
+                else "N/A",
                 "narrative_summary": summary_text,
                 "summary": {
                     "total_checks": total_findings,

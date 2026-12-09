@@ -43,6 +43,7 @@ import type {
 import MetricCard from './MetricCard'
 import ScreenState from '../common/ScreenState'
 import { useUiState } from '../../contexts/UiStateContext'
+import { formatStandardDateTime } from '../../data/platformSettings'
 
 type ManagerDashboardProps = {
     currentUser: DemoUser
@@ -142,14 +143,7 @@ function classifyViolationCategory(text: string): string {
 }
 
 function formatShortDate(iso?: string | null): string {
-    if (!iso) return '—'
-    const dt = new Date(iso)
-    if (Number.isNaN(dt.getTime())) return '—'
-    return dt.toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-    })
+    return formatStandardDateTime(iso)
 }
 
 function formatInspectionDisplayId(record: InspectionRecord): string {

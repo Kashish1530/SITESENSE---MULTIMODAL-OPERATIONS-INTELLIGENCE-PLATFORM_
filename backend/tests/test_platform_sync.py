@@ -190,14 +190,34 @@ def test_platform_superadmin_syncs_to_db_and_admin_endpoints(client: TestClient)
                 json=settings_before,
             )
 
-        # 4. Super Admin creates another Super Admin -> persisted in DB, can log in, hidden from company /admin/users
+        # 4. Super Admin creates another Super Admin -> persisted in DB with NULL supervision, can log in, hidden from /admin/users
         create_sa = client.post(
             "/api/v1/platform/super-admins",
             headers=sa_headers,
             json={"name": "Second Super Admin", "email": new_sa_email, "password": "SuperSecret@123"},
         )
         assert create_sa.status_code == 201, create_sa.text
+        assert create_sa.json()["isOwner"] is False
         new_sa_id = uuid.UUID(create_sa.json()["id"])
+
+        # Both the primary owner and secondary super_admin must have NULL supervision in DB,
+        # while the primary owner retains isOwner=True and owner deactivation protection.
+        session.expire_all()
+        seed_sa_row = session.query(User).filter(User.email == SEED_SUPER_ADMIN_EMAIL).first()
+        new_sa_row = session.query(User).filter(User.id == new_sa_id).first()
+        assert seed_sa_row is not None and seed_sa_row.supervision is None
+        assert new_sa_row is not None and new_sa_row.supervision is None
+
+        bootstrap_res = client.get("/api/v1/platform/bootstrap", headers=sa_headers)
+        assert bootstrap_res.status_code == 200
+        assert bootstrap_res.json()["admin"]["isOwner"] is True
+
+        deactivate_owner_res = client.post(
+            f"/api/v1/platform/super-admins/{seed_sa_row.id}/status",
+            headers=sa_headers,
+            json={"isActive": False},
+        )
+        assert deactivate_owner_res.status_code == 403
 
         new_sa_token = _platform_login(client, new_sa_email, "SuperSecret@123")
         assert len(new_sa_token) > 10

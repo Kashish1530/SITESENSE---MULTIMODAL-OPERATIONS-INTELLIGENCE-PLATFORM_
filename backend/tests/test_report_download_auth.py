@@ -1,3 +1,4 @@
+from datetime import timedelta
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -110,12 +111,12 @@ def report_download_env(tmp_path, monkeypatch):
     cleanup.close()
 
 
-def _token(user_id, email, role="field", version=0):
+def _token(user_id, email, role="field", expires_delta=None):
     return create_access_token(
         subject=user_id,
         email=email,
         role=role,
-        token_version=version,
+        expires_delta=expires_delta,
     )
 
 
@@ -167,17 +168,22 @@ def test_report_download_routes_reject_missing_and_invalid_tokens(
 
 
 @pytest.mark.parametrize("route", ROUTES)
-@pytest.mark.parametrize("user_state", ["inactive", "stale"])
+@pytest.mark.parametrize("user_state", ["inactive", "expired"])
 def test_report_download_routes_reject_inactive_and_stale_tokens(
     client: TestClient, route, user_state, report_download_env
 ):
-    token = _token(report_download_env.member_id, report_download_env.member_email)
-
-    session: Session = SessionLocal()
-    changes = {"is_active": False} if user_state == "inactive" else {"token_version": 1}
-    session.query(User).filter(User.id == report_download_env.member_id).update(changes)
-    session.commit()
-    session.close()
+    if user_state == "expired":
+        token = _token(
+            report_download_env.member_id,
+            report_download_env.member_email,
+            expires_delta=timedelta(seconds=-10),
+        )
+    else:
+        token = _token(report_download_env.member_id, report_download_env.member_email)
+        session: Session = SessionLocal()
+        session.query(User).filter(User.id == report_download_env.member_id).update({"is_active": False})
+        session.commit()
+        session.close()
 
     response = client.get(
         _url(route, report_download_env),

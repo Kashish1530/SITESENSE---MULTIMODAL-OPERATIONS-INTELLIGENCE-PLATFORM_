@@ -56,6 +56,7 @@ import type {
     ChatMessage,
 } from '../../chat/types'
 import type { DemoUser } from '../../data/users'
+import { formatStandardDateTime } from '../../data/platformSettings'
 import ViolationSnapshotsGallery, {
     mapViolationSnapshots,
 } from './ViolationSnapshotsGallery'
@@ -501,7 +502,7 @@ function FormattedMessage({ content }: { content: string }) {
                                                         const isFail = /^(?:❌\s*)?(?:no|violation|fail|missing|non-compliant)\b/i.test(cleanCell) || /VIOLATION/i.test(cleanCell) || cleanCell === '❌'
                                                         const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanCell)
                                                         const isAction = /^(?:create_user|update_user|delete_user|login|logout|raise_ticket|generate_report)$/i.test(cleanCell)
-                                                        const isTimestamp = /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}$/.test(cleanCell)
+                                                        const isTimestamp = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}/.test(cleanCell) || /^\d{2}-\d{2}-\d{4}\s+\d{2}:\d{2}:\d{2}$/.test(cleanCell)
 
                                                         return (
                                                             <td key={cIdx} className="px-3.5 py-2.5 text-slate-700 border-r border-slate-100 last:border-r-0">
@@ -525,7 +526,7 @@ function FormattedMessage({ content }: { content: string }) {
                                                                     </code>
                                                                 ) : isTimestamp ? (
                                                                     <span className="font-mono text-xs text-slate-600 whitespace-nowrap">
-                                                                        {cleanCell}
+                                                                        {formatStandardDateTime(cleanCell, cleanCell)}
                                                                     </span>
                                                                 ) : (
                                                                     <span className="font-medium text-slate-800">
@@ -647,7 +648,7 @@ function formatRelativeSessionTime(iso?: string | null): string {
     if (diffHours < 24) return `${diffHours}h ago`
     const diffDays = Math.floor(diffHours / 24)
     if (diffDays === 1) return 'Yesterday'
-    return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+    return formatStandardDateTime(iso, '')
 }
 
 function HistoryAttachmentMedia({
@@ -846,9 +847,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
         setTicketState(prev => ({ ...prev, [ticketId]: { status: 'proposed', loading: true } }))
         try {
             const res = await approveTicketApi(ticketId)
-            const timeLabel = res?.approved_at
-                ? new Date(res.approved_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                : new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            const timeLabel = formatStandardDateTime(res?.approved_at || new Date())
             setTicketState(prev => ({
                 ...prev,
                 [ticketId]: {
@@ -886,9 +885,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
         setTicketState(prev => ({ ...prev, [ticketId]: { status: 'proposed', loading: true } }))
         try {
             const res = await rejectTicketApi(ticketId)
-            const timeLabel = res?.approved_at
-                ? new Date(res.approved_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                : new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            const timeLabel = formatStandardDateTime(res?.approved_at || new Date())
             setTicketState(prev => ({
                 ...prev,
                 [ticketId]: {

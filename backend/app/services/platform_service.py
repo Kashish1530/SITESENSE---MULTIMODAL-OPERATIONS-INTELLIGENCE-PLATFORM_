@@ -25,7 +25,7 @@ from app.models.platform import (
     default_platform_notifications,
 )
 from app.models.system import AuditLog
-from app.models.users_sites import Company, Site, User
+from app.models.users_sites import Company, RefreshToken, Site, User
 from app.schemas.admin import (
     AdminCompanyResponse,
     AdminPlatformGovernanceSummary,
@@ -269,18 +269,52 @@ def _default_company_contact(company: Company) -> Tuple[str, str]:
     return person, email
 
 
-def _is_owner_user(user: User) -> bool:
-    return (user.supervision or "").strip().lower() == "owner"
+def _resolve_owner_user_id(db: Session) -> Optional[uuid.UUID]:
+    """Identify the protected primary platform owner without overloading user.supervision."""
+    seed_owner = (
+        db.query(User.id)
+        .filter(User.role == "super_admin", func.lower(User.email) == SEED_SUPER_ADMIN_EMAIL)
+        .first()
+    )
+    if seed_owner is not None:
+        return seed_owner[0]
+    first_sa = (
+        db.query(User.id)
+        .filter(User.role == "super_admin")
+        .order_by(User.created_at.asc(), User.serial_no.asc(), User.id.asc())
+        .first()
+    )
+    return first_sa[0] if first_sa is not None else None
 
 
-def _to_admin_summary(user: User) -> PlatformAdminSummary:
+def _is_owner_user(
+    user: User,
+    *,
+    db: Optional[Session] = None,
+    owner_id: Optional[uuid.UUID] = None,
+) -> bool:
+    if (user.role or "").strip().lower() != "super_admin":
+        return False
+    if owner_id is not None:
+        return user.id == owner_id
+    if db is not None:
+        return user.id == _resolve_owner_user_id(db)
+    return (user.email or "").strip().lower() == SEED_SUPER_ADMIN_EMAIL
+
+
+def _to_admin_summary(
+    user: User,
+    *,
+    db: Optional[Session] = None,
+    owner_id: Optional[uuid.UUID] = None,
+) -> PlatformAdminSummary:
     return PlatformAdminSummary(
         id=str(user.id),
         name=user.name,
         email=user.email,
         role="super_admin",
         isActive=bool(user.is_active),
-        isOwner=_is_owner_user(user),
+        isOwner=_is_owner_user(user, db=db, owner_id=owner_id),
     )
 
 
@@ -325,8 +359,8 @@ def _to_platform_settings_payload(row: PlatformSetting) -> PlatformSettingsPaylo
         companyAdminInvitationValidityDays=int(row.company_admin_invitation_validity_days or 7),
         dateFormat=(
             row.date_format
-            if row.date_format in ("DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD")
-            else "YYYY-MM-DD"
+            if row.date_format in ("DD-MM-YYYY", "DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD")
+            else "DD-MM-YYYY"
         ),
         dashboardDensity=(
             row.dashboard_density
@@ -423,7 +457,7 @@ class PlatformService:
                     key="default",
                     platform_name="SiteSense",
                     company_admin_invitation_validity_days=7,
-                    date_format="YYYY-MM-DD",
+                    date_format="DD-MM-YYYY",
                     dashboard_density="Comfortable",
                     notifications=default_platform_notifications(),
                     organization_name="SiteSense Operations",
@@ -444,17 +478,24 @@ class PlatformService:
                         name=SEED_SUPER_ADMIN_NAME,
                         email=SEED_SUPER_ADMIN_EMAIL,
                         role="super_admin",
-                        supervision="owner",
+                        supervision=None,
                         password_hash=hash_password(SEED_SUPER_ADMIN_PASSWORD),
                         is_active=True,
                     )
                 )
             else:
                 owner.role = "super_admin"
-                owner.supervision = owner.supervision or "owner"
+                owner.supervision = None
                 if not owner.password_hash:
                     owner.password_hash = hash_password(SEED_SUPER_ADMIN_PASSWORD)
             db.flush()
+
+        # Super-admin accounts sit at the top of platform governance and have NULL supervision
+        db.query(User).filter(
+            User.role == "super_admin",
+            User.supervision.isnot(None),
+        ).update({User.supervision: None}, synchronize_session=False)
+        db.flush()
 
         if db.query(PlatformCompanyRequest).count() == 0:
             for item in INITIAL_COMPANY_REQUESTS:
@@ -520,7 +561,11 @@ class PlatformService:
         setting_row = cls._ensure_ready(db)
         normalized = (email or "").strip().lower()
         user = db.query(User).filter(User.email == normalized, User.role == "super_admin").first()
-        if not user or not user.is_active or not verify_password(password, user.password_hash):
+        if (
+            not user
+            or not user.is_active
+            or not verify_password(password, user.password_hash)
+        ):
             raise UnauthorizedError(message="Invalid platform admin email or password.")
 
         token_pair = AuthService.create_token_pair(db, user)
@@ -540,7 +585,7 @@ class PlatformService:
             token=token_pair.token,
             access_token=token_pair.access_token,
             refresh_token=token_pair.refresh_token,
-            admin=_to_admin_summary(user),
+            admin=_to_admin_summary(user, db=db),
         )
 
     @classmethod
@@ -690,6 +735,10 @@ class PlatformService:
             if new_name != company.name:
                 changed_fields.append("name")
                 company.name = new_name
+                db.query(User).filter(User.company_id == company_id).update(
+                    {User.company_name: new_name},
+                    synchronize_session=False,
+                )
 
         if payload.code is not None:
             new_code = payload.code.strip().upper()
@@ -994,7 +1043,8 @@ class PlatformService:
             .order_by(User.created_at.asc())
             .all()
         )
-        return [_to_admin_summary(u) for u in admins]
+        owner_id = _resolve_owner_user_id(db)
+        return [_to_admin_summary(u, owner_id=owner_id) for u in admins]
 
     @classmethod
     def create_super_admin(
@@ -1029,7 +1079,7 @@ class PlatformService:
         )
         db.commit()
         db.refresh(new_admin)
-        return _to_admin_summary(new_admin)
+        return _to_admin_summary(new_admin, db=db)
 
     @classmethod
     def update_super_admin(
@@ -1066,6 +1116,7 @@ class PlatformService:
         if payload.password:
             changed.append("password")
             target.password_hash = hash_password(payload.password)
+        target.supervision = None
 
         cls._record_audit(
             db,
@@ -1081,7 +1132,7 @@ class PlatformService:
         )
         db.commit()
         db.refresh(target)
-        return _to_admin_summary(target)
+        return _to_admin_summary(target, db=db)
 
     @classmethod
     def set_super_admin_status(
@@ -1097,7 +1148,7 @@ class PlatformService:
             raise NotFoundError(message="Platform administrator not found.")
 
         if not is_active:
-            if _is_owner_user(target):
+            if _is_owner_user(target, db=db):
                 raise ForbiddenError(message="The platform owner cannot be deactivated.")
             active_others = (
                 db.query(User)
@@ -1108,7 +1159,10 @@ class PlatformService:
                 raise BadRequestError(
                     message="The last active platform administrator cannot be deactivated."
                 )
-            target.token_version = int(getattr(target, "token_version", 0) or 0) + 1
+            db.query(RefreshToken).filter(
+                RefreshToken.user_id == target.id,
+                RefreshToken.revoked.is_(False),
+            ).update({"revoked": True})
 
         target.is_active = is_active
         cls._record_audit(
@@ -1125,7 +1179,7 @@ class PlatformService:
         )
         db.commit()
         db.refresh(target)
-        return _to_admin_summary(target)
+        return _to_admin_summary(target, db=db)
 
     # ------------------------------------------------------------------
     # Platform Settings & Admin Organization Settings Sync
@@ -1218,7 +1272,7 @@ class PlatformService:
                 company_admin_invitation_validity_days=int(
                     row.company_admin_invitation_validity_days or 7
                 ),
-                date_format=row.date_format or "YYYY-MM-DD",
+                date_format=row.date_format or "DD-MM-YYYY",
                 dashboard_density=row.dashboard_density or "Comfortable",
                 notifications={
                     "platformActivity": bool(notifs.get("platformActivity", True)),
@@ -1354,7 +1408,7 @@ class PlatformService:
     def get_bootstrap(cls, db: Session, actor: User) -> PlatformBootstrapResponse:
         cls._ensure_ready(db)
         return PlatformBootstrapResponse(
-            admin=_to_admin_summary(actor),
+            admin=_to_admin_summary(actor, db=db),
             settings=cls.get_platform_settings(db),
             companies=cls.list_companies(db),
             requests=cls.list_requests(db),

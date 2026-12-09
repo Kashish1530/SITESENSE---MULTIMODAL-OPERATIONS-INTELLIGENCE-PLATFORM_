@@ -37,6 +37,19 @@ class Report(Base):
         nullable=False,
         doc="Primary UUID identifier (reports_id)",
     )
+    format: Mapped[str] = mapped_column(
+        "report_type", String(20), default="pdf", nullable=False, doc="Report format: pdf | html | json"
+    )
+    file_path: Mapped[str] = mapped_column(
+        String(1024), nullable=False, doc="Storage path to the generated report file"
+    )
+    status: Mapped[str] = mapped_column(
+        String(50), default="completed", server_default="completed", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=datetime.utcnow, nullable=False
+    )
+    # Foreign keys at end of table
     inspection_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("inspections.inspection_id", ondelete="CASCADE"),
@@ -55,18 +68,6 @@ class Report(Base):
         ForeignKey("users.user_id", ondelete="SET NULL"),
         nullable=True,
         doc="User who triggered report generation",
-    )
-    format: Mapped[str] = mapped_column(
-        "report_type", String(20), default="pdf", nullable=False, doc="Report format: pdf | html | json"
-    )
-    file_path: Mapped[str] = mapped_column(
-        String(1024), nullable=False, doc="Storage path to the generated report file"
-    )
-    status: Mapped[str] = mapped_column(
-        String(50), default="completed", server_default="completed", nullable=False
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=datetime.utcnow, nullable=False
     )
 
     def __init__(self, **kwargs: Any) -> None:
@@ -136,13 +137,6 @@ class Notification(Base):
         nullable=False,
         doc="Primary UUID identifier (notifications_id)",
     )
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        "recipient_user_id",
-        Uuid(as_uuid=True),
-        ForeignKey("users.user_id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
     title: Mapped[str] = mapped_column(
         String(200), nullable=False, doc="Notification title"
     )
@@ -159,6 +153,14 @@ class Notification(Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow, nullable=False
+    )
+    # Foreign key at end of table
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        "recipient_user_id",
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
 
     def __init__(self, **kwargs: Any) -> None:
@@ -210,13 +212,6 @@ class AuditLog(Base):
         nullable=False,
         doc="Primary UUID identifier (audit_logs_id)",
     )
-    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("users.user_id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
-        doc="User who initiated the action",
-    )
     action: Mapped[str] = mapped_column(
         String(100),
         nullable=False,
@@ -245,6 +240,14 @@ class AuditLog(Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow, nullable=False, index=True
+    )
+    # Foreign key at end of table
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        doc="User who initiated the action",
     )
 
     def __init__(self, **kwargs: Any) -> None:

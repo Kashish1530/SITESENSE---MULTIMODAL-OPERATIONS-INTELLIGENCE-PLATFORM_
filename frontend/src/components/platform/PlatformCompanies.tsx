@@ -74,7 +74,7 @@ export default function PlatformCompanies({
   invitationValidityDays,
   onCompaniesChange,
   onRecordAuditEvent,
-  dateFormat = 'YYYY-MM-DD',
+  dateFormat = 'DD-MM-YYYY',
   now = () => new Date(),
   onSendInvitation,
   isSynced = false,

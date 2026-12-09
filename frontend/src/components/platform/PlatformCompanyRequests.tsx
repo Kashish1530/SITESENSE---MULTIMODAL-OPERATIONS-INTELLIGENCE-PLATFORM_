@@ -56,7 +56,7 @@ export default function PlatformCompanyRequests({
   requests,
   onRequestsChange,
   onRecordAuditEvent,
-  dateFormat = 'YYYY-MM-DD',
+  dateFormat = 'DD-MM-YYYY',
   now = () => new Date(),
   isSynced = false,
   onTransitionRequest,

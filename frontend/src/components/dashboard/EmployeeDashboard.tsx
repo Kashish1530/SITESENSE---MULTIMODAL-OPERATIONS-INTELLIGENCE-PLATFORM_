@@ -33,6 +33,7 @@ import {
 import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
 import { useUiState } from '../../contexts/UiStateContext'
 import FieldAgentChatWidget from '../chat/FieldAgentChatWidget'
+import { formatStandardDateTime } from '../../data/platformSettings'
 
 type Props = {
     currentUser: DemoUser
@@ -53,25 +54,12 @@ type QueuedFile = {
 
 function formatShortDateTime(value?: string): string {
     if (!value) return 'Recently'
-    const date = new Date(value)
-    if (Number.isNaN(date.getTime())) return value
-    return date.toLocaleString('en-US', {
-        month: 'short',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-    })
+    return formatStandardDateTime(value, value)
 }
 
 function formatSiteDate(value?: string): string {
-    if (!value) return 'Jan 24, 2026'
-    const date = new Date(value)
-    if (Number.isNaN(date.getTime())) return value
-    return date.toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-    })
+    if (!value) return '24-01-2026 00:00:00'
+    return formatStandardDateTime(value, value)
 }
 
 function formatBytes(bytes: number): string {

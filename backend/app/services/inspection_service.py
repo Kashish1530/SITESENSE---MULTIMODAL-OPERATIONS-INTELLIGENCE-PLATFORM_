@@ -1,6 +1,7 @@
 from datetime import datetime
 from typing import List, Optional, Tuple
 import uuid
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from app.api.deps import verify_site_access
 from app.core.exceptions import NotFoundError
@@ -40,10 +41,10 @@ class InspectionService:
 
         user_role = (current_user.role or "").lower()
         if user_role not in ("admin", "manager"):
-            query = query.join(
-                SiteMembership,
-                (SiteMembership.site_id == Inspection.site_id) & (SiteMembership.user_id == current_user.id),
+            member_site_subquery = db.query(SiteMembership.site_id).filter(
+                SiteMembership.user_id == current_user.id
             )
+            query = query.filter(Inspection.site_id.in_(member_site_subquery))
 
         if site_id:
             query = query.filter(Inspection.site_id == site_id)

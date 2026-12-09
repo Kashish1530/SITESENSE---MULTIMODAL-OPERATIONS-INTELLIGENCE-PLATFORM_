@@ -124,7 +124,7 @@ def create_company_admin_invitation(
     invitation validity configured in the platform UI; when omitted, the
     ``ACCOUNT_SETUP_TOKEN_EXPIRE_HOURS`` fallback applies.
     """
-    from app.models.users_sites import Company
+    from app.models.users_sites import Company, Site, SiteMembership
     from app.services.audit_service import AuditService
     from app.services.platform_service import PlatformService
 
@@ -146,16 +146,41 @@ def create_company_admin_invitation(
         )
 
     user = existing_user
+    granter_name = (
+        f"{(created_by.first_name or '').strip()} {(created_by.last_name or '').strip()}".strip()
+        if created_by is not None
+        else ""
+    ) or (created_by.name if created_by is not None else None)
     if user is None:
         user = User(
             name=display_name or normalized_email,
             email=normalized_email,
             role="admin",
-            site_id=site_id,
+            company_id=resolved_company_id,
+            company_name=resolved_company_name,
+            supervision=granter_name,
             password_hash=None,
             is_active=False,
         )
         db.add(user)
+        db.flush()
+        target_site_ids: list[UUID] = []
+        if site_id is not None:
+            target_site_ids.append(site_id)
+        if resolved_company_id is not None:
+            for c_site in db.query(Site).filter(Site.company_id == resolved_company_id).all():
+                if c_site.id not in target_site_ids:
+                    target_site_ids.append(c_site.id)
+        for sid in target_site_ids:
+            db.add(SiteMembership(user_id=user.id, site_id=sid))
+        if target_site_ids:
+            db.flush()
+    else:
+        if resolved_company_id is not None and user.company_id is None:
+            user.company_id = resolved_company_id
+            user.company_name = resolved_company_name
+        if granter_name and user.role != "super_admin" and not (user.supervision or "").strip():
+            user.supervision = granter_name
         db.flush()
 
     existing_unused = (
@@ -330,6 +355,21 @@ def accept_company_admin_invitation(
     user.password_hash = hash_password(password)
     user.is_active = True
     token.used_at = datetime.now(timezone.utc)
+    from app.models.users_sites import Site, SiteMembership
+
+    sync_sites: list[UUID] = []
+    if user.role == "admin" and getattr(user, "company_id", None) is not None:
+        for c_site in db.query(Site).filter(Site.company_id == user.company_id).all():
+            if c_site.id not in sync_sites:
+                sync_sites.append(c_site.id)
+    for sid in sync_sites:
+        has_mem = (
+            db.query(SiteMembership)
+            .filter(SiteMembership.user_id == user.id, SiteMembership.site_id == sid)
+            .first()
+        )
+        if not has_mem:
+            db.add(SiteMembership(user_id=user.id, site_id=sid))
     from app.services.audit_service import AuditService
 
     AuditService.record_event(

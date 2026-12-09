@@ -1,11 +1,11 @@
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import uuid
 from sqlalchemy.orm import Session
 from app.api.deps import verify_site_access
 from app.core.exceptions import ConflictError, NotFoundError
 from app.models.inspections_media import Inspection
 from app.models.computer_vision import ZoneConfig
-from app.models.users_sites import Site, SiteMembership, User
+from app.models.users_sites import Company, Site, SiteMembership, User
 from app.schemas.sites import SiteCreate, SiteDetailResponse, SiteResponse, SiteUpdate
 
 
@@ -67,6 +67,25 @@ class SiteService:
         )
 
     @classmethod
+    def list_companies(cls, db: Session) -> List[Dict[str, Any]]:
+        """List active parent companies for site assignment."""
+        rows = (
+            db.query(Company)
+            .filter(Company.is_active.is_(True))
+            .order_by(Company.name)
+            .all()
+        )
+        return [
+            {
+                "id": str(c.id),
+                "name": c.name,
+                "code": c.code,
+                "industry": c.industry,
+            }
+            for c in rows
+        ]
+
+    @classmethod
     def create_site(
         cls,
         db: Session,
@@ -78,12 +97,34 @@ class SiteService:
         if existing:
             raise ConflictError(message=f"Site with name '{payload.name}' already exists.")
 
+        if payload.company_id is not None:
+            company = db.query(Company).filter(Company.id == payload.company_id).first()
+            if not company:
+                raise NotFoundError(message=f"Company '{payload.company_id}' not found.")
+
+        if payload.user_id is not None:
+            assigned_user = db.query(User).filter(User.id == payload.user_id).first()
+            if not assigned_user:
+                raise NotFoundError(message=f"User '{payload.user_id}' not found.")
+
+        city_val = (payload.city or "").strip() or (
+            (payload.location or "").strip() if payload.location and payload.location != "Operational Zone" else ""
+        )
+        state_val = (payload.state or "").strip() or None
+        country_val = (payload.country or "").strip() or None
+        pincode_val = (payload.pincode or "").strip() or None
+        active_val = bool(payload.active and payload.is_active)
+
         site = Site(
             name=payload.name.strip(),
             type=payload.type.strip(),
-            location=payload.location.strip(),
+            city=city_val[:100] if city_val else None,
+            state=state_val[:100] if state_val else None,
+            country=country_val[:100] if country_val else None,
+            pincode=pincode_val[:20] if pincode_val else None,
             company_id=payload.company_id,
-            active=payload.active,
+            user_id=payload.user_id,
+            active=active_val,
             metadata_json=payload.metadata_json,
         )
         db.add(site)
@@ -99,7 +140,12 @@ class SiteService:
             details={
                 "name": site.name,
                 "type": site.type,
-                "location": site.location,
+                "city": site.city,
+                "state": site.state,
+                "country": site.country,
+                "pincode": site.pincode,
+                "company_id": str(site.company_id) if site.company_id else None,
+                "user_id": str(site.user_id) if site.user_id else None,
                 "active": site.active,
             },
         )
@@ -124,12 +170,24 @@ class SiteService:
             site.name = payload.name.strip()
         if payload.type is not None:
             site.type = payload.type.strip()
-        if payload.location is not None:
+        if payload.city is not None:
+            site.city = payload.city.strip()[:100] or None
+        elif payload.location is not None:
             site.location = payload.location.strip()
+        if payload.state is not None:
+            site.state = payload.state.strip()[:100] or None
+        if payload.country is not None:
+            site.country = payload.country.strip()[:100] or None
+        if payload.pincode is not None:
+            site.pincode = payload.pincode.strip()[:20] or None
         if payload.company_id is not None:
             site.company_id = payload.company_id
+        if payload.user_id is not None:
+            site.user_id = payload.user_id
         if payload.active is not None:
             site.active = payload.active
+        elif payload.is_active is not None:
+            site.active = payload.is_active
         if payload.metadata_json is not None:
             site.metadata_json = payload.metadata_json
 

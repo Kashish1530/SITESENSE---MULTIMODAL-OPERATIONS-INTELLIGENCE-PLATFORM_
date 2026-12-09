@@ -32,6 +32,7 @@ import {
 } from '../../api/client'
 import type { DemoUser } from '../../data/users'
 import type { InspectionRecord } from '../../inspections/types'
+import AddSiteModal from './AddSiteModal'
 
 type AdminDashboardProps = {
   inspections: InspectionRecord[]
@@ -229,12 +230,13 @@ export default function AdminDashboard({
   const [rulesCount, setRulesCount] = useState<number>(0)
   const [health, setHealth] = useState<BackendHealthStatus | null>(null)
   const [auditLogs, setAuditLogs] = useState<BackendAuditLogEntry[]>([])
+  const [showAddSiteModal, setShowAddSiteModal] = useState(false)
+  const [siteCreatedBanner, setSiteCreatedBanner] = useState('')
 
-  useEffect(() => {
+  const loadDashboardData = (isCancelled?: () => boolean) => {
     const token = getStoredAccessToken()
     if (!token) return
 
-    let cancelled = false
     Promise.all([
       getAdminStatsApi().catch(() => null),
       getSitesApi().catch(() => []),
@@ -243,7 +245,7 @@ export default function AdminDashboard({
       getHealthApi().catch(() => null),
       getAdminAuditLogsApi({ limit: 5 }).catch(() => ({ items: [], total: 0 })),
     ]).then(([st, sites, policies, rules, hlth, logs]) => {
-      if (cancelled) return
+      if (isCancelled?.()) return
       if (st) setStats(st)
       if (Array.isArray(sites)) setSitesCount(sites.length)
       if (Array.isArray(policies)) setPoliciesCount(policies.length)
@@ -251,6 +253,11 @@ export default function AdminDashboard({
       if (hlth) setHealth(hlth)
       if (logs?.items) setAuditLogs(logs.items)
     })
+  }
+
+  useEffect(() => {
+    let cancelled = false
+    loadDashboardData(() => cancelled)
 
     return () => {
       cancelled = true
@@ -591,7 +598,14 @@ export default function AdminDashboard({
                 <button
                   key={action.label}
                   type="button"
-                  onClick={() => onNavigate?.(action.target)}
+                  onClick={() => {
+                    if (action.label === 'Add Site') {
+                      setSiteCreatedBanner('')
+                      setShowAddSiteModal(true)
+                      return
+                    }
+                    onNavigate?.(action.target)
+                  }}
                   className="flex items-center gap-3 rounded-xl border border-indigo-100 bg-indigo-50/40 px-4 py-3 text-left text-sm font-semibold text-slate-800 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-900"
                 >
                   <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white text-indigo-600 shadow-2xs ring-1 ring-indigo-100">
@@ -602,8 +616,31 @@ export default function AdminDashboard({
               )
             })}
           </div>
+
+          {siteCreatedBanner && (
+            <div
+              role="status"
+              className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-800"
+            >
+              {siteCreatedBanner}
+            </div>
+          )}
         </div>
       </section>
+
+      <AddSiteModal
+        isOpen={showAddSiteModal}
+        onClose={() => setShowAddSiteModal(false)}
+        users={users}
+        onCreated={(created) => {
+          setSiteCreatedBanner(`Site "${created.name}" created and saved to PostgreSQL.`)
+          setSitesCount((prev) => (prev !== null ? prev + 1 : null))
+          setStats((prev) =>
+            prev ? { ...prev, total_sites: prev.total_sites + 1 } : prev,
+          )
+          loadDashboardData()
+        }}
+      />
     </div>
   )
 }

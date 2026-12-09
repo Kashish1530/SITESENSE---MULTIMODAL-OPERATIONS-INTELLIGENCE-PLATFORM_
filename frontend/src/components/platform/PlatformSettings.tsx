@@ -50,10 +50,6 @@ export default function PlatformSettingsPage({ settings, draft, onDraftChange, o
         <p className="mt-1 text-sm text-slate-600">Adjust presentation preferences for the platform administration workspace.</p>
       </header>
 
-      <aside className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-        Demo-only preferences are held in frontend application memory and reset after a full page reload. Notification options are preferences only; no notifications are delivered.
-      </aside>
-
       <div className="space-y-5">
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm" aria-labelledby="platform-name-heading">
           <h3 id="platform-name-heading" className="font-semibold text-slate-900">Platform Name</h3>

@@ -92,8 +92,7 @@ class RoleChecker:
     def __call__(self, current_user: User = Depends(get_current_user)) -> User:
         user_role = (current_user.role or "").lower()
 
-        # Admin role possesses universal superuser access
-        if user_role == "admin" or user_role in self.allowed_roles:
+        if user_role in self.allowed_roles:
             return current_user
 
         raise ForbiddenError(
@@ -106,11 +105,12 @@ class RoleChecker:
 
 
 # Role-specific dependency shortcuts
-require_admin = RoleChecker(["admin"])
-require_manager = RoleChecker(["admin", "manager"])
-require_policy_uploader = RoleChecker(["admin", "manager", "reviewer", "supervisor"])
-require_reviewer = RoleChecker(["admin", "reviewer", "supervisor"])
-require_field = RoleChecker(["admin", "manager", "field", "reviewer", "supervisor", "employee"])
+require_super_admin = RoleChecker(["super_admin"])
+require_admin = RoleChecker(["admin", "super_admin"])
+require_manager = RoleChecker(["admin", "super_admin", "manager"])
+require_policy_uploader = RoleChecker(["admin", "super_admin", "manager", "reviewer", "supervisor"])
+require_reviewer = RoleChecker(["admin", "super_admin", "reviewer", "supervisor"])
+require_field = RoleChecker(["admin", "super_admin", "manager", "field", "reviewer", "supervisor", "employee"])
 
 
 def verify_site_access(site_id: uuid.UUID, user: User, db: Session) -> bool:

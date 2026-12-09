@@ -24,6 +24,7 @@ import {
 import BackgroundAssetEditor from './BackgroundAssetEditor'
 import ZoneDrawingEditor from './ZoneDrawingEditor'
 import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
+import AddSiteModal from '../admin/AddSiteModal'
 import { useUiState } from '../../contexts/UiStateContext'
 import {
     DEMO_MODEL_COMPATIBILITY,
@@ -123,6 +124,7 @@ export default function SitesZonesPage({ currentUser }: Props) {
     const canEdit = isAdmin
 
     const [loadedSites, setLoadedSites] = useState<DemoSite[]>([])
+    const [showAddSiteModal, setShowAddSiteModal] = useState(false)
     const [customCamerasBySite, setCustomCamerasBySite] = useState<Record<string, DemoCamera[]>>({})
     const [showAddCameraForm, setShowAddCameraForm] = useState(false)
     const [newCameraName, setNewCameraName] = useState('')
@@ -779,7 +781,17 @@ export default function SitesZonesPage({ currentUser }: Props) {
                     description="Fetching saved polygons and counting rules from backend config."
                 />
             )}
-            <div className="flex justify-end">
+            <div className="flex flex-wrap items-center justify-end gap-3">
+                {canEdit && (
+                    <button
+                        type="button"
+                        onClick={() => setShowAddSiteModal(true)}
+                        className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-700"
+                    >
+                        <Plus className="h-4 w-4" />
+                        Add Site
+                    </button>
+                )}
                 <span className="inline-flex items-center gap-2 rounded-full bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-600">
                     <ShieldCheck className="h-4 w-4" />
                     {canEdit ? 'Admin · Edit access' : 'Supervisor · View only'}
@@ -1085,6 +1097,23 @@ export default function SitesZonesPage({ currentUser }: Props) {
                     No camera configuration is available for this site.
                 </div>
             )}
+
+            <AddSiteModal
+                isOpen={showAddSiteModal}
+                onClose={() => setShowAddSiteModal(false)}
+                onCreated={(created) => {
+                    setLoadedSites(prev => [created, ...prev.filter(s => s.id !== created.id)])
+                    setConfigurations(prev => {
+                        const existingCameraIds = new Set(prev.map(c => c.cameraId))
+                        const additions = createDefaultCameraConfigsForSite(created).filter(
+                            cfg => !existingCameraIds.has(cfg.cameraId),
+                        )
+                        return additions.length > 0 ? [...prev, ...additions] : prev
+                    })
+                    selectSite(created.id)
+                    setRetryNonce(n => n + 1)
+                }}
+            />
         </div>
     )
 }

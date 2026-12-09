@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
-from sqlalchemy import Boolean, DateTime, FetchedValue, ForeignKey, Integer, JSON, String, UniqueConstraint, Uuid
+from sqlalchemy import Boolean, DateTime, FetchedValue, ForeignKey, Integer, JSON, String, Text, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base, TimestampMixin, UUIDMixin
 
@@ -162,7 +162,19 @@ class Company(Base, UUIDMixin, TimestampMixin):
         String(50), unique=True, index=True, nullable=False, doc="Short company code (e.g. APEX, SKYLINE)"
     )
     industry: Mapped[str] = mapped_column(
-        String(100), default="industrial", server_default="industrial", nullable=False
+        String(100), default="warehouse", server_default="warehouse", nullable=False
+    )
+    contact_person: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True, doc="Primary company contact name"
+    )
+    contact_email: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True, doc="Primary company contact email"
+    )
+    contact_phone: Mapped[Optional[str]] = mapped_column(
+        String(50), nullable=True, doc="Primary company contact phone"
+    )
+    address: Mapped[Optional[str]] = mapped_column(
+        String(500), nullable=True, doc="Headquarters or primary mailing address"
     )
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False
@@ -171,6 +183,29 @@ class Company(Base, UUIDMixin, TimestampMixin):
     sites: Mapped[List["Site"]] = relationship(
         "Site", back_populates="company", foreign_keys="Site.company_id"
     )
+
+
+class PlatformCompanyRequest(Base, TimestampMixin):
+    """Onboarding / access requests reviewed by Platform Super Admins."""
+
+    __tablename__ = "platform_company_requests"
+
+    id: Mapped[str] = mapped_column(
+        String(100), primary_key=True, default=lambda: str(uuid.uuid4()), nullable=False
+    )
+    company_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    requester_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    contact_email: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
+    phone_number: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    submitted_at: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(50), default="pending", server_default="pending", nullable=False
+    )
+    internal_review_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    last_information_request_date: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    reminder_history: Mapped[Optional[List[Dict[str, Any]]]] = mapped_column(JSON, nullable=True)
+    history: Mapped[Optional[List[Dict[str, Any]]]] = mapped_column(JSON, nullable=True)
 
 
 class Site(Base, TimestampMixin):

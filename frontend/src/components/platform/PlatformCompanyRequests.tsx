@@ -19,6 +19,7 @@ type PlatformCompanyRequestsProps = {
   admin: PlatformAdmin
   requests: PlatformCompanyRequest[]
   onRequestsChange: (requests: PlatformCompanyRequest[]) => void
+  onPersistRequestUpdate?: (request: PlatformCompanyRequest) => Promise<PlatformCompanyRequest>
   onRecordAuditEvent: (event: NewPlatformAuditEvent) => void
   dateFormat?: PlatformDateFormat
   now?: () => Date
@@ -44,6 +45,7 @@ export default function PlatformCompanyRequests({
   admin,
   requests,
   onRequestsChange,
+  onPersistRequestUpdate,
   onRecordAuditEvent,
   dateFormat = 'YYYY-MM-DD',
   now = () => new Date(),
@@ -75,7 +77,16 @@ export default function PlatformCompanyRequests({
   const selectedRequest = requests.find(request => request.id === selectedId) ?? null
 
   function updateRequest(requestId: string, update: (request: PlatformCompanyRequest) => PlatformCompanyRequest) {
-    onRequestsChange(requests.map(request => request.id === requestId ? update(request) : request))
+    let nextRecord: PlatformCompanyRequest | null = null
+    const nextList = requests.map(request => {
+      if (request.id !== requestId) return request
+      nextRecord = update(request)
+      return nextRecord
+    })
+    onRequestsChange(nextList)
+    if (nextRecord && onPersistRequestUpdate) {
+      void onPersistRequestUpdate(nextRecord)
+    }
   }
 
   function transition(request: PlatformCompanyRequest, status: PlatformCompanyRequestStatus, type: 'status_change' | 'rejection', messageText?: string) {
@@ -161,7 +172,7 @@ export default function PlatformCompanyRequests({
 
   function approveRequest(request: PlatformCompanyRequest) {
     if (!window.confirm(`Approve the request from ${request.companyName}? This will not create a company or invite a Company Admin.`)) return
-    transition(request, 'approved', 'status_change', 'Request approved in the demo workflow. No company or admin account was created.')
+    transition(request, 'approved', 'status_change', 'Request approved.')
   }
 
   function closeRequest(request: PlatformCompanyRequest) {
@@ -288,9 +299,8 @@ export default function PlatformCompanyRequests({
       <section className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h2 className="text-2xl font-bold tracking-tight text-slate-900">Company Requests</h2>
-          <p className="mt-1 text-sm text-slate-500">Review and track demo company access requests.</p>
+          <p className="mt-1 text-sm text-slate-500">Review and track company onboarding and access requests.</p>
         </div>
-        <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">Demo-only data. Changes reset when the app reloads.</div>
       </section>
 
       <section aria-label="Request status counts" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
@@ -317,7 +327,6 @@ export default function PlatformCompanyRequests({
             </select>
           </label>
         </div>
-        <p className="border-b border-slate-100 bg-slate-50/70 px-4 py-2.5 text-xs text-slate-500">Demo requests are stored in memory only. No email is sent from this workspace.</p>
         {visibleRequests.length === 0 ? (
           <div className="px-6 py-16 text-center">
             <ClipboardList size={28} className="mx-auto text-slate-300" />

@@ -34,11 +34,8 @@ export default function PlatformAuditLogs({ events, dateFormat = 'YYYY-MM-DD' }:
       <header>
         <p className="text-sm font-semibold text-blue-600">Platform Administration</p>
         <h2 id="platform-audit-heading" className="mt-1 text-2xl font-bold tracking-tight text-slate-900">Audit Logs</h2>
-        <p className="mt-1 text-sm text-slate-600">Review platform actions recorded during this app session.</p>
+        <p className="mt-1 text-sm text-slate-600">Review platform actions recorded across the SiteSense platform.</p>
       </header>
-      <aside className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-        Demo-only audit events are held in memory and reset when the app is reloaded.
-      </aside>
       <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row">
         <label className="flex-1">
           <span className="sr-only">Search audit logs by actor, action, or target</span>

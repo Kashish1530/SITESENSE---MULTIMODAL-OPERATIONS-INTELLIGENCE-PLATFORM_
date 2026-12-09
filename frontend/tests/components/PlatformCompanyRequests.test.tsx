@@ -4,7 +4,6 @@ import { useState } from 'react'
 import PlatformCompanyRequests from '../../src/components/platform/PlatformCompanyRequests'
 import {
   getEligibleReminderMilestones,
-  INITIAL_PLATFORM_COMPANY_REQUESTS,
   recordCompanyRequestReminder,
   type PlatformCompanyRequest,
 } from '../../src/data/platformCompanyRequests'
@@ -15,8 +14,90 @@ const fixedNow = () => new Date(FIXED_NOW)
 const actor = { id: 'PLATFORM-ADMIN-001', name: 'Morgan Ellis', email: 'platform-admin@sitesense.demo', role: 'super_admin' as const, isActive: true, isOwner: true }
 const recordedEvents: NewPlatformAuditEvent[] = []
 
+const TEST_REQUESTS: PlatformCompanyRequest[] = [
+  {
+    id: 'PLATFORM-REQUEST-001',
+    companyName: 'Atlas Freight Cooperative',
+    requesterName: 'Drew Patel',
+    contactEmail: 'drew.patel@atlasfreight.demo',
+    phoneNumber: '+1 555 020 1001',
+    message: 'Requesting platform onboarding for 12 regional distribution sites.',
+    submittedAt: '2026-03-28',
+    status: 'pending',
+    lastInformationRequestDate: null,
+    reminderHistory: [],
+    history: [{ id: 'PLATFORM-REQUEST-001-submitted', date: '2026-03-28', type: 'submitted', toStatus: 'pending', message: 'Request submitted.' }],
+  },
+  {
+    id: 'PLATFORM-REQUEST-002',
+    companyName: 'Juniper Home Markets',
+    requesterName: 'Samira Khan',
+    contactEmail: 'samira.khan@juniper.demo',
+    phoneNumber: '+1 555 020 1002',
+    message: 'Evaluating SiteSense for store safety and compliance audits.',
+    submittedAt: '2026-03-24',
+    status: 'under_review',
+    lastInformationRequestDate: null,
+    reminderHistory: [],
+    history: [{ id: 'PLATFORM-REQUEST-002-submitted', date: '2026-03-24', type: 'submitted', toStatus: 'pending', message: 'Request submitted.' }],
+  },
+  {
+    id: 'PLATFORM-REQUEST-003',
+    companyName: 'Kestrel Biotech Labs',
+    requesterName: 'Emerson Clark',
+    contactEmail: 'emerson.clark@kestrel.demo',
+    phoneNumber: '+1 555 020 1003',
+    message: 'We need an account for our laboratory inspection teams.',
+    submittedAt: '2026-03-10',
+    status: 'more_information_required',
+    lastInformationRequestDate: '2026-03-12',
+    reminderHistory: [{ milestoneDays: 7, recordedAt: '2026-03-19' }],
+    history: [
+      { id: 'PLATFORM-REQUEST-003-submitted', date: '2026-03-10', type: 'submitted', toStatus: 'pending', message: 'Request submitted.' },
+      { id: 'PLATFORM-REQUEST-003-info', date: '2026-03-12', type: 'information_requested', fromStatus: 'under_review', toStatus: 'more_information_required', message: 'Please provide the primary operating address.' },
+      { id: 'PLATFORM-REQUEST-003-rem-7', date: '2026-03-19', type: 'reminder_recorded', reminderDays: 7, message: 'Simulated 7-day reminder recorded. No email was sent.' },
+    ],
+  },
+  {
+    id: 'PLATFORM-REQUEST-004',
+    companyName: 'Redwood Timber Mills',
+    requesterName: 'Noah Brooks',
+    contactEmail: 'noah.brooks@redwood.demo',
+    message: 'Need compliance workflow tracking.',
+    submittedAt: '2026-03-05',
+    status: 'approved',
+    lastInformationRequestDate: null,
+    reminderHistory: [],
+    history: [{ id: 'PLATFORM-REQUEST-004-submitted', date: '2026-03-05', type: 'submitted', toStatus: 'pending', message: 'Request submitted.' }],
+  },
+  {
+    id: 'PLATFORM-REQUEST-005',
+    companyName: 'Cobalt Mining Partners',
+    requesterName: 'Maya Lin',
+    contactEmail: 'maya.lin@cobalt.demo',
+    message: 'Inquiry without operating entity details.',
+    submittedAt: '2026-03-02',
+    status: 'rejected',
+    lastInformationRequestDate: null,
+    reminderHistory: [],
+    history: [{ id: 'PLATFORM-REQUEST-005-submitted', date: '2026-03-02', type: 'submitted', toStatus: 'pending', message: 'Request submitted.' }],
+  },
+  {
+    id: 'PLATFORM-REQUEST-006',
+    companyName: 'Silverline Transit Corp',
+    requesterName: 'Jordan West',
+    contactEmail: 'jordan.west@silverline.demo',
+    message: 'Closed duplicate inquiry.',
+    submittedAt: '2026-02-20',
+    status: 'closed',
+    lastInformationRequestDate: null,
+    reminderHistory: [],
+    history: [{ id: 'PLATFORM-REQUEST-006-submitted', date: '2026-02-20', type: 'submitted', toStatus: 'pending', message: 'Request submitted.' }],
+  },
+]
+
 function Harness() {
-  const [requests, setRequests] = useState<PlatformCompanyRequest[]>(() => INITIAL_PLATFORM_COMPANY_REQUESTS.map(request => ({
+  const [requests, setRequests] = useState<PlatformCompanyRequest[]>(() => TEST_REQUESTS.map(request => ({
     ...request,
     reminderHistory: [...request.reminderHistory],
     history: [...request.history],
@@ -46,9 +127,9 @@ describe('PlatformCompanyRequests', () => {
     cleanup()
   })
 
-  it('renders initial demo requests and status counts', () => {
+  it('renders requests and status counts', () => {
     renderRequests()
-    for (const request of INITIAL_PLATFORM_COMPANY_REQUESTS) {
+    for (const request of TEST_REQUESTS) {
       expect(screen.getByText(request.companyName)).toBeInTheDocument()
       expect(screen.getByText(request.requesterName)).toBeInTheDocument()
       expect(screen.getByText(request.contactEmail)).toBeInTheDocument()
@@ -58,7 +139,7 @@ describe('PlatformCompanyRequests', () => {
     expect(within(statusCounts).getByText('Pending').parentElement).toHaveTextContent('1')
     expect(within(statusCounts).getByText('Under Review').parentElement).toHaveTextContent('1')
     expect(within(statusCounts).getByText('More Information Required').parentElement).toHaveTextContent('1')
-    expect(screen.getByText(/Demo-only data/)).toBeInTheDocument()
+    expect(screen.queryByText(/Demo-only data/)).not.toBeInTheDocument()
   })
 
   it.each([
@@ -80,7 +161,7 @@ describe('PlatformCompanyRequests', () => {
     expect(screen.getByText('Atlas Freight Cooperative')).toBeInTheDocument()
     expect(screen.queryByText('Juniper Home Markets')).not.toBeInTheDocument()
 
-    for (const request of INITIAL_PLATFORM_COMPANY_REQUESTS) {
+    for (const request of TEST_REQUESTS) {
       changeFilter(request.status)
       expect(screen.getAllByRole('row')).toHaveLength(2)
       expect(screen.getByText(request.companyName)).toBeInTheDocument()
@@ -147,7 +228,7 @@ describe('PlatformCompanyRequests', () => {
 
   it('calculates each reminder milestone using an explicit reference date', () => {
     const request = {
-      ...INITIAL_PLATFORM_COMPANY_REQUESTS[2],
+      ...TEST_REQUESTS[2],
       lastInformationRequestDate: '2026-01-01',
       reminderHistory: [],
     }
@@ -163,7 +244,7 @@ describe('PlatformCompanyRequests', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Record simulated 14-day reminder' }))
     expect(screen.getByText('Recorded on 2026-04-10')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Record simulated 14-day reminder' })).not.toBeInTheDocument()
-    const request = INITIAL_PLATFORM_COMPANY_REQUESTS[2]
+    const request = TEST_REQUESTS[2]
     const firstRecord = recordCompanyRequestReminder(request, 14, FIXED_NOW)
     const duplicateRecord = recordCompanyRequestReminder(firstRecord, 14, FIXED_NOW)
     expect(duplicateRecord).toBe(firstRecord)
@@ -182,7 +263,7 @@ describe('PlatformCompanyRequests', () => {
     confirm.mockReturnValue(true)
     fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
     expect(screen.getByText('Approved')).toBeInTheDocument()
-    expect(screen.getByText(/No company or admin account was created/)).toBeInTheDocument()
+    expect(screen.getByText('Request approved.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Add Company' })).not.toBeInTheDocument()
     expect(recordedEvents).toHaveLength(1)
     expect(recordedEvents[0].action).toBe('request_approved')

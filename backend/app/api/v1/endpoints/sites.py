@@ -32,6 +32,19 @@ def list_sites(
 
 
 @router.get(
+    "/companies",
+    summary="List Active Companies",
+    description="Returns active parent companies for site creation and filtering.",
+)
+def list_companies(
+    _current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """List active parent companies from the database."""
+    return {"items": SiteService.list_companies(db)}
+
+
+@router.get(
     "/{site_id}",
     response_model=SiteDetailResponse,
     summary="Get Site Details",

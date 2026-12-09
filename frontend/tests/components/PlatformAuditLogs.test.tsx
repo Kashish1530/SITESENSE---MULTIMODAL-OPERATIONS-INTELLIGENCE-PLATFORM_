@@ -57,9 +57,9 @@ describe('PlatformAuditLogs', () => {
     expect(within(eventList).queryByText('Platform Login')).not.toBeInTheDocument()
   })
 
-  it('shows a demo disclosure and useful empty state', () => {
+  it('shows a useful empty state when no audit events are present', () => {
     render(<PlatformAuditLogs events={[]} />)
-    expect(screen.getByText(/reset when the app is reloaded/)).toBeInTheDocument()
+    expect(screen.queryByText(/reset when the app is reloaded/)).not.toBeInTheDocument()
     expect(screen.getByText('No audit events yet')).toBeInTheDocument()
     expect(within(screen.getByRole('region', { name: 'Audit Logs' })).queryByRole('button')).not.toBeInTheDocument()
   })

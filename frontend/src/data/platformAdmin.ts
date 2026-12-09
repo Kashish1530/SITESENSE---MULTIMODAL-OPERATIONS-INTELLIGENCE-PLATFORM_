@@ -22,21 +22,7 @@ export type PlatformAdminStatusUpdate = {
   error?: 'not_found' | 'owner_protected' | 'last_active'
 }
 
-// Demo-only identity and credential. This is not production authentication.
-export const PLATFORM_ADMIN: PlatformAdmin = {
-  id: 'PLATFORM-ADMIN-001',
-  name: 'Morgan Ellis',
-  email: 'platform-admin@sitesense.demo',
-  role: 'super_admin',
-  isActive: true,
-  isOwner: true,
-}
-
-export const PLATFORM_DEMO_PASSWORD = 'PlatformDemo@2026'
-
-export const INITIAL_PLATFORM_ADMINISTRATORS: PlatformAdminAccount[] = [
-  { ...PLATFORM_ADMIN, password: PLATFORM_DEMO_PASSWORD },
-]
+export const INITIAL_PLATFORM_ADMINISTRATORS: PlatformAdminAccount[] = []
 
 export const PLATFORM_SESSION_KEY = 'sitesense_platform_admin_session'
 
@@ -68,7 +54,7 @@ export function validatePlatformAdminInput(
   if (!email) errors.email = 'Email is required.'
   else if (!EMAIL_PATTERN.test(email)) errors.email = 'Enter a valid email address.'
   else if (!isPlatformAdminEmailUnique(email, administrators, editingId)) errors.email = 'A platform administrator with this email already exists.'
-  if (!editingId && !input.password.trim()) errors.password = 'Demo password is required.'
+  if (!editingId && !input.password.trim()) errors.password = 'Password is required.'
   return errors
 }
 
@@ -159,6 +145,26 @@ export function getPlatformSession(
     if (!serialized) return null
     const session = JSON.parse(serialized) as Partial<PlatformAdmin> | null
     if (!session || typeof session !== 'object' || 'password' in session) {
+      clearPlatformSession()
+      return null
+    }
+    if (administrators.length === 0) {
+      if (
+        typeof session.id === 'string' &&
+        typeof session.name === 'string' &&
+        typeof session.email === 'string' &&
+        session.role === 'super_admin' &&
+        session.isActive === true
+      ) {
+        return {
+          id: session.id,
+          name: session.name,
+          email: normalizePlatformAdminEmail(session.email),
+          role: 'super_admin',
+          isActive: true,
+          isOwner: Boolean(session.isOwner),
+        }
+      }
       clearPlatformSession()
       return null
     }

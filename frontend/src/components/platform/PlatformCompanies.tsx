@@ -31,6 +31,9 @@ type PlatformCompaniesProps = {
   onInvitationsChange: (invitations: PlatformCompanyAdminInvitation[]) => void
   invitationValidityDays: number
   onCompaniesChange: (companies: PlatformCompany[]) => void
+  onCreateCompany?: (input: PlatformCompanyInput) => Promise<PlatformCompany>
+  onUpdateCompany?: (companyId: string, input: PlatformCompanyInput) => Promise<PlatformCompany>
+  onToggleCompanyStatus?: (company: PlatformCompany, nextActive: boolean) => Promise<PlatformCompany>
   onRecordAuditEvent: (event: NewPlatformAuditEvent) => void
   dateFormat?: PlatformDateFormat
   now?: () => Date
@@ -43,6 +46,7 @@ type CompanyView = { type: 'list' } | { type: 'details'; companyId: string }
 const EMPTY_FORM: PlatformCompanyInput = {
   name: '',
   code: '',
+  industry: 'warehouse',
   contactPerson: '',
   contactEmail: '',
   contactPhone: '',
@@ -54,6 +58,7 @@ function toInput(company: PlatformCompany): PlatformCompanyInput {
   return {
     name: company.name,
     code: company.code,
+    industry: company.industry || 'warehouse',
     contactPerson: company.contactPerson,
     contactEmail: company.contactEmail,
     contactPhone: company.contactPhone ?? '',
@@ -61,13 +66,15 @@ function toInput(company: PlatformCompany): PlatformCompanyInput {
   }
 }
 
-export default function PlatformCompanies({ admin, companies, invitations, onInvitationsChange, invitationValidityDays, onCompaniesChange, onRecordAuditEvent, dateFormat = 'YYYY-MM-DD', now = () => new Date(), onSendInvitation }: PlatformCompaniesProps) {
+export default function PlatformCompanies({ admin, companies, invitations, onInvitationsChange, invitationValidityDays, onCompaniesChange, onCreateCompany, onUpdateCompany, onToggleCompanyStatus, onRecordAuditEvent, dateFormat = 'YYYY-MM-DD', now = () => new Date(), onSendInvitation }: PlatformCompaniesProps) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<CompanyFilter>('All')
   const [view, setView] = useState<CompanyView>({ type: 'list' })
   const [form, setForm] = useState<PlatformCompanyInput | null>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [errors, setErrors] = useState<PlatformCompanyErrors>({})
+  const [submitError, setSubmitError] = useState('')
+  const [isSubmitting, setIsSubmitting] = useState(false)
   const [invitationInput, setInvitationInput] = useState<PlatformCompanyAdminInvitationInput | null>(null)
   const [invitationErrors, setInvitationErrors] = useState<PlatformCompanyAdminInvitationErrors>({})
 
@@ -94,12 +101,14 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
   function startAdd() {
     setEditingId(null)
     setErrors({})
+    setSubmitError('')
     setForm({ ...EMPTY_FORM })
   }
 
   function startEdit(company: PlatformCompany) {
     setEditingId(company.id)
     setErrors({})
+    setSubmitError('')
     setForm(toInput(company))
     setView({ type: 'list' })
   }
@@ -107,9 +116,10 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
   function updateField(field: keyof PlatformCompanyInput, value: string) {
     setForm(current => current ? { ...current, [field]: value } : current)
     setErrors(current => ({ ...current, [field]: undefined }))
+    if (submitError) setSubmitError('')
   }
 
-  function submitForm(event: FormEvent<HTMLFormElement>) {
+  async function submitForm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!form) return
     const validationErrors = validatePlatformCompany(form, companies, editingId ?? undefined)
@@ -117,51 +127,67 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
     if (Object.keys(validationErrors).length > 0) return
 
     const normalized = normalizePlatformCompanyInput(form)
-    if (editingId) {
-      const existing = companies.find(company => company.id === editingId)
-      if (!existing) return
-      const changedFields = (Object.keys(normalized) as (keyof typeof normalized)[])
-        .filter(field => (existing[field] ?? '') !== (normalized[field] ?? ''))
-      onCompaniesChange(companies.map(company => company.id === editingId
-        ? { ...company, ...normalized }
-        : company))
-      onRecordAuditEvent({
-        category: 'companies', action: 'company_edited', actor: admin,
-        targetType: 'Company', targetId: existing.id, targetName: normalized.name,
-        details: { changedFields: changedFields.join(', ') || 'No fields changed' },
-      })
-    } else {
-      const createdCompany: PlatformCompany = {
-        ...normalized,
-        id: createPlatformCompanyId(),
-        status: 'Active',
-        createdDate: new Date().toISOString().slice(0, 10),
+    setSubmitError('')
+    setIsSubmitting(true)
+    try {
+      if (editingId) {
+        const existing = companies.find(company => company.id === editingId)
+        if (!existing) return
+        const changedFields = (Object.keys(normalized) as (keyof typeof normalized)[])
+          .filter(field => (existing[field] ?? '') !== (normalized[field] ?? ''))
+        const updatedCompany = onUpdateCompany
+          ? await onUpdateCompany(editingId, normalized)
+          : { ...existing, ...normalized }
+        onCompaniesChange(companies.map(company => company.id === editingId ? updatedCompany : company))
+        onRecordAuditEvent({
+          category: 'companies', action: 'company_edited', actor: admin,
+          targetType: 'Company', targetId: updatedCompany.id, targetName: updatedCompany.name,
+          details: { changedFields: changedFields.join(', ') || 'No fields changed' },
+        })
+      } else {
+        const createdCompany: PlatformCompany = onCreateCompany
+          ? await onCreateCompany(normalized)
+          : {
+            ...normalized,
+            id: createPlatformCompanyId(),
+            status: 'Active',
+            createdDate: new Date().toISOString().slice(0, 10),
+          }
+        onCompaniesChange([createdCompany, ...companies])
+        onRecordAuditEvent({
+          category: 'companies', action: 'company_created', actor: admin,
+          targetType: 'Company', targetId: createdCompany.id, targetName: createdCompany.name,
+          details: { code: createdCompany.code, contactEmail: createdCompany.contactEmail },
+        })
+        setQuery('')
+        setFilter('All')
       }
-      onCompaniesChange([createdCompany, ...companies])
-      onRecordAuditEvent({
-        category: 'companies', action: 'company_created', actor: admin,
-        targetType: 'Company', targetId: createdCompany.id, targetName: createdCompany.name,
-        details: { code: createdCompany.code, contactEmail: createdCompany.contactEmail },
-      })
-      setQuery('')
-      setFilter('All')
+      setForm(null)
+      setEditingId(null)
+    } catch (err: any) {
+      setSubmitError(err?.message || 'Unable to save company to database.')
+    } finally {
+      setIsSubmitting(false)
     }
-    setForm(null)
-    setEditingId(null)
   }
 
-  function changeStatus(company: PlatformCompany) {
+  async function changeStatus(company: PlatformCompany) {
     const nextStatus: PlatformCompanyStatus = company.status === 'Active' ? 'Inactive' : 'Active'
     const verb = nextStatus === 'Inactive' ? 'deactivate' : 'reactivate'
     if (!window.confirm(`Are you sure you want to ${verb} ${company.name}?`)) return
-    onCompaniesChange(companies.map(item => item.id === company.id
-      ? { ...item, status: nextStatus }
-      : item))
-    onRecordAuditEvent({
-      category: 'companies', action: nextStatus === 'Inactive' ? 'company_deactivated' : 'company_reactivated',
-      actor: admin, targetType: 'Company', targetId: company.id, targetName: company.name,
-      details: { previousStatus: company.status, status: nextStatus },
-    })
+    try {
+      const updated = onToggleCompanyStatus
+        ? await onToggleCompanyStatus(company, nextStatus === 'Active')
+        : { ...company, status: nextStatus }
+      onCompaniesChange(companies.map(item => item.id === company.id ? updated : item))
+      onRecordAuditEvent({
+        category: 'companies', action: nextStatus === 'Inactive' ? 'company_deactivated' : 'company_reactivated',
+        actor: admin, targetType: 'Company', targetId: company.id, targetName: company.name,
+        details: { previousStatus: company.status, status: nextStatus },
+      })
+    } catch (err: any) {
+      window.alert(err?.message || 'Unable to update company status.')
+    }
   }
 
   async function createInvitation(event: FormEvent<HTMLFormElement>) {
@@ -247,7 +273,7 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
           </button>
           <div>
             <h2 className="text-xl font-bold text-slate-900">{isEditing ? 'Edit Company' : 'Add Company'}</h2>
-            <p className="mt-1 text-sm text-slate-500">Demo-only company registry. Changes reset when the app reloads.</p>
+            <p className="mt-1 text-sm text-slate-500">Company details are persisted to PostgreSQL.</p>
           </div>
         </div>
         <form onSubmit={submitForm} noValidate className="grid gap-5 sm:grid-cols-2">
@@ -257,9 +283,28 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
           <Field label="Contact email" field="contactEmail" value={form.contactEmail} error={errors.contactEmail} onChange={updateField} required type="email" />
           <Field label="Contact phone (optional)" field="contactPhone" value={form.contactPhone ?? ''} error={errors.contactPhone} onChange={updateField} />
           <Field label="Address (optional)" field="address" value={form.address ?? ''} error={errors.address} onChange={updateField} />
+          <label className="block text-sm font-medium text-slate-700 sm:col-span-2">
+            Industry
+            <select
+              aria-label="Industry"
+              value={form.industry || 'warehouse'}
+              onChange={event => updateField('industry', event.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10"
+            >
+              <option value="warehouse">Warehouse</option>
+              <option value="construction">Construction</option>
+            </select>
+          </label>
+          {submitError && (
+            <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 sm:col-span-2">
+              {submitError}
+            </p>
+          )}
           <div className="flex flex-wrap justify-end gap-3 sm:col-span-2">
-            <button type="button" onClick={() => { setForm(null); setEditingId(null) }} className="rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">Cancel</button>
-            <button type="submit" className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700">{isEditing ? 'Save Changes' : 'Create Company'}</button>
+            <button type="button" onClick={() => { setForm(null); setEditingId(null); setSubmitError('') }} className="rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">Cancel</button>
+            <button type="submit" disabled={isSubmitting} className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60">
+              {isSubmitting ? 'Saving...' : isEditing ? 'Save Changes' : 'Create Company'}
+            </button>
           </div>
         </form>
       </section>
@@ -270,6 +315,7 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
     const details: Array<[string, string]> = [
       ['Company name', selectedCompany.name],
       ['Company code', selectedCompany.code],
+      ['Industry', (selectedCompany.industry || 'warehouse').replace(/^\w/, c => c.toUpperCase())],
       ['Contact person', selectedCompany.contactPerson],
       ['Contact email', selectedCompany.contactEmail],
       ['Contact phone', selectedCompany.contactPhone || 'Not provided'],
@@ -347,7 +393,7 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
       <section className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h2 className="text-2xl font-bold tracking-tight text-slate-900">Companies</h2>
-          <p className="mt-1 text-sm text-slate-500">Manage the demo platform company registry.</p>
+          <p className="mt-1 text-sm text-slate-500">Manage registered companies on the SiteSense platform.</p>
         </div>
         <button type="button" onClick={startAdd} className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-blue-700">
           <Plus size={17} /> Add Company
@@ -375,8 +421,6 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
             ))}
           </div>
         </div>
-
-        <p className="border-b border-slate-100 bg-slate-50/70 px-4 py-2.5 text-xs text-slate-500">Demo-only data. Changes are held in memory and reset when the app reloads.</p>
 
         {visibleCompanies.length === 0 ? (
           <div className="px-6 py-16 text-center">

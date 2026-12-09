@@ -1,13 +1,65 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import PlatformCompanies from '../../src/components/platform/PlatformCompanies'
-import { INITIAL_PLATFORM_COMPANIES, type PlatformCompany } from '../../src/data/platformCompanies'
+import type { PlatformCompany, PlatformCompanyInput } from '../../src/data/platformCompanies'
 import type { NewPlatformAuditEvent } from '../../src/data/platformAuditLogs'
 import type { PlatformCompanyAdminInvitation } from '../../src/data/platformCompanyInvitations'
+
 const actor = { id: 'PLATFORM-ADMIN-001', name: 'Morgan Ellis', email: 'platform-admin@sitesense.demo', role: 'super_admin' as const, isActive: true, isOwner: true }
 const recordedEvents: NewPlatformAuditEvent[] = []
 const FIXED_NOW = new Date('2026-06-01T12:00:00.000Z')
+
+const TEST_COMPANIES: PlatformCompany[] = [
+  {
+    id: 'PLATFORM-COMPANY-001',
+    name: 'Northstar Logistics Group',
+    code: 'NORTHSTAR',
+    industry: 'warehouse',
+    contactPerson: 'Avery Thompson',
+    contactEmail: 'avery.thompson@northstar.demo',
+    contactPhone: '+1 555 010 1001',
+    address: '1200 Harbor Avenue, Seattle, WA',
+    status: 'Active',
+    createdDate: '2025-01-15',
+  },
+  {
+    id: 'PLATFORM-COMPANY-002',
+    name: 'Cedarline Manufacturing',
+    code: 'CEDARLINE',
+    industry: 'construction',
+    contactPerson: 'Jordan Patel',
+    contactEmail: 'jordan.patel@cedarline.demo',
+    contactPhone: '+1 555 010 1002',
+    address: '450 Foundry Road, Detroit, MI',
+    status: 'Inactive',
+    createdDate: '2025-02-02',
+  },
+  {
+    id: 'PLATFORM-COMPANY-003',
+    name: 'BluePeak Cold Storage',
+    code: 'BLUEPEAK',
+    industry: 'warehouse',
+    contactPerson: 'Riley Chen',
+    contactEmail: 'riley.chen@bluepeak.demo',
+    contactPhone: '+1 555 010 1003',
+    address: '890 Alpine Way, Denver, CO',
+    status: 'Active',
+    createdDate: '2025-03-10',
+  },
+  {
+    id: 'PLATFORM-COMPANY-004',
+    name: 'Harborview Construction',
+    code: 'HARBORVIEW',
+    industry: 'construction',
+    contactPerson: 'Samira Hassan',
+    contactEmail: 'samira.hassan@harborview.demo',
+    contactPhone: '+1 555 010 1004',
+    address: '210 Pier Boulevard, Boston, MA',
+    status: 'Active',
+    createdDate: '2025-04-18',
+  },
+]
 
 type DeliveryResult = {
   sent: boolean
@@ -22,15 +74,21 @@ const DEFAULT_DELIVERY: DeliveryResult = {
   expires_at: '2026-06-08T12:00:00.000Z',
 }
 
-function Harness({ sendImpl }: { sendImpl?: () => Promise<DeliveryResult> } = {}) {
-  const [companies, setCompanies] = useState<PlatformCompany[]>(() => INITIAL_PLATFORM_COMPANIES.map(company => ({ ...company })))
+function Harness({
+  sendImpl,
+  onCreateCompany,
+}: {
+  sendImpl?: () => Promise<DeliveryResult>
+  onCreateCompany?: (input: PlatformCompanyInput) => Promise<PlatformCompany>
+} = {}) {
+  const [companies, setCompanies] = useState<PlatformCompany[]>(() => TEST_COMPANIES.map(company => ({ ...company })))
   const [invitations, setInvitations] = useState<PlatformCompanyAdminInvitation[]>([])
   const sendInvitation = vi.fn().mockImplementation(sendImpl ?? (() => Promise.resolve(DEFAULT_DELIVERY)))
-  return <PlatformCompanies admin={actor} companies={companies} invitations={invitations} onInvitationsChange={setInvitations} invitationValidityDays={7} now={() => new Date(FIXED_NOW)} onCompaniesChange={setCompanies} onRecordAuditEvent={event => { recordedEvents.push(event) }} onSendInvitation={sendInvitation} />
+  return <PlatformCompanies admin={actor} companies={companies} invitations={invitations} onInvitationsChange={setInvitations} invitationValidityDays={7} now={() => new Date(FIXED_NOW)} onCompaniesChange={setCompanies} onCreateCompany={onCreateCompany} onRecordAuditEvent={event => { recordedEvents.push(event) }} onSendInvitation={sendInvitation} />
 }
 
-function renderCompanies(sendImpl?: () => Promise<DeliveryResult>) {
-  return render(<Harness sendImpl={sendImpl} />)
+function renderCompanies(sendImpl?: () => Promise<DeliveryResult>, onCreateCompany?: (input: PlatformCompanyInput) => Promise<PlatformCompany>) {
+  return render(<Harness sendImpl={sendImpl} onCreateCompany={onCreateCompany} />)
 }
 
 function openAddForm() {
@@ -60,9 +118,9 @@ describe('PlatformCompanies', () => {
     cleanup()
   })
 
-  it('renders the four initial companies and registry totals', () => {
+  it('renders the provided companies and registry totals', () => {
     renderCompanies()
-    for (const company of INITIAL_PLATFORM_COMPANIES) {
+    for (const company of TEST_COMPANIES) {
       expect(screen.getByText(company.name)).toBeInTheDocument()
       expect(screen.getByText(company.code)).toBeInTheDocument()
       expect(screen.getByText(company.contactEmail)).toBeInTheDocument()
@@ -101,17 +159,56 @@ describe('PlatformCompanies', () => {
     expect(screen.getByText('No companies found')).toBeInTheDocument()
   })
 
-  it('adds a company with a normalized code and email', () => {
+  it('adds a company with a normalized code and email', async () => {
     renderCompanies()
     openAddForm()
     fillRequiredFields()
     fireEvent.click(screen.getByRole('button', { name: 'Create Company' }))
-    expect(screen.getByText('Summit Demo Group')).toBeInTheDocument()
+    expect(await screen.findByText('Summit Demo Group')).toBeInTheDocument()
     expect(screen.getByText('SUMMIT')).toBeInTheDocument()
     expect(screen.getByText('taylor@summit.demo')).toBeInTheDocument()
     expect(screen.getByText('Total Companies').parentElement).toHaveTextContent('5')
     expect(recordedEvents).toHaveLength(1)
     expect(recordedEvents[0]).toMatchObject({ action: 'company_created', actor, targetType: 'Company', targetName: 'Summit Demo Group' })
+  })
+
+  it('persists new companies via onCreateCompany and surfaces backend errors without closing the form', async () => {
+    const createMock = vi.fn()
+      .mockRejectedValueOnce(new Error('A company with this code already exists in database.'))
+      .mockResolvedValueOnce({
+        id: 'db-uuid-123',
+        name: 'Summit Group',
+        code: 'SUMMITDB',
+        industry: 'construction',
+        contactPerson: 'Taylor Rivera',
+        contactEmail: 'taylor@summitdb.io',
+        contactPhone: '+1 555 222 3333',
+        address: '100 Main St',
+        status: 'Active',
+        createdDate: '2026-06-01',
+      })
+    renderCompanies(undefined, createMock)
+    openAddForm()
+    fillRequiredFields({ 'Company name': 'Summit Group', 'Company code': 'summitdb', 'Contact email': 'taylor@summitdb.io' })
+    fireEvent.change(screen.getByLabelText('Contact phone (optional)'), { target: { value: '+1 555 222 3333' } })
+    fireEvent.change(screen.getByLabelText('Address (optional)'), { target: { value: '100 Main St' } })
+    fireEvent.change(screen.getByLabelText('Industry'), { target: { value: 'construction' } })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create Company' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('A company with this code already exists in database.')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create Company' }))
+    expect(await screen.findByText('Summit Group')).toBeInTheDocument()
+    expect(createMock).toHaveBeenCalledTimes(2)
+    expect(createMock).toHaveBeenLastCalledWith({
+      name: 'Summit Group',
+      code: 'SUMMITDB',
+      industry: 'construction',
+      contactPerson: 'Taylor Rivera',
+      contactEmail: 'taylor@summitdb.io',
+      contactPhone: '+1 555 222 3333',
+      address: '100 Main St',
+    })
   })
 
   it('requires all mandatory fields', () => {
@@ -163,12 +260,12 @@ describe('PlatformCompanies', () => {
   it.each([
     ['Northstar Logistics Group', 'Active'],
     ['Cedarline Manufacturing', 'Inactive'],
-  ])('edits company information without changing %s status', (companyName, status) => {
+  ])('edits company information without changing %s status', async (companyName, status) => {
     renderCompanies()
     fireEvent.click(screen.getByRole('button', { name: `Edit ${companyName}` }))
     fireEvent.change(screen.getByLabelText('Company name'), { target: { value: `${companyName} Updated` } })
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
-    expect(screen.getByText(`${companyName} Updated`)).toBeInTheDocument()
+    expect(await screen.findByText(`${companyName} Updated`)).toBeInTheDocument()
     const row = screen.getByText(`${companyName} Updated`).closest('tr')
     expect(row).toHaveTextContent(status)
     expect(screen.getByText('Total Companies').parentElement).toHaveTextContent('4')
@@ -176,7 +273,7 @@ describe('PlatformCompanies', () => {
     expect(recordedEvents[0].action).toBe('company_edited')
   })
 
-  it('requires confirmation to deactivate and preserves the record', () => {
+  it('requires confirmation to deactivate and preserves the record', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     renderCompanies()
     const row = screen.getByText('Northstar Logistics Group').closest('tr')!
@@ -188,20 +285,20 @@ describe('PlatformCompanies', () => {
 
     confirm.mockReturnValue(true)
     fireEvent.click(within(row).getByRole('button', { name: 'Deactivate' }))
+    await waitFor(() => expect(row).toHaveTextContent('Inactive'))
     expect(screen.getByText('Northstar Logistics Group')).toBeInTheDocument()
-    expect(row).toHaveTextContent('Inactive')
     expect(recordedEvents).toHaveLength(1)
     expect(recordedEvents[0].action).toBe('company_deactivated')
     expect(screen.getByText('Active Companies').parentElement).toHaveTextContent('2')
     expect(screen.getByText('Inactive Companies').parentElement).toHaveTextContent('2')
   })
 
-  it('reactivates an inactive company', () => {
+  it('reactivates an inactive company', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     renderCompanies()
     const row = screen.getByText('Cedarline Manufacturing').closest('tr')!
     fireEvent.click(within(row).getByRole('button', { name: 'Reactivate' }))
-    expect(row).toHaveTextContent('Active')
+    await waitFor(() => expect(row).toHaveTextContent('Active'))
     expect(screen.getByText('Active Companies').parentElement).toHaveTextContent('4')
     expect(screen.getByText('Inactive Companies').parentElement).toHaveTextContent('0')
     expect(recordedEvents.at(-1)?.action).toBe('company_reactivated')

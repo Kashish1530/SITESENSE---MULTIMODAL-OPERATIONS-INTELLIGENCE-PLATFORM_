@@ -4,68 +4,25 @@ export type PlatformCompany = {
   id: string
   name: string
   code: string
+  industry?: string
   contactPerson: string
   contactEmail: string
   contactPhone?: string
   address?: string
   status: PlatformCompanyStatus
   createdDate: string
+  sitesCount?: number
 }
 
 export type PlatformCompanyInput = Pick<
   PlatformCompany,
   'name' | 'code' | 'contactPerson' | 'contactEmail'
-> & Partial<Pick<PlatformCompany, 'contactPhone' | 'address'>>
+> & Partial<Pick<PlatformCompany, 'contactPhone' | 'address' | 'industry'>>
 
 export type PlatformCompanyField = keyof PlatformCompanyInput
 export type PlatformCompanyErrors = Partial<Record<PlatformCompanyField, string>>
 
-export const INITIAL_PLATFORM_COMPANIES: PlatformCompany[] = [
-  {
-    id: 'PLATFORM-COMPANY-001',
-    name: 'Northstar Logistics Group',
-    code: 'NORTHSTAR',
-    contactPerson: 'Avery Thompson',
-    contactEmail: 'avery.thompson@northstar.demo',
-    contactPhone: '+1 555 010 1001',
-    address: '1200 Harbor Avenue, Seattle, WA',
-    status: 'Active',
-    createdDate: '2025-01-15',
-  },
-  {
-    id: 'PLATFORM-COMPANY-002',
-    name: 'Meridian Retail Partners',
-    code: 'MERIDIAN',
-    contactPerson: 'Jordan Lee',
-    contactEmail: 'jordan.lee@meridian.demo',
-    contactPhone: '+1 555 010 1002',
-    address: '88 Market Street, Chicago, IL',
-    status: 'Active',
-    createdDate: '2025-02-03',
-  },
-  {
-    id: 'PLATFORM-COMPANY-003',
-    name: 'Cedarline Manufacturing',
-    code: 'CEDARLINE',
-    contactPerson: 'Casey Morgan',
-    contactEmail: 'casey.morgan@cedarline.demo',
-    contactPhone: '+1 555 010 1003',
-    address: '450 Industrial Way, Portland, OR',
-    status: 'Inactive',
-    createdDate: '2025-03-12',
-  },
-  {
-    id: 'PLATFORM-COMPANY-004',
-    name: 'BluePeak Cold Storage',
-    code: 'BLUEPEAK',
-    contactPerson: 'Riley Chen',
-    contactEmail: 'riley.chen@bluepeak.demo',
-    contactPhone: '+1 555 010 1004',
-    address: '7100 Glacier Road, Denver, CO',
-    status: 'Active',
-    createdDate: '2025-04-08',
-  },
-]
+export const INITIAL_PLATFORM_COMPANIES: PlatformCompany[] = []
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -101,6 +58,7 @@ export function normalizePlatformCompanyInput(input: PlatformCompanyInput): Plat
   return {
     name: input.name.trim(),
     code: input.code.trim().toUpperCase(),
+    industry: input.industry?.trim().toLowerCase() || 'warehouse',
     contactPerson: input.contactPerson.trim(),
     contactEmail: input.contactEmail.trim().toLowerCase(),
     contactPhone: input.contactPhone?.trim() || undefined,

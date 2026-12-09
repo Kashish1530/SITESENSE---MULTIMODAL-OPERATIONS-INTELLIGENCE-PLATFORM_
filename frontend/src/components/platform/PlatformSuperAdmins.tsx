@@ -16,6 +16,8 @@ type PlatformSuperAdminsProps = {
   admin: PlatformAdmin
   administrators: PlatformAdminAccount[]
   onAdministratorsChange: (administrators: PlatformAdminAccount[]) => void
+  onCreateAdmin?: (input: PlatformAdminInput) => Promise<PlatformAdminAccount>
+  onUpdateAdmin?: (adminId: string, updates: Partial<PlatformAdminInput> & { isActive?: boolean }) => Promise<PlatformAdminAccount>
   onRecordAuditEvent: (event: NewPlatformAuditEvent) => void
 }
 
@@ -23,13 +25,15 @@ type AdminFilter = 'All' | 'Active' | 'Inactive'
 
 const EMPTY_INPUT: PlatformAdminInput = { name: '', email: '', password: '' }
 
-export default function PlatformSuperAdmins({ admin, administrators, onAdministratorsChange, onRecordAuditEvent }: PlatformSuperAdminsProps) {
+export default function PlatformSuperAdmins({ admin, administrators, onAdministratorsChange, onCreateAdmin, onUpdateAdmin, onRecordAuditEvent }: PlatformSuperAdminsProps) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<AdminFilter>('All')
   const [form, setForm] = useState<PlatformAdminInput | null>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [errors, setErrors] = useState<PlatformAdminInputErrors>({})
   const [statusError, setStatusError] = useState('')
+  const [submitError, setSubmitError] = useState('')
+  const [isSubmitting, setIsSubmitting] = useState(false)
 
   const counts = useMemo(() => ({
     total: administrators.length,
@@ -51,6 +55,7 @@ export default function PlatformSuperAdmins({ admin, administrators, onAdministr
     setEditingId(null)
     setErrors({})
     setStatusError('')
+    setSubmitError('')
     setForm({ ...EMPTY_INPUT })
   }
 
@@ -58,56 +63,83 @@ export default function PlatformSuperAdmins({ admin, administrators, onAdministr
     setEditingId(admin.id)
     setErrors({})
     setStatusError('')
+    setSubmitError('')
     setForm({ name: admin.name, email: admin.email, password: '' })
   }
 
   function updateField(field: keyof PlatformAdminInput, value: string) {
     setForm(current => current ? { ...current, [field]: value } : current)
     setErrors(current => ({ ...current, [field]: undefined }))
+    if (submitError) setSubmitError('')
   }
 
-  function submitForm(event: FormEvent<HTMLFormElement>) {
+  async function submitForm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!form) return
     const validationErrors = validatePlatformAdminInput(form, administrators, editingId ?? undefined)
     setErrors(validationErrors)
     if (Object.keys(validationErrors).length > 0) return
 
-    const previousAdmin = editingId ? administrators.find(item => item.id === editingId) : undefined
-    const updated = editingId
-      ? updatePlatformAdminAccount(administrators, editingId, form)
-      : [...administrators, createPlatformAdminAccount(form, administrators)]
-    onAdministratorsChange(updated)
-    if (editingId && previousAdmin) {
-      const changedFields = (['name', 'email'] as const).filter(field => previousAdmin[field] !== form[field])
-      onRecordAuditEvent({
-        category: 'super_admins', action: 'administrator_edited', actor: admin,
-        targetType: 'Platform Administrator', targetId: previousAdmin.id, targetName: form.name.trim(),
-        details: { changedFields: [...changedFields, ...(form.password ? ['password'] : [])].join(', ') || 'No fields changed' },
-      })
-    } else {
-      const createdAdmin = updated[updated.length - 1]
-      onRecordAuditEvent({
-        category: 'super_admins', action: 'administrator_added', actor: admin,
-        targetType: 'Platform Administrator', targetId: createdAdmin.id, targetName: createdAdmin.name,
-        details: { email: createdAdmin.email, role: createdAdmin.role },
-      })
+    setSubmitError('')
+    setIsSubmitting(true)
+    try {
+      const previousAdmin = editingId ? administrators.find(item => item.id === editingId) : undefined
+      if (editingId && previousAdmin) {
+        const updatedRecord = onUpdateAdmin
+          ? await onUpdateAdmin(editingId, {
+            name: form.name.trim(),
+            email: form.email.trim(),
+            ...(form.password.trim() ? { password: form.password } : {}),
+          })
+          : null
+        const updated = updatedRecord
+          ? administrators.map(item => item.id === editingId ? updatedRecord : item)
+          : updatePlatformAdminAccount(administrators, editingId, form)
+        onAdministratorsChange(updated)
+        const changedFields = (['name', 'email'] as const).filter(field => previousAdmin[field] !== form[field])
+        onRecordAuditEvent({
+          category: 'super_admins', action: 'administrator_edited', actor: admin,
+          targetType: 'Platform Administrator', targetId: previousAdmin.id, targetName: form.name.trim(),
+          details: { changedFields: [...changedFields, ...(form.password ? ['password'] : [])].join(', ') || 'No fields changed' },
+        })
+      } else {
+        const createdAdmin = onCreateAdmin
+          ? await onCreateAdmin(form)
+          : createPlatformAdminAccount(form, administrators)
+        onAdministratorsChange([...administrators, createdAdmin])
+        onRecordAuditEvent({
+          category: 'super_admins', action: 'administrator_added', actor: admin,
+          targetType: 'Platform Administrator', targetId: createdAdmin.id, targetName: createdAdmin.name,
+          details: { email: createdAdmin.email, role: createdAdmin.role },
+        })
+      }
+      setForm(null)
+      setEditingId(null)
+    } catch (err: any) {
+      setSubmitError(err?.message || 'Unable to save administrator to database.')
+    } finally {
+      setIsSubmitting(false)
     }
-    setForm(null)
-    setEditingId(null)
   }
 
-  function changeStatus(targetAdmin: PlatformAdminAccount) {
+  async function changeStatus(targetAdmin: PlatformAdminAccount) {
     const nextActive = !targetAdmin.isActive
     if (nextActive) {
-      const result = updatePlatformAdminStatus(administrators, targetAdmin.id, true)
-      onAdministratorsChange(result.administrators)
-      onRecordAuditEvent({
-        category: 'super_admins', action: 'administrator_reactivated', actor: admin,
-        targetType: 'Platform Administrator', targetId: targetAdmin.id, targetName: targetAdmin.name,
-        details: { status: 'Active' },
-      })
-      setStatusError('')
+      try {
+        const updatedRecord = onUpdateAdmin ? await onUpdateAdmin(targetAdmin.id, { isActive: true }) : null
+        const result = updatePlatformAdminStatus(administrators, targetAdmin.id, true)
+        onAdministratorsChange(updatedRecord
+          ? administrators.map(item => item.id === targetAdmin.id ? updatedRecord : item)
+          : result.administrators)
+        onRecordAuditEvent({
+          category: 'super_admins', action: 'administrator_reactivated', actor: admin,
+          targetType: 'Platform Administrator', targetId: targetAdmin.id, targetName: targetAdmin.name,
+          details: { status: 'Active' },
+        })
+        setStatusError('')
+      } catch (err: any) {
+        setStatusError(err?.message || 'Unable to reactivate administrator.')
+      }
       return
     }
 
@@ -122,13 +154,20 @@ export default function PlatformSuperAdmins({ admin, administrators, onAdministr
       return
     }
     if (!result.error) {
-      setStatusError('')
-      onAdministratorsChange(result.administrators)
-      onRecordAuditEvent({
-        category: 'super_admins', action: 'administrator_deactivated', actor: admin,
-        targetType: 'Platform Administrator', targetId: targetAdmin.id, targetName: targetAdmin.name,
-        details: { status: 'Inactive' },
-      })
+      try {
+        const updatedRecord = onUpdateAdmin ? await onUpdateAdmin(targetAdmin.id, { isActive: false }) : null
+        setStatusError('')
+        onAdministratorsChange(updatedRecord
+          ? administrators.map(item => item.id === targetAdmin.id ? updatedRecord : item)
+          : result.administrators)
+        onRecordAuditEvent({
+          category: 'super_admins', action: 'administrator_deactivated', actor: admin,
+          targetType: 'Platform Administrator', targetId: targetAdmin.id, targetName: targetAdmin.name,
+          details: { status: 'Inactive' },
+        })
+      } catch (err: any) {
+        setStatusError(err?.message || 'Unable to deactivate administrator.')
+      }
     }
   }
 
@@ -137,15 +176,15 @@ export default function PlatformSuperAdmins({ admin, administrators, onAdministr
     return (
       <section className="mx-auto max-w-2xl rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
         <div className="mb-6">
-          <p className="text-sm font-semibold text-blue-600">Demo-only administrator registry</p>
+          <p className="text-sm font-semibold text-blue-600">Platform Administration</p>
           <h2 className="mt-1 text-xl font-bold text-slate-900">{isEditing ? 'Edit Super Admin' : 'Add Super Admin'}</h2>
-          <p className="mt-2 text-sm text-slate-600">Credentials exist in frontend memory only and are not sent or stored by a backend. Changes reset on reload.</p>
+          <p className="mt-2 text-sm text-slate-600">Administrator accounts are persisted in PostgreSQL with hashed credentials.</p>
         </div>
         <form onSubmit={submitForm} noValidate className="space-y-5">
           <AdminField label="Name" field="name" value={form.name} error={errors.name} onChange={updateField} required />
           <AdminField label="Email" field="email" type="email" value={form.email} error={errors.email} onChange={updateField} required />
           <AdminField
-            label={isEditing ? 'New demo password (optional)' : 'Demo password'}
+            label={isEditing ? 'New password (optional)' : 'Password'}
             field="password"
             type="password"
             value={form.password}
@@ -155,9 +194,12 @@ export default function PlatformSuperAdmins({ admin, administrators, onAdministr
             autoComplete="new-password"
           />
           {isEditing && <p className="-mt-3 text-xs text-slate-500">Leave blank to keep the current credential. Existing passwords are never displayed.</p>}
+          {submitError && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{submitError}</p>}
           <div className="flex justify-end gap-3">
-            <button type="button" onClick={() => { setForm(null); setEditingId(null) }} className="rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">Cancel</button>
-            <button type="submit" className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700">{isEditing ? 'Save Changes' : 'Create Administrator'}</button>
+            <button type="button" onClick={() => { setForm(null); setEditingId(null); setSubmitError('') }} className="rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">Cancel</button>
+            <button type="submit" disabled={isSubmitting} className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60">
+              {isSubmitting ? 'Saving...' : isEditing ? 'Save Changes' : 'Create Administrator'}
+            </button>
           </div>
         </form>
       </section>
@@ -173,11 +215,6 @@ export default function PlatformSuperAdmins({ admin, administrators, onAdministr
         </div>
         <button type="button" onClick={startAdd} className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-blue-700"><Plus size={17} /> Add Super Admin</button>
       </section>
-
-      <aside className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-        <p className="font-semibold">Frontend demo only</p>
-        <p className="mt-1">Administrator records and demo credentials are held in memory and reset on reload. New administrators can log in during this app session; their sessions may not survive a reload because the registry resets. This is not production authentication or password security.</p>
-      </aside>
 
       <section aria-label="Administrator counts" className="grid gap-3 sm:grid-cols-3">
         <Count label="Total Administrators" value={counts.total} />

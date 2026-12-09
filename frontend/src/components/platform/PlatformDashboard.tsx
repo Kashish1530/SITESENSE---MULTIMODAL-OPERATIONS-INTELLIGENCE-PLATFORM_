@@ -73,9 +73,9 @@ export default function PlatformDashboard({ admin, companies, requests, auditEve
             ))}
           </ol>
         )}
-        <p className="mt-4 border-t border-slate-100 pt-4 text-xs font-medium text-slate-500">Demo-only activity for this app session; events reset on reload.</p>
+        <p className="mt-4 border-t border-slate-100 pt-4 text-xs font-medium text-slate-500">Platform audit activity stored in PostgreSQL.</p>
       </section>
-      <p className="text-xs text-slate-500">Company totals and outstanding requests reflect the in-memory demo registries only; they are not live backend data.</p>
+      <p className="text-xs text-slate-500">Company totals and onboarding requests reflect live PostgreSQL records.</p>
     </div>
   )
 }

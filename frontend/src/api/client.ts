@@ -349,11 +349,32 @@ export async function getCurrentUserApi(): Promise<DemoUser | null> {
 
 export interface ApiSite {
   id: string
+  site_id?: string
   name: string
   type: string
   location: string
+  city?: string | null
+  state?: string | null
+  country?: string | null
+  pincode?: string | null
+  company_id?: string | null
+  company_name?: string | null
+  user_id?: string | null
   active: boolean
+  is_active?: boolean
   total_inspections?: number
+}
+
+export interface ApiCompany {
+  id: string
+  name: string
+  code: string
+  industry: string
+}
+
+export async function getCompaniesApi(): Promise<ApiCompany[]> {
+  const data = await apiFetch<any>('/sites/companies')
+  return Array.isArray(data) ? data : (data?.items || [])
 }
 
 export async function getSitesApi(): Promise<DemoSite[]> {
@@ -362,7 +383,7 @@ export async function getSitesApi(): Promise<DemoSite[]> {
   return list.map(s => ({
     id: s.id,
     name: s.name,
-    region: s.location || '',
+    region: s.location || [s.city, s.state, s.country].filter(Boolean).join(', '),
     type: s.type,
     location: s.location,
     active: s.active,
@@ -372,12 +393,40 @@ export async function getSitesApi(): Promise<DemoSite[]> {
 export async function createSiteApi(payload: {
   name: string
   type: string
-  location: string
+  location?: string
+  city?: string | null
+  state?: string | null
+  country?: string | null
+  pincode?: string | null
+  company_id?: string | null
+  user_id?: string | null
   active?: boolean
+  is_active?: boolean
 }): Promise<DemoSite> {
+  const computedLocation =
+    payload.location?.trim() ||
+    [payload.city, payload.state, payload.country]
+      .map(part => (part || '').trim())
+      .filter(Boolean)
+      .join(', ') ||
+    'Operational Zone'
+
+  const isActive = payload.is_active ?? payload.active ?? true
   const s = await apiFetch<ApiSite>('/sites', {
     method: 'POST',
-    body: JSON.stringify(payload),
+    body: JSON.stringify({
+      name: payload.name.trim(),
+      type: payload.type.trim(),
+      location: computedLocation,
+      city: payload.city?.trim() || null,
+      state: payload.state?.trim() || null,
+      country: payload.country?.trim() || null,
+      pincode: payload.pincode?.trim() || null,
+      company_id: payload.company_id || null,
+      user_id: payload.user_id || null,
+      active: isActive,
+      is_active: isActive,
+    }),
   })
   return {
     id: s.id,
@@ -1691,5 +1740,213 @@ export async function getAdminAuditLogsApi(params?: {
   return {
     items: Array.isArray(data?.items) ? data.items : (Array.isArray(data) ? data : []),
     total: typeof data?.total === 'number' ? data.total : (Array.isArray(data) ? data.length : 0),
+  }
+}
+
+// ==========================================
+// PLATFORM SUPER ADMIN API (PostgreSQL-backed)
+// ==========================================
+
+export interface ApiPlatformCompany {
+  id: string
+  name: string
+  code: string
+  industry: string
+  contact_person?: string | null
+  contact_email?: string | null
+  contact_phone?: string | null
+  address?: string | null
+  is_active: boolean
+  status: 'Active' | 'Inactive'
+  created_date: string
+  sites_count?: number
+}
+
+export async function getPlatformCompaniesApi(): Promise<ApiPlatformCompany[]> {
+  const data = await apiFetch<{ items: ApiPlatformCompany[] }>('/platform/companies')
+  return Array.isArray(data?.items) ? data.items : []
+}
+
+export async function createPlatformCompanyApi(payload: {
+  name: string
+  code: string
+  industry?: string
+  contact_person?: string
+  contact_email?: string
+  contact_phone?: string
+  address?: string
+}): Promise<ApiPlatformCompany> {
+  return await apiFetch<ApiPlatformCompany>('/platform/companies', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function updatePlatformCompanyApi(
+  companyId: string,
+  payload: {
+    name?: string
+    code?: string
+    industry?: string
+    contact_person?: string
+    contact_email?: string
+    contact_phone?: string
+    address?: string
+    is_active?: boolean
+  },
+): Promise<ApiPlatformCompany> {
+  return await apiFetch<ApiPlatformCompany>(`/platform/companies/${companyId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+}
+
+export interface ApiPlatformAdmin {
+  id: string
+  name: string
+  email: string
+  role: 'super_admin'
+  is_active: boolean
+  is_owner: boolean
+}
+
+export async function getPlatformAdminsApi(): Promise<ApiPlatformAdmin[]> {
+  const data = await apiFetch<{ items: ApiPlatformAdmin[] }>('/platform/admins')
+  return Array.isArray(data?.items) ? data.items : []
+}
+
+export async function createPlatformAdminApi(payload: {
+  name: string
+  email: string
+  password: string
+}): Promise<ApiPlatformAdmin> {
+  return await apiFetch<ApiPlatformAdmin>('/platform/admins', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function updatePlatformAdminApi(
+  userId: string,
+  payload: {
+    name?: string
+    email?: string
+    password?: string
+    is_active?: boolean
+  },
+): Promise<ApiPlatformAdmin> {
+  return await apiFetch<ApiPlatformAdmin>(`/platform/admins/${userId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+}
+
+export interface ApiPlatformCompanyRequest {
+  id: string
+  company_name: string
+  requester_name: string
+  contact_email: string
+  phone_number?: string | null
+  message: string
+  submitted_at: string
+  status: string
+  last_information_request_date?: string | null
+  reminder_history: Array<{ milestoneDays: 7 | 14 | 21; recordedAt: string }>
+  history: Array<any>
+  internal_review_notes?: string | null
+}
+
+export async function getPlatformRequestsApi(): Promise<ApiPlatformCompanyRequest[]> {
+  const data = await apiFetch<{ items: ApiPlatformCompanyRequest[] }>('/platform/requests')
+  return Array.isArray(data?.items) ? data.items : []
+}
+
+export async function updatePlatformRequestApi(
+  requestId: string,
+  payload: {
+    status?: string
+    internal_review_notes?: string | null
+    last_information_request_date?: string | null
+    reminder_history?: any[]
+    history?: any[]
+  },
+): Promise<ApiPlatformCompanyRequest> {
+  return await apiFetch<ApiPlatformCompanyRequest>(`/platform/requests/${requestId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function getPlatformAuditLogsApi(): Promise<any[]> {
+  const data = await apiFetch<{ items: any[] }>('/platform/audit-logs')
+  return Array.isArray(data?.items) ? data.items : []
+}
+
+export async function platformLoginApi(
+  email: string,
+  password: string,
+): Promise<{
+  admin: {
+    id: string
+    name: string
+    email: string
+    role: 'super_admin'
+    isActive: boolean
+    isOwner: boolean
+  }
+  token: string
+}> {
+  const data = await apiFetch<{
+    token: string
+    access_token: string
+    refresh_token: string
+    user: {
+      id: string
+      name: string
+      email: string
+      role: string
+    }
+  }>('/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({
+      email: email.trim(),
+      password: password.trim(),
+    }),
+  })
+
+  if ((data.user.role || '').trim().toLowerCase() !== 'super_admin') {
+    throw new ApiException(
+      403,
+      'This account does not have Super Admin access to Platform Administration.',
+      'FORBIDDEN',
+    )
+  }
+
+  const mappedUser: DemoUser = {
+    id: data.user.id,
+    employeeId: `PLAT-${data.user.id.slice(0, 6).toUpperCase()}`,
+    name: data.user.name,
+    email: data.user.email,
+    password: '',
+    role: 'admin',
+    siteId: null,
+    supervisorId: null,
+    managerId: null,
+    isActive: true,
+  }
+
+  const token = data.access_token || data.token
+  setStoredSession(token, data.refresh_token, mappedUser)
+
+  return {
+    admin: {
+      id: data.user.id,
+      name: data.user.name,
+      email: data.user.email,
+      role: 'super_admin',
+      isActive: true,
+      isOwner: data.user.email.toLowerCase() === 'platform-admin@sitesense.demo',
+    },
+    token,
   }
 }

@@ -26,10 +26,8 @@ import AdminSystemConfig from './components/admin/AdminSystemConfig'
 import AdminAuditLogs from './components/admin/AdminAuditLogs'
 import AdminSettings from './components/admin/AdminSettings'
 import {
-  authenticatePlatformAdmin,
   clearPlatformSession,
   getPlatformSession,
-  INITIAL_PLATFORM_ADMINISTRATORS,
   savePlatformSession,
   toPlatformAdminIdentity,
   type PlatformAdmin,
@@ -138,11 +136,9 @@ function createEvidenceId(): string {
 }
 
 function AppContent() {
-  const [platformAdministrators, setPlatformAdministrators] = useState<PlatformAdminAccount[]>(() =>
-    INITIAL_PLATFORM_ADMINISTRATORS.map(admin => ({ ...admin })),
-  )
+  const [platformAdministrators, setPlatformAdministrators] = useState<PlatformAdminAccount[]>([])
   const [platformAdmin, setPlatformAdmin] = useState<PlatformAdmin | null>(() =>
-    getPlatformSession(platformAdministrators),
+    getPlatformSession([]),
   )
   const [platformLoginMode, setPlatformLoginMode] = useState(false)
   const [platformAuditEvents, setPlatformAuditEvents] = useState<PlatformAuditEvent[]>([])
@@ -216,9 +212,7 @@ function AppContent() {
     })
   }
 
-  function handlePlatformLogin(email: string, password: string) {
-    const authenticatedAdmin = authenticatePlatformAdmin(email, password, platformAdministrators)
-    if (!authenticatedAdmin) return
+  function handlePlatformLogin(authenticatedAdmin: PlatformAdmin) {
     savePlatformSession(authenticatedAdmin)
     setPlatformAdmin(authenticatedAdmin)
     setPlatformLoginMode(false)
@@ -272,19 +266,22 @@ function AppContent() {
 
   function handlePlatformAdministratorsChange(nextAdministrators: PlatformAdminAccount[]) {
     setPlatformAdministrators(nextAdministrators)
-    if (!platformAdmin) return
+    if (!platformAdmin || nextAdministrators.length === 0) return
 
     const currentAccount = nextAdministrators.find(admin => admin.id === platformAdmin.id)
-    if (!currentAccount?.isActive) {
+    if (currentAccount && !currentAccount.isActive) {
       clearPlatformSession()
+      void logoutApi()
       setPlatformAdmin(null)
       setPlatformLoginMode(true)
       return
     }
 
-    const currentIdentity = toPlatformAdminIdentity(currentAccount)
-    setPlatformAdmin(currentIdentity)
-    savePlatformSession(currentIdentity)
+    if (currentAccount) {
+      const currentIdentity = toPlatformAdminIdentity(currentAccount)
+      setPlatformAdmin(currentIdentity)
+      savePlatformSession(currentIdentity)
+    }
   }
 
   // Attempt token verification & restore user on mount
@@ -1080,6 +1077,7 @@ function AppContent() {
             details: {},
           })
           clearPlatformSession()
+          void logoutApi()
           setPlatformAdmin(null)
           setPlatformLoginMode(true)
         }}
@@ -1092,7 +1090,6 @@ function AppContent() {
       <>
         <PlatformLogin
           platformName={platformSettings.platformName}
-          administrators={platformAdministrators}
           onLogin={handlePlatformLogin}
         />
         <button

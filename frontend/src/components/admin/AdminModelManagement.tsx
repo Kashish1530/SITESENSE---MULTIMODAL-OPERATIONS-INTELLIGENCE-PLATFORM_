@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { CheckCircle2, Cpu, Eye, Layers, Sparkles } from 'lucide-react'
+import { CheckCircle2, Eye, Layers, Sparkles } from 'lucide-react'
 
 type ModelEntry = {
   id: string

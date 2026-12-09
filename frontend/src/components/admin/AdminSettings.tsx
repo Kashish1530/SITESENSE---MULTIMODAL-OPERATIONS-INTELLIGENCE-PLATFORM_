@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Bell, CheckCircle2, Lock, Settings, Shield } from 'lucide-react'
+import { Bell, CheckCircle2, Lock, Shield } from 'lucide-react'
 
 type AdminSettingsState = {
   organizationName: string

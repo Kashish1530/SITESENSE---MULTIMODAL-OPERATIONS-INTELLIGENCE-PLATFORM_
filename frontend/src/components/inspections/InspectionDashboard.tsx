@@ -495,19 +495,6 @@ function InspectionDashboard({
         return found ? (found as any).name || (found as any).siteName : 'Unknown site'
     }
 
-    const siteName = resolveSiteName(currentUser.siteId)
-
-    const pageScope =
-        currentUser.role === 'admin'
-            ? 'Organisation-wide'
-            : currentUser.role === 'reviewer'
-                ? siteName ?? 'Assigned compliance review queue'
-                : currentUser.role === 'supervisor'
-                    ? siteName ?? 'Assigned site'
-                    : currentUser.role === 'manager'
-                        ? 'Your assigned team'
-                        : 'Your personal inspections'
-
     const handleCreateInspection = (
         inspection: InspectionRecord,
         files: File[] = [],

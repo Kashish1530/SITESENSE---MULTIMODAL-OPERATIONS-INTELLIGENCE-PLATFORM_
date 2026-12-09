@@ -11,7 +11,6 @@ import {
     FileText,
     FileUp,
     Film,
-    HardDrive,
     Info,
     Loader2,
     Maximize2,

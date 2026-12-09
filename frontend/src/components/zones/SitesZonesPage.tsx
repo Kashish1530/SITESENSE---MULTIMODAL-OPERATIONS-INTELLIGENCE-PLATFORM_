@@ -1,7 +1,6 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import {
-    Building2,
     Camera,
     Check,
     ChevronDown,

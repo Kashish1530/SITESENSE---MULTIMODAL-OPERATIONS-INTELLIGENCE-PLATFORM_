@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { CheckCircle2, Database, Layers, RefreshCw, ShieldCheck, Sliders } from 'lucide-react'
+import { CheckCircle2, Database, Layers, RefreshCw, ShieldCheck } from 'lucide-react'
 import {
   getHealthApi,
   getModulesApi,

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { RefreshCw, ScrollText, Search } from 'lucide-react'
+import { RefreshCw, Search } from 'lucide-react'
 import {
   getAdminAuditLogsApi,
   getStoredAccessToken,

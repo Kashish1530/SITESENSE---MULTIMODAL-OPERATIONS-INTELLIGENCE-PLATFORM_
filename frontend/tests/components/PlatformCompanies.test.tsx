@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
 import PlatformCompanies from '../../src/components/platform/PlatformCompanies'
 import { INITIAL_PLATFORM_COMPANIES, type PlatformCompany } from '../../src/data/platformCompanies'
@@ -22,15 +22,29 @@ const DEFAULT_DELIVERY: DeliveryResult = {
   expires_at: '2026-06-08T12:00:00.000Z',
 }
 
-function Harness({ sendImpl }: { sendImpl?: () => Promise<DeliveryResult> } = {}) {
+function Harness({ sendImpl, withAdminUsers = false }: { sendImpl?: () => Promise<DeliveryResult>; withAdminUsers?: boolean } = {}) {
   const [companies, setCompanies] = useState<PlatformCompany[]>(() => INITIAL_PLATFORM_COMPANIES.map(company => ({ ...company })))
   const [invitations, setInvitations] = useState<PlatformCompanyAdminInvitation[]>([])
   const sendInvitation = vi.fn().mockImplementation(sendImpl ?? (() => Promise.resolve(DEFAULT_DELIVERY)))
-  return <PlatformCompanies admin={actor} companies={companies} invitations={invitations} onInvitationsChange={setInvitations} invitationValidityDays={7} now={() => new Date(FIXED_NOW)} onCompaniesChange={setCompanies} onRecordAuditEvent={event => { recordedEvents.push(event) }} onSendInvitation={sendInvitation} />
+  const adminUsers = withAdminUsers
+    ? [
+      {
+        id: 'ADMIN-UUID-99',
+        serialNo: 12,
+        name: 'Devon Patel',
+        email: 'devon.patel@northstar.demo',
+        country: 'United Kingdom',
+        state: 'Greater London',
+        city: 'London',
+        pincode: 'EC2A 4NE',
+      },
+    ]
+    : []
+  return <PlatformCompanies admin={actor} companies={companies} adminUsers={adminUsers} invitations={invitations} onInvitationsChange={setInvitations} invitationValidityDays={7} dateFormat="DD-MM-YYYY" now={() => new Date(FIXED_NOW)} onCompaniesChange={setCompanies} onRecordAuditEvent={event => { recordedEvents.push(event) }} onSendInvitation={sendInvitation} />
 }
 
-function renderCompanies(sendImpl?: () => Promise<DeliveryResult>) {
-  return render(<Harness sendImpl={sendImpl} />)
+function renderCompanies(sendImpl?: () => Promise<DeliveryResult>, withAdminUsers = false) {
+  return render(<Harness sendImpl={sendImpl} withAdminUsers={withAdminUsers} />)
 }
 
 function openAddForm() {
@@ -68,8 +82,8 @@ describe('PlatformCompanies', () => {
       expect(screen.getByText(company.contactEmail)).toBeInTheDocument()
     }
     expect(screen.getByText('Total Companies').parentElement).toHaveTextContent('4')
-    expect(screen.getByText('Active Companies').parentElement).toHaveTextContent('3')
-    expect(screen.getByText('Inactive Companies').parentElement).toHaveTextContent('1')
+    expect(screen.getByText('Assigned Admins').parentElement).toHaveTextContent('2')
+    expect(screen.getByText('Total Sites').parentElement).toHaveTextContent('28')
   })
 
   it.each([
@@ -83,16 +97,21 @@ describe('PlatformCompanies', () => {
     expect(screen.getAllByRole('row')).toHaveLength(2)
   })
 
-  it('filters all, active, and inactive companies', () => {
-    renderCompanies()
-    fireEvent.click(screen.getByRole('button', { name: 'Active 3' }))
-    expect(screen.getAllByRole('row')).toHaveLength(4)
-    expect(screen.queryByText('Cedarline Manufacturing')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Inactive 1' }))
-    expect(screen.getAllByRole('row')).toHaveLength(2)
-    expect(screen.getByText('Cedarline Manufacturing')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'All 4' }))
-    expect(screen.getAllByRole('row')).toHaveLength(5)
+  it('auto-fills contact and location fields when assigning an existing admin', () => {
+    renderCompanies(undefined, true)
+    openAddForm()
+    fireEvent.change(screen.getByLabelText('Company name'), { target: { value: 'Orion Logistics' } })
+    fireEvent.change(screen.getByLabelText('Company code'), { target: { value: 'ORION' } })
+    fireEvent.change(screen.getByLabelText('Assign company admin'), { target: { value: 'ADMIN-UUID-99' } })
+    expect((screen.getByLabelText('Contact person') as HTMLInputElement).value).toBe('Devon Patel')
+    expect((screen.getByLabelText('Contact email') as HTMLInputElement).value).toBe('devon.patel@northstar.demo')
+    expect((screen.getByLabelText('Country') as HTMLInputElement).value).toBe('United Kingdom')
+    expect((screen.getByLabelText('State') as HTMLInputElement).value).toBe('Greater London')
+    expect((screen.getByLabelText('City') as HTMLInputElement).value).toBe('London')
+    expect((screen.getByLabelText('Pincode') as HTMLInputElement).value).toBe('EC2A 4NE')
+    fireEvent.click(screen.getByRole('button', { name: 'Create Company' }))
+    expect(screen.getByText('Orion Logistics')).toBeInTheDocument()
+    expect(screen.getByText('Devon Patel')).toBeInTheDocument()
   })
 
   it('shows an empty state when no company matches', () => {
@@ -153,7 +172,7 @@ describe('PlatformCompanies', () => {
     renderCompanies()
     fireEvent.click(screen.getByRole('button', { name: 'View Northstar Logistics Group' }))
     expect(screen.getByRole('heading', { name: 'Northstar Logistics Group' })).toBeInTheDocument()
-    for (const value of ['NORTHSTAR', 'Avery Thompson', 'avery.thompson@northstar.demo', '+1 555 010 1001', '1200 Harbor Avenue, Seattle, WA', 'Active', '15-01-2025']) {
+    for (const value of ['#001', 'NORTHSTAR', 'Avery Thompson', 'avery.thompson@northstar.demo', 'United States', 'Washington', 'Seattle', '98101', '15-01-2025']) {
       expect(screen.getByText(value)).toBeInTheDocument()
     }
     fireEvent.click(screen.getByRole('button', { name: 'Back to companies' }))
@@ -161,50 +180,17 @@ describe('PlatformCompanies', () => {
   })
 
   it.each([
-    ['Northstar Logistics Group', 'Active'],
-    ['Cedarline Manufacturing', 'Inactive'],
-  ])('edits company information without changing %s status', (companyName, status) => {
+    'Northstar Logistics Group',
+    'Cedarline Manufacturing',
+  ])('edits %s information and records audit trail', (companyName) => {
     renderCompanies()
     fireEvent.click(screen.getByRole('button', { name: `Edit ${companyName}` }))
     fireEvent.change(screen.getByLabelText('Company name'), { target: { value: `${companyName} Updated` } })
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
     expect(screen.getByText(`${companyName} Updated`)).toBeInTheDocument()
-    const row = screen.getByText(`${companyName} Updated`).closest('tr')
-    expect(row).toHaveTextContent(status)
     expect(screen.getByText('Total Companies').parentElement).toHaveTextContent('4')
     expect(recordedEvents).toHaveLength(1)
     expect(recordedEvents[0].action).toBe('company_edited')
-  })
-
-  it('requires confirmation to deactivate and preserves the record', () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
-    renderCompanies()
-    const row = screen.getByText('Northstar Logistics Group').closest('tr')!
-    fireEvent.click(within(row).getByRole('button', { name: 'Deactivate' }))
-    expect(confirm).toHaveBeenCalledOnce()
-    expect(row).toHaveTextContent('Active')
-    expect(recordedEvents).toHaveLength(0)
-    expect(screen.getByText('Total Companies').parentElement).toHaveTextContent('4')
-
-    confirm.mockReturnValue(true)
-    fireEvent.click(within(row).getByRole('button', { name: 'Deactivate' }))
-    expect(screen.getByText('Northstar Logistics Group')).toBeInTheDocument()
-    expect(row).toHaveTextContent('Inactive')
-    expect(recordedEvents).toHaveLength(1)
-    expect(recordedEvents[0].action).toBe('company_deactivated')
-    expect(screen.getByText('Active Companies').parentElement).toHaveTextContent('2')
-    expect(screen.getByText('Inactive Companies').parentElement).toHaveTextContent('2')
-  })
-
-  it('reactivates an inactive company', () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
-    renderCompanies()
-    const row = screen.getByText('Cedarline Manufacturing').closest('tr')!
-    fireEvent.click(within(row).getByRole('button', { name: 'Reactivate' }))
-    expect(row).toHaveTextContent('Active')
-    expect(screen.getByText('Active Companies').parentElement).toHaveTextContent('4')
-    expect(screen.getByText('Inactive Companies').parentElement).toHaveTextContent('0')
-    expect(recordedEvents.at(-1)?.action).toBe('company_reactivated')
   })
 
   it('creates a Company Admin invitation using the configured expiry and records its actor with delivery status', async () => {

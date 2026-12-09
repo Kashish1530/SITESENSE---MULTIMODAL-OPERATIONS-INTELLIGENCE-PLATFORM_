@@ -47,8 +47,8 @@ def get_current_user(
     user = db.query(User).filter(User.id == user_uuid).first()
     if not user:
         raise UnauthorizedError(message="User not found or account removed.")
-    if not user.is_active:
-        raise UnauthorizedError(message="User account is inactive.")
+    if not user.password_hash:
+        raise UnauthorizedError(message="User account is inactive or pending activation.")
 
     set_trace_user(str(user.id))
     return user

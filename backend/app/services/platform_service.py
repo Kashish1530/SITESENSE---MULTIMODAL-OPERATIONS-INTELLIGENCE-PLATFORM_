@@ -25,7 +25,7 @@ from app.models.platform import (
     default_platform_notifications,
 )
 from app.models.system import AuditLog
-from app.models.users_sites import Company, RefreshToken, Site, User
+from app.models.users_sites import Company, RefreshToken, Site, SiteMembership, User
 from app.schemas.admin import (
     AdminCompanyResponse,
     AdminPlatformGovernanceSummary,
@@ -33,6 +33,7 @@ from app.schemas.admin import (
     OrganizationSettingsPayload,
 )
 from app.schemas.platform import (
+    PlatformAdminCandidate,
     PlatformAdminSummary,
     PlatformAuditActorSchema,
     PlatformAuditEventResponse,
@@ -313,23 +314,90 @@ def _to_admin_summary(
         name=user.name,
         email=user.email,
         role="super_admin",
-        isActive=bool(user.is_active),
+        isActive=bool(user.password_hash),
         isOwner=_is_owner_user(user, db=db, owner_id=owner_id),
     )
+
+
+def _to_admin_candidate(user: User) -> PlatformAdminCandidate:
+    resolved_comp = getattr(user, "company_name", None) or (
+        user.company.name if getattr(user, "company", None) else None
+    )
+    return PlatformAdminCandidate(
+        id=str(user.id),
+        serialNo=user.serial_no,
+        firstName=user.first_name,
+        lastName=user.last_name,
+        name=user.name,
+        email=user.email,
+        country=user.country,
+        state=user.state,
+        city=user.city,
+        pincode=user.pincode,
+        companyId=str(user.company_id) if user.company_id else None,
+        companyName=resolved_comp,
+    )
+
+
+def sync_company_and_admin_user(
+    db: Session,
+    company: Company,
+    admin_user: User,
+) -> None:
+    """Link companies.user_id to the assigned admin user and match details across both tables."""
+    company.user_id = admin_user.id
+    admin_full_name = (
+        f"{(admin_user.first_name or '').strip()} {(admin_user.last_name or '').strip()}".strip()
+        or admin_user.name
+    )
+    if admin_full_name:
+        company.contact_person = admin_full_name
+    elif company.contact_person:
+        parts = company.contact_person.strip().split(None, 1)
+        admin_user.first_name = parts[0] if parts else admin_user.first_name
+        admin_user.last_name = parts[1] if len(parts) > 1 else ""
+
+    if admin_user.email:
+        company.contact_email = admin_user.email
+
+    for field in ("country", "state", "city", "pincode"):
+        admin_val = (getattr(admin_user, field, None) or "").strip() or None
+        comp_val = (getattr(company, field, None) or "").strip() or None
+        if admin_val is not None:
+            setattr(company, field, admin_val)
+        elif comp_val is not None:
+            setattr(admin_user, field, comp_val)
+
+    admin_user.company_id = company.id
+    admin_user.company_name = company.name
+    db.flush()
+
+    for c_site in db.query(Site).filter(Site.company_id == company.id).all():
+        has_mem = (
+            db.query(SiteMembership)
+            .filter(SiteMembership.user_id == admin_user.id, SiteMembership.site_id == c_site.id)
+            .first()
+        )
+        if not has_mem:
+            db.add(SiteMembership(user_id=admin_user.id, site_id=c_site.id))
 
 
 def _to_company_response(company: Company, site_count: int = 0) -> PlatformCompanyResponse:
     contact_person, contact_email = _default_company_contact(company)
     return PlatformCompanyResponse(
         id=str(company.id),
+        companyId=str(company.id),
+        serialNo=company.serial_no,
         name=company.name,
         code=company.code,
         contactPerson=contact_person,
         contactEmail=contact_email,
-        contactPhone=company.contact_phone,
-        address=company.address,
+        country=company.country,
+        state=company.state,
+        city=company.city,
+        pincode=company.pincode,
+        userId=str(company.user_id) if getattr(company, "user_id", None) else None,
         industry=company.industry or "warehouse",
-        status="Active" if company.is_active else "Inactive",
         createdDate=_date_only(company.created_at),
         siteCount=site_count,
     )
@@ -401,8 +469,11 @@ class PlatformService:
                     for col_name, col_type in (
                         ("contact_person", "VARCHAR(255)"),
                         ("contact_email", "VARCHAR(255)"),
-                        ("contact_phone", "VARCHAR(100)"),
-                        ("address", "VARCHAR(500)"),
+                        ("country", "VARCHAR(100)"),
+                        ("state", "VARCHAR(100)"),
+                        ("city", "VARCHAR(100)"),
+                        ("pincode", "VARCHAR(20)"),
+                        ("user_id", "UUID" if is_pg else "CHAR(36)"),
                     ):
                         if col_name not in company_cols:
                             stmt = (
@@ -480,7 +551,6 @@ class PlatformService:
                         role="super_admin",
                         supervision=None,
                         password_hash=hash_password(SEED_SUPER_ADMIN_PASSWORD),
-                        is_active=True,
                     )
                 )
             else:
@@ -563,7 +633,7 @@ class PlatformService:
         user = db.query(User).filter(User.email == normalized, User.role == "super_admin").first()
         if (
             not user
-            or not user.is_active
+            or not user.password_hash
             or not verify_password(password, user.password_hash)
         ):
             raise UnauthorizedError(message="Invalid platform admin email or password.")
@@ -624,9 +694,25 @@ class PlatformService:
         return counts
 
     @classmethod
+    def list_company_admin_candidates(cls, db: Session) -> List[PlatformAdminCandidate]:
+        cls._ensure_ready(db)
+        admins = (
+            db.query(User)
+            .options(joinedload(User.company))
+            .filter(func.lower(User.role) == "admin")
+            .order_by(User.serial_no.asc().nulls_last(), User.created_at.asc())
+            .all()
+        )
+        return [_to_admin_candidate(u) for u in admins]
+
+    @classmethod
     def list_companies(cls, db: Session) -> List[PlatformCompanyResponse]:
         cls._ensure_ready(db)
-        companies = db.query(Company).order_by(Company.created_at.desc(), Company.name.asc()).all()
+        companies = (
+            db.query(Company)
+            .order_by(Company.serial_no.asc().nulls_last(), Company.created_at.desc(), Company.name.asc())
+            .all()
+        )
         site_counts = cls._site_counts_by_company(db)
         return [
             _to_company_response(c, site_counts.get(c.id, (0, 0))[0])
@@ -636,7 +722,11 @@ class PlatformService:
     @classmethod
     def list_admin_companies(cls, db: Session) -> List[AdminCompanyResponse]:
         cls._ensure_ready(db)
-        companies = db.query(Company).order_by(Company.name.asc()).all()
+        companies = (
+            db.query(Company)
+            .order_by(Company.serial_no.asc().nulls_last(), Company.name.asc())
+            .all()
+        )
         site_counts = cls._site_counts_by_company(db)
         result: List[AdminCompanyResponse] = []
         for c in companies:
@@ -645,14 +735,18 @@ class PlatformService:
             result.append(
                 AdminCompanyResponse(
                     id=c.id,
+                    company_id=c.id,
+                    serial_no=c.serial_no,
                     name=c.name,
                     code=c.code,
                     industry=c.industry or "warehouse",
                     contact_person=person,
                     contact_email=email,
-                    contact_phone=c.contact_phone,
-                    address=c.address,
-                    is_active=bool(c.is_active),
+                    country=c.country,
+                    state=c.state,
+                    city=c.city,
+                    pincode=c.pincode,
+                    user_id=getattr(c, "user_id", None),
                     site_count=tot,
                     active_site_count=act,
                     created_at=c.created_at,
@@ -662,14 +756,60 @@ class PlatformService:
         return result
 
     @classmethod
+    def _resolve_assigned_admin(
+        cls,
+        db: Session,
+        *,
+        user_id: Optional[uuid.UUID],
+        contact_email: Optional[str],
+    ) -> Optional[User]:
+        if user_id is not None:
+            admin_user = db.query(User).filter(User.id == user_id).first()
+            if admin_user is None:
+                raise NotFoundError(message="Assigned company administrator not found in users.")
+            if (admin_user.role or "").strip().lower() != "admin":
+                raise BadRequestError(
+                    message="Assigned user must have the 'admin' role to manage a company."
+                )
+            return admin_user
+        if contact_email:
+            return (
+                db.query(User)
+                .filter(
+                    func.lower(User.email) == contact_email.strip().lower(),
+                    func.lower(User.role) == "admin",
+                )
+                .first()
+            )
+        return None
+
+    @classmethod
     def create_company(
         cls, db: Session, payload: PlatformCompanyCreate, actor: User
     ) -> PlatformCompanyResponse:
         cls._ensure_ready(db)
         name = payload.name.strip()
         code = payload.code.strip().upper()
-        contact_person = payload.contactPerson.strip()
-        contact_email = str(payload.contactEmail).strip().lower()
+        assigned_admin = cls._resolve_assigned_admin(
+            db,
+            user_id=payload.userId,
+            contact_email=str(payload.contactEmail) if payload.contactEmail else None,
+        )
+
+        if assigned_admin is not None:
+            contact_person = assigned_admin.name
+            contact_email = assigned_admin.email.strip().lower()
+            country = assigned_admin.country or ((payload.country or "").strip() or None)
+            state = assigned_admin.state or ((payload.state or "").strip() or None)
+            city = assigned_admin.city or ((payload.city or "").strip() or None)
+            pincode = assigned_admin.pincode or ((payload.pincode or "").strip() or None)
+        else:
+            contact_person = (payload.contactPerson or "").strip()
+            contact_email = str(payload.contactEmail).strip().lower()
+            country = (payload.country or "").strip() or None
+            state = (payload.state or "").strip() or None
+            city = (payload.city or "").strip() or None
+            pincode = (payload.pincode or "").strip() or None
 
         if db.query(Company).filter(func.lower(Company.code) == code.lower()).first():
             raise ConflictError(message="A company with this code already exists.")
@@ -688,12 +828,18 @@ class PlatformService:
             industry=(payload.industry or "warehouse").strip().lower(),
             contact_person=contact_person,
             contact_email=contact_email,
-            contact_phone=(payload.contactPhone or "").strip() or None,
-            address=(payload.address or "").strip() or None,
-            is_active=True,
+            country=country,
+            state=state,
+            city=city,
+            pincode=pincode,
+            user_id=assigned_admin.id if assigned_admin is not None else None,
         )
         db.add(company)
         db.flush()
+
+        if assigned_admin is not None:
+            sync_company_and_admin_user(db, company, assigned_admin)
+
         cls._record_audit(
             db,
             category="companies",
@@ -704,7 +850,11 @@ class PlatformService:
             target_name=company.name,
             entity_type="company",
             entity_uuid=company.id,
-            details={"code": company.code, "contactEmail": contact_email},
+            details={
+                "code": company.code,
+                "contactEmail": company.contact_email,
+                "userId": str(company.user_id) if company.user_id else None,
+            },
         )
         db.commit()
         db.refresh(company)
@@ -723,6 +873,7 @@ class PlatformService:
         if not company:
             raise NotFoundError(message="Company not found.")
 
+        fields_set = getattr(payload, "model_fields_set", set())
         changed_fields: List[str] = []
         if payload.name is not None:
             new_name = payload.name.strip()
@@ -752,41 +903,87 @@ class PlatformService:
                 changed_fields.append("code")
                 company.code = new_code
 
-        if payload.contactPerson is not None:
-            new_cp = payload.contactPerson.strip()
-            if new_cp != (company.contact_person or ""):
-                changed_fields.append("contactPerson")
-                company.contact_person = new_cp
-
-        if payload.contactEmail is not None:
-            new_ce = str(payload.contactEmail).strip().lower()
-            if (
-                db.query(Company)
-                .filter(Company.id != company_id, func.lower(Company.contact_email) == new_ce)
-                .first()
-            ):
-                raise ConflictError(message="A company with this contact email already exists.")
-            if new_ce != (company.contact_email or ""):
-                changed_fields.append("contactEmail")
-                company.contact_email = new_ce
-
-        if payload.contactPhone is not None:
-            new_cpn = payload.contactPhone.strip() or None
-            if new_cpn != company.contact_phone:
-                changed_fields.append("contactPhone")
-                company.contact_phone = new_cpn
-
-        if payload.address is not None:
-            new_addr = payload.address.strip() or None
-            if new_addr != company.address:
-                changed_fields.append("address")
-                company.address = new_addr
-
         if payload.industry is not None:
             new_ind = payload.industry.strip().lower()
             if new_ind and new_ind != company.industry:
                 changed_fields.append("industry")
                 company.industry = new_ind
+
+        explicit_user_change = "userId" in fields_set
+        if explicit_user_change and payload.userId is None:
+            if company.user_id is not None:
+                changed_fields.append("userId")
+                company.user_id = None
+
+        if payload.userId is not None:
+            assigned_admin = cls._resolve_assigned_admin(
+                db, user_id=payload.userId, contact_email=None
+            )
+            if assigned_admin is not None:
+                if (
+                    db.query(Company)
+                    .filter(
+                        Company.id != company_id,
+                        func.lower(Company.contact_email) == assigned_admin.email.strip().lower(),
+                    )
+                    .first()
+                ):
+                    raise ConflictError(message="A company with this contact email already exists.")
+                if company.user_id != assigned_admin.id:
+                    changed_fields.append("userId")
+                for key, val in (
+                    ("country", payload.country),
+                    ("state", payload.state),
+                    ("city", payload.city),
+                    ("pincode", payload.pincode),
+                ):
+                    if val is not None and not getattr(assigned_admin, key, None):
+                        setattr(company, key, val.strip() or None)
+                sync_company_and_admin_user(db, company, assigned_admin)
+        else:
+            if payload.contactPerson is not None:
+                new_cp = payload.contactPerson.strip()
+                if new_cp != (company.contact_person or ""):
+                    changed_fields.append("contactPerson")
+                    company.contact_person = new_cp
+
+            if payload.contactEmail is not None:
+                new_ce = str(payload.contactEmail).strip().lower()
+                if (
+                    db.query(Company)
+                    .filter(Company.id != company_id, func.lower(Company.contact_email) == new_ce)
+                    .first()
+                ):
+                    raise ConflictError(message="A company with this contact email already exists.")
+                if new_ce != (company.contact_email or ""):
+                    changed_fields.append("contactEmail")
+                    company.contact_email = new_ce
+                    if not explicit_user_change:
+                        matched = cls._resolve_assigned_admin(db, user_id=None, contact_email=new_ce)
+                        if matched is not None:
+                            sync_company_and_admin_user(db, company, matched)
+
+            for field in ("country", "state", "city", "pincode"):
+                val = getattr(payload, field, None)
+                if val is not None:
+                    cleaned = val.strip() or None
+                    if cleaned != getattr(company, field, None):
+                        changed_fields.append(field)
+                        setattr(company, field, cleaned)
+
+            if company.user_id is not None:
+                linked_admin = db.query(User).filter(User.id == company.user_id).first()
+                if linked_admin is not None:
+                    linked_admin.company_id = company.id
+                    linked_admin.company_name = company.name
+                    if company.contact_person:
+                        parts = company.contact_person.strip().split(None, 1)
+                        linked_admin.first_name = parts[0] if parts else linked_admin.first_name
+                        linked_admin.last_name = parts[1] if len(parts) > 1 else ""
+                    for field in ("country", "state", "city", "pincode"):
+                        cval = getattr(company, field, None)
+                        if cval is not None:
+                            setattr(linked_admin, field, cval)
 
         cls._record_audit(
             db,
@@ -799,36 +996,6 @@ class PlatformService:
             entity_type="company",
             entity_uuid=company.id,
             details={"changedFields": ", ".join(changed_fields) or "No fields changed"},
-        )
-        db.commit()
-        db.refresh(company)
-        site_count = cls._site_counts_by_company(db).get(company.id, (0, 0))[0]
-        return _to_company_response(company, site_count)
-
-    @classmethod
-    def set_company_status(
-        cls, db: Session, company_id: uuid.UUID, status_str: str, actor: User
-    ) -> PlatformCompanyResponse:
-        cls._ensure_ready(db)
-        company = db.query(Company).filter(Company.id == company_id).first()
-        if not company:
-            raise NotFoundError(message="Company not found.")
-
-        prev_status = "Active" if company.is_active else "Inactive"
-        next_active = status_str == "Active"
-        company.is_active = next_active
-
-        cls._record_audit(
-            db,
-            category="companies",
-            action="company_reactivated" if next_active else "company_deactivated",
-            actor=actor,
-            target_type="Company",
-            target_id=str(company.id),
-            target_name=company.name,
-            entity_type="company",
-            entity_uuid=company.id,
-            details={"previousStatus": prev_status, "status": status_str},
         )
         db.commit()
         db.refresh(company)
@@ -1061,7 +1228,6 @@ class PlatformService:
             role="super_admin",
             supervision=None,
             password_hash=hash_password(payload.password),
-            is_active=True,
         )
         db.add(new_admin)
         db.flush()
@@ -1152,19 +1318,23 @@ class PlatformService:
                 raise ForbiddenError(message="The platform owner cannot be deactivated.")
             active_others = (
                 db.query(User)
-                .filter(User.role == "super_admin", User.is_active.is_(True), User.id != admin_id)
+                .filter(User.role == "super_admin", User.password_hash.isnot(None), User.id != admin_id)
                 .count()
             )
             if active_others == 0:
                 raise BadRequestError(
                     message="The last active platform administrator cannot be deactivated."
                 )
+            target.password_hash = None
             db.query(RefreshToken).filter(
                 RefreshToken.user_id == target.id,
                 RefreshToken.revoked.is_(False),
             ).update({"revoked": True})
+        elif not target.password_hash:
+            raise BadRequestError(
+                message="Assign a replacement password in Edit Administrator before reactivating this account."
+            )
 
-        target.is_active = is_active
         cls._record_audit(
             db,
             category="super_admins",
@@ -1411,6 +1581,7 @@ class PlatformService:
             admin=_to_admin_summary(actor, db=db),
             settings=cls.get_platform_settings(db),
             companies=cls.list_companies(db),
+            adminUsers=cls.list_company_admin_candidates(db),
             requests=cls.list_requests(db),
             invitations=cls.list_invitations(db),
             administrators=cls.list_super_admins(db),

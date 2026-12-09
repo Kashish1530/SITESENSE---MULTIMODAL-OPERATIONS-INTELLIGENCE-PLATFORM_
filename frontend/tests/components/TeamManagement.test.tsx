@@ -150,7 +150,7 @@ describe('Users Table Full-Column Integration & Demo Removal', () => {
       }
       if (url.includes('/admin/companies')) {
         return jsonResponse([
-          { id: 'comp-uuid-1', name: 'Apex Logistics Group', code: 'APEX', is_active: true },
+          { id: 'comp-uuid-1', serial_no: 1, name: 'Apex Logistics Group', code: 'APEX' },
         ])
       }
       return jsonResponse([])
@@ -267,14 +267,13 @@ describe('Users Table Full-Column Integration & Demo Removal', () => {
     expect(screen.getByText('Manchester')).toBeInTheDocument()
     expect(screen.getAllByText('United Kingdom')).toHaveLength(2)
 
-    // Filter to Inactive accounts -> shows Sam Operator row only
-    fireEvent.change(screen.getByDisplayValue('All active states'), { target: { value: 'inactive' } })
+    // Filter by role -> shows Employee row only
+    fireEvent.change(screen.getByDisplayValue('All roles'), { target: { value: 'employee' } })
     expect(screen.getByText('Sam Operator')).toBeInTheDocument()
     expect(screen.queryByText('admin@sitesense.io')).not.toBeInTheDocument()
-    expect(screen.getByText('Admin User')).toBeInTheDocument()
 
     // Reset filter and open full-column Edit modal for Sam Operator
-    fireEvent.change(screen.getByDisplayValue('Inactive'), { target: { value: 'all' } })
+    fireEvent.change(screen.getByDisplayValue('Field Inspectors'), { target: { value: 'all' } })
     const editButtons = screen.getAllByRole('button', { name: /Edit/i })
     fireEvent.click(editButtons[1])
 

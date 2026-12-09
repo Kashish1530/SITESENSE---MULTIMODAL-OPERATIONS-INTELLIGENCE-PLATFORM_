@@ -1837,14 +1837,18 @@ export async function getAdminAuditLogsApi(params?: {
 
 export interface BackendAdminCompany {
   id: string
+  company_id?: string | null
+  serial_no?: number | null
   name: string
   code: string
   industry: string
   contact_person?: string | null
   contact_email?: string | null
-  contact_phone?: string | null
-  address?: string | null
-  is_active: boolean
+  country?: string | null
+  state?: string | null
+  city?: string | null
+  pincode?: string | null
+  user_id?: string | null
   site_count: number
   active_site_count: number
   created_at?: string | null
@@ -1969,13 +1973,21 @@ export async function getPlatformBootstrapApi(): Promise<any> {
   return await apiFetch<any>('/platform/bootstrap')
 }
 
+export async function listPlatformAdminCandidatesApi(): Promise<any[]> {
+  const data = await apiFetch<any[]>('/platform/admin-users')
+  return Array.isArray(data) ? data : []
+}
+
 export async function createPlatformCompanyApi(payload: {
   name: string
   code: string
-  contactPerson: string
-  contactEmail: string
-  contactPhone?: string
-  address?: string
+  userId?: string | null
+  contactPerson?: string
+  contactEmail?: string
+  country?: string
+  state?: string
+  city?: string
+  pincode?: string
 }): Promise<any> {
   return await apiFetch<any>('/platform/companies', {
     method: 'POST',
@@ -1988,25 +2000,18 @@ export async function updatePlatformCompanyApi(
   payload: {
     name?: string
     code?: string
+    userId?: string | null
     contactPerson?: string
     contactEmail?: string
-    contactPhone?: string
-    address?: string
+    country?: string
+    state?: string
+    city?: string
+    pincode?: string
   },
 ): Promise<any> {
   return await apiFetch<any>(`/platform/companies/${encodeURIComponent(companyId)}`, {
     method: 'PATCH',
     body: JSON.stringify(payload),
-  })
-}
-
-export async function updatePlatformCompanyStatusApi(
-  companyId: string,
-  status: 'Active' | 'Inactive',
-): Promise<any> {
-  return await apiFetch<any>(`/platform/companies/${encodeURIComponent(companyId)}/status`, {
-    method: 'POST',
-    body: JSON.stringify({ status }),
   })
 }
 

@@ -110,27 +110,33 @@ describe('Super Admin & Company Admin PostgreSQL Sync', () => {
     const syncedCompanies = [
       {
         id: 'comp-sync-1',
+        serial_no: 1,
         name: 'Harbor Logistics',
         code: 'HARB',
         industry: 'logistics',
         contact_person: 'Priya Nair',
         contact_email: 'priya@harbor.io',
-        contact_phone: '555-0101',
-        address: 'Dock 4',
-        is_active: true,
+        country: 'United Kingdom',
+        state: 'Greater London',
+        city: 'London',
+        pincode: 'E16 2PX',
+        user_id: 'user-adm-1',
         site_count: 3,
         active_site_count: 3,
       },
       {
         id: 'comp-sync-2',
+        serial_no: 2,
         name: 'Suspended Foundry',
         code: 'SUSP',
         industry: 'manufacturing',
         contact_person: 'Raj Mehta',
         contact_email: 'raj@foundry.io',
-        contact_phone: '555-0102',
-        address: 'Kiln Rd',
-        is_active: false,
+        country: 'United States',
+        state: 'Ohio',
+        city: 'Cleveland',
+        pincode: '44114',
+        user_id: null,
         site_count: 1,
         active_site_count: 0,
       },
@@ -223,8 +229,8 @@ describe('Super Admin & Company Admin PostgreSQL Sync', () => {
     await waitFor(() => {
       expect(screen.getByText('Platform Sync Summary')).toBeInTheDocument()
       expect(screen.getByText('Platform: SiteSense Cloud')).toBeInTheDocument()
-      expect(screen.getByText('Harbor Logistics (HARB)')).toBeInTheDocument()
-      expect(screen.getByText('Suspended Foundry (SUSP)')).toBeInTheDocument()
+      expect(screen.getByText(/Harbor Logistics \(HARB\)/)).toBeInTheDocument()
+      expect(screen.getByText(/Suspended Foundry \(SUSP\)/)).toBeInTheDocument()
       expect(screen.getByText('Company deactivated: Suspended Foundry')).toBeInTheDocument()
       expect(screen.getByText('Platform settings updated: SiteSense Cloud')).toBeInTheDocument()
     })
@@ -248,7 +254,8 @@ describe('Super Admin & Company Admin PostgreSQL Sync', () => {
     const onCreateCompany = vi.fn(async (input) => ({
       ...input,
       id: 'COMP-SYNC-99',
-      status: 'Active' as const,
+      serialNo: 5,
+      siteCount: 0,
       createdDate: '2026-12-09',
     }))
     const onCompaniesChange = vi.fn()

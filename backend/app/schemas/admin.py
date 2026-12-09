@@ -16,7 +16,7 @@ class AdminUserCreate(BaseModel):
     site_ids: Optional[List[uuid.UUID]] = Field(default=None, description="Multi-site membership assignments via site_memberships")
     supervision: Optional[str] = Field(default=None, max_length=255, description="Manager/supervisor assignment")
     gender: Optional[str] = Field(default=None, max_length=20, description="Gender identity")
-    is_active: bool = Field(default=True, description="Account active status flag")
+    is_active: bool = Field(default=True, description="Derived credential state (non-DB)")
     address: Optional[Dict[str, Any]] = Field(default=None, description="Address object {country, state, city, pincode}")
     city: Optional[str] = Field(default=None, max_length=100)
     state: Optional[str] = Field(default=None, max_length=100)
@@ -40,7 +40,7 @@ class AdminUserUpdate(BaseModel):
     email: Optional[EmailStr] = Field(default=None, description="Updated unique login email")
     password: Optional[str] = Field(default=None, min_length=6, description="Optional replacement password")
     role: Optional[str] = Field(default=None, description="Updated role: admin | manager | field | reviewer")
-    is_active: Optional[bool] = Field(default=None, description="Active status flag")
+    is_active: Optional[bool] = Field(default=None, description="Deprecated active flag (unused)")
     company_id: Optional[uuid.UUID] = Field(default=None, description="Updated company ID")
     site_id: Optional[uuid.UUID] = Field(default=None, description="Assign or clear primary single site")
     site_ids: Optional[List[uuid.UUID]] = Field(default=None, description="Replace multi-site memberships")
@@ -74,7 +74,7 @@ class AdminUserResponse(BaseModel):
     city: Optional[str] = None
     pincode: Optional[str] = None
     address: Optional[Dict[str, Any]] = None
-    is_active: bool
+    is_active: bool = Field(default=True, description="Derived credential state (bool(password_hash))")
     last_login_at: Optional[datetime] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
@@ -98,14 +98,18 @@ class AuditLogResponse(BaseModel):
 
 class AdminCompanyResponse(BaseModel):
     id: uuid.UUID
+    company_id: Optional[uuid.UUID] = None
+    serial_no: Optional[int] = None
     name: str
     code: str
     industry: str = "industrial"
     contact_person: Optional[str] = None
     contact_email: Optional[str] = None
-    contact_phone: Optional[str] = None
-    address: Optional[str] = None
-    is_active: bool = True
+    country: Optional[str] = None
+    state: Optional[str] = None
+    city: Optional[str] = None
+    pincode: Optional[str] = None
+    user_id: Optional[uuid.UUID] = None
     site_count: int = 0
     active_site_count: int = 0
     created_at: Optional[datetime] = None

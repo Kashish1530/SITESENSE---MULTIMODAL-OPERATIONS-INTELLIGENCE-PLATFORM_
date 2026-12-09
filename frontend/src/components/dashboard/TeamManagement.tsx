@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import {
-    UserPlus, Search, Users, UserCheck, UserX, Building2,
+    UserPlus, Search, Users, UserCheck, Building2,
     ShieldCheck, Mail, X, CheckCircle2, AlertCircle,
     ArrowRightLeft, Eye, Pencil, RefreshCw,
 } from 'lucide-react'
@@ -29,7 +29,7 @@ type TeamManagementProps = {
     currentUser?: DemoUser
     onAddEmployee: (input: NewEmployeeInput) => DemoUser | null
     onReassignEmployee: (userId: string, managerId: string) => void
-    onDeactivateEmployee: (userId: string) => void
+    onDeactivateEmployee?: (userId: string) => void
     onPreviewUser: (user: DemoUser) => void
     isLiveSynced?: boolean
     onCreateUser?: (input: CreateAdminUserInput) => Promise<DemoUser>
@@ -38,7 +38,6 @@ type TeamManagementProps = {
 }
 
 type RoleFilter = 'all' | 'admin' | 'manager' | 'reviewer' | 'supervisor' | 'employee'
-type StatusFilter = 'all' | 'active' | 'inactive'
 
 type EditFormState = {
     userId: string
@@ -60,7 +59,6 @@ type EditFormState = {
     state: string
     country: string
     pincode: string
-    isActive: boolean
 }
 
 function isMultiSiteRole(role: string): boolean {
@@ -101,7 +99,6 @@ export default function TeamManagement({
     currentUser,
     onAddEmployee,
     onReassignEmployee,
-    onDeactivateEmployee,
     onPreviewUser,
     isLiveSynced = Boolean(getStoredAccessToken()),
     onCreateUser,
@@ -110,7 +107,6 @@ export default function TeamManagement({
 }: TeamManagementProps) {
     const [search, setSearch] = useState('')
     const [roleFilter, setRoleFilter] = useState<RoleFilter>('all')
-    const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
     const [showAddForm, setShowAddForm] = useState(false)
 
     // Create User Form state (covers users columns, company_id & site_memberships)
@@ -129,7 +125,6 @@ export default function TeamManagement({
     const [stateName, setStateName] = useState('')
     const [country, setCountry] = useState('')
     const [pincode, setPincode] = useState('')
-    const [isActive, setIsActive] = useState(true)
 
     const [formError, setFormError] = useState('')
     const [actionMessage, setActionMessage] = useState('')
@@ -238,12 +233,7 @@ export default function TeamManagement({
             (roleFilter === 'supervisor' && user.role === 'reviewer') ||
             (roleFilter === 'reviewer' && user.role === 'supervisor')
 
-        const matchesStatus =
-            statusFilter === 'all' ||
-            (statusFilter === 'active' && user.isActive) ||
-            (statusFilter === 'inactive' && !user.isActive)
-
-        return matchesSearch && matchesRole && matchesStatus
+        return matchesSearch && matchesRole
     })
 
     function resolveSiteNameById(id: string): string {
@@ -367,7 +357,6 @@ export default function TeamManagement({
                     site_ids: resolvedSiteIds,
                     supervision: resolvedSupervision,
                     gender: gender.trim() || undefined,
-                    is_active: isActive,
                     city: city.trim() || undefined,
                     state: stateName.trim() || undefined,
                     country: country.trim() || undefined,
@@ -389,7 +378,6 @@ export default function TeamManagement({
                 setStateName('')
                 setCountry('')
                 setPincode('')
-                setIsActive(true)
             } catch (err: any) {
                 setFormError(err?.message || 'Unable to create user account in database.')
             } finally {
@@ -450,7 +438,6 @@ export default function TeamManagement({
             state: user.address?.state ?? '',
             country: user.address?.country ?? '',
             pincode: user.address?.pincode ?? '',
-            isActive: user.isActive,
         })
     }
 
@@ -489,7 +476,6 @@ export default function TeamManagement({
                 state: editing.state.trim(),
                 country: editing.country.trim(),
                 pincode: editing.pincode.trim(),
-                is_active: editing.isActive,
                 ...(editing.password.trim() ? { password: editing.password } : {}),
             }
             const updated = await onUpdateUser(editing.userId, payload)
@@ -501,27 +487,6 @@ export default function TeamManagement({
             setEditError(err?.message || 'Unable to update user record.')
         } finally {
             setEditSaving(false)
-        }
-    }
-
-    async function handleQuickToggleActive(user: DemoUser) {
-        const nextActive = !user.isActive
-        const confirmLabel = nextActive ? 'Reactivate' : 'Deactivate'
-        if (!window.confirm(`${confirmLabel} ${user.name}'s account?`)) return
-
-        if (onUpdateUser) {
-            setActionMessage('')
-            try {
-                await onUpdateUser(user.id, { is_active: nextActive })
-                setActionMessage(`${user.name} marked ${nextActive ? 'Active' : 'Inactive'}.`)
-            } catch (err: any) {
-                setFormError(err?.message || `Unable to ${confirmLabel.toLowerCase()} user.`)
-            }
-            return
-        }
-
-        if (!nextActive && user.role === 'employee') {
-            onDeactivateEmployee(user.id)
         }
     }
 
@@ -569,7 +534,6 @@ export default function TeamManagement({
                     onAction={() => {
                         setSearch('')
                         setRoleFilter('all')
-                        setStatusFilter('all')
                         resetMode()
                         if (uiStateMode === 'service_unavailable') fetchSites()
                     }}
@@ -828,12 +792,6 @@ export default function TeamManagement({
                                 <span className="mb-1.5 block text-xs font-semibold text-slate-700">Pincode / ZIP</span>
                                 <input value={pincode} onChange={e => setPincode(e.target.value)} className={inputClass} placeholder="e.g. EC2A 4NE" />
                             </label>
-                            <div className="flex items-center gap-6 pt-5">
-                                <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
-                                    <input type="checkbox" checked={isActive} onChange={e => setIsActive(e.target.checked)} className="h-4 w-4 accent-blue-600" />
-                                    Active (`is_active`)
-                                </label>
-                            </div>
                         </div>
 
                         <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 pt-4">
@@ -871,11 +829,6 @@ export default function TeamManagement({
                                 <option value="reviewer">Reviewers</option>
                                 <option value="employee">Field Inspectors</option>
                             </select>
-                            <select value={statusFilter} onChange={event => setStatusFilter(event.target.value as StatusFilter)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700">
-                                <option value="all">All active states</option>
-                                <option value="active">Active</option>
-                                <option value="inactive">Inactive</option>
-                            </select>
                         </div>
                     </div>
                 </div>
@@ -894,13 +847,12 @@ export default function TeamManagement({
                                 <th className="px-4 py-3 font-semibold">State</th>
                                 <th className="px-4 py-3 font-semibold">City</th>
                                 <th className="px-4 py-3 font-semibold">Pincode</th>
-                                <th className="px-4 py-3 font-semibold">Status &amp; Activity</th>
+                                <th className="px-4 py-3 font-semibold">Activity &amp; Logins</th>
                                 <th className="px-4 py-3 font-semibold">Actions</th>
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
                             {filteredUsers.map(user => {
-                                const isSelf = currentUser?.id === user.id
                                 const assignedSiteNames = getAssignedSiteNames(user)
                                 return (
                                     <tr key={user.id} className="hover:bg-slate-50 align-top">
@@ -982,14 +934,14 @@ export default function TeamManagement({
                                         <td className="px-4 py-3.5 text-xs text-slate-600">{user.address?.city || '—'}</td>
                                         <td className="px-4 py-3.5 font-mono text-xs text-slate-600">{user.address?.pincode || '—'}</td>
                                         <td className="px-4 py-3.5 text-xs">
-                                            <div className="flex flex-wrap gap-1.5">
-                                                <span className={`inline-flex rounded-full px-2 py-0.5 font-semibold ${user.isActive ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
-                                                    {user.isActive ? 'Active' : 'Inactive'}
-                                                </span>
-                                            </div>
-                                            <p className="mt-1 text-[11px] text-slate-400">
+                                            <p className="font-medium text-slate-600">
                                                 Last login: {formatDateTime(user.lastLoginAt)}
                                             </p>
+                                            {user.createdAt && (
+                                                <p className="mt-1 text-[11px] text-slate-400">
+                                                    Created: {formatDateTime(user.createdAt)}
+                                                </p>
+                                            )}
                                         </td>
                                         <td className="px-4 py-3.5">
                                             <div className="flex flex-wrap items-center gap-1">
@@ -1002,23 +954,13 @@ export default function TeamManagement({
                                                         <Pencil size={13} /> Edit
                                                     </button>
                                                 )}
-                                                {user.isActive && user.role !== 'admin' && (
+                                                {user.role !== 'admin' && (
                                                     <button
                                                         type="button"
                                                         onClick={() => onPreviewUser(user)}
                                                         className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50"
                                                     >
                                                         <Eye size={13} /> Preview
-                                                    </button>
-                                                )}
-                                                {!isSelf && (onUpdateUser || (user.role === 'employee' && user.isActive)) && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => void handleQuickToggleActive(user)}
-                                                        className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium ${user.isActive ? 'text-red-600 hover:bg-red-50' : 'text-emerald-700 hover:bg-emerald-50'}`}
-                                                    >
-                                                        <UserX size={13} />
-                                                        {user.isActive ? 'Deactivate' : 'Activate'}
                                                     </button>
                                                 )}
                                             </div>
@@ -1038,14 +980,13 @@ export default function TeamManagement({
                                                     : 'No accounts match your search or filters'
                                             }
                                             actionLabel={
-                                                search || roleFilter !== 'all' || statusFilter !== 'all'
+                                                search || roleFilter !== 'all'
                                                     ? 'Clear filters'
                                                     : undefined
                                             }
                                             onAction={() => {
                                                 setSearch('')
                                                 setRoleFilter('all')
-                                                setStatusFilter('all')
                                             }}
                                         />
                                     </td>
@@ -1200,12 +1141,6 @@ export default function TeamManagement({
                                 Pincode / ZIP
                                 <input value={editing.pincode} onChange={e => setEditing({ ...editing, pincode: e.target.value })} className={`mt-1 ${inputClass}`} />
                             </label>
-                            <div className="flex items-center gap-6 pt-4">
-                                <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
-                                    <input type="checkbox" checked={editing.isActive} onChange={e => setEditing({ ...editing, isActive: e.target.checked })} className="h-4 w-4 accent-blue-600" />
-                                    Active (`is_active`)
-                                </label>
-                            </div>
                         </div>
 
                         <div className="mt-6 flex justify-end gap-3 border-t border-slate-100 pt-4">

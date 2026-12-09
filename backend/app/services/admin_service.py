@@ -290,7 +290,7 @@ def _to_admin_user_response(user: User) -> AdminUserResponse:
         city=user.city,
         pincode=user.pincode,
         address=addr,
-        is_active=bool(user.is_active),
+        is_active=bool(user.password_hash),
         last_login_at=user.last_login_at,
         created_at=user.created_at,
         updated_at=user.updated_at,
@@ -306,7 +306,6 @@ class AdminService:
         db: Session,
         *,
         role: Optional[str] = None,
-        is_active: Optional[bool] = None,
         limit: int = 50,
         offset: int = 0,
     ) -> Tuple[List[AdminUserResponse], int]:
@@ -320,8 +319,6 @@ class AdminService:
             query = query.filter(User.role == normalized_role)
         else:
             query = query.filter(User.role != "super_admin")
-        if is_active is not None:
-            query = query.filter(User.is_active == is_active)
 
         total = query.count()
         users = (
@@ -406,12 +403,18 @@ class AdminService:
             company_name=resolved_company_name,
             supervision=resolved_supervision,
             gender=(payload.gender or "").strip() or None,
-            is_active=bool(payload.is_active),
             password_hash=hashed_pw,
         )
         _apply_user_address_columns(new_user, address_dict)
         db.add(new_user)
         db.flush()
+
+        if normalized_role == "admin" and resolved_company_id is not None:
+            comp_obj = db.query(Company).filter(Company.id == resolved_company_id).first()
+            if comp_obj is not None and comp_obj.user_id is None:
+                from app.services.platform_service import sync_company_and_admin_user
+
+                sync_company_and_admin_user(db, comp_obj, new_user)
 
         _sync_site_membership(
             db,
@@ -526,12 +529,6 @@ class AdminService:
                 user.company_id = payload.company_id
                 user.company_name = new_comp_name
 
-        if payload.is_active is not None and payload.is_active != user.is_active:
-            changes["is_active"] = {"old": user.is_active, "new": payload.is_active}
-            user.is_active = payload.is_active
-            if not payload.is_active:
-                invalidate_sessions = True
-
         if "supervision" in fields_set:
             new_sup = _resolve_supervision_value(db, payload.supervision, default_actor=None)
             if new_sup != user.supervision:
@@ -600,6 +597,12 @@ class AdminService:
             ).update({"revoked": True})
 
         if changes:
+            if (user.role or "").strip().lower() == "admin":
+                from app.services.platform_service import sync_company_and_admin_user
+
+                linked_companies = db.query(Company).filter(Company.user_id == user.id).all()
+                for linked_comp in linked_companies:
+                    sync_company_and_admin_user(db, linked_comp, user)
             audit = AuditLog(
                 user_id=admin_user.id,
                 action="update_user",

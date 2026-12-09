@@ -160,7 +160,6 @@ def create_company_admin_invitation(
             company_name=resolved_company_name,
             supervision=granter_name,
             password_hash=None,
-            is_active=False,
         )
         db.add(user)
         db.flush()
@@ -182,6 +181,13 @@ def create_company_admin_invitation(
         if granter_name and user.role != "super_admin" and not (user.supervision or "").strip():
             user.supervision = granter_name
         db.flush()
+
+    if resolved_company_id is not None:
+        from app.services.platform_service import sync_company_and_admin_user
+
+        comp_obj = db.query(Company).filter(Company.id == resolved_company_id).first()
+        if comp_obj is not None and comp_obj.user_id is None:
+            sync_company_and_admin_user(db, comp_obj, user)
 
     existing_unused = (
         db.query(AccountSetupToken)
@@ -353,9 +359,14 @@ def accept_company_admin_invitation(
         raise BadRequestError(message="Password must be at least 6 characters long.")
 
     user.password_hash = hash_password(password)
-    user.is_active = True
     token.used_at = datetime.now(timezone.utc)
-    from app.models.users_sites import Site, SiteMembership
+    from app.models.users_sites import Company, Site, SiteMembership
+    from app.services.platform_service import sync_company_and_admin_user
+
+    if (user.role or "").lower() == "admin" and getattr(user, "company_id", None) is not None:
+        comp_obj = db.query(Company).filter(Company.id == user.company_id).first()
+        if comp_obj is not None and (comp_obj.user_id is None or comp_obj.user_id == user.id):
+            sync_company_and_admin_user(db, comp_obj, user)
 
     sync_sites: list[UUID] = []
     if user.role == "admin" and getattr(user, "company_id", None) is not None:

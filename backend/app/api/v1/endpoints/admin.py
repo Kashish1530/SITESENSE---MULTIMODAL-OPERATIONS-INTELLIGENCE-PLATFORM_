@@ -37,7 +37,7 @@ def list_user_directory(
 ) -> PaginatedResponse[AdminUserResponse]:
     """Authenticated read-only user directory backed by PostgreSQL."""
     items, total = AdminService.list_users(
-        db, role=role, is_active=True, limit=limit, offset=offset
+        db, role=role, limit=limit, offset=offset
     )
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
 
@@ -46,11 +46,10 @@ def list_user_directory(
     "/users",
     response_model=PaginatedResponse[AdminUserResponse],
     summary="List All Platform Users (Admin Only)",
-    description="Returns all registered users with their assigned roles, active status, and site memberships.",
+    description="Returns all registered users with their assigned roles, location columns, and site memberships.",
 )
 def list_users(
     role: Optional[str] = Query(None, description="Filter by role (admin, manager, field, reviewer)"),
-    is_active: Optional[bool] = Query(None, description="Filter by active status"),
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
     _admin: User = Depends(require_admin),
@@ -58,7 +57,7 @@ def list_users(
 ) -> PaginatedResponse[AdminUserResponse]:
     """Admin endpoint to list system users."""
     items, total = AdminService.list_users(
-        db, role=role, is_active=is_active, limit=limit, offset=offset
+        db, role=role, limit=limit, offset=offset
     )
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
 
@@ -97,8 +96,8 @@ def get_user(
 @router.patch(
     "/users/{user_id}",
     response_model=AdminUserResponse,
-    summary="Update User Profile, Role, Site, or Status (Admin Only)",
-    description="Updates user attributes (name, email, password, role, supervision, company_id, site_id, site_ids, gender, address, is_active). Automatically syncs site_memberships, normalized addresses, token_version, and audit trail.",
+    summary="Update User Profile, Role, or Sites (Admin Only)",
+    description="Updates user attributes (first_name, last_name, email, password, role, supervision, company_id, site_id, site_ids, gender, country, state, city, pincode). Automatically syncs site_memberships, linked companies, and audit trail.",
 )
 def update_user(
     user_id: uuid.UUID,

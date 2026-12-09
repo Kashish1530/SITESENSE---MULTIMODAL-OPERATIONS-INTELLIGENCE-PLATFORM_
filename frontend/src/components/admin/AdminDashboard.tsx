@@ -698,14 +698,15 @@ export default function AdminDashboard({
               {companies.map((company) => (
                 <span
                   key={company.id}
-                  className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold ${
-                    company.is_active
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                      : 'border-slate-200 bg-slate-100 text-slate-600'
-                  }`}
+                  className="inline-flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800"
                 >
-                  <span>{company.name} ({company.code})</span>
-                  <span>{company.is_active ? 'Active' : 'Inactive'}</span>
+                  <span>
+                    {company.serial_no != null ? `#${String(company.serial_no).padStart(3, '0')} · ` : ''}
+                    {company.name} ({company.code})
+                  </span>
+                  {company.contact_person && (
+                    <span className="font-normal text-indigo-600">· {company.contact_person}</span>
+                  )}
                 </span>
               ))}
             </div>

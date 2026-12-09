@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { PlatformCompanyInput, PlatformCompanyStatus } from '../../data/platformCompanies'
+import type { PlatformAdminCandidate, PlatformCompanyInput } from '../../data/platformCompanies'
 import type { PlatformCompanyRequestStatus, ReminderMilestoneDays } from '../../data/platformCompanyRequests'
 import type { PlatformAdminInput } from '../../data/platformAdmin'
 import type { PlatformAdmin } from '../../data/platformAdmin'
@@ -35,12 +35,12 @@ type PlatformLayoutProps = {
   onLogout: () => void
   isSynced?: boolean
   companies?: PlatformCompany[]
+  adminUsers?: PlatformAdminCandidate[]
   onCompaniesChange?: (companies: PlatformCompany[]) => void
   requests?: PlatformCompanyRequest[]
   onRequestsChange?: (requests: PlatformCompanyRequest[]) => void
   onCreateCompany?: (input: PlatformCompanyInput) => Promise<PlatformCompany>
   onUpdateCompany?: (companyId: string, input: PlatformCompanyInput) => Promise<PlatformCompany>
-  onChangeCompanyStatus?: (company: PlatformCompany, nextStatus: PlatformCompanyStatus) => Promise<PlatformCompany>
   onRefreshInvitations?: () => Promise<void>
   onTransitionRequest?: (
     request: PlatformCompanyRequest,
@@ -82,12 +82,12 @@ export default function PlatformLayout({
   onLogout,
   isSynced = false,
   companies: controlledCompanies,
+  adminUsers = [],
   onCompaniesChange,
   requests: controlledRequests,
   onRequestsChange,
   onCreateCompany,
   onUpdateCompany,
-  onChangeCompanyStatus,
   onRefreshInvitations,
   onTransitionRequest,
   onRecordReminderRequest,
@@ -153,6 +153,7 @@ export default function PlatformLayout({
               <PlatformCompanies
                 admin={admin}
                 companies={companies}
+                adminUsers={adminUsers}
                 invitations={invitations}
                 onInvitationsChange={onInvitationsChange}
                 invitationValidityDays={settings.companyAdminInvitationValidityDays}
@@ -163,7 +164,6 @@ export default function PlatformLayout({
                 isSynced={isSynced}
                 onCreateCompany={onCreateCompany}
                 onUpdateCompany={onUpdateCompany}
-                onChangeCompanyStatus={onChangeCompanyStatus}
                 onRefreshInvitations={onRefreshInvitations}
               />
             ) : activePage === 'Company Requests' ? (

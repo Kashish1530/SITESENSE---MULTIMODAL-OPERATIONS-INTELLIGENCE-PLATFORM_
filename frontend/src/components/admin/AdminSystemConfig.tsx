@@ -188,13 +188,20 @@ export default function AdminSystemConfig({ onNavigate }: AdminSystemConfigProps
                   <th className="px-4 py-3">Code</th>
                   <th className="px-4 py-3">Primary Contact</th>
                   <th className="px-4 py-3">Sites</th>
-                  <th className="px-6 py-3">Status</th>
+                  <th className="px-6 py-3">Location</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {companies.map((company) => (
                   <tr key={company.id} className="hover:bg-slate-50/70">
-                    <td className="px-6 py-3 font-semibold text-slate-900">{company.name}</td>
+                    <td className="px-6 py-3 font-semibold text-slate-900">
+                      {company.serial_no != null ? (
+                        <span className="mr-2 font-mono text-xs text-slate-400">
+                          #{String(company.serial_no).padStart(3, '0')}
+                        </span>
+                      ) : null}
+                      {company.name}
+                    </td>
                     <td className="px-4 py-3 font-mono text-xs text-slate-600">{company.code}</td>
                     <td className="px-4 py-3 text-xs text-slate-600">
                       <span className="font-medium text-slate-800">{company.contact_person || '—'}</span>
@@ -203,16 +210,10 @@ export default function AdminSystemConfig({ onNavigate }: AdminSystemConfigProps
                     <td className="px-4 py-3 text-xs text-slate-600">
                       {company.active_site_count}/{company.site_count} active
                     </td>
-                    <td className="px-6 py-3">
-                      <span
-                        className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                          company.is_active
-                            ? 'bg-emerald-100 text-emerald-700'
-                            : 'bg-slate-100 text-slate-600'
-                        }`}
-                      >
-                        {company.is_active ? 'Active' : 'Inactive'}
-                      </span>
+                    <td className="px-6 py-3 text-xs text-slate-600">
+                      {[company.city, company.state, company.country, company.pincode]
+                        .filter(Boolean)
+                        .join(', ') || '—'}
                     </td>
                   </tr>
                 ))}

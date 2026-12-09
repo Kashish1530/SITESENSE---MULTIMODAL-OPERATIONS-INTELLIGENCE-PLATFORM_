@@ -10,13 +10,13 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_db, require_super_admin
 from app.models.users_sites import User
 from app.schemas.platform import (
+    PlatformAdminCandidate,
     PlatformAdminSummary,
     PlatformAuditEventResponse,
     PlatformBootstrapResponse,
     PlatformCompanyCreate,
     PlatformCompanyRequestResponse,
     PlatformCompanyResponse,
-    PlatformCompanyStatusUpdate,
     PlatformCompanyUpdate,
     PlatformInvitationItemResponse,
     PlatformLoginRequest,
@@ -93,6 +93,18 @@ def get_platform_bootstrap(
 
 
 @router.get(
+    "/admin-users",
+    response_model=List[PlatformAdminCandidate],
+    summary="List Assignable Organization Admin Users",
+)
+def list_company_admin_candidates(
+    _admin: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> List[PlatformAdminCandidate]:
+    return PlatformService.list_company_admin_candidates(db)
+
+
+@router.get(
     "/companies",
     response_model=List[PlatformCompanyResponse],
     summary="List Registered Companies",
@@ -130,20 +142,6 @@ def update_company(
     db: Session = Depends(get_db),
 ) -> PlatformCompanyResponse:
     return PlatformService.update_company(db, company_id, payload, admin_user)
-
-
-@router.post(
-    "/companies/{company_id}/status",
-    response_model=PlatformCompanyResponse,
-    summary="Activate or Deactivate Company",
-)
-def update_company_status(
-    company_id: uuid.UUID,
-    payload: PlatformCompanyStatusUpdate,
-    admin_user: User = Depends(require_super_admin),
-    db: Session = Depends(get_db),
-) -> PlatformCompanyResponse:
-    return PlatformService.set_company_status(db, company_id, payload.status, admin_user)
 
 
 @router.get(

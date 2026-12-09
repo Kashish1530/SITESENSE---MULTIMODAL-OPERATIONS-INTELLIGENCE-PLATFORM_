@@ -39,9 +39,9 @@ import {
 } from './data/platformAdmin'
 import {
   INITIAL_PLATFORM_COMPANIES,
+  type PlatformAdminCandidate,
   type PlatformCompany,
   type PlatformCompanyInput,
-  type PlatformCompanyStatus,
 } from './data/platformCompanies'
 import {
   INITIAL_PLATFORM_COMPANY_REQUESTS,
@@ -113,7 +113,6 @@ import {
   getPlatformBootstrapApi,
   createPlatformCompanyApi,
   updatePlatformCompanyApi,
-  updatePlatformCompanyStatusApi,
   transitionPlatformCompanyRequestApi,
   recordPlatformCompanyRequestReminderApi,
   createPlatformSuperAdminApi,
@@ -200,6 +199,7 @@ function AppContent() {
   const [platformCompanies, setPlatformCompanies] = useState<PlatformCompany[]>(() =>
     INITIAL_PLATFORM_COMPANIES.map(company => ({ ...company })),
   )
+  const [platformAdminUsers, setPlatformAdminUsers] = useState<PlatformAdminCandidate[]>([])
   const [platformRequests, setPlatformRequests] = useState<PlatformCompanyRequest[]>(() =>
     INITIAL_PLATFORM_COMPANY_REQUESTS.map(request => ({
       ...request,
@@ -301,6 +301,9 @@ function AppContent() {
     if (Array.isArray(data?.companies)) {
       setPlatformCompanies(data.companies)
     }
+    if (Array.isArray(data?.adminUsers)) {
+      setPlatformAdminUsers(data.adminUsers)
+    }
     if (Array.isArray(data?.requests)) {
       setPlatformRequests(data.requests)
     }
@@ -360,21 +363,14 @@ function AppContent() {
   async function handleCreatePlatformCompany(input: PlatformCompanyInput): Promise<PlatformCompany> {
     const created = await createPlatformCompanyApi(input)
     await refreshPlatformAuditLogs()
+    void loadPlatformBootstrap().catch(() => {})
     return created
   }
 
   async function handleUpdatePlatformCompany(companyId: string, input: PlatformCompanyInput): Promise<PlatformCompany> {
     const updated = await updatePlatformCompanyApi(companyId, input)
     await refreshPlatformAuditLogs()
-    return updated
-  }
-
-  async function handleChangePlatformCompanyStatus(
-    company: PlatformCompany,
-    nextStatus: PlatformCompanyStatus,
-  ): Promise<PlatformCompany> {
-    const updated = await updatePlatformCompanyStatusApi(company.id, nextStatus)
-    await refreshPlatformAuditLogs()
+    void loadPlatformBootstrap().catch(() => {})
     return updated
   }
 
@@ -956,16 +952,6 @@ function AppContent() {
   ): Promise<DemoUser | null> {
     const updated = await updateAdminUserApi(userId, payload)
     if (!updated) return null
-    if (payload.is_active === false) {
-      if (previewUserId === userId) {
-        setPreviewUserId(null)
-        setSelectedPage('Overview')
-      }
-      if (currentUserId === userId) {
-        handleLogout()
-        return mapBackendUserToRecord(updated)
-      }
-    }
     const mapped = mapBackendUserToRecord(updated)
     await syncUsersFromBackend()
     return mapped
@@ -1387,12 +1373,12 @@ function AppContent() {
         onSendInvitation={handleSendPlatformCompanyInvitation}
         isSynced={isPlatformSynced}
         companies={isPlatformSynced ? platformCompanies : undefined}
+        adminUsers={isPlatformSynced ? platformAdminUsers : undefined}
         onCompaniesChange={isPlatformSynced ? setPlatformCompanies : undefined}
         requests={isPlatformSynced ? platformRequests : undefined}
         onRequestsChange={isPlatformSynced ? setPlatformRequests : undefined}
         onCreateCompany={isPlatformSynced ? handleCreatePlatformCompany : undefined}
         onUpdateCompany={isPlatformSynced ? handleUpdatePlatformCompany : undefined}
-        onChangeCompanyStatus={isPlatformSynced ? handleChangePlatformCompanyStatus : undefined}
         onRefreshInvitations={isPlatformSynced ? handleRefreshPlatformInvitations : undefined}
         onTransitionRequest={isPlatformSynced ? handleTransitionPlatformRequest : undefined}
         onRecordReminderRequest={isPlatformSynced ? handleRecordPlatformRequestReminder : undefined}

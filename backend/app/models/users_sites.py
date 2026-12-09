@@ -77,10 +77,7 @@ class User(Base):
         String(20), default=None, nullable=True, doc="Postal or ZIP code"
     )
 
-    # 4. Account activity & timestamps
-    is_active: Mapped[bool] = mapped_column(
-        Boolean, default=True, server_default="true", nullable=False, doc="Active status flag"
-    )
+    # 4. Activity timestamps
     last_login_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True, doc="Timestamp of latest login"
     )
@@ -119,6 +116,7 @@ class User(Base):
         else:
             kwargs.pop("hashed_password", None)
         kwargs.pop("site_id", None)
+        kwargs.pop("is_active", None)
         display_name = kwargs.pop("name", None)
         if display_name and "first_name" not in kwargs:
             parts = str(display_name).strip().split(None, 1)
@@ -190,6 +188,11 @@ class User(Base):
                 data[key] = str(val).strip()
         return data or None
 
+    @property
+    def is_active(self) -> bool:
+        """Derived activation state (true once password_hash is configured)."""
+        return bool(self.password_hash)
+
     # Relationships
     company: Mapped[Optional["Company"]] = relationship(
         "Company", back_populates="users", foreign_keys=[company_id]
@@ -219,6 +222,9 @@ class Company(Base):
 
     __tablename__ = "companies"
 
+    serial_no: Mapped[Optional[int]] = mapped_column(
+        Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
+    )
     id: Mapped[uuid.UUID] = mapped_column(
         "company_id",
         Uuid(as_uuid=True),
@@ -237,19 +243,22 @@ class Company(Base):
         String(100), default="industrial", server_default="industrial", nullable=False
     )
     contact_person: Mapped[Optional[str]] = mapped_column(
-        String(255), nullable=True, doc="Primary company contact person"
+        String(255), nullable=True, doc="Assigned company admin / primary contact name"
     )
     contact_email: Mapped[Optional[str]] = mapped_column(
-        String(255), nullable=True, doc="Primary company contact email"
+        String(255), nullable=True, doc="Assigned company admin / primary contact email"
     )
-    contact_phone: Mapped[Optional[str]] = mapped_column(
-        String(100), nullable=True, doc="Primary company contact telephone"
+    country: Mapped[Optional[str]] = mapped_column(
+        String(100), default=None, nullable=True, doc="Country name"
     )
-    address: Mapped[Optional[str]] = mapped_column(
-        String(500), nullable=True, doc="Registered headquarters address"
+    state: Mapped[Optional[str]] = mapped_column(
+        String(100), default=None, nullable=True, doc="State, province, or region"
     )
-    is_active: Mapped[bool] = mapped_column(
-        Boolean, default=True, server_default="true", nullable=False
+    city: Mapped[Optional[str]] = mapped_column(
+        String(100), default=None, nullable=True, doc="City or locality"
+    )
+    pincode: Mapped[Optional[str]] = mapped_column(
+        String(20), default=None, nullable=True, doc="Postal or ZIP code"
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -264,18 +273,48 @@ class Company(Base):
         nullable=False,
         doc="Record last update timestamp in IST (UTC+05:30)",
     )
+    # Foreign key placed at end of table
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="SET NULL", use_alter=True, name="fk_companies_user_id"),
+        nullable=True,
+        index=True,
+        doc="Assigned company admin user UUID (linked to users.user_id)",
+    )
 
     def __init__(self, **kwargs: Any) -> None:
         if "company_id" in kwargs and "id" not in kwargs:
             kwargs["id"] = kwargs.pop("company_id")
         else:
             kwargs.pop("company_id", None)
+        kwargs.pop("is_active", None)
+        kwargs.pop("contact_phone", None)
+        raw_addr = kwargs.pop("address", None)
+        if isinstance(raw_addr, dict):
+            for key in ("country", "state", "city", "pincode"):
+                val = raw_addr.get(key)
+                if key not in kwargs and val is not None and str(val).strip():
+                    kwargs[key] = str(val).strip()
+        elif isinstance(raw_addr, str) and raw_addr.strip() and "city" not in kwargs:
+            kwargs["city"] = raw_addr.strip()[:100]
         super().__init__(**kwargs)
 
     @property
     def company_id(self) -> uuid.UUID:
         return self.id
 
+    @property
+    def address(self) -> Optional[str]:
+        parts = [p for p in (self.city, self.state, self.country, self.pincode) if p]
+        return ", ".join(parts) if parts else None
+
+    @property
+    def is_active(self) -> bool:
+        return True
+
+    admin_user: Mapped[Optional["User"]] = relationship(
+        "User", foreign_keys=[user_id]
+    )
     sites: Mapped[List["Site"]] = relationship(
         "Site", back_populates="company", foreign_keys="Site.company_id"
     )

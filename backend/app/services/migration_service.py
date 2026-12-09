@@ -504,7 +504,6 @@ class MultiSiteMigrationService:
                     hashed_password=str(u.get("password_hash") or u.get("hashed_password") or hash_password("SiteSense@2026")),
                     full_name=str(u.get("full_name") or u.get("name") or email.split("@")[0]),
                     role=str(u.get("role") or "field"),
-                    is_active=bool(u.get("is_active", True)),
                 )
                 target_db.add(target_user)
                 target_db.flush()

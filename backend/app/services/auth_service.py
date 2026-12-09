@@ -100,13 +100,6 @@ class AuthService:
                 detail={"field": "credentials"},
             )
 
-        if not user.is_active:
-            logger.warning(f"Failed login attempt for inactive account '{email}'")
-            raise UnauthorizedError(
-                message="Invalid email or password",
-                detail={"field": "credentials"},
-            )
-
         return user
 
     @classmethod
@@ -187,7 +180,7 @@ class AuthService:
         user = db.query(User).filter(User.id == uuid.UUID(user_id)).first()
         if not user:
             raise UnauthorizedError(message="User associated with token no longer exists.")
-        if not user.is_active:
+        if not user.password_hash:
             raise UnauthorizedError(message="User account is inactive.")
 
         # Revoke the used refresh token (Token Rotation Security)

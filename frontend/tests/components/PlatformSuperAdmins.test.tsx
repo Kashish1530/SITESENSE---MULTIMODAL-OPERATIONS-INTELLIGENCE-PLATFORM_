@@ -37,8 +37,10 @@ function renderPage() {
 }
 
 function addAdmin(name = 'Taylor Admin', email = 'taylor@platform.demo', password = 'TaylorDemo@2026') {
+  const [first, ...rest] = name.trim().split(/\s+/)
   fireEvent.click(screen.getByRole('button', { name: 'Add Super Admin' }))
-  fireEvent.change(screen.getByLabelText('Name'), { target: { value: name } })
+  fireEvent.change(screen.getByLabelText('First name'), { target: { value: first } })
+  fireEvent.change(screen.getByLabelText('Last name'), { target: { value: rest.join(' ') } })
   fireEvent.change(screen.getByLabelText('Email'), { target: { value: email } })
   fireEvent.change(screen.getByLabelText('Password'), { target: { value: password } })
   fireEvent.click(screen.getByRole('button', { name: 'Create Administrator' }))
@@ -128,7 +130,8 @@ describe('PlatformSuperAdmins', () => {
   it('rejects duplicate email addresses case-insensitively', () => {
     renderPage()
     fireEvent.click(screen.getByRole('button', { name: 'Add Super Admin' }))
-    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Duplicate Owner' } })
+    fireEvent.change(screen.getByLabelText('First name'), { target: { value: 'Duplicate' } })
+    fireEvent.change(screen.getByLabelText('Last name'), { target: { value: 'Owner' } })
     fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'PLATFORM-ADMIN@SITESENSE.DEMO' } })
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'SomeDemo@2026' } })
     fireEvent.click(screen.getByRole('button', { name: 'Create Administrator' }))
@@ -138,7 +141,7 @@ describe('PlatformSuperAdmins', () => {
   it('edits the owner while preserving its ID and owner flag', async () => {
     renderPage()
     fireEvent.click(screen.getByRole('button', { name: 'Edit Morgan Ellis' }))
-    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Morgan Ellis Owner' } })
+    fireEvent.change(screen.getByLabelText('Last name'), { target: { value: 'Ellis Owner' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
     const row = (await screen.findByText('Morgan Ellis Owner')).closest('tr')!
     expect(row).toHaveTextContent('PLATFORM-ADMIN-001')
@@ -175,6 +178,56 @@ describe('PlatformSuperAdmins', () => {
     await waitFor(() => expect(screen.getByText('Active Administrators').parentElement).toHaveTextContent('2'))
     expect(screen.getByText('Taylor Admin')).toBeInTheDocument()
     expect(recordedEvents.map(event => event.action)).toEqual(['administrator_added', 'administrator_deactivated', 'administrator_reactivated'])
+  })
+
+  it('captures users table fields (without phone number), toggles password visibility, and supports Delete alongside Deactivate', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const deleteSpy = vi.fn().mockResolvedValue(undefined)
+    function ExtendedHarness() {
+      const [admins, setAdmins] = useState<PlatformAdminAccount[]>(() =>
+        TEST_ADMINISTRATORS.map(a => ({ ...a })),
+      )
+      return (
+        <PlatformSuperAdmins
+          admin={actor}
+          administrators={admins}
+          onAdministratorsChange={setAdmins}
+          onDeleteAdmin={deleteSpy}
+          onRecordAuditEvent={event => recordedEvents.push(event)}
+        />
+      )
+    }
+
+    render(<ExtendedHarness />)
+    fireEvent.click(screen.getByRole('button', { name: 'Add Super Admin' }))
+
+    expect(screen.queryByLabelText(/phone/i)).not.toBeInTheDocument()
+    const pwInput = screen.getByLabelText('Password') as HTMLInputElement
+    expect(pwInput.type).toBe('password')
+    fireEvent.click(screen.getByRole('button', { name: 'Show password' }))
+    expect(pwInput.type).toBe('text')
+
+    fireEvent.change(screen.getByLabelText('First name'), { target: { value: 'Taylor' } })
+    fireEvent.change(screen.getByLabelText('Last name'), { target: { value: 'Admin' } })
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'taylor@platform.demo' } })
+    fireEvent.change(pwInput, { target: { value: 'TaylorDemo@2026' } })
+    fireEvent.change(screen.getByLabelText('Gender'), { target: { value: 'Female' } })
+    fireEvent.change(screen.getByLabelText('Company name (optional)'), { target: { value: 'SiteSense HQ' } })
+    fireEvent.change(screen.getByLabelText('City (optional)'), { target: { value: 'Pune' } })
+    fireEvent.change(screen.getByLabelText('State (optional)'), { target: { value: 'Maharashtra' } })
+    fireEvent.change(screen.getByLabelText('Country (optional)'), { target: { value: 'India' } })
+    fireEvent.change(screen.getByLabelText('Pincode (optional)'), { target: { value: '411001' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create Administrator' }))
+
+    const row = (await screen.findByText('Taylor Admin')).closest('tr')!
+    expect(row).toHaveTextContent('Pune, Maharashtra, India')
+    expect(row).toHaveTextContent('Morgan Ellis')
+    expect(within(row).getByRole('button', { name: 'Deactivate' })).toBeInTheDocument()
+    fireEvent.click(within(row).getByRole('button', { name: 'Delete Taylor Admin' }))
+
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith('PLATFORM-ADMIN-002'))
+    expect(screen.queryByText('Taylor Admin')).not.toBeInTheDocument()
+    expect(recordedEvents.at(-1)?.action).toBe('administrator_deleted')
   })
 
   it('authenticates active administrators and rejects inactive ones', () => {

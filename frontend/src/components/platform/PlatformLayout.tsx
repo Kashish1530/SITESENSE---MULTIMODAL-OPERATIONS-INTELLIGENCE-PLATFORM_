@@ -14,6 +14,8 @@ import type { PlatformCompanyAdminInvitation, PlatformCompanyAdminInvitationInpu
 import {
   createPlatformAdminApi,
   createPlatformCompanyApi,
+  deletePlatformAdminApi,
+  deletePlatformCompanyApi,
   getPlatformAdminsApi,
   getPlatformAuditLogsApi,
   getPlatformCompaniesApi,
@@ -65,10 +67,19 @@ function mapApiCompany(row: ApiPlatformCompany): PlatformCompany {
 function mapApiAdmin(row: ApiPlatformAdmin): PlatformAdminAccount {
   return {
     id: row.id,
+    firstName: row.first_name || undefined,
+    lastName: row.last_name || undefined,
     name: row.name,
     email: row.email,
     password: '',
     role: 'super_admin',
+    gender: row.gender || undefined,
+    supervision: row.supervision || undefined,
+    companyName: row.company_name || undefined,
+    city: row.city || undefined,
+    state: row.state || undefined,
+    country: row.country || undefined,
+    pincode: row.pincode || undefined,
     isActive: row.is_active,
     isOwner: row.is_owner,
   }
@@ -195,11 +206,25 @@ export default function PlatformLayout({ admin, platformName, administrators, on
     return mapApiCompany(updated)
   }
 
+  async function handleDeleteCompany(company: PlatformCompany): Promise<void> {
+    await deletePlatformCompanyApi(company.id)
+    void refreshAuditLogs()
+  }
+
   async function handleCreateAdmin(input: PlatformAdminInput): Promise<PlatformAdminAccount> {
     const created = await createPlatformAdminApi({
       name: input.name,
+      first_name: input.firstName,
+      last_name: input.lastName,
       email: input.email,
       password: input.password,
+      gender: input.gender || null,
+      supervision: input.supervision || null,
+      company_name: input.companyName || null,
+      city: input.city || null,
+      state: input.state || null,
+      country: input.country || null,
+      pincode: input.pincode || null,
     })
     void refreshAuditLogs()
     return mapApiAdmin(created)
@@ -211,12 +236,26 @@ export default function PlatformLayout({ admin, platformName, administrators, on
   ): Promise<PlatformAdminAccount> {
     const updated = await updatePlatformAdminApi(adminId, {
       ...(updates.name !== undefined ? { name: updates.name } : {}),
+      ...(updates.firstName !== undefined ? { first_name: updates.firstName } : {}),
+      ...(updates.lastName !== undefined ? { last_name: updates.lastName } : {}),
       ...(updates.email !== undefined ? { email: updates.email } : {}),
       ...(updates.password !== undefined ? { password: updates.password } : {}),
+      ...(updates.gender !== undefined ? { gender: updates.gender || null } : {}),
+      ...(updates.supervision !== undefined ? { supervision: updates.supervision || null } : {}),
+      ...(updates.companyName !== undefined ? { company_name: updates.companyName || null } : {}),
+      ...(updates.city !== undefined ? { city: updates.city || null } : {}),
+      ...(updates.state !== undefined ? { state: updates.state || null } : {}),
+      ...(updates.country !== undefined ? { country: updates.country || null } : {}),
+      ...(updates.pincode !== undefined ? { pincode: updates.pincode || null } : {}),
       ...(updates.isActive !== undefined ? { is_active: updates.isActive } : {}),
     })
     void refreshAuditLogs()
     return mapApiAdmin(updated)
+  }
+
+  async function handleDeleteAdmin(adminId: string): Promise<void> {
+    await deletePlatformAdminApi(adminId)
+    void refreshAuditLogs()
   }
 
   async function handlePersistRequestUpdate(request: PlatformCompanyRequest): Promise<PlatformCompanyRequest> {
@@ -238,7 +277,7 @@ export default function PlatformLayout({ admin, platformName, administrators, on
   }
 
   return (
-    <div className="relative flex h-screen overflow-hidden bg-slate-50">
+    <div className="relative flex h-screen overflow-hidden bg-[#f4f6fc]">
       <PlatformSidebar
         admin={admin}
         platformName={platformName}
@@ -274,7 +313,7 @@ export default function PlatformLayout({ admin, platformName, administrators, on
               <p className="mb-4 text-xs font-medium text-slate-500">Syncing platform data from PostgreSQL...</p>
             )}
             {activePage === 'Dashboard' ? (
-              <PlatformDashboard admin={admin} companies={companies} requests={requests} auditEvents={mergedAuditEvents} dateFormat={settings.dateFormat} density={settings.dashboardDensity} />
+              <PlatformDashboard admin={admin} companies={companies} requests={requests} auditEvents={mergedAuditEvents} dateFormat={settings.dateFormat} density={settings.dashboardDensity} onNavigate={setActivePage} />
             ) : activePage === 'Companies' ? (
               <PlatformCompanies
                 admin={admin}
@@ -287,6 +326,7 @@ export default function PlatformLayout({ admin, platformName, administrators, on
                 onCreateCompany={handleCreateCompany}
                 onUpdateCompany={handleUpdateCompany}
                 onToggleCompanyStatus={handleToggleCompanyStatus}
+                onDeleteCompany={handleDeleteCompany}
                 dateFormat={settings.dateFormat}
                 onSendInvitation={onSendInvitation}
               />
@@ -306,6 +346,7 @@ export default function PlatformLayout({ admin, platformName, administrators, on
                 onAdministratorsChange={onAdministratorsChange}
                 onCreateAdmin={handleCreateAdmin}
                 onUpdateAdmin={handleUpdateAdmin}
+                onDeleteAdmin={handleDeleteAdmin}
                 onRecordAuditEvent={onRecordAuditEvent}
               />
             ) : activePage === 'Audit Logs' ? (

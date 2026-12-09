@@ -88,10 +88,18 @@ import {
   getStoredAccessToken,
   getStoredAuthUser,
   clearStoredSession,
+  type CreateAdminUserInput,
 } from './api/client'
 
 const SESSION_KEY = 'sitesense_demo_session'
 const ACTIVE_TASK_STATUSES = ['Draft', 'Scheduled', 'In Progress']
+
+function isSuperAdminEntry(): boolean {
+  if ((import.meta as any).env?.VITE_APP_PORTAL === 'super_admin') return true
+  if (typeof window === 'undefined') return false
+  const normalized = window.location.pathname.replace(/\/+$/, '').toLowerCase()
+  return normalized === '/super-admin' || normalized === '/platform-admin'
+}
 
 function getInitialUserId(): string | null {
   try {
@@ -138,9 +146,9 @@ function createEvidenceId(): string {
 function AppContent() {
   const [platformAdministrators, setPlatformAdministrators] = useState<PlatformAdminAccount[]>([])
   const [platformAdmin, setPlatformAdmin] = useState<PlatformAdmin | null>(() =>
-    getPlatformSession([]),
+    isSuperAdminEntry() ? getPlatformSession([]) : null,
   )
-  const [platformLoginMode, setPlatformLoginMode] = useState(false)
+  const [platformLoginMode, setPlatformLoginMode] = useState<boolean>(isSuperAdminEntry)
   const [platformAuditEvents, setPlatformAuditEvents] = useState<PlatformAuditEvent[]>([])
   const [platformSettings, setPlatformSettings] = useState<PlatformSettings>(getDefaultPlatformSettings)
   const [platformCompanyInvitations, setPlatformCompanyInvitations] = useState<PlatformCompanyAdminInvitation[]>([])
@@ -174,6 +182,7 @@ function AppContent() {
   const [previewUserId, setPreviewUserId] = useState<string | null>(null)
   const [loginError, setLoginError] = useState('')
   const [selectedPage, setSelectedPage] = useState('Overview')
+  const [openTeamAddUserForm, setOpenTeamAddUserForm] = useState(false)
   const [chatMounted, setChatMounted] = useState(false)
   const [uploadMounted, setUploadMounted] = useState(false)
 
@@ -401,13 +410,24 @@ function AppContent() {
           return {
             id: ru.id,
             employeeId: `EMP-${ru.id.slice(0, 6).toUpperCase()}`,
+            firstName: ru.first_name ?? undefined,
+            lastName: ru.last_name ?? undefined,
             name: ru.name,
             email: ru.email,
             password: 'SiteSense@2026',
             role: feRole,
             siteId: assignedSiteId,
+            companyId: ru.company_id ?? null,
+            companyName: ru.company_name ?? null,
             supervisorId: feRole === 'employee' || feRole === 'manager' ? (siteReviewer?.id || null) : null,
             managerId: feRole === 'employee' ? (siteManager?.id || null) : null,
+            supervision: ru.supervision ?? null,
+            gender: ru.gender ?? null,
+            city: ru.city ?? null,
+            state: ru.state ?? null,
+            country: ru.country ?? null,
+            pincode: ru.pincode ?? null,
+            address: ru.address ?? null,
             isActive: ru.is_active ?? true,
           }
         })
@@ -443,6 +463,10 @@ function AppContent() {
 
     if (!getRoleConfig(effectiveUser.role).navigation.includes(page)) {
       return
+    }
+
+    if (page !== 'Team') {
+      setOpenTeamAddUserForm(false)
     }
 
     setSelectedPage(page)
@@ -660,6 +684,42 @@ function AppContent() {
     }
   }
 
+  async function handleCreateTeamUser(input: CreateAdminUserInput): Promise<DemoUser> {
+    const adminRow = users.find(u => u.id === currentUser?.id)
+    const created = await createAdminUserApi({
+      ...input,
+      supervision: input.supervision || currentUser?.name || 'Admin',
+      company_id: input.company_id || adminRow?.companyId || currentUser?.companyId || null,
+      company_name: input.company_name || adminRow?.companyName || currentUser?.companyName || null,
+    })
+    const feRole = toFrontendRole(created.role)
+    const mapped: DemoUser = {
+      id: created.id,
+      employeeId: `EMP-${String(created.id).slice(0, 6).toUpperCase()}`,
+      firstName: created.first_name ?? input.first_name,
+      lastName: created.last_name ?? input.last_name,
+      name: created.name || input.name || input.email,
+      email: created.email,
+      password: '',
+      role: feRole,
+      siteId: created.site_id || created.site_ids?.[0] || input.site_id || null,
+      companyId: created.company_id ?? input.company_id ?? adminRow?.companyId ?? null,
+      companyName: created.company_name ?? input.company_name ?? adminRow?.companyName ?? null,
+      supervisorId: null,
+      managerId: null,
+      supervision: created.supervision ?? input.supervision ?? currentUser?.name ?? null,
+      gender: created.gender ?? input.gender ?? null,
+      city: created.city ?? input.city ?? null,
+      state: created.state ?? input.state ?? null,
+      country: created.country ?? input.country ?? null,
+      pincode: created.pincode ?? input.pincode ?? null,
+      address: created.address ?? input.address ?? null,
+      isActive: created.is_active ?? true,
+    }
+    setUsers(previousUsers => [mapped, ...previousUsers.filter(u => u.email.toLowerCase() !== mapped.email.toLowerCase())])
+    return mapped
+  }
+
   function handleAddEmployee(input: {
     name: string
     email: string
@@ -783,7 +843,7 @@ function AppContent() {
 
     setUsers(previousUsers =>
       previousUsers.map(user =>
-        user.id === userId && user.role === 'employee'
+        user.id === userId && user.role !== 'admin'
           ? { ...user, isActive: false }
           : user,
       ),
@@ -810,7 +870,10 @@ function AppContent() {
     ) {
       return (
         <TeamManagement
+          currentUser={currentUser}
           users={users}
+          initialShowAddForm={openTeamAddUserForm}
+          onCreateUser={handleCreateTeamUser}
           onAddEmployee={handleAddEmployee}
           onReassignEmployee={handleReassignEmployee}
           onDeactivateEmployee={handleDeactivateEmployee}
@@ -970,7 +1033,11 @@ function AppContent() {
               inspections={inspections}
               currentUser={user}
               users={users}
-              onNavigate={handleNavigate}
+              onNavigate={page => {
+                if (page !== 'Team') setOpenTeamAddUserForm(false)
+                handleNavigate(page)
+              }}
+              onQuickAddUser={() => setOpenTeamAddUserForm(true)}
             />
           )
 
@@ -1087,38 +1154,20 @@ function AppContent() {
 
   if (platformLoginMode) {
     return (
-      <>
-        <PlatformLogin
-          platformName={platformSettings.platformName}
-          onLogin={handlePlatformLogin}
-        />
-        <button
-          type="button"
-          className="fixed bottom-4 left-1/2 -translate-x-1/2 text-sm text-white underline"
-          onClick={() => setPlatformLoginMode(false)}
-        >
-          Return to company sign in
-        </button>
-      </>
+      <PlatformLogin
+        platformName={platformSettings.platformName}
+        onLogin={handlePlatformLogin}
+      />
     )
   }
 
   if (!currentUser || !effectiveUser) {
     return (
-      <>
-        <Login
-          onLogin={handleLogin}
-          error={loginError}
-          isLoading={isLoggingIn}
-        />
-        <button
-          type="button"
-          className="fixed bottom-4 right-4 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 shadow"
-          onClick={() => setPlatformLoginMode(true)}
-        >
-          Platform Admin Login
-        </button>
-      </>
+      <Login
+        onLogin={handleLogin}
+        error={loginError}
+        isLoading={isLoggingIn}
+      />
     )
   }
 

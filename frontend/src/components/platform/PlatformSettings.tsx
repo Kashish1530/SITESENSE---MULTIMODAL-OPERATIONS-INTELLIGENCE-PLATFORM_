@@ -45,7 +45,7 @@ export default function PlatformSettingsPage({ settings, draft, onDraftChange, o
   return (
     <section className="mx-auto max-w-4xl space-y-6" aria-labelledby="platform-settings-heading">
       <header>
-        <p className="text-sm font-semibold text-blue-600">Platform Administration</p>
+        <p className="text-xs font-semibold uppercase tracking-wider text-indigo-600">Platform Administration</p>
         <h2 id="platform-settings-heading" className="mt-1 text-2xl font-bold tracking-tight text-slate-900">Platform Settings</h2>
         <p className="mt-1 text-sm text-slate-600">Adjust presentation preferences for the platform administration workspace.</p>
       </header>
@@ -73,7 +73,7 @@ export default function PlatformSettingsPage({ settings, draft, onDraftChange, o
           <p className="mt-1 text-sm text-slate-500">Choose how dates appear in platform pages.</p>
           <div className="mt-4 grid gap-3 sm:grid-cols-3">
             {PLATFORM_DATE_FORMATS.map(format => (
-              <label key={format} className={`flex cursor-pointer items-center gap-3 rounded-lg border p-3 text-sm ${draft.dateFormat === format ? 'border-blue-300 bg-blue-50' : 'border-slate-200'}`}>
+              <label key={format} className={`flex cursor-pointer items-center gap-3 rounded-xl border p-3 text-sm ${draft.dateFormat === format ? 'border-indigo-300 bg-indigo-50/70' : 'border-slate-200'}`}>
                 <input type="radio" name="platform-date-format" value={format} checked={draft.dateFormat === format} onChange={() => updateDraft(current => ({ ...current, dateFormat: format }))} />
                 <span className="font-medium text-slate-800">{format}</span>
               </label>
@@ -87,7 +87,7 @@ export default function PlatformSettingsPage({ settings, draft, onDraftChange, o
           <p className="mt-1 text-sm text-slate-500">Choose the spacing used by the platform dashboard.</p>
           <div className="mt-4 flex flex-wrap gap-3">
             {PLATFORM_DASHBOARD_DENSITIES.map(density => (
-              <label key={density} className={`flex cursor-pointer items-center gap-3 rounded-lg border px-4 py-3 text-sm ${draft.dashboardDensity === density ? 'border-blue-300 bg-blue-50' : 'border-slate-200'}`}>
+              <label key={density} className={`flex cursor-pointer items-center gap-3 rounded-xl border px-4 py-3 text-sm ${draft.dashboardDensity === density ? 'border-indigo-300 bg-indigo-50/70' : 'border-slate-200'}`}>
                 <input type="radio" name="platform-dashboard-density" value={density} checked={draft.dashboardDensity === density} onChange={() => updateDraft(current => ({ ...current, dashboardDensity: density }))} />
                 <span className="font-medium text-slate-800">{density}</span>
               </label>
@@ -98,7 +98,7 @@ export default function PlatformSettingsPage({ settings, draft, onDraftChange, o
 
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm" aria-labelledby="notification-preferences-heading">
           <h3 id="notification-preferences-heading" className="font-semibold text-slate-900">Notification Preferences</h3>
-          <p className="mt-1 text-sm text-slate-500">These switches only store demo preferences in the frontend. They do not send notifications.</p>
+          <p className="mt-1 text-sm text-slate-500">Configure notification toggles for platform administration events.</p>
           <div className="mt-4 space-y-3">
             {notificationLabels.map(([key, label]) => (
               <label key={key} className="flex items-center justify-between gap-4 rounded-lg border border-slate-100 px-3 py-3 text-sm text-slate-700">
@@ -106,7 +106,7 @@ export default function PlatformSettingsPage({ settings, draft, onDraftChange, o
                 <input aria-label={label} type="checkbox" checked={draft.notifications[key]} onChange={event => updateDraft(current => ({
                   ...current,
                   notifications: { ...current.notifications, [key]: event.target.checked },
-                }))} className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
+                }))} className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" />
               </label>
             ))}
           </div>
@@ -121,7 +121,7 @@ export default function PlatformSettingsPage({ settings, draft, onDraftChange, o
         <div className="flex flex-wrap gap-2">
           <button type="button" onClick={() => { onDraftChange(getDefaultPlatformSettings()); setStatusMessage('Defaults loaded into the working copy. Save changes to apply them.') }} className="rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">Reset to Defaults</button>
           <button type="button" disabled={!hasUnsavedChanges} onClick={() => { onDraftChange({ ...settings, notifications: { ...settings.notifications } }); setStatusMessage('Unsaved changes discarded.') }} className="rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50">Cancel Changes</button>
-          <button type="button" disabled={!hasUnsavedChanges || !isValid} onClick={saveChanges} className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">Save Changes</button>
+          <button type="button" disabled={!hasUnsavedChanges || !isValid} onClick={saveChanges} className="rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:from-indigo-700 hover:to-violet-700 disabled:cursor-not-allowed disabled:opacity-50">Save Changes</button>
         </div>
       </div>
       <div className="min-h-5" aria-live="polite" role="status" data-testid="platform-settings-save-status">{statusMessage}</div>

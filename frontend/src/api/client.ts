@@ -57,6 +57,9 @@ export function toBackendRole(frontendRole: string): BackendRole {
   const normalized = (frontendRole || '').trim().toLowerCase()
   switch (normalized) {
     case 'employee':
+    case 'field':
+    case 'field inspector':
+    case 'field_inspector':
       return 'field'
     case 'reviewer':
     case 'supervisor':
@@ -1180,25 +1183,64 @@ export function getReportDownloadUrl(reportId: string): string {
 // ==========================================
 
 export interface CreateAdminUserInput {
-  name: string
+  name?: string
+  first_name?: string
+  last_name?: string
   email: string
   password?: string
   role?: string
   site_id?: string | null
+  company_id?: string | null
+  company_name?: string | null
+  supervision?: string | null
+  gender?: string | null
+  city?: string | null
+  state?: string | null
+  country?: string | null
+  pincode?: string | null
+  phone_number?: string | null
+  is_valid?: boolean
+  is_active?: boolean
+  address?: {
+    city?: string
+    state?: string
+    country?: string
+    pincode?: string
+  } | null
 }
 
 export async function createAdminUserApi(input: CreateAdminUserInput): Promise<any> {
   const backendRole = input.role ? toBackendRole(input.role as any) : 'field'
   const isUuid = input.site_id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.site_id)
+  const isCompanyUuid = input.company_id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.company_id)
+  const fullName =
+    input.name?.trim() ||
+    [input.first_name, input.last_name].filter(Boolean).join(' ').trim()
 
   return await apiFetch<any>('/admin/users', {
     method: 'POST',
     body: JSON.stringify({
-      name: input.name.trim(),
+      ...(fullName ? { name: fullName } : {}),
+      ...(input.first_name !== undefined ? { first_name: input.first_name.trim() } : {}),
+      ...(input.last_name !== undefined ? { last_name: input.last_name.trim() } : {}),
       email: input.email.trim().toLowerCase(),
       password: input.password || 'SiteSense@2026',
       role: backendRole,
       site_id: isUuid ? input.site_id : undefined,
+      ...(isCompanyUuid ? { company_id: input.company_id } : {}),
+      ...(input.company_name?.trim() ? { company_name: input.company_name.trim() } : {}),
+      ...(input.supervision !== undefined && input.supervision !== null
+        ? { supervision: input.supervision.trim() }
+        : {}),
+      ...(input.gender !== undefined && input.gender !== null
+        ? { gender: input.gender.trim() || null }
+        : {}),
+      ...(input.city?.trim() ? { city: input.city.trim() } : {}),
+      ...(input.state?.trim() ? { state: input.state.trim() } : {}),
+      ...(input.country?.trim() ? { country: input.country.trim() } : {}),
+      ...(input.pincode?.trim() ? { pincode: input.pincode.trim() } : {}),
+      ...(input.is_active !== undefined ? { is_active: input.is_active } : {}),
+      ...(input.address ? { address: input.address } : {}),
     }),
   })
 }
@@ -1801,11 +1843,26 @@ export async function updatePlatformCompanyApi(
   })
 }
 
+export async function deletePlatformCompanyApi(companyId: string): Promise<void> {
+  await apiFetch<void>(`/platform/companies/${companyId}`, {
+    method: 'DELETE',
+  })
+}
+
 export interface ApiPlatformAdmin {
   id: string
+  first_name?: string | null
+  last_name?: string | null
   name: string
   email: string
   role: 'super_admin'
+  gender?: string | null
+  supervision?: string | null
+  company_name?: string | null
+  city?: string | null
+  state?: string | null
+  country?: string | null
+  pincode?: string | null
   is_active: boolean
   is_owner: boolean
 }
@@ -1816,9 +1873,18 @@ export async function getPlatformAdminsApi(): Promise<ApiPlatformAdmin[]> {
 }
 
 export async function createPlatformAdminApi(payload: {
-  name: string
+  name?: string
+  first_name?: string
+  last_name?: string
   email: string
   password: string
+  gender?: string | null
+  supervision?: string | null
+  company_name?: string | null
+  city?: string | null
+  state?: string | null
+  country?: string | null
+  pincode?: string | null
 }): Promise<ApiPlatformAdmin> {
   return await apiFetch<ApiPlatformAdmin>('/platform/admins', {
     method: 'POST',
@@ -1830,14 +1896,29 @@ export async function updatePlatformAdminApi(
   userId: string,
   payload: {
     name?: string
+    first_name?: string
+    last_name?: string
     email?: string
     password?: string
+    gender?: string | null
+    supervision?: string | null
+    company_name?: string | null
+    city?: string | null
+    state?: string | null
+    country?: string | null
+    pincode?: string | null
     is_active?: boolean
   },
 ): Promise<ApiPlatformAdmin> {
   return await apiFetch<ApiPlatformAdmin>(`/platform/admins/${userId}`, {
     method: 'PATCH',
     body: JSON.stringify(payload),
+  })
+}
+
+export async function deletePlatformAdminApi(userId: string): Promise<void> {
+  await apiFetch<void>(`/platform/admins/${userId}`, {
+    method: 'DELETE',
   })
 }
 

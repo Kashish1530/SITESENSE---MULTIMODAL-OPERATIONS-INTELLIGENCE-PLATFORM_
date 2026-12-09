@@ -38,6 +38,7 @@ type AdminDashboardProps = {
   inspections: InspectionRecord[]
   users?: DemoUser[]
   onNavigate?: (page: string) => void
+  onQuickAddUser?: () => void
 }
 
 type TrendPoint = {
@@ -216,6 +217,7 @@ export default function AdminDashboard({
   inspections,
   users = [],
   onNavigate,
+  onQuickAddUser,
 }: AdminDashboardProps) {
   const [stats, setStats] = useState<{
     total_users: number
@@ -599,6 +601,11 @@ export default function AdminDashboard({
                   key={action.label}
                   type="button"
                   onClick={() => {
+                    if (action.label === 'Add User') {
+                      onQuickAddUser?.()
+                      onNavigate?.(action.target)
+                      return
+                    }
                     if (action.label === 'Add Site') {
                       setSiteCreatedBanner('')
                       setShowAddSiteModal(true)

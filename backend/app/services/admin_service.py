@@ -1,13 +1,13 @@
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import uuid
 from sqlalchemy.orm import Session
-from app.core.exceptions import ConflictError, NotFoundError
+from app.core.exceptions import BadRequestError, ConflictError, NotFoundError
 from app.core.security import hash_password
 from app.models.agent_review import Ticket
 from app.models.inspections_media import Inspection
 from app.models.knowledge_compliance import Finding
 from app.models.system import AuditLog
-from app.models.users_sites import Site, SiteMembership, User
+from app.models.users_sites import Company, Site, SiteMembership, User
 from app.schemas.admin import (
     AdminStatsResponse,
     AdminUserCreate,
@@ -19,6 +19,78 @@ from app.schemas.admin import (
 
 class AdminService:
     """Service managing administration, user provisioning, system audits, and metrics."""
+
+    _ROLE_ALIASES = {
+        "manager": "manager",
+        "reviewer": "reviewer",
+        "supervisor": "reviewer",
+        "field": "field",
+        "field_inspector": "field",
+        "employee": "field",
+        "admin": "admin",
+    }
+
+    @classmethod
+    def _normalize_role(cls, raw_role: Optional[str]) -> str:
+        key = (raw_role or "field").strip().lower().replace("-", "_").replace(" ", "_")
+        normalized = cls._ROLE_ALIASES.get(key)
+        if not normalized:
+            raise BadRequestError(
+                message=f"Unsupported role '{raw_role}'. Allowed roles: manager, reviewer, field."
+            )
+        return normalized
+
+    @staticmethod
+    def _build_address_payload(payload: AdminUserCreate) -> Optional[Dict[str, Any]]:
+        source: Dict[str, Any] = dict(payload.address) if isinstance(payload.address, dict) else {}
+        for field_name in ("city", "state", "country", "pincode"):
+            val = getattr(payload, field_name, None)
+            if val is not None and str(val).strip():
+                source[field_name] = str(val).strip()
+        cleaned = {
+            k: str(v).strip()
+            for k, v in source.items()
+            if v is not None and str(v).strip()
+        }
+        return cleaned or None
+
+    @staticmethod
+    def _serialize_user(
+        u: User, explicit_site_ids: Optional[List[uuid.UUID]] = None
+    ) -> AdminUserResponse:
+        site_ids = (
+            explicit_site_ids
+            if explicit_site_ids is not None
+            else [m.site_id for m in u.site_memberships]
+        )
+        addr = u.address
+        return AdminUserResponse(
+            id=u.id,
+            user_id=u.id,
+            serial_no=u.serial_no,
+            first_name=u.first_name,
+            last_name=u.last_name,
+            name=u.name,
+            email=u.email,
+            role=u.role,
+            supervision=u.supervision,
+            company_id=u.company_id,
+            company_name=u.company_name,
+            site_id=site_ids[0] if site_ids else None,
+            gender=u.gender,
+            phone_number=u.phone_number,
+            is_valid=bool(u.is_valid),
+            address=addr,
+            city=u.city,
+            state=u.state,
+            country=u.country,
+            pincode=u.pincode,
+            is_active=bool(u.is_active),
+            site_ids=site_ids,
+            created_at=u.created_at,
+            updated_at=u.updated_at,
+            last_login_at=u.last_login_at,
+        )
 
     @classmethod
     def list_users(
@@ -33,97 +105,145 @@ class AdminService:
         """List system users with site memberships."""
         query = db.query(User)
         if role:
-            query = query.filter(User.role == role.strip().lower())
+            query = query.filter(User.role == cls._normalize_role(role))
         if is_active is not None:
             query = query.filter(User.is_active == is_active)
 
         total = query.count()
         users = query.order_by(User.created_at.desc()).offset(offset).limit(limit).all()
 
-        responses: List[AdminUserResponse] = []
-        for u in users:
-            site_ids = [m.site_id for m in u.site_memberships]
-            responses.append(
-                AdminUserResponse(
-                    id=u.id,
-                    name=u.name,
-                    email=u.email,
-                    role=u.role,
-                    is_active=u.is_active,
-                    site_ids=site_ids,
-                    created_at=u.created_at,
-                    updated_at=u.updated_at,
-                )
-            )
-        return responses, total
+        return [cls._serialize_user(u) for u in users], total
 
     @classmethod
     def create_user(cls, db: Session, payload: AdminUserCreate, admin_user: User) -> AdminUserResponse:
-        """Provision a new user and assign site membership."""
-        existing = db.query(User).filter(User.email == payload.email.strip().lower()).first()
+        """Provision a new user under the supervising admin and assign site membership."""
+        clean_email = payload.email.strip().lower()
+        existing = db.query(User).filter(User.email == clean_email).first()
         if existing:
             raise ConflictError(message=f"User with email '{payload.email}' already exists.")
 
+        clean_role = cls._normalize_role(payload.role)
+
+        if payload.site_id:
+            site = db.query(Site).filter(Site.id == payload.site_id).first()
+            if not site:
+                raise NotFoundError(message=f"Site '{payload.site_id}' not found.")
+
+        if payload.first_name and payload.first_name.strip():
+            first_name = payload.first_name.strip()
+            last_name = (payload.last_name or "").strip() or None
+        else:
+            parts = (payload.name or "").strip().split(None, 1)
+            first_name = parts[0] if parts else "User"
+            last_name = parts[1] if len(parts) > 1 else None
+
+        supervision_name = (payload.supervision or "").strip() or admin_user.name
+        address_payload = cls._build_address_payload(payload) or {}
+        resolved_company_id = payload.company_id or getattr(admin_user, "company_id", None)
+        resolved_company_name = (payload.company_name or "").strip() or getattr(
+            admin_user, "company_name", None
+        )
+        if resolved_company_id and not resolved_company_name:
+            comp = db.query(Company).filter(Company.id == resolved_company_id).first()
+            if comp:
+                resolved_company_name = comp.name
         hashed_pw = hash_password(payload.password)
+
         new_user = User(
-            name=payload.name.strip(),
-            email=payload.email.strip().lower(),
-            role=payload.role.strip().lower(),
+            first_name=first_name,
+            last_name=last_name,
+            email=clean_email,
+            role=clean_role,
+            supervision=supervision_name,
+            company_id=resolved_company_id,
+            company_name=resolved_company_name,
+            gender=payload.gender.strip() if payload.gender and payload.gender.strip() else None,
+            city=address_payload.get("city"),
+            state=address_payload.get("state"),
+            country=address_payload.get("country"),
+            pincode=address_payload.get("pincode"),
+            is_active=payload.is_active,
             password_hash=hashed_pw,
-            is_active=True,
         )
         db.add(new_user)
         db.flush()
 
         site_ids: List[uuid.UUID] = []
         if payload.site_id:
-            site = db.query(Site).filter(Site.id == payload.site_id).first()
-            if not site:
-                raise NotFoundError(message=f"Site '{payload.site_id}' not found.")
             membership = SiteMembership(user_id=new_user.id, site_id=payload.site_id)
             db.add(membership)
             site_ids.append(payload.site_id)
 
-        # Audit log
         audit = AuditLog(
             user_id=admin_user.id,
             action="create_user",
             entity_type="user",
             entity_id=new_user.id,
-            details={"email": new_user.email, "role": new_user.role},
+            details={
+                "email": new_user.email,
+                "role": new_user.role,
+                "supervision": new_user.supervision,
+                "company_name": new_user.company_name,
+                "site_id": str(payload.site_id) if payload.site_id else None,
+            },
         )
         db.add(audit)
 
         db.commit()
         db.refresh(new_user)
 
-        return AdminUserResponse(
-            id=new_user.id,
-            name=new_user.name,
-            email=new_user.email,
-            role=new_user.role,
-            is_active=new_user.is_active,
-            site_ids=site_ids,
-            created_at=new_user.created_at,
-            updated_at=new_user.updated_at,
-        )
+        return cls._serialize_user(new_user, explicit_site_ids=site_ids)
 
     @classmethod
     def update_user(
         cls, db: Session, user_id: uuid.UUID, payload: AdminUserUpdate, admin_user: User
     ) -> AdminUserResponse:
-        """Update user role, status, or site assignment."""
+        """Update user role, status, supervision, or site assignment."""
         user = db.query(User).filter(User.id == user_id).first()
         if not user:
             raise NotFoundError(message=f"User '{user_id}' not found.")
 
-        changes = {}
+        changes: Dict[str, Any] = {}
+        if payload.first_name is not None:
+            user.first_name = payload.first_name.strip() or user.first_name
+            changes["first_name"] = user.first_name
+        if payload.last_name is not None:
+            user.last_name = payload.last_name.strip() or None
+            changes["last_name"] = user.last_name
         if payload.name is not None:
             changes["name"] = {"old": user.name, "new": payload.name}
             user.name = payload.name.strip()
         if payload.role is not None:
-            changes["role"] = {"old": user.role, "new": payload.role}
-            user.role = payload.role.strip().lower()
+            clean_role = cls._normalize_role(payload.role)
+            changes["role"] = {"old": user.role, "new": clean_role}
+            user.role = clean_role
+        if payload.supervision is not None:
+            user.supervision = payload.supervision.strip() or None
+            changes["supervision"] = user.supervision
+        if payload.company_id is not None:
+            user.company_id = payload.company_id
+            changes["company_id"] = str(payload.company_id)
+        if payload.company_name is not None:
+            user.company_name = payload.company_name.strip() or None
+            changes["company_name"] = user.company_name
+        if payload.gender is not None:
+            user.gender = payload.gender.strip() or None
+            changes["gender"] = user.gender
+        if payload.city is not None:
+            user.city = payload.city.strip() or None
+            changes["city"] = user.city
+        if payload.state is not None:
+            user.state = payload.state.strip() or None
+            changes["state"] = user.state
+        if payload.country is not None:
+            user.country = payload.country.strip() or None
+            changes["country"] = user.country
+        if payload.pincode is not None:
+            user.pincode = payload.pincode.strip() or None
+            changes["pincode"] = user.pincode
+        if payload.address is not None:
+            user.address = payload.address
+            changes["address"] = payload.address
         if payload.is_active is not None:
             changes["is_active"] = {"old": user.is_active, "new": payload.is_active}
             user.is_active = payload.is_active
@@ -141,7 +261,6 @@ class AdminService:
                 db.add(SiteMembership(user_id=user.id, site_id=payload.site_id))
                 changes["added_site_id"] = str(payload.site_id)
 
-        # Audit log
         if changes:
             audit = AuditLog(
                 user_id=admin_user.id,
@@ -155,17 +274,7 @@ class AdminService:
         db.commit()
         db.refresh(user)
 
-        site_ids = [m.site_id for m in user.site_memberships]
-        return AdminUserResponse(
-            id=user.id,
-            name=user.name,
-            email=user.email,
-            role=user.role,
-            is_active=user.is_active,
-            site_ids=site_ids,
-            created_at=user.created_at,
-            updated_at=user.updated_at,
-        )
+        return cls._serialize_user(user)
 
     @classmethod
     def list_audit_logs(

@@ -1,5 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react'
-import { ArrowLeft, Building2, Eye, Pencil, Plus, Search } from 'lucide-react'
+import { ArrowLeft, Building2, Eye, Pencil, Plus, Search, Trash2 } from 'lucide-react'
 import {
   createPlatformCompanyId,
   normalizePlatformCompanyInput,
@@ -34,6 +34,7 @@ type PlatformCompaniesProps = {
   onCreateCompany?: (input: PlatformCompanyInput) => Promise<PlatformCompany>
   onUpdateCompany?: (companyId: string, input: PlatformCompanyInput) => Promise<PlatformCompany>
   onToggleCompanyStatus?: (company: PlatformCompany, nextActive: boolean) => Promise<PlatformCompany>
+  onDeleteCompany?: (company: PlatformCompany) => Promise<void>
   onRecordAuditEvent: (event: NewPlatformAuditEvent) => void
   dateFormat?: PlatformDateFormat
   now?: () => Date
@@ -66,7 +67,7 @@ function toInput(company: PlatformCompany): PlatformCompanyInput {
   }
 }
 
-export default function PlatformCompanies({ admin, companies, invitations, onInvitationsChange, invitationValidityDays, onCompaniesChange, onCreateCompany, onUpdateCompany, onToggleCompanyStatus, onRecordAuditEvent, dateFormat = 'YYYY-MM-DD', now = () => new Date(), onSendInvitation }: PlatformCompaniesProps) {
+export default function PlatformCompanies({ admin, companies, invitations, onInvitationsChange, invitationValidityDays, onCompaniesChange, onCreateCompany, onUpdateCompany, onToggleCompanyStatus, onDeleteCompany, onRecordAuditEvent, dateFormat = 'YYYY-MM-DD', now = () => new Date(), onSendInvitation }: PlatformCompaniesProps) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<CompanyFilter>('All')
   const [view, setView] = useState<CompanyView>({ type: 'list' })
@@ -190,6 +191,34 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
     }
   }
 
+  async function deleteCompany(company: PlatformCompany) {
+    if (!window.confirm(`Permanently delete ${company.name} (${company.code})? This cannot be undone.`)) return
+    try {
+      if (onDeleteCompany) {
+        await onDeleteCompany(company)
+      }
+      onCompaniesChange(companies.filter(item => item.id !== company.id))
+      onRecordAuditEvent({
+        category: 'companies',
+        action: 'company_deleted',
+        actor: admin,
+        targetType: 'Company',
+        targetId: company.id,
+        targetName: company.name,
+        details: { code: company.code },
+      })
+      if (view.type === 'details' && view.companyId === company.id) {
+        setView({ type: 'list' })
+      }
+      if (editingId === company.id) {
+        setForm(null)
+        setEditingId(null)
+      }
+    } catch (err: any) {
+      window.alert(err?.message || 'Unable to delete company from database.')
+    }
+  }
+
   async function createInvitation(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!selectedCompany || !invitationInput) return
@@ -300,11 +329,28 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
               {submitError}
             </p>
           )}
-          <div className="flex flex-wrap justify-end gap-3 sm:col-span-2">
-            <button type="button" onClick={() => { setForm(null); setEditingId(null); setSubmitError('') }} className="rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">Cancel</button>
-            <button type="submit" disabled={isSubmitting} className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60">
-              {isSubmitting ? 'Saving...' : isEditing ? 'Save Changes' : 'Create Company'}
-            </button>
+          <div className="flex flex-wrap justify-between gap-3 sm:col-span-2">
+            <div>
+              {isEditing && editingId && (() => {
+                const editingCompany = companies.find(c => c.id === editingId)
+                return editingCompany ? (
+                  <button
+                    type="button"
+                    onClick={() => void deleteCompany(editingCompany)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-sm font-semibold text-red-700 hover:bg-red-100"
+                  >
+                    <Trash2 size={15} />
+                    Delete Company
+                  </button>
+                ) : null
+              })()}
+            </div>
+            <div className="flex flex-wrap gap-3">
+              <button type="button" onClick={() => { setForm(null); setEditingId(null); setSubmitError('') }} className="rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">Cancel</button>
+              <button type="submit" disabled={isSubmitting} className="rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:from-indigo-700 hover:to-violet-700 disabled:opacity-60">
+                {isSubmitting ? 'Saving...' : isEditing ? 'Save Changes' : 'Create Company'}
+              </button>
+            </div>
           </div>
         </form>
       </section>
@@ -325,15 +371,24 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
     ]
     return (
       <section className="mx-auto max-w-3xl rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
-        <button type="button" onClick={() => setView({ type: 'list' })} className="mb-6 inline-flex items-center gap-2 rounded-lg px-2 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50">
+        <button type="button" onClick={() => setView({ type: 'list' })} className="mb-6 inline-flex items-center gap-2 rounded-lg px-2 py-2 text-sm font-semibold text-indigo-700 hover:bg-indigo-50">
           <ArrowLeft size={17} /> Back to companies
         </button>
-        <div className="mb-6 flex items-center gap-3">
-          <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-blue-50 text-blue-600"><Building2 size={22} /></span>
-          <div>
-            <h2 className="text-xl font-bold text-slate-900">{selectedCompany.name}</h2>
-            <p className="text-sm text-slate-500">Company details</p>
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600"><Building2 size={22} /></span>
+            <div>
+              <h2 className="text-xl font-bold text-slate-900">{selectedCompany.name}</h2>
+              <p className="text-sm text-slate-500">Company details</p>
+            </div>
           </div>
+          <button
+            type="button"
+            onClick={() => void deleteCompany(selectedCompany)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100"
+          >
+            <Trash2 size={15} /> Delete
+          </button>
         </div>
         <dl className="grid gap-x-8 sm:grid-cols-2">
           {details.map(([label, value]) => (
@@ -395,7 +450,7 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
           <h2 className="text-2xl font-bold tracking-tight text-slate-900">Companies</h2>
           <p className="mt-1 text-sm text-slate-500">Manage registered companies on the SiteSense platform.</p>
         </div>
-        <button type="button" onClick={startAdd} className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-blue-700">
+        <button type="button" onClick={startAdd} className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:from-indigo-700 hover:to-violet-700">
           <Plus size={17} /> Add Company
         </button>
       </section>
@@ -411,11 +466,11 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
           <label className="relative block w-full sm:max-w-sm">
             <span className="sr-only">Search companies by name, code, or contact email</span>
             <Search size={17} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input aria-label="Search companies" type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search name, code, or email" className="w-full rounded-lg border border-slate-200 py-2.5 pl-9 pr-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10" />
+            <input aria-label="Search companies" type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search name, code, or email" className="w-full rounded-xl border border-slate-200 py-2.5 pl-9 pr-3 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15" />
           </label>
           <div role="group" aria-label="Filter companies" className="flex flex-wrap gap-2">
             {(['All', 'Active', 'Inactive'] as const).map(option => (
-              <button key={option} type="button" aria-pressed={filter === option} onClick={() => setFilter(option)} className={`rounded-lg px-3 py-2 text-sm font-medium ${filter === option ? 'bg-blue-50 text-blue-700' : 'text-slate-600 hover:bg-slate-50'}`}>
+              <button key={option} type="button" aria-pressed={filter === option} onClick={() => setFilter(option)} className={`rounded-lg px-3 py-2 text-sm font-medium ${filter === option ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'text-slate-600 hover:bg-slate-50'}`}>
                 {option} {option === 'All' ? counts.total : option === 'Active' ? counts.active : counts.inactive}
               </button>
             ))}
@@ -451,10 +506,18 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
                     <td className="px-4 py-4"><StatusBadge status={company.status} /></td>
                     <td className="px-4 py-4">
                       <div className="flex flex-wrap gap-1">
-                        <button type="button" aria-label={`View ${company.name}`} onClick={() => setView({ type: 'details', companyId: company.id })} className="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-blue-700"><Eye size={16} /></button>
-                        <button type="button" aria-label={`Edit ${company.name}`} onClick={() => startEdit(company)} className="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-blue-700"><Pencil size={16} /></button>
+                        <button type="button" aria-label={`View ${company.name}`} onClick={() => setView({ type: 'details', companyId: company.id })} className="rounded-md p-2 text-slate-500 hover:bg-indigo-50 hover:text-indigo-700"><Eye size={16} /></button>
+                        <button type="button" aria-label={`Edit ${company.name}`} onClick={() => startEdit(company)} className="rounded-md p-2 text-slate-500 hover:bg-indigo-50 hover:text-indigo-700"><Pencil size={16} /></button>
                         <button type="button" onClick={() => changeStatus(company)} className="rounded-md px-2 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100">
                           {company.status === 'Active' ? 'Deactivate' : 'Reactivate'}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Delete ${company.name}`}
+                          onClick={() => void deleteCompany(company)}
+                          className="rounded-md p-2 text-red-600 hover:bg-red-50"
+                        >
+                          <Trash2 size={16} />
                         </button>
                       </div>
                     </td>
@@ -511,7 +574,7 @@ function Field({ label, field, value, error, onChange, required = false, type = 
         onChange={event => onChange(field, event.target.value)}
         aria-invalid={Boolean(error)}
         aria-describedby={error ? errorId : undefined}
-        className={`w-full rounded-lg border px-3 py-2.5 text-sm outline-none focus:ring-2 ${error ? 'border-red-400 focus:border-red-500 focus:ring-red-500/10' : 'border-slate-200 focus:border-blue-500 focus:ring-blue-500/10'}`}
+        className={`w-full rounded-xl border px-3 py-2.5 text-sm outline-none focus:ring-2 ${error ? 'border-red-400 focus:border-red-500 focus:ring-red-500/10' : 'border-slate-200 focus:border-indigo-500 focus:ring-indigo-500/15'}`}
       />
       {error && <p id={errorId} role="alert" className="mt-1.5 text-xs text-red-700">{error}</p>}
     </div>
@@ -520,9 +583,9 @@ function Field({ label, field, value, error, onChange, required = false, type = 
 
 function Count({ label, value }: { label: string; value: number }) {
   return (
-    <article className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+    <article className="rounded-2xl border border-slate-200/80 bg-white px-5 py-4 shadow-sm">
       <p className="text-xs font-medium text-slate-500">{label}</p>
-      <p className="mt-1 text-xl font-bold text-slate-900">{value}</p>
+      <p className="mt-1 text-2xl font-bold text-slate-900">{value}</p>
     </article>
   )
 }

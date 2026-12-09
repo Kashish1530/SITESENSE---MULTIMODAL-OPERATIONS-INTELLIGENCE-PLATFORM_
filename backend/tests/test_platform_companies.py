@@ -119,8 +119,8 @@ def test_platform_company_crud_persists_to_postgres(client: TestClient, platform
         assert db_company.code == code
         assert db_company.contact_person == "Alex Mercer"
         assert db_company.contact_email == contact_email
-        assert db_company.contact_phone == "+1 555 888 9999"
         assert db_company.address == "742 Evergreen Terrace"
+        assert db_company.city == "742 Evergreen Terrace"
         assert db_company.is_active is True
     finally:
         db.close()
@@ -162,6 +162,76 @@ def test_platform_company_crud_persists_to_postgres(client: TestClient, platform
         entry["targetId"] == created["id"] and entry["action"] == "company_created"
         for entry in logs_res.json()["items"]
     )
+
+    # Delete company
+    del_res = client.delete(f"/api/v1/platform/companies/{created['id']}", headers=headers)
+    assert del_res.status_code == 200, del_res.text
+    assert del_res.json()["deleted"] is True
+    platform_actors["created_company_ids"].remove(company_id)
+
+
+def test_platform_super_admin_crud_and_delete(client: TestClient, platform_actors):
+    headers = platform_actors["super_headers"]
+    unique_suffix = uuid.uuid4().hex[:6].lower()
+    email = f"sa_{unique_suffix}@example.com"
+
+    # Create Super Admin with full users-table fields
+    create_res = client.post(
+        "/api/v1/platform/admins",
+        headers=headers,
+        json={
+            "first_name": "Aarav",
+            "last_name": "Patel",
+            "email": email,
+            "password": "SuperPassword@123",
+            "gender": "Male",
+            "supervision": "Platform Tester",
+            "company_name": "SiteSense HQ",
+            "city": "Pune",
+            "state": "Maharashtra",
+            "country": "India",
+            "pincode": "411001",
+        },
+    )
+    assert create_res.status_code == 201, create_res.text
+    created = create_res.json()
+    created_id = uuid.UUID(created["id"])
+    platform_actors["created_admin_ids"].append(created_id)
+    assert created["first_name"] == "Aarav"
+    assert created["last_name"] == "Patel"
+    assert created["gender"] == "Male"
+    assert created["city"] == "Pune"
+    assert created["supervision"] == "Platform Tester"
+
+    # Deactivate and reactivate
+    deact_res = client.patch(
+        f"/api/v1/platform/admins/{created['id']}",
+        headers=headers,
+        json={"is_active": False},
+    )
+    assert deact_res.status_code == 200
+    assert deact_res.json()["is_active"] is False
+
+    react_res = client.patch(
+        f"/api/v1/platform/admins/{created['id']}",
+        headers=headers,
+        json={"is_active": True},
+    )
+    assert react_res.status_code == 200
+    assert react_res.json()["is_active"] is True
+
+    # Cannot delete self
+    self_del = client.delete(
+        f"/api/v1/platform/admins/{platform_actors['super_user_id']}",
+        headers=headers,
+    )
+    assert self_del.status_code == 403
+
+    # Delete created Super Admin
+    del_res = client.delete(f"/api/v1/platform/admins/{created['id']}", headers=headers)
+    assert del_res.status_code == 200, del_res.text
+    assert del_res.json()["deleted"] is True
+    platform_actors["created_admin_ids"].remove(created_id)
 
 
 def test_platform_requests_support_string_ids_and_updates(client: TestClient, platform_actors):

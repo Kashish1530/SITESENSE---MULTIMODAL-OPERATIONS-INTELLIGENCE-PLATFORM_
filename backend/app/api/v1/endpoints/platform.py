@@ -8,7 +8,7 @@ from app.api.deps import get_db, require_super_admin
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError
 from app.core.security import hash_password
 from app.models.system import AuditLog
-from app.models.users_sites import Company, PlatformCompanyRequest, Site, User
+from app.models.users_sites import Company, PlatformCompanyRequest, RefreshToken, Site, User
 from app.schemas.platform import (
     PlatformAdminCreate,
     PlatformAdminResponse,
@@ -108,6 +108,7 @@ def create_platform_company(
         contact_email=clean_email,
         contact_phone=payload.contact_phone.strip() if payload.contact_phone else None,
         address=payload.address.strip() if payload.address else None,
+        user_id=admin_user.id,
         is_active=payload.is_active,
     )
     db.add(company)
@@ -211,6 +212,67 @@ def update_platform_company(
     return _serialize_company(company, sites_count)
 
 
+@router.delete(
+    "/companies/{company_id}",
+    summary="Delete Company from Database",
+)
+def delete_platform_company(
+    company_id: uuid.UUID,
+    admin_user: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    company = db.query(Company).filter(Company.id == company_id).first()
+    if not company:
+        raise NotFoundError(message=f"Company '{company_id}' not found.")
+
+    company_name = company.name
+    company_code = company.code
+
+    db.query(Site).filter(Site.company_id == company.id).update(
+        {Site.company_id: None}, synchronize_session=False
+    )
+    db.query(User).filter(User.company_id == company.id).update(
+        {User.company_id: None}, synchronize_session=False
+    )
+
+    AuditService.record_event(
+        db,
+        action="company_deleted",
+        entity_type="company",
+        entity_id=company.id,
+        user_id=admin_user.id,
+        details={
+            "category": "companies",
+            "targetType": "Company",
+            "targetName": company_name,
+            "code": company_code,
+        },
+    )
+    db.delete(company)
+    db.commit()
+    return {"deleted": True, "id": str(company_id)}
+
+
+def _serialize_admin(u: User, is_owner: bool) -> PlatformAdminResponse:
+    return PlatformAdminResponse(
+        id=u.id,
+        first_name=u.first_name,
+        last_name=u.last_name,
+        name=u.name,
+        email=u.email,
+        role="super_admin",
+        gender=u.gender,
+        supervision=u.supervision,
+        company_name=u.company_name,
+        city=u.city,
+        state=u.state,
+        country=u.country,
+        pincode=u.pincode,
+        is_active=bool(u.is_active),
+        is_owner=is_owner,
+    )
+
+
 @router.get("/admins", summary="List Super Admins from Database")
 def list_platform_admins(
     _admin: User = Depends(require_super_admin),
@@ -224,12 +286,8 @@ def list_platform_admins(
     )
     return {
         "items": [
-            PlatformAdminResponse(
-                id=u.id,
-                name=u.name,
-                email=u.email,
-                role="super_admin",
-                is_active=bool(u.is_active),
+            _serialize_admin(
+                u,
                 is_owner=(idx == 0 or u.email.lower() == "platform-admin@sitesense.demo"),
             )
             for idx, u in enumerate(rows)
@@ -252,13 +310,30 @@ def create_platform_admin(
     if db.query(User).filter(func.lower(User.email) == clean_email).first():
         raise ConflictError(message="An account with this email already exists.")
 
+    if payload.first_name and payload.first_name.strip():
+        first_name = payload.first_name.strip()
+        last_name = (payload.last_name or "").strip() or None
+    else:
+        parts = (payload.name or "").strip().split(None, 1)
+        first_name = parts[0] if parts else "Super"
+        last_name = parts[1] if len(parts) > 1 else None
+
+    supervision_name = (payload.supervision or "").strip() or admin_user.name
+
     new_admin = User(
-        name=payload.name.strip(),
+        first_name=first_name,
+        last_name=last_name,
         email=clean_email,
         password_hash=hash_password(payload.password),
         role="super_admin",
+        gender=payload.gender.strip() if payload.gender and payload.gender.strip() else None,
+        supervision=supervision_name,
+        company_name=payload.company_name.strip() if payload.company_name and payload.company_name.strip() else None,
+        city=payload.city.strip() if payload.city and payload.city.strip() else None,
+        state=payload.state.strip() if payload.state and payload.state.strip() else None,
+        country=payload.country.strip() if payload.country and payload.country.strip() else None,
+        pincode=payload.pincode.strip() if payload.pincode and payload.pincode.strip() else None,
         is_active=True,
-        is_valid=True,
     )
     db.add(new_admin)
     db.flush()
@@ -274,18 +349,12 @@ def create_platform_admin(
             "targetType": "Platform Administrator",
             "targetName": new_admin.name,
             "email": new_admin.email,
+            "supervision": new_admin.supervision,
         },
     )
     db.commit()
     db.refresh(new_admin)
-    return PlatformAdminResponse(
-        id=new_admin.id,
-        name=new_admin.name,
-        email=new_admin.email,
-        role="super_admin",
-        is_active=True,
-        is_owner=False,
-    )
+    return _serialize_admin(new_admin, is_owner=False)
 
 
 @router.patch(
@@ -314,8 +383,26 @@ def update_platform_admin(
             raise ConflictError(message="An account with this email already exists.")
         target.email = clean_email
 
-    if payload.name is not None:
+    if payload.first_name is not None:
+        target.first_name = payload.first_name.strip() or target.first_name
+    if payload.last_name is not None:
+        target.last_name = payload.last_name.strip() or None
+    if payload.name is not None and payload.first_name is None:
         target.name = payload.name.strip()
+    if payload.gender is not None:
+        target.gender = payload.gender.strip() or None
+    if payload.supervision is not None:
+        target.supervision = payload.supervision.strip() or None
+    if payload.company_name is not None:
+        target.company_name = payload.company_name.strip() or None
+    if payload.city is not None:
+        target.city = payload.city.strip() or None
+    if payload.state is not None:
+        target.state = payload.state.strip() or None
+    if payload.country is not None:
+        target.country = payload.country.strip() or None
+    if payload.pincode is not None:
+        target.pincode = payload.pincode.strip() or None
     if payload.password:
         target.password_hash = hash_password(payload.password)
         target.token_version = (target.token_version or 0) + 1
@@ -350,14 +437,69 @@ def update_platform_admin(
     )
     db.commit()
     db.refresh(target)
-    return PlatformAdminResponse(
-        id=target.id,
-        name=target.name,
-        email=target.email,
-        role="super_admin",
-        is_active=bool(target.is_active),
+    return _serialize_admin(
+        target,
         is_owner=(target.email.lower() == "platform-admin@sitesense.demo"),
     )
+
+
+@router.delete(
+    "/admins/{user_id}",
+    summary="Delete Super Admin from Database",
+)
+def delete_platform_admin(
+    user_id: uuid.UUID,
+    admin_user: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    target = (
+        db.query(User)
+        .filter(User.id == user_id, func.lower(User.role) == "super_admin")
+        .first()
+    )
+    if not target:
+        raise NotFoundError(message="Platform administrator not found.")
+
+    if target.email.lower() == "platform-admin@sitesense.demo":
+        raise ForbiddenError(message="The platform owner cannot be deleted.")
+    if target.id == admin_user.id:
+        raise ForbiddenError(message="You cannot delete your own active Super Admin account.")
+
+    if target.is_active:
+        active_count = (
+            db.query(User)
+            .filter(func.lower(User.role) == "super_admin", User.is_active.is_(True))
+            .count()
+        )
+        if active_count <= 1:
+            raise ForbiddenError(message="At least one active platform administrator is required.")
+
+    target_name = target.name
+    target_email = target.email
+
+    db.query(RefreshToken).filter(RefreshToken.user_id == target.id).delete(
+        synchronize_session=False
+    )
+    db.query(AuditLog).filter(AuditLog.user_id == target.id).update(
+        {AuditLog.user_id: None}, synchronize_session=False
+    )
+
+    AuditService.record_event(
+        db,
+        action="administrator_deleted",
+        entity_type="super_admin",
+        entity_id=target.id,
+        user_id=admin_user.id,
+        details={
+            "category": "super_admins",
+            "targetType": "Platform Administrator",
+            "targetName": target_name,
+            "email": target_email,
+        },
+    )
+    db.delete(target)
+    db.commit()
+    return {"deleted": True, "id": str(user_id)}
 
 
 @router.get("/requests", summary="List Company Onboarding Requests from Database")

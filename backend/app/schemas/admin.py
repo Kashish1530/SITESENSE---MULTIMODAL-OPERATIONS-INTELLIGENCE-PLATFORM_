@@ -1,20 +1,67 @@
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 import uuid
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
 
 class AdminUserCreate(BaseModel):
-    name: str = Field(..., min_length=2, max_length=255, description="Full display name")
+    name: Optional[str] = Field(default=None, max_length=255, description="Full display name")
+    first_name: Optional[str] = Field(default=None, max_length=100, description="Given name")
+    last_name: Optional[str] = Field(default=None, max_length=100, description="Family name")
     email: EmailStr = Field(..., description="User unique login email")
     password: str = Field(..., min_length=6, description="Initial password")
-    role: str = Field(default="field", description="User role: admin | manager | field | reviewer")
+    role: str = Field(
+        default="field",
+        description="User role: manager | reviewer | field (field inspector) | admin",
+    )
     site_id: Optional[uuid.UUID] = Field(default=None, description="Initial site assignment")
+    supervision: Optional[str] = Field(
+        default=None, max_length=255, description="Supervising admin name"
+    )
+    company_id: Optional[uuid.UUID] = Field(default=None, description="Owning company UUID")
+    company_name: Optional[str] = Field(default=None, max_length=255, description="Owning company name")
+    gender: Optional[str] = Field(default=None, max_length=20)
+    phone_number: Optional[str] = Field(default=None, max_length=50)
+    is_valid: bool = Field(default=True)
+    is_active: bool = Field(default=True)
+    address: Optional[Dict[str, Any]] = Field(
+        default=None, description="Address object { city, state, country, pincode }"
+    )
+    city: Optional[str] = Field(default=None, max_length=100)
+    state: Optional[str] = Field(default=None, max_length=100)
+    country: Optional[str] = Field(default=None, max_length=100)
+    pincode: Optional[str] = Field(default=None, max_length=20)
+
+    @model_validator(mode="after")
+    def _validate_name(self) -> "AdminUserCreate":
+        full = (
+            self.name.strip()
+            if self.name
+            else f"{self.first_name or ''} {self.last_name or ''}".strip()
+        )
+        if len(full) < 2:
+            raise ValueError("User name or first_name must contain at least 2 characters.")
+        return self
 
 
 class AdminUserUpdate(BaseModel):
     name: Optional[str] = Field(default=None, description="Updated full display name")
-    role: Optional[str] = Field(default=None, description="Updated role: admin | manager | field | reviewer")
+    first_name: Optional[str] = Field(default=None, max_length=100)
+    last_name: Optional[str] = Field(default=None, max_length=100)
+    role: Optional[str] = Field(
+        default=None, description="Updated role: admin | manager | field | reviewer"
+    )
+    supervision: Optional[str] = Field(default=None, max_length=255)
+    company_id: Optional[uuid.UUID] = None
+    company_name: Optional[str] = Field(default=None, max_length=255)
+    gender: Optional[str] = Field(default=None, max_length=20)
+    phone_number: Optional[str] = Field(default=None, max_length=50)
+    address: Optional[Dict[str, Any]] = None
+    city: Optional[str] = Field(default=None, max_length=100)
+    state: Optional[str] = Field(default=None, max_length=100)
+    country: Optional[str] = Field(default=None, max_length=100)
+    pincode: Optional[str] = Field(default=None, max_length=20)
+    is_valid: Optional[bool] = None
     is_active: Optional[bool] = Field(default=None, description="Active status flag")
     site_id: Optional[uuid.UUID] = Field(default=None, description="Assign site membership")
 
@@ -29,6 +76,8 @@ class AdminUserResponse(BaseModel):
     email: str
     role: str
     supervision: Optional[str] = None
+    company_id: Optional[uuid.UUID] = None
+    company_name: Optional[str] = None
     site_id: Optional[uuid.UUID] = None
     gender: Optional[str] = None
     phone_number: Optional[str] = None

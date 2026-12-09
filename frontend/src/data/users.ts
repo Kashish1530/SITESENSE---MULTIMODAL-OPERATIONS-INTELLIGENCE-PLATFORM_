@@ -16,13 +16,31 @@ export type UserRecord = DemoUser
 export type DemoUser = {
     id: string
     employeeId: string
+    firstName?: string
+    lastName?: string
     name: string
     email: string
     password: string
     role: DemoRole
     siteId: string | null
+    companyId?: string | null
+    companyName?: string | null
     supervisorId: string | null
     managerId: string | null
+    supervision?: string | null
+    gender?: string | null
+    phoneNumber?: string | null
+    isValid?: boolean
+    city?: string | null
+    state?: string | null
+    country?: string | null
+    pincode?: string | null
+    address?: {
+        city?: string
+        state?: string
+        country?: string
+        pincode?: string
+    } | null
     isActive: boolean
 }
 

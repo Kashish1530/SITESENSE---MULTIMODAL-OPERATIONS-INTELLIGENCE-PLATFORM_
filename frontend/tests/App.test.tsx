@@ -482,4 +482,22 @@ describe('App integration', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Upload' }))
         expect(screen.getByText('site-helmet.png')).toBeInTheDocument()
     })
+
+    it('hides Platform Admin Login link on standard Sign in screen and isolates Super Admin on /super-admin', () => {
+        render(<App />)
+        expect(screen.queryByRole('button', { name: /Platform Admin Login/i })).not.toBeInTheDocument()
+        cleanup()
+
+        window.history.pushState({}, '', '/super-admin')
+        render(<App />)
+        expect(screen.getByRole('heading', { name: 'Platform Super Admin' })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /Return to company sign in/i })).not.toBeInTheDocument()
+        const pwInput = screen.getByLabelText('Platform admin password') as HTMLInputElement
+        expect(pwInput.type).toBe('password')
+        fireEvent.click(screen.getByRole('button', { name: 'Show password' }))
+        expect(pwInput.type).toBe('text')
+        fireEvent.click(screen.getByRole('button', { name: 'Hide password' }))
+        expect(pwInput.type).toBe('password')
+        window.history.pushState({}, '', '/')
+    })
 })

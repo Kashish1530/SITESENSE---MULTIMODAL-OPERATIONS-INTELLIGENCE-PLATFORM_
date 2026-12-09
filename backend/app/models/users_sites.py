@@ -35,41 +35,45 @@ class User(Base, TimestampMixin):
     last_name: Mapped[Optional[str]] = mapped_column(
         String(100), nullable=True, doc="User family/surname"
     )
-    supervision: Mapped[Optional[str]] = mapped_column(
-        String(255), nullable=True, doc="Supervisory role or manager title"
-    )
-    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("sites.site_id", ondelete="SET NULL"),
-        nullable=True,
-        doc="Assigned primary site ID",
-    )
-    gender: Mapped[Optional[str]] = mapped_column(
-        String(20), default=None, nullable=True, doc="Gender identity"
-    )
-    phone_number: Mapped[Optional[str]] = mapped_column(
-        String(50), nullable=True, doc="Contact telephone number"
-    )
-    is_valid: Mapped[bool] = mapped_column(
-        Boolean, default=True, server_default="true", nullable=False, doc="Identity validity check"
-    )
-    address: Mapped[Optional[Dict[str, Any]]] = mapped_column(
-        JSON, nullable=True, doc="Address object [city, state, country, pincode]"
-    )
     email: Mapped[str] = mapped_column(
         String(255), unique=True, index=True, nullable=False, doc="Unique email address"
     )
     password_hash: Mapped[Optional[str]] = mapped_column(
         "hashed_password", String(255), nullable=True, doc="Bcrypt / Argon2 hashed password"
     )
-    token_version: Mapped[int] = mapped_column(
-        Integer, default=0, server_default="0", nullable=False
+    gender: Mapped[Optional[str]] = mapped_column(
+        String(20), default=None, nullable=True, doc="Gender identity"
     )
     role: Mapped[str] = mapped_column(
         String(50),
         default="field",
         nullable=False,
-        doc="User role: admin | manager | field | reviewer",
+        doc="User role: admin | manager | field | reviewer | super_admin",
+    )
+    supervision: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True, doc="Supervising admin or manager name"
+    )
+    company_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("companies.company_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        doc="Owning parent company UUID",
+    )
+    company_name: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True, doc="Owning company display name"
+    )
+    country: Mapped[Optional[str]] = mapped_column(
+        String(100), nullable=True, doc="Country location"
+    )
+    state: Mapped[Optional[str]] = mapped_column(
+        String(100), nullable=True, doc="State or province"
+    )
+    city: Mapped[Optional[str]] = mapped_column(
+        String(100), nullable=True, doc="City location"
+    )
+    pincode: Mapped[Optional[str]] = mapped_column(
+        String(20), nullable=True, doc="Postal/PIN code"
     )
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False, doc="Active status flag"
@@ -94,6 +98,15 @@ class User(Base, TimestampMixin):
             parts = str(display_name).strip().split(None, 1)
             kwargs["first_name"] = parts[0] if parts else "User"
             kwargs.setdefault("last_name", parts[1] if len(parts) > 1 else "SiteSense")
+        addr = kwargs.pop("address", None)
+        if isinstance(addr, dict):
+            for col in ("city", "state", "country", "pincode"):
+                if col not in kwargs and addr.get(col):
+                    kwargs[col] = str(addr[col]).strip()
+        self._transient_site_id = kwargs.pop("site_id", None)
+        self._transient_phone_number = kwargs.pop("phone_number", None)
+        self._transient_is_valid = kwargs.pop("is_valid", None)
+        self._transient_token_version = kwargs.pop("token_version", 0)
         super().__init__(**kwargs)
 
     @property
@@ -129,6 +142,72 @@ class User(Base, TimestampMixin):
     def hashed_password(self, value: Optional[str]) -> None:
         self.password_hash = value
 
+    @property
+    def site_id(self) -> Optional[uuid.UUID]:
+        explicit = getattr(self, "_transient_site_id", None)
+        if explicit is not None:
+            return explicit
+        memberships = getattr(self, "site_memberships", None) or []
+        return memberships[0].site_id if memberships else None
+
+    @site_id.setter
+    def site_id(self, value: Optional[uuid.UUID]) -> None:
+        self._transient_site_id = value
+
+    @property
+    def phone_number(self) -> Optional[str]:
+        return getattr(self, "_transient_phone_number", None)
+
+    @phone_number.setter
+    def phone_number(self, value: Optional[str]) -> None:
+        self._transient_phone_number = value
+
+    @property
+    def is_valid(self) -> bool:
+        explicit = getattr(self, "_transient_is_valid", None)
+        if explicit is not None:
+            return bool(explicit)
+        return bool(self.is_active)
+
+    @is_valid.setter
+    def is_valid(self, value: Optional[bool]) -> None:
+        self._transient_is_valid = bool(value) if value is not None else None
+
+    @property
+    def token_version(self) -> int:
+        return int(getattr(self, "_transient_token_version", 0) or 0)
+
+    @token_version.setter
+    def token_version(self, value: int) -> None:
+        self._transient_token_version = int(value or 0)
+
+    @property
+    def address(self) -> Optional[Dict[str, Any]]:
+        parts = {
+            k: v
+            for k, v in (
+                ("city", self.city),
+                ("state", self.state),
+                ("country", self.country),
+                ("pincode", self.pincode),
+            )
+            if v
+        }
+        return parts or None
+
+    @address.setter
+    def address(self, value: Optional[Dict[str, Any]]) -> None:
+        if isinstance(value, dict):
+            self.city = str(value["city"]).strip() if value.get("city") else None
+            self.state = str(value["state"]).strip() if value.get("state") else None
+            self.country = str(value["country"]).strip() if value.get("country") else None
+            self.pincode = str(value["pincode"]).strip() if value.get("pincode") else None
+        elif value is None:
+            self.city = None
+            self.state = None
+            self.country = None
+            self.pincode = None
+
     # Relationships
     site_memberships: Mapped[List["SiteMembership"]] = relationship(
         "SiteMembership", back_populates="user", cascade="all, delete-orphan"
@@ -150,11 +229,22 @@ class User(Base, TimestampMixin):
     )
 
 
-class Company(Base, UUIDMixin, TimestampMixin):
+class Company(Base, TimestampMixin):
     """Multi-site organization / tenant grouping 1-to-many physical sites."""
 
     __tablename__ = "companies"
 
+    serial_no: Mapped[Optional[int]] = mapped_column(
+        Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
+    )
+    id: Mapped[uuid.UUID] = mapped_column(
+        "company_id",
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        nullable=False,
+        doc="Primary UUID identifier (company_id)",
+    )
     name: Mapped[str] = mapped_column(
         String(255), unique=True, index=True, nullable=False, doc="Company or organization name"
     )
@@ -170,15 +260,76 @@ class Company(Base, UUIDMixin, TimestampMixin):
     contact_email: Mapped[Optional[str]] = mapped_column(
         String(255), nullable=True, doc="Primary company contact email"
     )
-    contact_phone: Mapped[Optional[str]] = mapped_column(
-        String(50), nullable=True, doc="Primary company contact phone"
+    country: Mapped[Optional[str]] = mapped_column(
+        String(100), nullable=True, doc="Country location"
     )
-    address: Mapped[Optional[str]] = mapped_column(
-        String(500), nullable=True, doc="Headquarters or primary mailing address"
+    state: Mapped[Optional[str]] = mapped_column(
+        String(100), nullable=True, doc="State or province"
+    )
+    city: Mapped[Optional[str]] = mapped_column(
+        String(100), nullable=True, doc="City location"
+    )
+    pincode: Mapped[Optional[str]] = mapped_column(
+        String(20), nullable=True, doc="Postal/PIN code"
+    )
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), nullable=True, doc="Creating or owning admin user UUID"
     )
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False
     )
+
+    def __init__(self, **kwargs: Any) -> None:
+        if "company_id" in kwargs and "id" not in kwargs:
+            kwargs["id"] = kwargs.pop("company_id")
+        else:
+            kwargs.pop("company_id", None)
+        self._transient_contact_phone = kwargs.pop("contact_phone", None)
+        addr = kwargs.pop("address", None)
+        super().__init__(**kwargs)
+        if addr and not any((self.city, self.state, self.country, self.pincode)):
+            self.address = str(addr)
+
+    @property
+    def company_id(self) -> uuid.UUID:
+        return self.id
+
+    @property
+    def contact_phone(self) -> Optional[str]:
+        return getattr(self, "_transient_contact_phone", None)
+
+    @contact_phone.setter
+    def contact_phone(self, value: Optional[str]) -> None:
+        self._transient_contact_phone = value
+
+    @property
+    def address(self) -> Optional[str]:
+        parts = [p for p in (self.city, self.state, self.country, self.pincode) if p]
+        return ", ".join(parts) if parts else None
+
+    @address.setter
+    def address(self, value: Optional[str]) -> None:
+        if not value or not str(value).strip():
+            self.city = None
+            self.state = None
+            self.country = None
+            self.pincode = None
+            return
+        parts = [p.strip() for p in str(value).split(",") if p.strip()]
+        if len(parts) == 1:
+            self.city = parts[0][:100]
+        elif len(parts) == 2:
+            self.city = parts[0][:100]
+            self.country = parts[1][:100]
+        elif len(parts) == 3:
+            self.city = parts[0][:100]
+            self.state = parts[1][:100]
+            self.country = parts[2][:100]
+        else:
+            self.city = parts[0][:100]
+            self.state = parts[1][:100]
+            self.country = parts[2][:100]
+            self.pincode = parts[3][:20]
 
     sites: Mapped[List["Site"]] = relationship(
         "Site", back_populates="company", foreign_keys="Site.company_id"
@@ -226,7 +377,7 @@ class Site(Base, TimestampMixin):
     )
     company_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("companies.id", ondelete="SET NULL"),
+        ForeignKey("companies.company_id", ondelete="SET NULL"),
         nullable=True,
         index=True,
         doc="Owning parent company UUID",

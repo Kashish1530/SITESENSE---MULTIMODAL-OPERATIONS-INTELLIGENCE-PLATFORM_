@@ -77,18 +77,24 @@ const DEFAULT_DELIVERY: DeliveryResult = {
 function Harness({
   sendImpl,
   onCreateCompany,
+  onDeleteCompany,
 }: {
   sendImpl?: () => Promise<DeliveryResult>
   onCreateCompany?: (input: PlatformCompanyInput) => Promise<PlatformCompany>
+  onDeleteCompany?: (company: PlatformCompany) => Promise<void>
 } = {}) {
   const [companies, setCompanies] = useState<PlatformCompany[]>(() => TEST_COMPANIES.map(company => ({ ...company })))
   const [invitations, setInvitations] = useState<PlatformCompanyAdminInvitation[]>([])
   const sendInvitation = vi.fn().mockImplementation(sendImpl ?? (() => Promise.resolve(DEFAULT_DELIVERY)))
-  return <PlatformCompanies admin={actor} companies={companies} invitations={invitations} onInvitationsChange={setInvitations} invitationValidityDays={7} now={() => new Date(FIXED_NOW)} onCompaniesChange={setCompanies} onCreateCompany={onCreateCompany} onRecordAuditEvent={event => { recordedEvents.push(event) }} onSendInvitation={sendInvitation} />
+  return <PlatformCompanies admin={actor} companies={companies} invitations={invitations} onInvitationsChange={setInvitations} invitationValidityDays={7} now={() => new Date(FIXED_NOW)} onCompaniesChange={setCompanies} onCreateCompany={onCreateCompany} onDeleteCompany={onDeleteCompany} onRecordAuditEvent={event => { recordedEvents.push(event) }} onSendInvitation={sendInvitation} />
 }
 
-function renderCompanies(sendImpl?: () => Promise<DeliveryResult>, onCreateCompany?: (input: PlatformCompanyInput) => Promise<PlatformCompany>) {
-  return render(<Harness sendImpl={sendImpl} onCreateCompany={onCreateCompany} />)
+function renderCompanies(
+  sendImpl?: () => Promise<DeliveryResult>,
+  onCreateCompany?: (input: PlatformCompanyInput) => Promise<PlatformCompany>,
+  onDeleteCompany?: (company: PlatformCompany) => Promise<void>,
+) {
+  return render(<Harness sendImpl={sendImpl} onCreateCompany={onCreateCompany} onDeleteCompany={onDeleteCompany} />)
 }
 
 function openAddForm() {
@@ -291,6 +297,17 @@ describe('PlatformCompanies', () => {
     expect(recordedEvents[0].action).toBe('company_deactivated')
     expect(screen.getByText('Active Companies').parentElement).toHaveTextContent('2')
     expect(screen.getByText('Inactive Companies').parentElement).toHaveTextContent('2')
+  })
+
+  it('deletes a company when confirmed and records an audit event', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const deleteSpy = vi.fn().mockResolvedValue(undefined)
+    renderCompanies(undefined, undefined, deleteSpy)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Cedarline Manufacturing' }))
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledTimes(1))
+    expect(screen.queryByText('Cedarline Manufacturing')).not.toBeInTheDocument()
+    expect(screen.getByText('Total Companies').parentElement).toHaveTextContent('3')
+    expect(recordedEvents.at(-1)?.action).toBe('company_deleted')
   })
 
   it('reactivates an inactive company', async () => {

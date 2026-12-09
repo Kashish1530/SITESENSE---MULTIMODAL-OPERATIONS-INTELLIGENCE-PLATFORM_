@@ -7,12 +7,32 @@ export type PlatformAdmin = {
   isOwner: boolean
 }
 
-export type PlatformAdminAccount = PlatformAdmin & { password: string }
+export type PlatformAdminAccount = PlatformAdmin & {
+  password: string
+  firstName?: string
+  lastName?: string
+  gender?: string
+  supervision?: string
+  companyName?: string
+  city?: string
+  state?: string
+  country?: string
+  pincode?: string
+}
 
 export type PlatformAdminInput = {
   name: string
+  firstName?: string
+  lastName?: string
   email: string
   password: string
+  gender?: string
+  supervision?: string
+  companyName?: string
+  city?: string
+  state?: string
+  country?: string
+  pincode?: string
 }
 
 export type PlatformAdminInputErrors = Partial<Record<keyof PlatformAdminInput, string>>
@@ -49,7 +69,10 @@ export function validatePlatformAdminInput(
   editingId?: string,
 ): PlatformAdminInputErrors {
   const errors: PlatformAdminInputErrors = {}
-  if (!input.name.trim()) errors.name = 'Administrator name is required.'
+  const resolvedName =
+    input.name.trim() ||
+    [input.firstName?.trim(), input.lastName?.trim()].filter(Boolean).join(' ')
+  if (!resolvedName) errors.name = 'Administrator name is required.'
   const email = normalizePlatformAdminEmail(input.email)
   if (!email) errors.email = 'Email is required.'
   else if (!EMAIL_PATTERN.test(email)) errors.email = 'Enter a valid email address.'
@@ -95,12 +118,24 @@ export function createPlatformAdminAccount(
   input: PlatformAdminInput,
   administrators: PlatformAdminAccount[],
 ): PlatformAdminAccount {
+  const resolvedName =
+    input.name.trim() ||
+    [input.firstName?.trim(), input.lastName?.trim()].filter(Boolean).join(' ')
   return {
     id: generatePlatformAdminId(administrators),
-    name: input.name.trim(),
+    firstName: input.firstName?.trim() || undefined,
+    lastName: input.lastName?.trim() || undefined,
+    name: resolvedName,
     email: normalizePlatformAdminEmail(input.email),
     password: input.password,
     role: 'super_admin',
+    gender: input.gender?.trim() || undefined,
+    supervision: input.supervision?.trim() || undefined,
+    companyName: input.companyName?.trim() || undefined,
+    city: input.city?.trim() || undefined,
+    state: input.state?.trim() || undefined,
+    country: input.country?.trim() || undefined,
+    pincode: input.pincode?.trim() || undefined,
     isActive: true,
     isOwner: false,
   }
@@ -111,12 +146,24 @@ export function updatePlatformAdminAccount(
   adminId: string,
   input: PlatformAdminInput,
 ): PlatformAdminAccount[] {
+  const resolvedName =
+    input.name.trim() ||
+    [input.firstName?.trim(), input.lastName?.trim()].filter(Boolean).join(' ')
   return administrators.map(admin => admin.id === adminId
     ? {
       ...admin,
-      name: input.name.trim(),
+      firstName: input.firstName?.trim() || admin.firstName,
+      lastName: input.lastName?.trim() || admin.lastName,
+      name: resolvedName,
       email: normalizePlatformAdminEmail(input.email),
       password: input.password.trim() ? input.password : admin.password,
+      gender: input.gender !== undefined ? input.gender.trim() || undefined : admin.gender,
+      supervision: input.supervision !== undefined ? input.supervision.trim() || undefined : admin.supervision,
+      companyName: input.companyName !== undefined ? input.companyName.trim() || undefined : admin.companyName,
+      city: input.city !== undefined ? input.city.trim() || undefined : admin.city,
+      state: input.state !== undefined ? input.state.trim() || undefined : admin.state,
+      country: input.country !== undefined ? input.country.trim() || undefined : admin.country,
+      pincode: input.pincode !== undefined ? input.pincode.trim() || undefined : admin.pincode,
     }
     : admin)
 }

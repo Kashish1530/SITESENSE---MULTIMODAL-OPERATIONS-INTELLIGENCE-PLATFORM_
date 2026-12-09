@@ -197,12 +197,12 @@ export default function PlatformCompanyRequests({
     return (
       <section className="mx-auto max-w-5xl space-y-5">
         <div>
-          <button type="button" onClick={() => { setSelectedId(null); setMessageAction(null) }} className="mb-4 inline-flex items-center gap-2 rounded-lg px-2 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50">
+          <button type="button" onClick={() => { setSelectedId(null); setMessageAction(null) }} className="mb-4 inline-flex items-center gap-2 rounded-lg px-2 py-2 text-sm font-semibold text-indigo-700 hover:bg-indigo-50">
             <ArrowLeft size={17} /> Back to requests
           </button>
-          <div className="flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <div className="flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white p-6 shadow-sm">
             <div>
-              <p className="text-sm font-semibold text-blue-600">Company request details</p>
+              <p className="text-xs font-semibold uppercase tracking-wider text-indigo-600">Company request details</p>
               <h2 className="mt-1 text-2xl font-bold text-slate-900">{selectedRequest.companyName}</h2>
               <p className="mt-1 text-sm text-slate-500">Request ID: {selectedRequest.id}</p>
             </div>
@@ -226,7 +226,7 @@ export default function PlatformCompanyRequests({
         {selectedRequest.status === 'more_information_required' && (
           <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
             <h3 className="font-semibold text-slate-900">Simulated reminder tracking</h3>
-            <p className="mt-1 text-sm text-slate-500">Recording a reminder only updates this demo history. No email is sent and no requester is contacted.</p>
+            <p className="mt-1 text-sm text-slate-500">Records a follow-up reminder milestone in the request history.</p>
             <ul className="mt-4 space-y-3">
               {reminderStates.map(({ days, due, recorded, recordedAt }) => (
                 <li key={days} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-100 px-4 py-3">
@@ -234,7 +234,7 @@ export default function PlatformCompanyRequests({
                   {recorded ? (
                     <span className="text-sm font-medium text-emerald-700">Recorded on {formatPlatformDate(recordedAt, dateFormat)}</span>
                   ) : due ? (
-                    <button type="button" onClick={() => recordReminder(selectedRequest, days)} className="rounded-lg border border-blue-200 px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50">
+                    <button type="button" onClick={() => recordReminder(selectedRequest, days)} className="rounded-lg border border-indigo-200 px-3 py-2 text-sm font-semibold text-indigo-700 hover:bg-indigo-50">
                       Record simulated {days}-day reminder
                     </button>
                   ) : (
@@ -250,7 +250,7 @@ export default function PlatformCompanyRequests({
           <h3 className="font-semibold text-slate-900">Request history</h3>
           <ol className="mt-4 space-y-4">
             {selectedRequest.history.map(entry => (
-              <li key={entry.id} className="border-l-2 border-blue-100 pl-4">
+              <li key={entry.id} className="border-l-2 border-indigo-100 pl-4">
                 <p className="text-xs font-medium text-slate-500">{formatPlatformDate(entry.date, dateFormat)}</p>
                 <p className="mt-0.5 text-sm font-semibold text-slate-800">{historyTitle(entry.type, entry.reminderDays)}</p>
                 {entry.fromStatus && entry.toStatus && <p className="text-xs text-slate-500">{getCompanyRequestStatusLabel(entry.fromStatus)} → {getCompanyRequestStatusLabel(entry.toStatus)}</p>}
@@ -268,17 +268,17 @@ export default function PlatformCompanyRequests({
                 <label htmlFor="request-action-message" className="block text-sm font-medium text-slate-700">
                   {messageAction === 'information' ? 'Message requesting more information' : 'Rejection reason'}
                 </label>
-                <textarea id="request-action-message" value={message} onChange={event => { setMessage(event.target.value); setMessageError('') }} rows={4} aria-invalid={Boolean(messageError)} aria-describedby={messageError ? 'request-action-error' : undefined} className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10" />
-                <p className="text-xs text-slate-500">This message is recorded in demo history only. No email is sent.</p>
+                <textarea id="request-action-message" value={message} onChange={event => { setMessage(event.target.value); setMessageError('') }} rows={4} aria-invalid={Boolean(messageError)} aria-describedby={messageError ? 'request-action-error' : undefined} className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15" />
+                <p className="text-xs text-slate-500">This message is saved to the request history.</p>
                 {messageError && <p id="request-action-error" role="alert" className="text-sm text-red-700">{messageError}</p>}
                 <div className="flex flex-wrap gap-2">
-                  <button type="submit" className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white">{messageAction === 'information' ? 'Record Information Request' : 'Confirm Rejection'}</button>
-                  <button type="button" onClick={() => { setMessageAction(null); setMessageError('') }} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700">Cancel</button>
+                  <button type="submit" className="rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-2 text-sm font-semibold text-white shadow-sm">{messageAction === 'information' ? 'Record Information Request' : 'Confirm Rejection'}</button>
+                  <button type="button" onClick={() => { setMessageAction(null); setMessageError('') }} className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700">Cancel</button>
                 </div>
               </form>
             ) : (
               <div className="mt-4 flex flex-wrap gap-2">
-                {selectedRequest.status === 'pending' && <button type="button" onClick={() => transition(selectedRequest, 'under_review', 'status_change', 'Review started.')} className="rounded-lg border border-blue-200 px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50">Mark Under Review</button>}
+                {selectedRequest.status === 'pending' && <button type="button" onClick={() => transition(selectedRequest, 'under_review', 'status_change', 'Review started.')} className="rounded-lg border border-indigo-200 px-3 py-2 text-sm font-semibold text-indigo-700 hover:bg-indigo-50">Mark Under Review</button>}
                 {(selectedRequest.status === 'pending' || selectedRequest.status === 'under_review') && <button type="button" onClick={() => beginMessageAction('information')} className="rounded-lg border border-violet-200 px-3 py-2 text-sm font-semibold text-violet-700 hover:bg-violet-50">Request More Information</button>}
                 {canApproveOrReject(selectedRequest.status) && <>
                   <button type="button" onClick={() => approveRequest(selectedRequest)} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-700">Approve</button>
@@ -317,7 +317,7 @@ export default function PlatformCompanyRequests({
           <label className="relative block w-full sm:max-w-sm">
             <span className="sr-only">Search requests by company name, requester, or email</span>
             <Search size={17} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input type="search" aria-label="Search company requests" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search company, requester, or email" className="w-full rounded-lg border border-slate-200 py-2.5 pl-9 pr-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10" />
+            <input type="search" aria-label="Search company requests" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search company, requester, or email" className="w-full rounded-xl border border-slate-200 py-2.5 pl-9 pr-3 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15" />
           </label>
           <label className="flex items-center gap-2 text-sm font-medium text-slate-600">
             Status
@@ -354,7 +354,7 @@ export default function PlatformCompanyRequests({
                     <td className="px-4 py-4 text-slate-600">{request.contactEmail}</td>
                     <td className="px-4 py-4 text-slate-600">{formatPlatformDate(request.submittedAt, dateFormat)}</td>
                     <td className="px-4 py-4"><StatusBadge status={request.status} /></td>
-                    <td className="px-4 py-4"><button type="button" aria-label={`View request from ${request.companyName}`} onClick={() => { setSelectedId(request.id); setMessageAction(null) }} className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50"><Eye size={16} /> View</button></td>
+                    <td className="px-4 py-4"><button type="button" aria-label={`View request from ${request.companyName}`} onClick={() => { setSelectedId(request.id); setMessageAction(null) }} className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold text-indigo-700 hover:bg-indigo-50"><Eye size={16} /> View</button></td>
                   </tr>
                 ))}
               </tbody>

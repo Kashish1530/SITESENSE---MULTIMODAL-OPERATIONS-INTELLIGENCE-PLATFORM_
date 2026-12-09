@@ -27,6 +27,7 @@ type NewEmployeeInput = {
 type TeamManagementProps = {
     users: DemoUser[]
     currentUser?: DemoUser
+    initialShowAddForm?: boolean
     onAddEmployee: (input: NewEmployeeInput) => DemoUser | null
     onReassignEmployee: (userId: string, managerId: string) => void
     onDeactivateEmployee?: (userId: string) => void
@@ -97,6 +98,7 @@ function splitName(fullName: string): { firstName: string; lastName: string } {
 export default function TeamManagement({
     users,
     currentUser,
+    initialShowAddForm = false,
     onAddEmployee,
     onReassignEmployee,
     onPreviewUser,
@@ -107,7 +109,13 @@ export default function TeamManagement({
 }: TeamManagementProps) {
     const [search, setSearch] = useState('')
     const [roleFilter, setRoleFilter] = useState<RoleFilter>('all')
-    const [showAddForm, setShowAddForm] = useState(false)
+    const [showAddForm, setShowAddForm] = useState(initialShowAddForm)
+
+    useEffect(() => {
+        if (initialShowAddForm) {
+            setShowAddForm(true)
+        }
+    }, [initialShowAddForm])
 
     // Create User Form state (covers users columns, company_id & site_memberships)
     const [firstName, setFirstName] = useState('')

@@ -32,6 +32,19 @@ def list_sites(
 
 
 @router.get(
+    "/companies",
+    summary="List Registered Companies",
+    description="Returns parent companies from PostgreSQL for site creation and filtering.",
+)
+def list_companies(
+    _current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """List parent companies from the database."""
+    return {"items": SiteService.list_companies(db)}
+
+
+@router.get(
     "/{site_id}",
     response_model=SiteDetailResponse,
     summary="Get Site Details",

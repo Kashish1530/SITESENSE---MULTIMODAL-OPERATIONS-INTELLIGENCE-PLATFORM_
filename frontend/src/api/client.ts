@@ -412,12 +412,29 @@ export interface ApiSite {
   id: string
   name: string
   type: string
-  location: string
+  location?: string
+  city?: string | null
+  state?: string | null
+  country?: string | null
+  pincode?: string | null
   active: boolean
   company_id?: string | null
   company_name?: string | null
   user_id?: string | null
   total_inspections?: number
+}
+
+export interface ApiCompany {
+  id: string
+  serial_no?: number | null
+  name: string
+  code: string
+  industry: string
+}
+
+export async function getCompaniesApi(): Promise<ApiCompany[]> {
+  const data = await apiFetch<any>('/sites/companies')
+  return Array.isArray(data) ? data : (data?.items || [])
 }
 
 export async function getSitesApi(): Promise<DemoSite[]> {
@@ -426,9 +443,9 @@ export async function getSitesApi(): Promise<DemoSite[]> {
   return list.map(s => ({
     id: s.id,
     name: s.name,
-    region: s.location || '',
+    region: s.location || [s.city, s.state, s.country].filter(Boolean).join(', '),
     type: s.type,
-    location: s.location,
+    location: s.location || [s.city, s.state, s.country].filter(Boolean).join(', ') || 'Operational Zone',
     active: s.active,
     companyId: s.company_id ?? null,
     companyName: s.company_name ?? null,
@@ -439,20 +456,37 @@ export async function getSitesApi(): Promise<DemoSite[]> {
 export async function createSiteApi(payload: {
   name: string
   type: string
-  location: string
+  location?: string
+  city?: string | null
+  state?: string | null
+  country?: string | null
+  pincode?: string | null
+  company_id?: string | null
+  user_id?: string | null
   active?: boolean
+  is_active?: boolean
 }): Promise<DemoSite> {
+  const computedLocation =
+    payload.location?.trim() ||
+    [payload.city, payload.state, payload.country].filter(Boolean).join(', ') ||
+    'Operational Zone'
   const s = await apiFetch<ApiSite>('/sites', {
     method: 'POST',
-    body: JSON.stringify(payload),
+    body: JSON.stringify({
+      ...payload,
+      location: computedLocation,
+    }),
   })
   return {
     id: s.id,
     name: s.name,
-    region: s.location || '',
+    region: s.location || [s.city, s.state, s.country].filter(Boolean).join(', '),
     type: s.type,
-    location: s.location,
+    location: s.location || computedLocation,
     active: s.active,
+    companyId: s.company_id ?? null,
+    companyName: s.company_name ?? null,
+    userId: s.user_id ?? null,
   }
 }
 

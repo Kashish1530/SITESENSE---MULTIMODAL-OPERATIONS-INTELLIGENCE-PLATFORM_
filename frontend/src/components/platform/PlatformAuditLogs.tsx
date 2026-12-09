@@ -9,10 +9,14 @@ import {
 } from '../../data/platformAuditLogs'
 import { formatPlatformDateTime, type PlatformDateFormat } from '../../data/platformSettings'
 
-type PlatformAuditLogsProps = { events: PlatformAuditEvent[]; dateFormat?: PlatformDateFormat; isSynced?: boolean }
+type PlatformAuditLogsProps = {
+  events: PlatformAuditEvent[]
+  dateFormat?: PlatformDateFormat
+  isSynced?: boolean
+}
 type CategoryFilter = 'all' | PlatformAuditCategory
 
-export default function PlatformAuditLogs({ events, dateFormat = 'DD-MM-YYYY', isSynced = false }: PlatformAuditLogsProps) {
+export default function PlatformAuditLogs({ events, dateFormat = 'YYYY-MM-DD', isSynced: _isSynced }: PlatformAuditLogsProps) {
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState<CategoryFilter>('all')
   const [action, setAction] = useState('all')
@@ -32,19 +36,14 @@ export default function PlatformAuditLogs({ events, dateFormat = 'DD-MM-YYYY', i
   return (
     <section className="space-y-5" aria-labelledby="platform-audit-heading">
       <header>
-        <p className="text-sm font-semibold text-blue-600">Platform Administration</p>
+        <p className="text-xs font-semibold uppercase tracking-wider text-indigo-600">Platform Administration</p>
         <h2 id="platform-audit-heading" className="mt-1 text-2xl font-bold tracking-tight text-slate-900">Audit Logs</h2>
-        <p className="mt-1 text-sm text-slate-600">Review platform actions recorded during this app session.</p>
+        <p className="mt-1 text-sm text-slate-600">Review platform actions recorded across the SiteSense platform.</p>
       </header>
-      <aside className={`rounded-xl border px-4 py-3 text-sm ${isSynced ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-amber-200 bg-amber-50 text-sm text-amber-900'}`}>
-        {isSynced
-          ? 'Synced with PostgreSQL audit_logs. Every Super Admin action persists across reloads and is visible on the Company Admin Audit Logs page.'
-          : 'Demo-only audit events are held in memory and reset when the app is reloaded.'}
-      </aside>
       <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row">
         <label className="flex-1">
           <span className="sr-only">Search audit logs by actor, action, or target</span>
-          <input aria-label="Search audit logs" type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search actor, action, or target" className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10" />
+          <input aria-label="Search audit logs" type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search actor, action, or target" className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15" />
         </label>
         <label className="flex items-center gap-2 text-sm font-medium text-slate-600">
           Category

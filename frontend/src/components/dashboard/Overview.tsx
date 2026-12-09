@@ -31,6 +31,7 @@ type OverviewProps = {
     currentUser?: DemoUser
     users?: DemoUser[]
     onNavigate?: (page: string) => void
+    onQuickAddUser?: () => void
 }
 
 function MetricCard({
@@ -72,6 +73,7 @@ export default function Overview({
     inspections,
     users = [],
     onNavigate,
+    onQuickAddUser,
 }: OverviewProps) {
     const { mode: uiStateMode, resetMode } = useUiState()
     const [siteId, setSiteId] = useState('all')
@@ -325,6 +327,7 @@ export default function Overview({
                 inspections={inspections}
                 users={users}
                 onNavigate={onNavigate}
+                onQuickAddUser={onQuickAddUser}
             />
 
             <div className="flex flex-col gap-3 pt-2 sm:flex-row sm:items-start sm:justify-between">

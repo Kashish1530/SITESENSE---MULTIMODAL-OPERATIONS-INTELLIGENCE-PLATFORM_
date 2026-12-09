@@ -125,6 +125,13 @@ import {
 const SESSION_KEY = 'sitesense_demo_session'
 const ACTIVE_TASK_STATUSES = ['Draft', 'Scheduled', 'In Progress']
 
+function isSuperAdminEntry(): boolean {
+  if ((import.meta as any).env?.VITE_APP_PORTAL === 'super_admin') return true
+  if (typeof window === 'undefined') return false
+  const normalized = window.location.pathname.replace(/\/+$/, '').toLowerCase()
+  return normalized === '/super-admin' || normalized === '/platform-admin'
+}
+
 function isVitestRuntime(): boolean {
   return (
     Boolean((import.meta as any).env?.VITEST) ||
@@ -195,7 +202,7 @@ function AppContent() {
       ? restorePersistedPlatformSession()
       : getPlatformSession(platformAdministrators),
   )
-  const [platformLoginMode, setPlatformLoginMode] = useState(false)
+  const [platformLoginMode, setPlatformLoginMode] = useState<boolean>(isSuperAdminEntry)
   const [platformCompanies, setPlatformCompanies] = useState<PlatformCompany[]>(() =>
     INITIAL_PLATFORM_COMPANIES.map(company => ({ ...company })),
   )
@@ -248,6 +255,7 @@ function AppContent() {
   const [previewUserId, setPreviewUserId] = useState<string | null>(null)
   const [loginError, setLoginError] = useState('')
   const [selectedPage, setSelectedPage] = useState('Overview')
+  const [openTeamAddUserForm, setOpenTeamAddUserForm] = useState(false)
   const [chatMounted, setChatMounted] = useState(false)
   const [uploadMounted, setUploadMounted] = useState(false)
 
@@ -1112,6 +1120,7 @@ function AppContent() {
         <TeamManagement
           users={users}
           currentUser={currentUser}
+          initialShowAddForm={openTeamAddUserForm}
           onAddEmployee={handleAddEmployee}
           onReassignEmployee={handleReassignEmployee}
           onDeactivateEmployee={handleDeactivateEmployee}
@@ -1275,7 +1284,11 @@ function AppContent() {
               inspections={inspections}
               currentUser={user}
               users={users}
-              onNavigate={handleNavigate}
+              onNavigate={page => {
+                if (page !== 'Team') setOpenTeamAddUserForm(false)
+                handleNavigate(page)
+              }}
+              onQuickAddUser={() => setOpenTeamAddUserForm(true)}
             />
           )
 

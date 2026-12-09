@@ -10,16 +10,21 @@ Assembles strictly database-grounded inspection reports:
 Exportable as PDF via PyMuPDF.
 """
 
+import io
+import os
 from pathlib import Path
 import textwrap
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
+import uuid
 import psycopg2
 from psycopg2.extras import RealDictCursor
 import fitz  # PyMuPDF
+from PIL import Image, ImageOps
 
 from agentic.security import authorization_error, get_tool_context
 from agentic.tools.registry import registry
 from agentic.tools.query_database import get_db_url
+from agentic.tracing_bridge import trace_span
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 REPORT_OUTPUT_DIR = _PROJECT_ROOT / "storage" / "reports"
@@ -74,8 +79,55 @@ def build_grounded_recommendations(
     return actions
 
 
+def _resolve_evidence_image_bytes(entry: Dict[str, Any]) -> Optional[bytes]:
+    """Resolve and normalize an evidence image path/stream into valid JPEG/PNG bytes for PDF embedding."""
+    raw_bytes = entry.get("image_bytes")
+    if isinstance(raw_bytes, (bytes, bytearray)) and raw_bytes:
+        try:
+            with Image.open(io.BytesIO(raw_bytes)) as img:
+                norm = ImageOps.exif_transpose(img).convert("RGB")
+                out = io.BytesIO()
+                norm.save(out, format="JPEG", quality=88)
+                return out.getvalue()
+        except Exception:
+            return None
+
+    candidate_paths: List[Path] = []
+    for key in ("local_path", "annotated_path", "media_path", "file_path", "path"):
+        val = entry.get(key)
+        if not val:
+            continue
+        p = Path(str(val))
+        candidate_paths.append(p)
+        if not p.is_absolute():
+            rel_str = str(val).lstrip("/\\")
+            env_media_root = os.getenv("MEDIA_STORAGE_PATH")
+            roots = [
+                Path(env_media_root) if env_media_root else None,
+                _PROJECT_ROOT / "media_storage",
+                _PROJECT_ROOT / "backend" / "media_storage",
+                _PROJECT_ROOT / "storage",
+                _PROJECT_ROOT,
+            ]
+            for root in roots:
+                if root is not None:
+                    candidate_paths.append(root / rel_str)
+
+    for cand in candidate_paths:
+        try:
+            if cand.is_file():
+                with Image.open(cand) as img:
+                    norm = ImageOps.exif_transpose(img).convert("RGB")
+                    out = io.BytesIO()
+                    norm.save(out, format="JPEG", quality=88)
+                    return out.getvalue()
+        except Exception:
+            continue
+    return None
+
+
 def export_report_to_pdf(report_data: Dict[str, Any], output_path: Path) -> str:
-    """Render strictly DB-grounded structured inspection report data into a clean multi-page PDF."""
+    """Render strictly DB-grounded structured inspection report data with embedded evidence images into a multi-page PDF."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
     doc = fitz.open()
     page = doc.new_page(width=595, height=842)  # A4 format
@@ -91,7 +143,7 @@ def export_report_to_pdf(report_data: Dict[str, Any], output_path: Path) -> str:
 
     def _ensure_space(needed: int = 36) -> None:
         nonlocal page, y
-        if y + needed > 790:
+        if y + needed > 785:
             page = doc.new_page(width=595, height=842)
             y = 50
 
@@ -112,19 +164,17 @@ def export_report_to_pdf(report_data: Dict[str, Any], output_path: Path) -> str:
         page.draw_line(fitz.Point(50, y), fitz.Point(545, y), color=c_gray, width=0.5)
         y += 16
 
-    # Header
-    page.insert_text(fitz.Point(50, y), "SITESENSE OPERATIONS INTELLIGENCE", fontsize=15, fontname="helv", color=c_primary)
-    y += 18
+    # Top brand header banner
+    page.draw_rect(fitz.Rect(50, 34, 545, 76), fill=c_primary, color=c_primary)
+    page.insert_text(fitz.Point(62, 54), "SITESENSE OPERATIONS INTELLIGENCE", fontsize=14, fontname="helv", color=(1, 1, 1))
     page.insert_text(
-        fitz.Point(50, y),
+        fitz.Point(62, 69),
         f"Inspection Compliance Report - {report_data['report_id']}",
-        fontsize=10.5,
+        fontsize=9.5,
         fontname="helv",
-        color=c_gray,
+        color=(0.86, 0.92, 1.0),
     )
-    y += 12
-    page.draw_line(fitz.Point(50, y), fitz.Point(545, y), color=c_gray, width=0.8)
-    y += 20
+    y = 94
 
     # Metadata
     page.insert_text(fitz.Point(50, y), f"Site: {report_data.get('site', 'N/A')}", fontsize=9.5, fontname="helv", color=c_dark)
@@ -222,6 +272,78 @@ def export_report_to_pdf(report_data: Dict[str, Any], output_path: Path) -> str:
     for idx, act in enumerate(recs, 1):
         _draw_wrapped(55, f"{idx}. {act}", fontsize=8.5, color=c_dark, width_chars=90, step=12)
 
+    # 6. Embedded Visual Evidence Photographs & Annotated Frames
+    candidate_images: List[Dict[str, Any]] = list(report_data.get("evidence_images") or [])
+    seen_img_paths = {
+        str(item.get("annotated_path") or item.get("media_path") or item.get("file_path") or item.get("local_path") or "")
+        for item in candidate_images
+    }
+    for f in findings_detail:
+        p_val = f.get("annotated_path") or f.get("media_path")
+        if p_val and str(p_val) not in seen_img_paths:
+            seen_img_paths.add(str(p_val))
+            candidate_images.append({
+                "media_id": f.get("media_id"),
+                "filename": Path(str(p_val)).name,
+                "annotated_path": f.get("annotated_path"),
+                "media_path": f.get("media_path"),
+                "caption": f"{f.get('rule_name', 'Finding Evidence')} ({str(f.get('status', '')).upper()})",
+                "is_annotated": bool(f.get("annotated_path")),
+            })
+
+    embedded_entries = []
+    for item in candidate_images:
+        img_bytes = _resolve_evidence_image_bytes(item)
+        if img_bytes:
+            embedded_entries.append({**item, "resolved_bytes": img_bytes})
+
+    _section_header("5. EVIDENCE PHOTOGRAPHS & ANNOTATED FRAMES")
+    if not embedded_entries:
+        _draw_wrapped(
+            55,
+            "No local evidence image files available to embed for this inspection.",
+            fontsize=8.5,
+            color=c_gray,
+        )
+    else:
+        for idx, item in enumerate(embedded_entries, 1):
+            card_height = 205
+            _ensure_space(card_height + 16)
+            box_top = y
+            box_rect = fitz.Rect(50, box_top, 545, box_top + card_height)
+            page.draw_rect(box_rect, fill=(0.985, 0.99, 0.995), color=(0.82, 0.85, 0.9), width=0.7)
+
+            tag = "ANNOTATED" if item.get("is_annotated") else "EVIDENCE"
+            fname = str(item.get("filename") or f"evidence_{idx}.jpg")
+            cap = str(item.get("caption") or item.get("rule_name") or "Captured site inspection media")
+            mid_short = str(item.get("media_id") or "")[:8]
+            header_line = f"Exhibit #{idx} [{tag}] - {fname}" + (f" (Media ID: {mid_short})" if mid_short else "")
+            page.insert_text(fitz.Point(60, box_top + 16), header_line[:90], fontsize=9, fontname="helv", color=c_primary)
+            page.insert_text(fitz.Point(60, box_top + 29), cap[:95], fontsize=8, fontname="helv", color=c_gray)
+
+            img_rect = fitz.Rect(60, box_top + 36, 535, box_top + card_height - 10)
+            page.insert_image(img_rect, stream=item["resolved_bytes"], keep_proportion=True)
+            y = box_top + card_height + 14
+
+    # Consistent professional page footer on every page
+    total_pages = len(doc)
+    for page_idx, pg in enumerate(doc, 1):
+        pg.draw_line(fitz.Point(50, 804), fitz.Point(545, 804), color=(0.85, 0.87, 0.9), width=0.5)
+        pg.insert_text(
+            fitz.Point(50, 818),
+            f"SiteSense Operations Intelligence  |  External Audit Deliverable ({report_data['report_id']})",
+            fontsize=7.5,
+            fontname="helv",
+            color=c_gray,
+        )
+        pg.insert_text(
+            fitz.Point(485, 818),
+            f"Page {page_idx} of {total_pages}",
+            fontsize=7.5,
+            fontname="helv",
+            color=c_gray,
+        )
+
     doc.save(str(output_path))
     doc.close()
     return str(output_path)
@@ -255,123 +377,253 @@ def generate_report(inspection_id: str, export_pdf: bool = True) -> Dict[str, An
     if not db_url:
         return {"success": False, "error": "DATABASE_URL not configured."}
 
+    conn = None
+    cur = None
     try:
-        conn = psycopg2.connect(db_url)
-        cur = conn.cursor(cursor_factory=RealDictCursor)
+        with trace_span(
+            "report",
+            "report.generate_inspection_pdf",
+            {"inspection_ref": str(inspection_id)[:64], "export_pdf": bool(export_pdf)},
+        ) as rep_span:
+            conn = psycopg2.connect(db_url)
+            cur = conn.cursor(cursor_factory=RealDictCursor)
 
-        cur.execute(
+            raw_ref = str(inspection_id or "").strip()
+            base_select = """
+                SELECT i.inspection_id AS id, i.site_id AS site_id, i.created_at, i.status,
+                       s.name AS site_name,
+                       TRIM(BOTH ', ' FROM CONCAT_WS(', ', s.city, s.state, s.country)) AS location,
+                       COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''), u.email) AS inspector
+                FROM inspections i
+                JOIN sites s ON i.site_id = s.site_id
+                LEFT JOIN users u ON i.user_id = u.user_id
             """
-            SELECT i.inspection_id AS id, i.site_id AS site_id, i.created_at, i.status,
-                   s.name AS site_name,
-                   TRIM(BOTH ', ' FROM CONCAT_WS(', ', s.city, s.state, s.country)) AS location,
-                   COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''), u.email) AS inspector
-            FROM inspections i
-            JOIN sites s ON i.site_id = s.site_id
-            LEFT JOIN users u ON i.user_id = u.user_id
-            WHERE i.inspection_id::text = %s;
-            """,
-            (inspection_id,),
-        )
-        insp = cur.fetchone()
-        if not insp:
-            cur.close()
-            conn.close()
-            return {"success": False, "error": f"Inspection '{inspection_id}' not found."}
+            if raw_ref.lower() in ("latest", "recent", "last"):
+                if not ctx.all_sites and ctx.site_ids:
+                    cur.execute(
+                        f"{base_select} WHERE i.site_id::text = ANY(%s) ORDER BY i.created_at DESC LIMIT 1;",
+                        (list(ctx.site_ids),),
+                    )
+                else:
+                    cur.execute(f"{base_select} ORDER BY i.created_at DESC LIMIT 1;")
+                insp = cur.fetchone()
+            else:
+                cur.execute(f"{base_select} WHERE i.inspection_id::text = %s;", (raw_ref,))
+                insp = cur.fetchone()
+                if not insp and len(raw_ref) >= 4:
+                    cur.execute(
+                        f"{base_select} WHERE i.inspection_id::text ILIKE %s OR s.name ILIKE %s ORDER BY i.created_at DESC LIMIT 1;",
+                        (f"{raw_ref}%", f"%{raw_ref}%"),
+                    )
+                    insp = cur.fetchone()
 
-        if not ctx.can_access_site(insp.get("site_id")):
-            cur.close()
-            conn.close()
-            return {
-                "success": False,
-                "authorization_denied": True,
-                "error": "Access denied: inspection belongs to a site outside your authorized scope.",
-            }
+            if not insp:
+                return {"success": False, "error": f"Inspection '{inspection_id}' not found."}
 
-        cur.execute(
-            """
-            SELECT f.findings_id AS finding_id, f.status, f.severity, f.title,
-                   f.description AS reasoning, f.media_id::text AS media_id,
-                   f.evidence_reference AS evidence_ids,
-                   m.file_path AS media_path,
-                   r.rule_name AS rule_name, r.policy_ref, r.description AS rule_description
-            FROM findings f
-            JOIN rules r ON f.rule_id = r.rules_id
-            LEFT JOIN media m ON f.media_id = m.media_id
-            WHERE f.inspection_id::text = %s
-            ORDER BY f.created_at ASC;
-            """,
-            (inspection_id,),
-        )
-        findings = [dict(row) for row in cur.fetchall()]
+            if not ctx.can_access_site(insp.get("site_id")):
+                return {
+                    "success": False,
+                    "authorization_denied": True,
+                    "error": "Access denied: inspection belongs to a site outside your authorized scope.",
+                }
 
-        cur.execute(
-            """
-            SELECT e.id::text AS extraction_id, e.media_id::text AS media_id,
-                   e.field_name, e.value, e.value_type, e.confidence, e.status
-            FROM extractions e
-            JOIN media m ON e.media_id = m.media_id
-            WHERE m.inspection_id::text = %s
-            ORDER BY e.created_at ASC;
-            """,
-            (inspection_id,),
-        )
-        extractions = [dict(row) for row in cur.fetchall()]
+            resolved_inspection_id = str(insp["id"])
 
-        cur.execute(
-            """
-            SELECT t.tickets_id::text AS ticket_id, t.finding_id::text AS finding_id,
-                   t.title, t.status, t.priority
-            FROM tickets t
-            WHERE t.inspection_id::text = %s
-            ORDER BY t.created_at ASC;
-            """,
-            (inspection_id,),
-        )
-        tickets = [dict(row) for row in cur.fetchall()]
+            cur.execute(
+                """
+                SELECT f.findings_id AS finding_id, f.status, f.severity, f.title,
+                       f.description AS reasoning, f.media_id::text AS media_id,
+                       f.evidence_reference AS evidence_ids,
+                       m.file_path AS media_path,
+                       COALESCE(r.rule_name, f.title, 'Compliance Check') AS rule_name,
+                       COALESCE(r.policy_ref, 'Site Standard') AS policy_ref,
+                       r.description AS rule_description
+                FROM findings f
+                LEFT JOIN rules r ON f.rule_id = r.rules_id
+                LEFT JOIN media m ON f.media_id = m.media_id
+                WHERE f.inspection_id::text = %s
+                ORDER BY f.created_at ASC;
+                """,
+                (resolved_inspection_id,),
+            )
+            findings = [dict(row) for row in cur.fetchall()]
 
-        cur.close()
-        conn.close()
+            cur.execute(
+                """
+                SELECT e.id::text AS extraction_id, e.media_id::text AS media_id,
+                       e.field_name, e.value, e.value_type, e.confidence, e.status
+                FROM extractions e
+                JOIN media m ON e.media_id = m.media_id
+                WHERE m.inspection_id::text = %s
+                ORDER BY e.created_at ASC;
+                """,
+                (resolved_inspection_id,),
+            )
+            extractions = [dict(row) for row in cur.fetchall()]
 
-        total = len(findings)
-        passed = sum(1 for f in findings if f["status"] == "pass")
-        failed = sum(1 for f in findings if f["status"] == "fail")
-        reviews = sum(1 for f in findings if f["status"] == "review")
+            cur.execute(
+                """
+                SELECT m.media_id::text AS media_id,
+                       COALESCE(m.metadata->>'filename', 'evidence.jpg') AS filename,
+                       m.file_path AS media_path,
+                       COALESCE(m.annotated_path, m.metadata->>'annotated_path') AS annotated_path,
+                       m.media_type
+                FROM media m
+                WHERE m.inspection_id::text = %s
+                  AND LOWER(COALESCE(m.media_type, 'image')) IN ('image', 'photo')
+                ORDER BY m.created_at ASC;
+                """,
+                (resolved_inspection_id,),
+            )
+            evidence_images = [
+                {
+                    "media_id": str(row.get("media_id") or ""),
+                    "filename": row.get("filename") or Path(str(row.get("annotated_path") or row.get("media_path") or "evidence.jpg")).name,
+                    "media_path": row.get("media_path"),
+                    "annotated_path": row.get("annotated_path"),
+                    "is_annotated": bool(row.get("annotated_path")),
+                    "caption": "Inspection photographic evidence",
+                }
+                for row in (cur.fetchall() or [])
+            ]
 
-        pass_rate = f"{(passed / total * 100):.1f}%" if total > 0 else "N/A"
-        report_id = f"REP-{inspection_id[:8].upper()}"
+            try:
+                cur.execute(
+                    """
+                    SELECT t.tickets_id::text AS ticket_id, t.finding_id::text AS finding_id,
+                           t.title, t.status, t.priority
+                    FROM tickets t
+                    WHERE t.inspection_id::text = %s
+                    ORDER BY t.created_at ASC;
+                    """,
+                    (resolved_inspection_id,),
+                )
+                tickets = [dict(row) for row in cur.fetchall()]
+            except Exception:
+                try:
+                    conn.rollback()
+                    cur.execute(
+                        """
+                        SELECT t.ticket_id::text AS ticket_id, t.findings_id::text AS finding_id,
+                               t.title, t.status, 'medium' AS priority
+                        FROM ticket t
+                        WHERE t.inspection_id::text = %s
+                        ORDER BY t.created_at ASC;
+                        """,
+                        (resolved_inspection_id,),
+                    )
+                    tickets = [dict(row) for row in cur.fetchall()]
+                except Exception:
+                    tickets = []
 
-        failures_detail = [f for f in findings if f["status"] == "fail"]
-        recommended_actions = build_grounded_recommendations(findings, extractions, tickets)
+            total = len(findings)
+            passed = sum(1 for f in findings if f["status"] == "pass")
+            failed = sum(1 for f in findings if f["status"] == "fail")
+            reviews = sum(1 for f in findings if f["status"] == "review")
 
-        report_payload = {
-            "success": True,
-            "report_id": report_id,
-            "site": insp["site_name"],
-            "location": insp["location"] or "N/A",
-            "inspector": insp["inspector"] or "Certified Lead Auditor",
-            "inspection_date": str(insp["created_at"])[:19],
-            "summary": {
+            pass_rate = f"{(passed / total * 100):.1f}%" if total > 0 else "N/A"
+            report_id = f"REP-{resolved_inspection_id[:8].upper()}"
+
+            failures_detail = [f for f in findings if f["status"] == "fail"]
+            recommended_actions = build_grounded_recommendations(findings, extractions, tickets)
+
+            pdf_path_str = None
+            download_url = None
+            if export_pdf:
+                pdf_filename = f"{report_id}.pdf"
+                pdf_path = REPORT_OUTPUT_DIR / pdf_filename
+                pdf_path_str = str(pdf_path)
+                download_url = f"/api/v1/reports/files/{pdf_filename}"
+
+            summary_block = {
                 "total_checks": total,
                 "passed": passed,
                 "failed": failed,
                 "needs_review": reviews,
                 "compliance_score": pass_rate,
-            },
-            "findings_detail": findings,
-            "failures_detail": failures_detail,
-            "document_extractions": extractions,
-            "tickets": tickets,
-            "recommended_actions": recommended_actions,
-        }
+            }
 
-        if export_pdf:
-            pdf_filename = f"{report_id}.pdf"
-            pdf_path = REPORT_OUTPUT_DIR / pdf_filename
-            export_report_to_pdf(report_payload, pdf_path)
-            report_payload["pdf_path"] = str(pdf_path)
-            report_payload["download_url"] = f"/api/v1/reports/files/{pdf_filename}"
+            # Keep report_id & document location fields first so agent observation truncation never clips them
+            report_payload: Dict[str, Any] = {
+                "success": True,
+                "report_id": report_id,
+                "inspection_id": resolved_inspection_id,
+                "site": insp["site_name"],
+                "location": insp["location"] or "N/A",
+                "inspector": insp["inspector"] or "Certified Lead Auditor",
+                "inspection_date": str(insp["created_at"])[:19],
+                "download_url": download_url,
+                "pdf_path": pdf_path_str,
+                "document_location": download_url or pdf_path_str,
+                "summary": summary_block,
+                "recommended_actions": recommended_actions,
+                "findings_detail": findings,
+                "failures_detail": failures_detail,
+                "document_extractions": extractions,
+                "tickets": tickets,
+                "evidence_images": evidence_images,
+            }
 
-        return report_payload
+            if export_pdf and pdf_path_str:
+                export_report_to_pdf(report_payload, Path(pdf_path_str))
+                try:
+                    file_bytes = Path(pdf_path_str).stat().st_size
+                    rep_summary_text = (
+                        f"Agent-generated inspection report {report_id} for {insp['site_name']}. "
+                        f"{passed}/{total} checks passed ({failed} failed, pass rate: {pass_rate})."
+                    )
+                    cur.execute(
+                        """
+                        INSERT INTO reports (reports_id, inspection_id, format, file_path, file_size_bytes, summary, created_at, updated_at)
+                        VALUES (%s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+                        """,
+                        (str(uuid.uuid4()), resolved_inspection_id, "pdf", pdf_path_str, file_bytes, rep_summary_text),
+                    )
+                    conn.commit()
+                except Exception:
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        pass
+
+            if rep_span is not None:
+                rep_span.set_attribute("report_id", report_id)
+                rep_span.set_attribute("total_checks", total)
+                rep_span.set_attribute("failed_checks", failed)
+            return report_payload
 
     except Exception as e:
         return {"success": False, "error": str(e)}
+    finally:
+        if cur is not None:
+            try:
+                cur.close()
+            except Exception:
+                pass
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+@registry.register(
+    name="summarize_cross_site",
+    description="Summarise recurring rule failures, site failure trends, and worst-trending facilities across recent inspections directly from database records (Feature 3.8).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "limit_inspections": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200,
+                "description": "Number of latest inspections to analyse across sites (default 20)."
+            }
+        }
+    }
+)
+def summarize_cross_site(limit_inspections: int = 20) -> Dict[str, Any]:
+    """Return strictly database-grounded cross-site operations summary across recent inspections."""
+    from genai.summarisation.cross_site_summary import generate_cross_site_summary
+
+    return generate_cross_site_summary(limit_inspections=int(limit_inspections))

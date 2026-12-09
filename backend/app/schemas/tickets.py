@@ -29,7 +29,9 @@ class TicketResponse(BaseModel):
     proposed_by_agent: Optional[bool] = False
     created_by: Optional[uuid.UUID] = None
     approved_by: Optional[uuid.UUID] = None
+    approver_name: Optional[str] = None
     approved_at: Optional[datetime] = None
+    resolution_notes: Optional[str] = None
     created_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)

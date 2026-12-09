@@ -366,6 +366,35 @@ class MediaService:
         site_id = inspection.site_id
         verify_site_access(site_id, current_user, db)
 
+        active_settings = get_settings()
+        max_batch = int(getattr(active_settings, "MAX_BATCH_UPLOAD_FILES", 25))
+        if len(files) > max_batch:
+            from app.core.exceptions import TooManyRequestsError
+
+            raise TooManyRequestsError(
+                message=(
+                    f"Batch upload limit exceeded: maximum {max_batch} files allowed per request "
+                    f"(received {len(files)})."
+                ),
+                detail={
+                    "limit_type": "batch_size",
+                    "max_files": max_batch,
+                    "received_files": len(files),
+                },
+                headers={"Retry-After": "60", "X-Batch-Limit": str(max_batch)},
+            )
+
+        if len(files) > 1:
+            from app.services.rate_limit_service import RateLimitService
+
+            RateLimitService.consume_extra_daily_quota(
+                user_key=f"user:{current_user.id}",
+                quota_bucket="upload",
+                daily_quota=int(active_settings.QUOTA_DAILY_UPLOAD_FILES_PER_USER),
+                units=len(files) - 1,
+                endpoint_label="POST /media/batch-upload",
+            )
+
         merged_capture = dict(capture_metadata or {})
         merged_capture["site_id"] = str(site_id)
         merged_capture["uploaded_by"] = str(current_user.id)

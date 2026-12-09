@@ -9,15 +9,17 @@ from app.api.deps import (
     get_current_user,
     get_db,
     get_download_user,
+    limit_report_requests,
     require_manager,
     verify_site_access,
 )
 from app.config.settings import get_settings
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import NotFoundError, UnauthorizedError
+from app.core.security import decode_token
 from app.models.inspections_media import Inspection
 from app.models.users_sites import User
 from app.schemas.common import PaginatedResponse
-from app.schemas.reports import ReportGenerateRequest, ReportResponse
+from app.schemas.reports import CrossSiteSummaryResponse, ReportGenerateRequest, ReportResponse
 from app.services.report_service import ReportService
 
 router = APIRouter()
@@ -87,6 +89,7 @@ def list_reports(
 def generate_report(
     payload: ReportGenerateRequest,
     current_user: User = Depends(require_manager),
+    _rate_limit: User = Depends(limit_report_requests),
     db: Session = Depends(get_db),
 ) -> ReportResponse:
     """Generate a new inspection compliance report."""
@@ -109,6 +112,23 @@ def download_agent_report_file(
         media_type = "application/pdf" if candidate.suffix.lower() == ".pdf" else "application/octet-stream"
         return FileResponse(path=str(candidate), filename=safe_name, media_type=media_type)
     raise NotFoundError(message=f"Generated report file '{safe_name}' not found.")
+
+
+@router.get(
+    "/cross-site-summary",
+    response_model=CrossSiteSummaryResponse,
+    summary="Cross-Site Operations Summary",
+    description="Summarises recurring rule failures and worst-trending sites across recent inspections, grounded strictly in DB figures (Feature 3.8).",
+)
+def get_cross_site_summary(
+    limit_inspections: int = Query(20, ge=1, le=200, description="Number of latest inspections to analyse"),
+    current_user: User = Depends(require_manager),
+    db: Session = Depends(get_db),
+) -> CrossSiteSummaryResponse:
+    """Return DB-grounded cross-site compliance summary for managers and admins."""
+    return ReportService.get_cross_site_summary(
+        db=db, current_user=current_user, limit_inspections=limit_inspections
+    )
 
 
 @router.get(

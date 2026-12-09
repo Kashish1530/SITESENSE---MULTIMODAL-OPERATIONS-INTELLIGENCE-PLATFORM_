@@ -269,7 +269,7 @@ class Settings(BaseSettings):
         default=0.35, ge=0.0, le=1.0, description="Minimum cosine similarity threshold before refusing out-of-scope policy queries"
     )
     RETRIEVAL_MIN_RERANK_SCORE: float = Field(
-        default=-3.0, description="Minimum cross-encoder rerank logit threshold before grounded refusal"
+        default=-7.5, description="Minimum cross-encoder rerank logit threshold before grounded refusal"
     )
     SEMANTIC_CACHE_THRESHOLD: float = Field(
         default=0.95, ge=0.0, le=1.0, description="Cosine similarity threshold for GenAI semantic cache hits"
@@ -283,7 +283,7 @@ class Settings(BaseSettings):
         default=None, description="Optional dedicated Groq model identifier for agent query routing"
     )
     AGENT_MODEL: str = Field(
-        default="qwen/qwen3.8-27b", description="Primary Groq model identifier for the ReAct SiteSenseAgent loop"
+        default="openai/gpt-oss-20b", description="Primary Groq model identifier for the ReAct SiteSenseAgent loop"
     )
     AGENT_MAX_ITERATIONS: int = Field(
         default=6, ge=1, le=20, description="Maximum ReAct tool-calling iterations per agent turn"
@@ -332,6 +332,61 @@ class Settings(BaseSettings):
     )
     VLM_REQUEST_TIMEOUT: int = Field(
         default=30, ge=5, description="HTTP request timeout in seconds for multimodal vision model calls"
+    )
+
+    # Notification Service (Email via SMTP & HTTP Webhook)
+    NOTIFICATION_WEBHOOK_URL: Optional[str] = Field(
+        default=None, description="Optional HTTP webhook endpoint URL for operational notification events"
+    )
+    NOTIFICATION_WEBHOOK_TIMEOUT: float = Field(
+        default=5.0, ge=0.5, description="HTTP timeout in seconds when dispatching notification webhooks"
+    )
+    SMTP_HOST: Optional[str] = Field(
+        default=None, description="Optional SMTP server hostname for outbound notification emails"
+    )
+    SMTP_PORT: int = Field(
+        default=587, ge=1, le=65535, description="SMTP server port"
+    )
+    SMTP_USER: Optional[str] = Field(
+        default=None, description="Optional SMTP authentication username"
+    )
+    SMTP_PASSWORD: Optional[str] = Field(
+        default=None, repr=False, description="Optional SMTP authentication password"
+    )
+    SMTP_FROM_EMAIL: str = Field(
+        default="noreply@sitesense.io", description="Sender email address for outbound notifications"
+    )
+    SMTP_USE_TLS: bool = Field(
+        default=True, description="Whether to negotiate STARTTLS when connecting to SMTP_HOST"
+    )
+
+    # Rate Limiting & Quotas (Feature 5.6)
+    RATE_LIMIT_ENABLED: bool = Field(
+        default=True, description="Enable per-user and per-endpoint rate limiting and quotas"
+    )
+    RATE_LIMIT_WINDOW_SECONDS: int = Field(
+        default=60, ge=1, description="Sliding window duration in seconds for request rate limiting"
+    )
+    RATE_LIMIT_GENERAL_PER_USER: int = Field(
+        default=120, ge=1, description="Maximum general API requests per user per sliding window"
+    )
+    RATE_LIMIT_AGENT_PER_USER: int = Field(
+        default=20, ge=1, description="Maximum conversational/VQA agent requests per user per sliding window"
+    )
+    RATE_LIMIT_UPLOAD_PER_USER: int = Field(
+        default=30, ge=1, description="Maximum media/document upload requests per user per sliding window"
+    )
+    RATE_LIMIT_REPORT_PER_USER: int = Field(
+        default=15, ge=1, description="Maximum report generation / inspection detect requests per user per window"
+    )
+    QUOTA_DAILY_AGENT_REQUESTS_PER_USER: int = Field(
+        default=200, ge=1, description="Daily per-user quota of agent/VQA turns"
+    )
+    QUOTA_DAILY_UPLOAD_FILES_PER_USER: int = Field(
+        default=250, ge=1, description="Daily per-user quota of uploaded files across media/chat/policies"
+    )
+    MAX_BATCH_UPLOAD_FILES: int = Field(
+        default=25, ge=1, description="Maximum number of files accepted in a single batch upload request"
     )
 
     # Resolve backend/.env and project-root .env regardless of the current working directory.

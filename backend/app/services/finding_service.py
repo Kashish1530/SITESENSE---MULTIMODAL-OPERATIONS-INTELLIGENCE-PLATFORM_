@@ -1,5 +1,6 @@
 from typing import List, Optional, Tuple
 import uuid
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from app.core.exceptions import NotFoundError
 from app.models.inspections_media import Inspection
@@ -22,9 +23,12 @@ class FindingService:
         if current_user is not None:
             from app.api.deps import verify_site_access
 
-            inspection = db.query(Inspection).filter(Inspection.id == finding.inspection_id).first()
-            if inspection is not None:
-                verify_site_access(inspection.site_id, current_user, db)
+            site_id = finding.site_id
+            if site_id is None:
+                inspection = db.query(Inspection).filter(Inspection.id == finding.inspection_id).first()
+                site_id = inspection.site_id if inspection is not None else None
+            if site_id is not None:
+                verify_site_access(site_id, current_user, db)
         return FindingResponse.model_validate(finding)
 
     @classmethod
@@ -34,6 +38,7 @@ class FindingService:
         *,
         current_user: Optional[User] = None,
         inspection_id: Optional[uuid.UUID] = None,
+        site_id: Optional[uuid.UUID] = None,
         status: Optional[str] = None,
         severity: Optional[str] = None,
         limit: int = 50,
@@ -41,6 +46,7 @@ class FindingService:
     ) -> Tuple[List[FindingResponse], int]:
         """List compliance findings scoped by site access for non-privileged roles."""
         query = db.query(Finding)
+        joined_insp = False
         if current_user is not None and (current_user.role or "").lower() not in ("admin", "manager", "supervisor"):
             member_site_ids = [
                 row[0]
@@ -48,9 +54,17 @@ class FindingService:
                 .filter(SiteMembership.user_id == current_user.id)
                 .all()
             ]
-            query = query.join(Inspection, Finding.inspection_id == Inspection.id).filter(
-                Inspection.site_id.in_(member_site_ids) if member_site_ids else False
+            query = query.join(Inspection, Finding.inspection_id == Inspection.id)
+            joined_insp = True
+            query = query.filter(
+                func.coalesce(Finding.site_id, Inspection.site_id).in_(member_site_ids)
+                if member_site_ids
+                else False
             )
+        if site_id:
+            if not joined_insp:
+                query = query.outerjoin(Inspection, Finding.inspection_id == Inspection.id)
+            query = query.filter(func.coalesce(Finding.site_id, Inspection.site_id) == site_id)
         if inspection_id:
             query = query.filter(Finding.inspection_id == inspection_id)
         if status:
@@ -81,6 +95,7 @@ class FindingService:
 
         finding = Finding(
             inspection_id=payload.inspection_id,
+            site_id=inspection.site_id,
             rule_id=payload.rule_id,
             status=payload.status.lower(),
             evidence_ids=payload.evidence_ids,

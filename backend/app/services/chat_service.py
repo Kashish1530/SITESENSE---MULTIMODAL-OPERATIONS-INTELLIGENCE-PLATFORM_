@@ -589,6 +589,7 @@ class ChatService:
         file_size = local_path.stat().st_size
         media_record = Media(
             inspection_id=chat_inspection.id,
+            site_id=chat_inspection.site_id,
             type=effective_type,
             path=att_path,
             filename=att_name,
@@ -736,6 +737,7 @@ class ChatService:
         file_size = local_path.stat().st_size
         media_record = Media(
             inspection_id=chat_inspection.id,
+            site_id=chat_inspection.site_id,
             type=effective_type,
             path=att_path,
             filename=att_name,
@@ -822,6 +824,31 @@ class ChatService:
                 payload=payload,
                 event_callback=event_callback,
             )
+
+    @classmethod
+    def _hydrate_agent_memory(cls, db: Session, session_id: uuid.UUID) -> None:
+        """Hydrates agent short-term memory from persisted DB chat turns if not yet loaded."""
+        from agentic.memory import memory as agent_memory
+
+        sid_str = str(session_id)
+        if agent_memory.sessions.get(sid_str):
+            return
+        prior_msgs = (
+            db.query(ChatMessage)
+            .filter(ChatMessage.session_id == session_id)
+            .order_by(ChatMessage.created_at.asc())
+            .all()
+        )
+        if not prior_msgs:
+            return
+        hydrated: List[Dict[str, str]] = []
+        for pm in prior_msgs[-10:]:
+            if pm.user_message:
+                hydrated.append({"role": "user", "content": pm.user_message})
+            if pm.assistant_response:
+                hydrated.append({"role": "assistant", "content": pm.assistant_response})
+        if hydrated:
+            agent_memory.hydrate_session(sid_str, hydrated)
 
     @classmethod
     def _send_message_inner(
@@ -992,6 +1019,8 @@ class ChatService:
                                 vqa_detections.extend(dets)
                             pipe_ocr = ((pipe or {}).get("ocr_summary") or {}).get("full_text", "")
                             if pipe_ocr:
+                                from agentic.guardrails import sanitize_untrusted_content
+                                pipe_ocr = sanitize_untrusted_content(pipe_ocr, source=f"ocr:{att_name}")
                                 vqa_ocr_texts.append(pipe_ocr)
 
                             cls_line = ""
@@ -1062,8 +1091,10 @@ class ChatService:
                                     f"{cnt} {cname.replace('_', ' ')}"
                                     for cname, cnt in sorted(class_counts.items())
                                 )
-
+                                from agentic.guardrails import sanitize_untrusted_content
                                 ocr_full_text = ((pipe or {}).get("ocr_summary") or {}).get("full_text", "")
+                                if ocr_full_text:
+                                    ocr_full_text = sanitize_untrusted_content(ocr_full_text, source=f"ocr:{att_name}")
                                 ocr_line = f"\nOCR Extracted Text: {ocr_full_text}" if ocr_full_text else ""
                                 worker_block = (
                                     f"Spatial PPE Verification:\n" + "\n".join(worker_details) + "\n"
@@ -1084,7 +1115,13 @@ class ChatService:
                                     f"Scene Assessment: {overall_status}.{cls_line}{ocr_line}"
                                 )
                             elif cls_line or (pipe and (pipe.get("ocr_summary") or {}).get("full_text")):
-                                ocr_full_text = ((pipe or {}).get("ocr_summary") or {}).get("full_text", "")
+                                from agentic.guardrails import sanitize_untrusted_content
+                                raw_ocr_text = ((pipe or {}).get("ocr_summary") or {}).get("full_text", "")
+                                ocr_full_text = (
+                                    sanitize_untrusted_content(raw_ocr_text, source=f"ocr:{att_name}")
+                                    if raw_ocr_text
+                                    else ""
+                                )
                                 ocr_line = f"\nOCR Extracted Text: {ocr_full_text}" if ocr_full_text else ""
                                 obs_status = "Obstacle hazard detected" if cls_is_obstacle else "No obstacle hazards detected"
                                 det_summary_items.append(
@@ -1171,7 +1208,12 @@ class ChatService:
                                 att["detection_json_path"] = vres.get("detection_json_path")
                                 att["classification_json_path"] = vres.get("classification_json_path")
                                 v_ocrs = vres.get("ocr_reports") or []
-                                ocr_texts = [r.get("full_text", "") for r in v_ocrs if r.get("full_text")]
+                                from agentic.guardrails import sanitize_untrusted_content
+                                ocr_texts = [
+                                    sanitize_untrusted_content(str(r.get("full_text", "")), source=f"video_ocr:{att_name}")
+                                    for r in v_ocrs
+                                    if r.get("full_text")
+                                ]
                                 snap_lines = [
                                     f"  * Snapshot #{idx} (Frame {s['frame_no']}, {s['timestamp_sec']}s): [{s['severity']}] {s['zone_name']} ({s['alert_type']})"
                                     for idx, s in enumerate(violation_snapshots_meta, start=1)
@@ -1328,6 +1370,9 @@ class ChatService:
                             relevant_pdf_clauses = [c for _, c in scored[:5]] if scored else extracted_chunks[:3]
 
                             if relevant_pdf_clauses:
+                                from agentic.guardrails import sanitize_untrusted_content
+                                for c in relevant_pdf_clauses:
+                                    c["text"] = sanitize_untrusted_content(str(c["text"] or ""), source=f"pdf:{c['source_file']}")
                                 user_pdf_rules_summary = "\n".join([
                                     f"- [{c['source_file']}, Page {c['page']}]: {c['text']}"
                                     for c in relevant_pdf_clauses
@@ -1463,12 +1508,14 @@ class ChatService:
                     if str(ROOT_DIR) not in sys.path:
                         sys.path.insert(0, str(ROOT_DIR))
                     from agentic.core import SiteSenseAgent
+                    cls._hydrate_agent_memory(db, session_id)
                     from agentic.security import ToolContext
                     agent = SiteSenseAgent()
                     agent_result = agent.run(
                         question=multimodal_agent_prompt,
                         session_id=str(session_id),
                         user_id=str(user.id),
+                        site_id=str(session_obj.site_id) if session_obj.site_id else None,
                         user_role=user.role,
                         tool_context=ToolContext.from_user(user, session_obj.site_id),
                         has_image=True,
@@ -1500,35 +1547,43 @@ class ChatService:
                 try:
                     from app.models.agent_review import Ticket
                     from app.models.knowledge_compliance import Finding
-                    f_row = db.query(Finding).first()
-                    f_id = f_row.id if f_row else uuid.uuid4()
-                    new_ticket = Ticket(
-                        finding_id=f_id,
-                        inspection_id=chat_inspection_id,
-                        title="PPE Non-Compliance Remediation Ticket",
-                        description="Automated visual audit detected safety violations. Proposing remediation ticket requiring supervisor approval.",
-                        priority="high",
-                        status="proposed",
-                        proposed_by_agent=True,
-                        created_by=user.id
+                    f_row = (
+                        db.query(Finding)
+                        .filter(Finding.inspection_id == chat_inspection_id, Finding.status == "fail")
+                        .first()
+                        or db.query(Finding).filter(Finding.status == "fail").first()
+                        or db.query(Finding).first()
                     )
-                    db.add(new_ticket)
-                    db.commit()
-                    db.refresh(new_ticket)
-                    proposed_ticket = {
-                        "ticket_id": str(new_ticket.id),
-                        "code": f"TCK-{str(new_ticket.id)[:8].upper()}",
-                        "title": new_ticket.title,
-                        "status": "proposed",
-                        "priority": "high",
-                    }
-                    tck_code = proposed_ticket["code"]
-                    tck_banner = (
-                        f"\n\n- **Proposed Remediation Ticket:** `{tck_code}` (Ticket ID: `{new_ticket.id}`) — "
-                        f"**Status: PROPOSED (Awaiting Manager Approval)**."
-                    )
-                    if "### Recommendation" in assistant_content:
-                        assistant_content += tck_banner
+                    if f_row:
+                        new_ticket = Ticket(
+                            finding_id=f_row.id,
+                            inspection_id=chat_inspection_id or f_row.inspection_id,
+                            title="PPE Non-Compliance Remediation Ticket",
+                            description="Automated visual audit detected safety violations. Proposing remediation ticket requiring supervisor approval.",
+                            priority="high",
+                            status="proposed",
+                            proposed_by_agent=True,
+                            created_by=user.id
+                        )
+                        db.add(new_ticket)
+                        db.commit()
+                        db.refresh(new_ticket)
+                        proposed_ticket = {
+                            "ticket_id": str(new_ticket.id),
+                            "code": f"TCK-{str(new_ticket.id)[:8].upper()}",
+                            "finding_id": str(f_row.id),
+                            "title": new_ticket.title,
+                            "status": "proposed",
+                            "priority": "high",
+                            "proposed_by_agent": True,
+                        }
+                        tck_code = proposed_ticket["code"]
+                        tck_banner = (
+                            f"\n\n- **Proposed Remediation Ticket:** `{tck_code}` (Ticket ID: `{new_ticket.id}`) — "
+                            f"**Status: PROPOSED (Awaiting Manager Approval)**."
+                        )
+                        if str(new_ticket.id) not in assistant_content:
+                            assistant_content += tck_banner
                 except Exception as tck_err:
                     logger.warning(f"Could not auto-propose ticket: {tck_err}")
 
@@ -1565,12 +1620,14 @@ class ChatService:
                 if str(ROOT_DIR) not in sys.path:
                     sys.path.insert(0, str(ROOT_DIR))
                 from agentic.core import SiteSenseAgent
+                cls._hydrate_agent_memory(db, session_id)
                 from agentic.security import ToolContext
                 agent = SiteSenseAgent()
                 agent_result = agent.run(
                     question=payload.content,
                     session_id=str(session_id),
                     user_id=str(user.id),
+                    site_id=str(session_obj.site_id) if session_obj.site_id else None,
                     user_role=user.role,
                     tool_context=ToolContext.from_user(user, session_obj.site_id),
                     log_run=False,
@@ -1689,8 +1746,56 @@ class ChatService:
 
         # 3. Store unified conversation turn with citations, analytics, and tool calls
         assistant_attachments: List[Dict[str, Any]] = []
+        if agent_result and isinstance(agent_result.get("tools_called"), list):
+            for tc in agent_result["tools_called"]:
+                if tc.get("tool") == "generate_report" and isinstance(tc.get("result"), dict):
+                    rep = tc["result"]
+                    if rep.get("success") and rep.get("download_url"):
+                        rep_id = rep.get("report_id") or "REPORT"
+                        assistant_attachments.append({
+                            "id": f"report-{rep_id}",
+                            "kind": "report",
+                            "name": f"{rep_id}.pdf",
+                            "type": "pdf",
+                            "report_id": rep_id,
+                            "download_url": rep.get("download_url"),
+                            "preview_url": rep.get("download_url"),
+                            "storage_path": rep.get("pdf_path"),
+                        })
+                elif tc.get("tool") == "raise_ticket" and isinstance(tc.get("result"), dict):
+                    tck = tc["result"]
+                    if tck.get("success") and tck.get("ticket_id"):
+                        tck_id = str(tck["ticket_id"])
+                        tck_code = tck.get("ticket_code") or f"TCK-{tck_id[:8].upper()}"
+                        proposed_ticket = {
+                            "ticket_id": tck_id,
+                            "code": tck_code,
+                            "finding_id": tck.get("finding_id"),
+                            "title": tck.get("title") or "Remediation Ticket",
+                            "status": tck.get("status") or "proposed",
+                            "priority": tck.get("priority") or "high",
+                            "proposed_by_agent": True,
+                        }
+                        if tck_id not in assistant_content:
+                            assistant_content += (
+                                f"\n\n- **Proposed Remediation Ticket:** `{tck_code}` (Ticket ID: `{tck_id}`) — "
+                                f"**Status: PROPOSED (Awaiting Manager Approval)**."
+                            )
         if proposed_ticket:
             assistant_attachments.append({"kind": "ticket", **proposed_ticket})
+            try:
+                from app.services.notification_service import NotificationService
+
+                tck_uuid = uuid.UUID(str(proposed_ticket["ticket_id"]))
+                NotificationService.notify_approval_required(
+                    db,
+                    ticket_id=tck_uuid,
+                    title_summary=proposed_ticket.get("title") or "Remediation Ticket",
+                    site_id=session_obj.site_id,
+                    commit=False,
+                )
+            except Exception:
+                pass
         if has_attachment and violation_snapshots_meta:
             assistant_attachments.extend(violation_snapshots_meta[:3])
 
@@ -1742,9 +1847,12 @@ class ChatService:
         )
         conf_score = 0.94 if rag_used else 0.91
         prior_count = db.query(ChatMessage).filter(ChatMessage.session_id == session_id).count()
-        mem_used = prior_count > 0
+        mem_used = (prior_count > 0) or bool(agent_result and agent_result.get("memory_used"))
         db_session = db.query(ChatSession).filter(ChatSession.id == session_id).first()
         eff_site_id = db_session.site_id if db_session else None
+
+        from agentic.guardrails import validate_output_guardrail
+        _, _, assistant_content = validate_output_guardrail(assistant_content)
 
         turn_msg = ChatMessage(
             id=turn_id,

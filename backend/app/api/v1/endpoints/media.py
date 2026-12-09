@@ -3,7 +3,12 @@ import uuid
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile, status
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
-from app.api.deps import get_current_user, get_db, require_field
+from app.api.deps import (
+    get_current_user,
+    get_db,
+    limit_upload_requests,
+    require_field,
+)
 from app.models.users_sites import User
 from app.schemas.common import PaginatedResponse
 from app.schemas.media import (
@@ -68,6 +73,7 @@ def upload_media_file(
     gps_longitude: Optional[float] = Form(None, description="Optional capture GPS longitude"),
     captured_at: Optional[str] = Form(None, description="Optional ISO-8601 capture timestamp"),
     current_user: User = Depends(require_field),
+    _rate_limit: User = Depends(limit_upload_requests),
     db: Session = Depends(get_db),
 ) -> MediaUploadResponse:
     """Upload media file to inspection session and enqueue YOLO + OCR job."""
@@ -115,6 +121,7 @@ def batch_upload_media_files(
     gps_longitude: Optional[float] = Form(None, description="Optional capture GPS longitude"),
     captured_at: Optional[str] = Form(None, description="Optional ISO-8601 capture timestamp"),
     current_user: User = Depends(require_field),
+    _rate_limit: User = Depends(limit_upload_requests),
     db: Session = Depends(get_db),
 ) -> MediaBatchUploadResponse:
     """Batch upload multiple media files."""

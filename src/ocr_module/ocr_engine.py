@@ -78,33 +78,42 @@ class OCREngine:
         self.output_dir           = Path(output_dir) if output_dir else SAMPLES_OUTPUT_DIR
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
-        logger.info("Initialising PaddleOCR engine (PP-OCRv6, lang=%s, mkldnn=%s)",
-                    OCR_LANG, ENABLE_MKLDNN)
-        self._ocr = self._build_ocr()
-        logger.info("PaddleOCR engine ready.")
+        logger.info("Initialising OCR engine (lang=%s, mkldnn=%s)", OCR_LANG, ENABLE_MKLDNN)
+        self._ocr, self._backend = self._build_ocr()
+        logger.info("OCR engine ready (backend=%s).", self._backend)
 
     # ------------------------------------------------------------------
-    # Private: build the PaddleOCR object
+    # Private: build the OCR backend object
     # ------------------------------------------------------------------
 
     @staticmethod
     def _build_ocr():
-        """Create and return a PaddleOCR instance with correct CPU settings."""
-        from paddleocr import PaddleOCR
+        """Create and return an OCR backend (PaddleOCR primary, RapidOCR ONNX fallback)."""
+        try:
+            from paddleocr import PaddleOCR
 
-        return PaddleOCR(
-            lang=OCR_LANG,
-            use_doc_orientation_classify=USE_DOC_ORIENTATION_CLASSIFY,
-            use_doc_unwarping=USE_DOC_UNWARPING,
-            use_textline_orientation=USE_TEXTLINE_ORIENTATION,
-            enable_mkldnn=ENABLE_MKLDNN,            # <-- critical fix
-            text_det_thresh=TEXT_DET_THRESH,
-            text_det_box_thresh=TEXT_DET_BOX_THRESH,
-            text_det_unclip_ratio=TEXT_DET_UNCLIP_RATIO,
-            text_det_limit_side_len=TEXT_DET_LIMIT_SIDE_LEN,
-            text_det_limit_type=TEXT_DET_LIMIT_TYPE,
-            text_rec_score_thresh=TEXT_REC_SCORE_THRESH,
-        )
+            engine = PaddleOCR(
+                lang=OCR_LANG,
+                use_doc_orientation_classify=USE_DOC_ORIENTATION_CLASSIFY,
+                use_doc_unwarping=USE_DOC_UNWARPING,
+                use_textline_orientation=USE_TEXTLINE_ORIENTATION,
+                enable_mkldnn=ENABLE_MKLDNN,            # <-- critical fix
+                text_det_thresh=TEXT_DET_THRESH,
+                text_det_box_thresh=TEXT_DET_BOX_THRESH,
+                text_det_unclip_ratio=TEXT_DET_UNCLIP_RATIO,
+                text_det_limit_side_len=TEXT_DET_LIMIT_SIDE_LEN,
+                text_det_limit_type=TEXT_DET_LIMIT_TYPE,
+                text_rec_score_thresh=TEXT_REC_SCORE_THRESH,
+            )
+            return engine, "paddleocr"
+        except Exception as paddle_exc:
+            logger.warning(
+                "PaddleOCR unavailable (%s); falling back to RapidOCR ONNX runtime.",
+                paddle_exc,
+            )
+            from rapidocr_onnxruntime import RapidOCR
+
+            return RapidOCR(), "rapidocr"
 
     # ------------------------------------------------------------------
     # Public API
@@ -294,12 +303,31 @@ class OCREngine:
 
     def _run_inference(self, img: np.ndarray) -> dict:
         """
-        Run PaddleOCR inference on a BGR ndarray.
+        Run OCR inference on a BGR ndarray using PaddleOCR or RapidOCR ONNX fallback.
 
-        PaddleOCR 3.x predict() accepts an ndarray directly.
         Returns a dict with keys: rec_texts, rec_scores, rec_polys.
         """
-        # predict() returns a list with one OCRResult per image
+        if getattr(self, "_backend", "paddleocr") == "rapidocr":
+            raw, _elapse = self._ocr(img)
+            if not raw:
+                return {"rec_texts": [], "rec_scores": [], "rec_polys": []}
+            rec_texts = []
+            rec_scores = []
+            rec_polys = []
+            for item in raw:
+                if not item or len(item) < 3:
+                    continue
+                poly, text, score = item[0], item[1], item[2]
+                rec_texts.append(str(text))
+                rec_scores.append(float(score))
+                rec_polys.append(np.asarray(poly, dtype=np.int32))
+            return {
+                "rec_texts": rec_texts,
+                "rec_scores": rec_scores,
+                "rec_polys": rec_polys,
+            }
+
+        # PaddleOCR 3.x predict() returns a list with one OCRResult per image
         raw = self._ocr.predict(img)
 
         if not raw:

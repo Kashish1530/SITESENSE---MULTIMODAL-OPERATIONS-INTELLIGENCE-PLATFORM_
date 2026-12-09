@@ -44,6 +44,7 @@ export interface CountingLineDefinition {
     start: Point2D
     end: Point2D
     direction: 'both' | 'forward' | 'backward'
+    detectionClassIds?: string[]
     enabled: boolean
 }
 
@@ -181,7 +182,53 @@ export const DETECTION_CLASS_REGISTRY: DetectionClassDefinition[] = [
         supportedModelVersions: ['demo-model-v1'],
         illustrative: true,
     },
+    {
+        id: 'demo-pallet',
+        displayName: 'Pallet',
+        description: 'Pallet or stacked storage detection class',
+        status: 'active',
+        supportedModelVersions: ['demo-model-v1'],
+        illustrative: true,
+    },
+    {
+        id: 'demo-fire-extinguisher',
+        displayName: 'Fire Extinguisher',
+        description: 'Fire extinguisher safety asset class',
+        status: 'active',
+        supportedModelVersions: ['demo-model-v1'],
+        illustrative: true,
+    },
+    {
+        id: 'demo-machinery',
+        displayName: 'Machinery',
+        description: 'Heavy machinery detection class',
+        status: 'active',
+        supportedModelVersions: ['demo-model-v1'],
+        illustrative: true,
+    },
 ]
+
+/**
+ * Converts a UI registry class ID (e.g. 'demo-safety-helmet') into canonical backend class name ('safety_helmet').
+ */
+export function toBackendClassName(classId: string): string {
+    return classId
+        .trim()
+        .toLowerCase()
+        .replace(/^demo-/, '')
+        .replace(/-/g, '_')
+}
+
+/**
+ * Converts a backend class name (e.g. 'safety_helmet') back to its UI registry class ID ('demo-safety-helmet').
+ */
+export function fromBackendClassName(backendName: string): string | undefined {
+    const normalized = toBackendClassName(backendName)
+    const match = DETECTION_CLASS_REGISTRY.find(
+        (item) => toBackendClassName(item.id) === normalized,
+    )
+    return match?.id
+}
 
 /**
  * Returns active classes supported by the selected model.

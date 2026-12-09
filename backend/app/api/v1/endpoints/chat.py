@@ -7,7 +7,12 @@ import uuid
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
 from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.orm import Session
-from app.api.deps import get_current_user, get_db
+from app.api.deps import (
+    get_current_user,
+    get_db,
+    limit_agent_requests,
+    limit_upload_requests,
+)
 from app.core.exceptions import NotFoundError
 from app.core.tracing import defer_trace_finish, finish_active_trace, get_current_trace_id
 from app.db.session import SessionLocal
@@ -120,7 +125,7 @@ def get_chat_messages(
 def send_chat_message(
     session_id: uuid.UUID,
     payload: ChatMessageCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(limit_agent_requests),
     db: Session = Depends(get_db),
 ) -> ChatQueryResponse:
     """Send user message and receive grounded AI assistant response."""
@@ -139,7 +144,7 @@ def send_chat_message(
 def stream_chat_message(
     session_id: uuid.UUID,
     payload: ChatMessageCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(limit_agent_requests),
     db: Session = Depends(get_db),
 ) -> StreamingResponse:
     """Stream agent execution progress and token-by-token response over SSE."""
@@ -233,7 +238,7 @@ def stream_chat_message(
 def upload_chat_attachment(
     file: UploadFile = File(..., description="Binary media file (photo, video, PDF, Excel sheet)"),
     session_id: Optional[uuid.UUID] = Form(None, description="Optional chat session ID"),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(limit_upload_requests),
     db: Session = Depends(get_db),
 ) -> ChatAttachmentUploadResponse:
     """Stream chat attachment to disk and MinIO bucket 'sitesense-media'."""
@@ -312,7 +317,7 @@ async def answer_visual_question(
     image: UploadFile = File(..., description="Photo to inspect and reason about"),
     question: str = Form(..., min_length=2, description="Question about the image (e.g. 'Is this acceptable under our policy?')"),
     include_policy: bool = Form(True, description="Whether to retrieve and cite policy clauses when answering"),
-    _current_user: User = Depends(get_current_user),
+    _current_user: User = Depends(limit_agent_requests),
 ) -> MultimodalVQAResponse:
     """Direct multimodal visual Q&A endpoint combining photo inspection and policy retrieval."""
     from pathlib import Path

@@ -951,3 +951,181 @@ describe('ChatPage Chat History sidebar', () => {
         expect(tracePanel).toHaveTextContent('Zone B')
     })
 })
+
+describe('ChatPage Human Approval Gate (Feature 4.8)', () => {
+    it('allows Manager to approve a proposed ticket and displays recorded approver', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+        const ticketUuid = '11111111-2222-3333-4444-555555555555'
+
+        const sessionsPayload = {
+            items: [
+                {
+                    id: 'sess-tck-1',
+                    title: 'Ticket Approval Gate',
+                    created_at: new Date().toISOString(),
+                    updated_at: new Date().toISOString(),
+                },
+            ],
+            total: 1,
+            limit: 30,
+            offset: 0,
+        }
+
+        const messagesPayload = {
+            items: [
+                {
+                    id: 'msg-tck-a1',
+                    session_id: 'sess-tck-1',
+                    role: 'assistant',
+                    content: `- **Proposed Remediation Ticket:** \`TCK-11111111\` (Ticket ID: \`${ticketUuid}\`) — **Status: PROPOSED (Awaiting Manager Approval)**.`,
+                    tools_called: [
+                        {
+                            tool: 'raise_ticket',
+                            arguments: { finding_id: 'finding-1', description: 'Blocked fire exit' },
+                            result: {
+                                success: true,
+                                ticket_id: ticketUuid,
+                                ticket_code: 'TCK-11111111',
+                                status: 'proposed',
+                                priority: 'high',
+                            },
+                            status: 'success',
+                            latency_ms: 35,
+                        },
+                    ],
+                    created_at: new Date().toISOString(),
+                },
+            ],
+            total: 1,
+            limit: 100,
+            offset: 0,
+        }
+
+        let approveCalls = 0
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+            const url = String(input)
+            const method = (init?.method || 'GET').toUpperCase()
+            if (url.includes('/chat/sessions/sess-tck-1/messages')) {
+                return new Response(JSON.stringify(messagesPayload), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+            if (url.includes(`/tickets/${ticketUuid}/approve`) && method === 'POST') {
+                approveCalls += 1
+                return new Response(
+                    JSON.stringify({
+                        id: ticketUuid,
+                        status: 'approved',
+                        approved_by: 'mgr-uuid-1',
+                        approver_name: 'Priya Manager',
+                        approved_at: '2026-12-07T19:10:00Z',
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } },
+                )
+            }
+            if (url.includes('/chat/sessions')) {
+                return new Response(JSON.stringify(sessionsPayload), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+            return new Response(JSON.stringify({}), { status: 404 })
+        })
+
+        render(<ChatPage currentUser={supervisor} />)
+        fireEvent.click(await screen.findByRole('button', { name: /^ticket approval gate/i }))
+
+        const gate = await screen.findByTestId(`ticket-approval-gate-${ticketUuid}`)
+        expect(gate).toHaveTextContent('PROPOSED')
+        expect(gate).toHaveTextContent('TCK-11111111')
+
+        fireEvent.click(screen.getByRole('button', { name: /approve ticket/i }))
+
+        await waitFor(() => {
+            expect(approveCalls).toBe(1)
+            expect(gate).toHaveTextContent('APPROVED')
+            expect(gate).toHaveTextContent(/Approved by Priya Manager/i)
+            expect(gate).toHaveTextContent(/Ticket Activated & Dispatched/i)
+        })
+    })
+
+    it('keeps status PROPOSED on API failure and disables approval buttons for field operator', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+        const ticketUuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+
+        const sessionsPayload = {
+            items: [
+                {
+                    id: 'sess-tck-2',
+                    title: 'Ticket Error Gate',
+                    created_at: new Date().toISOString(),
+                    updated_at: new Date().toISOString(),
+                },
+            ],
+            total: 1,
+            limit: 30,
+            offset: 0,
+        }
+
+        const messagesPayload = {
+            items: [
+                {
+                    id: 'msg-tck-a2',
+                    session_id: 'sess-tck-2',
+                    role: 'assistant',
+                    content: `- **Proposed Remediation Ticket:** \`TCK-AAAAAAAA\` (Ticket ID: \`${ticketUuid}\`)`,
+                    created_at: new Date().toISOString(),
+                },
+            ],
+            total: 1,
+            limit: 100,
+            offset: 0,
+        }
+
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+            const url = String(input)
+            const method = (init?.method || 'GET').toUpperCase()
+            if (url.includes('/chat/sessions/sess-tck-2/messages')) {
+                return new Response(JSON.stringify(messagesPayload), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+            if (url.includes(`/tickets/${ticketUuid}/approve`) && method === 'POST') {
+                return new Response(
+                    JSON.stringify({ detail: 'Access forbidden: Manager role required.' }),
+                    { status: 403, headers: { 'Content-Type': 'application/json' } },
+                )
+            }
+            if (url.includes('/chat/sessions')) {
+                return new Response(JSON.stringify(sessionsPayload), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+            return new Response(JSON.stringify({}), { status: 404 })
+        })
+
+        // 1. Field operator cannot click Approve/Reject
+        const { unmount } = render(<ChatPage currentUser={fieldUser} />)
+        fireEvent.click(await screen.findByRole('button', { name: /^ticket error gate/i }))
+        const fieldGate = await screen.findByTestId(`ticket-approval-gate-${ticketUuid}`)
+        expect(fieldGate).toHaveTextContent('PROPOSED')
+        expect(screen.getByRole('button', { name: /approve ticket/i })).toBeDisabled()
+        expect(screen.getByRole('button', { name: /^reject$/i })).toBeDisabled()
+        unmount()
+
+        // 2. If backend rejects with 403 for admin UI call, ticket stays PROPOSED (never falsely approved)
+        render(<ChatPage currentUser={admin} />)
+        fireEvent.click(await screen.findByRole('button', { name: /^ticket error gate/i }))
+        const adminGate = await screen.findByTestId(`ticket-approval-gate-${ticketUuid}`)
+        fireEvent.click(screen.getByRole('button', { name: /approve ticket/i }))
+
+        await waitFor(() => {
+            expect(adminGate).toHaveTextContent('PROPOSED')
+            expect(adminGate).not.toHaveTextContent('APPROVED')
+            expect(screen.getByRole('alert')).toHaveTextContent(/403|forbidden/i)
+        })
+    })
+})

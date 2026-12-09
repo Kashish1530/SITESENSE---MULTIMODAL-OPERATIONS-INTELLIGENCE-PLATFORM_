@@ -16,7 +16,9 @@ import ChatPage from './components/chat/ChatPage'
 import SitesZonesPage from './components/zones/SitesZonesPage'
 import Login from './components/auth/Login'
 import AppLoadingScreen from './components/common/AppLoadingScreen'
+import ScreenState from './components/common/ScreenState'
 import HelpSupportPage from './components/common/HelpSupportPage'
+import { UiStateProvider } from './contexts/UiStateContext'
 import PlatformLogin from './components/auth/PlatformLogin'
 import PlatformLayout from './components/platform/PlatformLayout'
 import AdminModelManagement from './components/admin/AdminModelManagement'
@@ -1009,15 +1011,27 @@ function AppContent() {
       }
     }
 
+    if (allowedPages.includes(activePage)) {
+      return (
+        <div className="flex min-h-[400px] flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white text-center">
+          <h2 className="text-xl font-semibold text-slate-800">
+            {activePage}
+          </h2>
+          <p className="mt-2 text-sm text-slate-500">
+            This workspace module is coming soon.
+          </p>
+        </div>
+      )
+    }
+
     return (
-      <div className="flex min-h-[400px] flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white text-center">
-        <h2 className="text-xl font-semibold text-slate-800">
-          {activePage}
-        </h2>
-        <p className="mt-2 text-sm text-slate-500">
-          This workspace module is coming soon.
-        </p>
-      </div>
+      <ScreenState
+        kind="permission_denied"
+        title={`Access restricted: ${activePage}`}
+        description="Your current role does not have permission to access this workspace module."
+        actionLabel="Go to default workspace"
+        onAction={() => handleNavigate(getDefaultPage(user))}
+      />
     )
   }
 
@@ -1158,9 +1172,9 @@ export default function App() {
   })
 
   return (
-    <>
+    <UiStateProvider>
       {isBooting && <AppLoadingScreen onComplete={() => setIsBooting(false)} />}
       <AppContent />
-    </>
+    </UiStateProvider>
   )
 }

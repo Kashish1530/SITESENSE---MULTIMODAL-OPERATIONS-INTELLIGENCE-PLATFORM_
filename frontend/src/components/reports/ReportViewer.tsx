@@ -1,4 +1,11 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import {
+    API_BASE_URL,
+    generateReportApi,
+    getInspectionDetailApi,
+    getReportDownloadUrl,
+    getStoredAccessToken,
+} from '../../api/client'
 import { INSPECTION_TEMPLATES } from '../../data/inspectionData'
 import type { DemoUser } from '../../data/users'
 import type {
@@ -12,6 +19,8 @@ import {
     getReportCompletionLabel,
     getVisibleReportInspections,
 } from '../../reports/reportUtils'
+import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
+import { useUiState } from '../../contexts/UiStateContext'
 
 type Props = {
     currentUser: DemoUser
@@ -69,12 +78,117 @@ export default function ReportViewer({
     )
 
     const [selectedId, setSelectedId] = useState('')
+    const [searchQuery, setSearchQuery] = useState('')
+    const [liveDetail, setLiveDetail] = useState<any | null>(null)
+    const [isLoadingDetail, setIsLoadingDetail] = useState(false)
+    const [detailError, setDetailError] = useState<ClassifiedApiError | null>(null)
+    const [retryNonce, setRetryNonce] = useState(0)
+    const [livePreviewUrls, setLivePreviewUrls] = useState<Record<string, string>>({})
+    const [exportingPdf, setExportingPdf] = useState(false)
+    const [exportStatus, setExportStatus] = useState<{ kind: 'success' | 'error'; message: string } | null>(null)
+    const { mode: uiStateMode, resetMode } = useUiState()
+
+    const filteredInspections = useMemo(() => {
+        const q = searchQuery.trim().toLowerCase()
+        if (!q) return visibleInspections
+        return visibleInspections.filter(
+            item =>
+                item.title.toLowerCase().includes(q) ||
+                item.id.toLowerCase().includes(q),
+        )
+    }, [visibleInspections, searchQuery])
 
     const selectedInspection =
-        visibleInspections.find(item => item.id === selectedId) ??
-        visibleInspections[0]
+        filteredInspections.find(item => item.id === selectedId) ??
+        filteredInspections[0]
 
-    const report = selectedInspection
+    useEffect(() => {
+        const token = getStoredAccessToken()
+        const isUuid =
+            selectedInspection?.id &&
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(selectedInspection.id)
+
+        if (!token || !isUuid || !selectedInspection) {
+            setLiveDetail(null)
+            setDetailError(null)
+            setIsLoadingDetail(false)
+            return
+        }
+
+        let cancelled = false
+        setLiveDetail(null)
+        setDetailError(null)
+        setIsLoadingDetail(true)
+        setExportStatus(null)
+
+        getInspectionDetailApi(selectedInspection.id)
+            .then(async detail => {
+                if (cancelled) return
+                setLiveDetail(detail)
+
+                const mediaList = Array.isArray(detail?.media) ? detail.media : []
+                const imageMedia = mediaList.filter(
+                    (m: any) => !m.type || m.type === 'image' || m.type === 'photo',
+                )
+                const loadedUrls: Record<string, string> = {}
+                await Promise.all(
+                    imageMedia.map(async (m: any) => {
+                        try {
+                            const endpoint = m.is_annotated
+                                ? `${API_BASE_URL}/media/${m.id}/annotated`
+                                : `${API_BASE_URL}/media/${m.id}/download`
+                            const resp = await fetch(endpoint, {
+                                headers: { Authorization: `Bearer ${token}` },
+                            })
+                            if (resp.ok) {
+                                const blob = await resp.blob()
+                                if (typeof URL.createObjectURL === 'function') {
+                                    loadedUrls[m.id] = URL.createObjectURL(blob)
+                                }
+                            }
+                        } catch {
+                            // Leave thumbnail unavailable if image download fails
+                        }
+                    }),
+                )
+                if (!cancelled) {
+                    setLivePreviewUrls(prev => {
+                        Object.values(prev).forEach(u => {
+                            try {
+                                URL.revokeObjectURL(u)
+                            } catch {}
+                        })
+                        return loadedUrls
+                    })
+                } else {
+                    Object.values(loadedUrls).forEach(u => {
+                        try {
+                            URL.revokeObjectURL(u)
+                        } catch {}
+                    })
+                }
+            })
+            .catch(err => {
+                if (!cancelled) {
+                    setLiveDetail(null)
+                    setDetailError(
+                        classifyApiError(
+                            err,
+                            'Unable to fetch inspection report details from backend.',
+                        ),
+                    )
+                }
+            })
+            .finally(() => {
+                if (!cancelled) setIsLoadingDetail(false)
+            })
+
+        return () => {
+            cancelled = true
+        }
+    }, [selectedInspection?.id, retryNonce])
+
+    const baseReport = selectedInspection
         ? buildInspectionReport(
             selectedInspection,
             users,
@@ -83,6 +197,75 @@ export default function ReportViewer({
             correctiveActions,
         )
         : null
+
+    const report = useMemo(() => {
+        if (!baseReport) return null
+        if (!liveDetail) return baseReport
+
+        const dbFindings: InspectionFinding[] = Array.isArray(liveDetail.findings)
+            ? liveDetail.findings.map((f: any) => ({
+                id: String(f.id),
+                inspectionId: String(f.inspection_id),
+                title: f.rule_name || 'Compliance Finding',
+                description: f.reasoning || 'Database compliance evaluation',
+                severity:
+                    String(f.severity || '').toLowerCase() === 'critical'
+                        ? 'Critical'
+                        : String(f.severity || '').toLowerCase() === 'high'
+                          ? 'High'
+                          : String(f.severity || '').toLowerCase() === 'low'
+                            ? 'Low'
+                            : 'Medium',
+                status:
+                    String(f.status || '').toLowerCase() === 'fail'
+                        ? 'Failed'
+                        : String(f.status || '').toLowerCase() === 'pass'
+                          ? 'Passed'
+                          : 'Open',
+                location: liveDetail.inspection?.site_name || baseReport.siteName,
+                recommendedAction: 'Review linked evidence and resolve per governing safety policy.',
+            }))
+            : []
+
+        const dbEvidence: InspectionEvidence[] = Array.isArray(liveDetail.media)
+            ? liveDetail.media.map((m: any) => ({
+                id: String(m.id),
+                inspectionId: String(m.inspection_id),
+                type: m.type === 'video' ? 'Video' : m.type === 'doc' ? 'Document' : 'Photo',
+                fileName: m.filename || `evidence-${String(m.id).slice(0, 8)}.jpg`,
+                mimeType: m.type === 'doc' ? 'application/pdf' : 'image/jpeg',
+                fileSizeLabel: m.is_annotated ? 'Annotated Evidence' : 'Original Evidence',
+                uploadedAt: m.created_at || new Date().toISOString(),
+                uploadedByUserId: baseReport.inspection.assignedToUserId,
+                previewUrl: livePreviewUrls[m.id],
+                caption: m.is_annotated ? 'YOLO Annotated Inspection Frame' : 'Uploaded Inspection Evidence',
+            }))
+            : []
+
+        const dbAnswers = Array.isArray(liveDetail.findings) && liveDetail.findings.length > 0
+            ? liveDetail.findings.map((f: any) => ({
+                questionId: f.rule_name || String(f.rule_id),
+                result:
+                    String(f.status || '').toLowerCase() === 'fail'
+                        ? ('Failed' as const)
+                        : String(f.status || '').toLowerCase() === 'pass'
+                          ? ('Passed' as const)
+                          : ('Not Applicable' as const),
+                comment: f.reasoning || '',
+            }))
+            : baseReport.inspection.answers
+
+        return {
+            ...baseReport,
+            siteName: liveDetail.inspection?.site_name || baseReport.siteName,
+            inspection: {
+                ...baseReport.inspection,
+                answers: dbAnswers,
+            },
+            findings: dbFindings.length > 0 ? dbFindings : baseReport.findings,
+            evidence: dbEvidence.length > 0 ? dbEvidence : baseReport.evidence,
+        }
+    }, [baseReport, liveDetail, livePreviewUrls])
 
     const template = report
         ? INSPECTION_TEMPLATES.find(
@@ -113,56 +296,195 @@ export default function ReportViewer({
         window.print()
     }
 
+    const handleExportPdf = async () => {
+        if (!selectedInspection) return
+        const token = getStoredAccessToken()
+        if (!token) {
+            window.print()
+            return
+        }
+        setExportingPdf(true)
+        setExportStatus(null)
+        try {
+            const generated = await generateReportApi(selectedInspection.id, 'pdf')
+            const downloadUrl = getReportDownloadUrl(generated.id)
+            const resp = await fetch(downloadUrl, {
+                headers: { Authorization: `Bearer ${token}` },
+            })
+            if (!resp.ok) {
+                throw new Error(`Failed to download exported PDF (${resp.status})`)
+            }
+            const blob = await resp.blob()
+            const blobUrl = URL.createObjectURL(blob)
+            const link = document.createElement('a')
+            link.href = blobUrl
+            link.download = `SiteSense_Report_${selectedInspection.id.slice(0, 8)}.pdf`
+            document.body.appendChild(link)
+            link.click()
+            link.remove()
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
+            setExportStatus({
+                kind: 'success',
+                message: `Exported PDF (${Math.max(1, Math.round((generated.file_size_bytes || blob.size) / 1024))} KB) with embedded evidence images.`,
+            })
+        } catch (err: any) {
+            setExportStatus({
+                kind: 'error',
+                message: err?.message || 'PDF export failed.',
+            })
+        } finally {
+            setExportingPdf(false)
+        }
+    }
+
     return (
         <div className="space-y-6">
-            <div className="report-controls flex justify-end">
+            <div className="report-controls flex flex-wrap items-center justify-end gap-2">
+                <button
+                    type="button"
+                    onClick={handleExportPdf}
+                    disabled={!report || exportingPdf}
+                    className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                    {exportingPdf ? 'Exporting PDF...' : 'Export PDF'}
+                </button>
                 <button
                     type="button"
                     onClick={handlePrint}
                     disabled={!report}
-                    className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                     Print / Save as PDF
                 </button>
             </div>
 
-            <div className="report-controls rounded-xl border border-slate-200 bg-white p-5">
-                <label
-                    htmlFor="report-inspection"
-                    className="mb-2 block text-sm font-semibold text-slate-700"
+            {exportStatus && (
+                <div
+                    role={exportStatus.kind === 'error' ? 'alert' : 'status'}
+                    className={`report-controls rounded-xl border px-4 py-3 text-sm font-medium ${
+                        exportStatus.kind === 'error'
+                            ? 'border-red-200 bg-red-50 text-red-700'
+                            : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                    }`}
                 >
-                    Select inspection
-                </label>
+                    {exportStatus.message}
+                </div>
+            )}
 
-                <select
-                    id="report-inspection"
-                    value={selectedInspection?.id ?? ''}
-                    onChange={event => setSelectedId(event.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-800 focus:border-blue-500 focus:outline-none sm:max-w-xl"
-                >
-                    {visibleInspections.map(inspection => (
-                        <option key={inspection.id} value={inspection.id}>
-                            {inspection.title} — {inspection.id}
-                        </option>
-                    ))}
-                </select>
+            <div className="report-controls rounded-xl border border-slate-200 bg-white p-5">
+                <div className="grid gap-4 sm:grid-cols-2">
+                    <div>
+                        <label
+                            htmlFor="report-inspection"
+                            className="mb-2 block text-sm font-semibold text-slate-700"
+                        >
+                            Select inspection
+                        </label>
+
+                        <select
+                            id="report-inspection"
+                            value={selectedInspection?.id ?? ''}
+                            onChange={event => setSelectedId(event.target.value)}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-800 focus:border-blue-500 focus:outline-none"
+                        >
+                            {filteredInspections.map(inspection => (
+                                <option key={inspection.id} value={inspection.id}>
+                                    {inspection.title} — {inspection.id}
+                                </option>
+                            ))}
+                        </select>
+                    </div>
+
+                    <div>
+                        <label
+                            htmlFor="report-search"
+                            className="mb-2 block text-sm font-semibold text-slate-700"
+                        >
+                            Filter reports
+                        </label>
+                        <input
+                            id="report-search"
+                            type="text"
+                            value={searchQuery}
+                            onChange={event => setSearchQuery(event.target.value)}
+                            placeholder="Filter by title or ID..."
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-800 focus:border-blue-500 focus:outline-none"
+                        />
+                    </div>
+                </div>
 
                 <p className="mt-2 text-xs text-slate-500">
-                    {visibleInspections.length} inspection
-                    {visibleInspections.length === 1 ? '' : 's'} available
+                    {filteredInspections.length} inspection
+                    {filteredInspections.length === 1 ? '' : 's'} available
                     under your role permissions.
                 </p>
             </div>
 
-            {!report ? (
-                <div className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center">
-                    <h2 className="font-semibold text-slate-800">
-                        No reports available
-                    </h2>
-                    <p className="mt-2 text-sm text-slate-500">
-                        No inspections are currently available within your access scope.
-                    </p>
-                </div>
+            {uiStateMode !== 'normal' ? (
+                <ScreenState
+                    kind={uiStateMode}
+                    title={
+                        uiStateMode === 'loading'
+                            ? 'Compiling inspection report & evidence assets...'
+                            : uiStateMode === 'empty'
+                              ? 'No reports available yet'
+                              : uiStateMode === 'no_results'
+                                ? 'No reports match your filter'
+                                : uiStateMode === 'service_unavailable'
+                                  ? 'Report export service unavailable'
+                                  : 'Report access permission denied'
+                    }
+                    actionLabel={
+                        uiStateMode === 'no_results'
+                            ? 'Clear filter'
+                            : uiStateMode === 'service_unavailable'
+                              ? 'Retry'
+                              : 'Return to live view'
+                    }
+                    onAction={() => {
+                        setSearchQuery('')
+                        resetMode()
+                        if (uiStateMode === 'service_unavailable') setRetryNonce(n => n + 1)
+                    }}
+                />
+            ) : detailError ? (
+                <ScreenState
+                    kind={detailError.kind}
+                    title={
+                        detailError.kind === 'permission_denied'
+                            ? 'Permission denied for selected report'
+                            : 'Report service unavailable'
+                    }
+                    description={detailError.message}
+                    actionLabel={detailError.kind === 'service_unavailable' ? 'Retry' : undefined}
+                    onAction={
+                        detailError.kind === 'service_unavailable'
+                            ? () => setRetryNonce(n => n + 1)
+                            : undefined
+                    }
+                />
+            ) : isLoadingDetail ? (
+                <ScreenState
+                    kind="loading"
+                    title="Loading inspection report..."
+                    description="Fetching findings, evidence images, and compliance metadata."
+                />
+            ) : !report ? (
+                <ScreenState
+                    kind={visibleInspections.length === 0 ? 'empty' : 'no_results'}
+                    title={
+                        visibleInspections.length === 0
+                            ? 'No reports available'
+                            : 'No reports match your filter'
+                    }
+                    description={
+                        visibleInspections.length === 0
+                            ? 'No inspections are currently available within your access scope.'
+                            : `No reports match "${searchQuery}".`
+                    }
+                    actionLabel={searchQuery ? 'Clear filter' : undefined}
+                    onAction={searchQuery ? () => setSearchQuery('') : undefined}
+                />
             ) : (
                 <article className="report-document space-y-5 rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-8">
                     <header className="border-b border-slate-200 pb-5">

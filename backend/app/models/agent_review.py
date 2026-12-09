@@ -429,6 +429,13 @@ class Review(Base, UUIDMixin):
         nullable=True,
         index=True,
     )
+    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sites.site_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+        doc="Site ownership for multi-site review isolation",
+    )
     original_value: Mapped[Dict[str, Any]] = mapped_column(
         JSON, nullable=False, doc="Original model output"
     )
@@ -456,6 +463,12 @@ class Review(Base, UUIDMixin):
 
     # Relationships
     reviewer: Mapped["User"] = relationship("User", back_populates="reviews")
+    inspection: Mapped[Optional["Inspection"]] = relationship(
+        "Inspection", foreign_keys=[inspection_id]
+    )
+    site: Mapped[Optional["Site"]] = relationship(
+        "Site", back_populates="reviews", foreign_keys=[site_id]
+    )
 
 
 class Ticket(Base):
@@ -486,6 +499,13 @@ class Ticket(Base):
         ForeignKey("inspections.inspection_id", ondelete="CASCADE"),
         nullable=True,
         index=True,
+    )
+    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sites.site_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+        doc="Site ownership for multi-site review isolation",
     )
     title: Mapped[Optional[str]] = mapped_column(
         String(255), nullable=True, default="", doc="Ticket title"

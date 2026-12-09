@@ -13,7 +13,7 @@ from app.models.inspections_media import Inspection
 from app.models.knowledge_compliance import Extraction, Finding, Rule
 from app.models.system import Report
 from app.models.users_sites import Site, SiteMembership, User
-from app.schemas.reports import ReportGenerateRequest, ReportResponse
+from app.schemas.reports import CrossSiteSummaryResponse, ReportGenerateRequest, ReportResponse
 
 settings = get_settings()
 
@@ -122,7 +122,7 @@ class ReportService:
                 "finding_id": str(f.id),
                 "media_id": str(f.media_id) if f.media_id else None,
                 "media_path": src_media.path if src_media else None,
-                "annotated_path": src_meta.get("annotated_path"),
+                "annotated_path": (src_media.annotated_path if src_media else None) or src_meta.get("annotated_path"),
                 "site_id": str(src_media.site_id) if (src_media and src_media.site_id) else str(inspection.site_id),
                 "uploaded_by": str(src_media.uploaded_by) if (src_media and src_media.uploaded_by) else None,
                 "captured_at": src_meta.get("captured_at") or (
@@ -139,6 +139,20 @@ class ReportService:
                 "reasoning": f.reasoning or "",
                 "description": f.reasoning or (rule.description if rule else "") or "",
             })
+
+        evidence_images = []
+        for m in (inspection.media_items or []):
+            if str(m.type or "").lower() in ("image", "photo"):
+                m_meta = dict(m.metadata_json) if isinstance(m.metadata_json, dict) else {}
+                ann = m.annotated_path or m_meta.get("annotated_path")
+                evidence_images.append({
+                    "media_id": str(m.id),
+                    "filename": m.filename or Path(str(ann or m.path or "evidence.jpg")).name,
+                    "media_path": m.path,
+                    "annotated_path": ann,
+                    "is_annotated": bool(ann),
+                    "caption": f"Uploaded {m.filename or 'site photo'}" + (" (YOLO Annotated)" if ann else ""),
+                })
 
         import sys
         root_dir = Path(__file__).resolve().parent.parent.parent.parent
@@ -176,6 +190,7 @@ class ReportService:
                 "document_extractions": document_extractions,
                 "tickets": tickets_detail,
                 "recommended_actions": recommended_actions,
+                "evidence_images": evidence_images,
             }
             export_report_to_pdf(pdf_payload, report_file_path)
         elif target_format == "html":
@@ -265,6 +280,7 @@ class ReportService:
 
         report = Report(
             inspection_id=payload.inspection_id,
+            site_id=inspection.site_id,
             format=target_format,
             file_path=str(report_file_path),
             file_size_bytes=file_size,
@@ -283,11 +299,13 @@ class ReportService:
         *,
         current_user: Optional[User] = None,
         inspection_id: Optional[uuid.UUID] = None,
+        site_id: Optional[uuid.UUID] = None,
         limit: int = 50,
         offset: int = 0,
     ) -> Tuple[List[ReportResponse], int]:
         """List generated reports scoped to permitted sites for non-privileged users."""
         query = db.query(Report)
+        joined_insp = False
         if current_user is not None and (current_user.role or "").lower() not in ("admin", "manager", "supervisor"):
             member_site_ids = [
                 row[0]
@@ -295,9 +313,21 @@ class ReportService:
                 .filter(SiteMembership.user_id == current_user.id)
                 .all()
             ]
-            query = query.join(Inspection, Report.inspection_id == Inspection.id).filter(
-                Inspection.site_id.in_(member_site_ids) if member_site_ids else False
+            query = query.join(Inspection, Report.inspection_id == Inspection.id)
+            joined_insp = True
+            from sqlalchemy import func
+
+            query = query.filter(
+                func.coalesce(Report.site_id, Inspection.site_id).in_(member_site_ids)
+                if member_site_ids
+                else False
             )
+        if site_id:
+            if not joined_insp:
+                query = query.outerjoin(Inspection, Report.inspection_id == Inspection.id)
+            from sqlalchemy import func
+
+            query = query.filter(func.coalesce(Report.site_id, Inspection.site_id) == site_id)
         if inspection_id:
             query = query.filter(Report.inspection_id == inspection_id)
 
@@ -313,10 +343,76 @@ class ReportService:
         report = db.query(Report).filter(Report.id == report_id).first()
         if not report:
             raise NotFoundError(message=f"Report '{report_id}' not found.")
-        if current_user is not None and report.inspection_id is not None:
+        if current_user is not None:
             from app.api.deps import verify_site_access
 
-            inspection = db.query(Inspection).filter(Inspection.id == report.inspection_id).first()
-            if inspection is not None:
-                verify_site_access(inspection.site_id, current_user, db)
+            site_id = report.site_id
+            if site_id is None and report.inspection_id is not None:
+                inspection = db.query(Inspection).filter(Inspection.id == report.inspection_id).first()
+                site_id = inspection.site_id if inspection is not None else None
+            if site_id is not None:
+                verify_site_access(site_id, current_user, db)
         return ReportResponse.model_validate(report)
+
+    @classmethod
+    def get_cross_site_summary(
+        cls,
+        db: Session,
+        current_user: Optional[User] = None,
+        limit_inspections: int = 20,
+    ) -> CrossSiteSummaryResponse:
+        """Compile a DB-grounded cross-site operations summary across recent inspections."""
+        import sys
+
+        repo_root = str(Path(__file__).resolve().parents[3])
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from genai.summarisation.cross_site_summary import summarize_inspection_records
+
+        insp_q = db.query(Inspection, Site.name).join(Site, Inspection.site_id == Site.id)
+        if current_user is not None and (current_user.role or "").lower() not in ("admin", "manager", "supervisor"):
+            member_site_ids = [
+                row[0]
+                for row in db.query(SiteMembership.site_id)
+                .filter(SiteMembership.user_id == current_user.id)
+                .all()
+            ]
+            insp_q = insp_q.filter(Inspection.site_id.in_(member_site_ids) if member_site_ids else False)
+
+        insp_rows = insp_q.order_by(Inspection.created_at.desc()).limit(limit_inspections).all()
+        if not insp_rows:
+            return CrossSiteSummaryResponse(success=False, error="No inspections found in database.")
+
+        inspections_data = [
+            {
+                "id": str(insp.id),
+                "created_at": insp.created_at.isoformat() if insp.created_at else "",
+                "status": insp.status,
+                "site_id": str(insp.site_id),
+                "site_name": site_name,
+            }
+            for insp, site_name in insp_rows
+        ]
+        insp_ids = [insp.id for insp, _ in insp_rows]
+        finding_rows = (
+            db.query(Finding, Rule, Site.name)
+            .outerjoin(Rule, Finding.rule_id == Rule.id)
+            .join(Inspection, Finding.inspection_id == Inspection.id)
+            .join(Site, Inspection.site_id == Site.id)
+            .filter(Finding.inspection_id.in_(insp_ids))
+            .all()
+        )
+        findings_data = [
+            {
+                "id": str(f.id),
+                "inspection_id": str(f.inspection_id),
+                "status": f.status,
+                "rule_id": str(f.rule_id) if f.rule_id else None,
+                "rule_name": (r.name if r is not None else None) or f.title or "Compliance Check",
+                "policy_ref": (r.policy_ref if r is not None else None) or "Site Standard",
+                "site_name": site_name,
+            }
+            for f, r, site_name in finding_rows
+        ]
+        result = summarize_inspection_records(inspections_data, findings_data)
+        return CrossSiteSummaryResponse(**result)

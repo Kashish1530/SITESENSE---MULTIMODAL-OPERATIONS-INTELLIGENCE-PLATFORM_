@@ -295,6 +295,9 @@ class Media(Base):
 
     # Relationships
     inspection: Mapped["Inspection"] = relationship("Inspection", back_populates="media_items")
+    site: Mapped[Optional["Site"]] = relationship(
+        "Site", back_populates="media_items", foreign_keys=[site_id]
+    )
     detections: Mapped[List["Detection"]] = relationship(
         "Detection", back_populates="media", cascade="all, delete-orphan"
     )

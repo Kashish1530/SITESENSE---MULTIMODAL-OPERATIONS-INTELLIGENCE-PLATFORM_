@@ -6,6 +6,8 @@ import type {
     InspectionRecord,
 } from '../../inspections/types'
 import { getCompletedTasks } from '../../inspections/taskUtils'
+import ScreenState from '../common/ScreenState'
+import { useUiState } from '../../contexts/UiStateContext'
 
 type Props = {
     currentUser: DemoUser
@@ -38,9 +40,29 @@ export default function MyHistory({
         inspections,
         currentUser.id,
     )
+    const { mode: uiStateMode, resetMode } = useUiState()
 
     return (
         <div className="space-y-6">
+            {uiStateMode !== 'normal' ? (
+                <ScreenState
+                    kind={uiStateMode}
+                    title={
+                        uiStateMode === 'loading'
+                            ? 'Loading completed inspection history...'
+                            : uiStateMode === 'empty'
+                              ? 'No completed tasks yet'
+                              : uiStateMode === 'no_results'
+                                ? 'No completed history matches filter'
+                                : uiStateMode === 'service_unavailable'
+                                  ? 'Inspection history service unavailable'
+                                  : 'History view permission denied'
+                    }
+                    actionLabel="Return to live view"
+                    onAction={resetMode}
+                />
+            ) : (
+            <>
             <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-4">
                 <div className="rounded-lg bg-green-50 p-2 text-green-600">
                     <CalendarCheck className="h-5 w-5" />
@@ -156,6 +178,8 @@ export default function MyHistory({
             <p className="text-xs text-slate-400">
                 Demo history is stored in app memory and resets when the app is reloaded.
             </p>
+            </>
+            )}
         </div>
     )
 }

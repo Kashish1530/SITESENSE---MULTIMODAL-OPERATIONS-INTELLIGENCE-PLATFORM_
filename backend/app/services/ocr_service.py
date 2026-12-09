@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
+from app.core.tracing import trace_span
 from app.models.inspections_media import Inspection, Media
 from app.models.site_text_intelligence import (
     SiteTextComplianceCheck,
@@ -132,28 +133,43 @@ class OCRService:
             inspection = db.query(Inspection).filter(Inspection.id == media.inspection_id).first()
             resolved_site_id = str(inspection.site_id) if inspection else "SITE-DEFAULT"
 
-        engine = cls._get_engine()
-        extractor = cls._get_extractor()
+        with trace_span(
+            "ocr",
+            "ocr.process_annotated_image",
+            {"media_id": str(media.id), "site_id": str(resolved_site_id)},
+        ) as ocr_span:
+            engine = cls._get_engine()
+            extractor = cls._get_extractor()
 
-        # 1. Run OCR on the YOLO-annotated image
-        ocr_response = engine.process_image(annotated_image_path, save_outputs=False)
-        raw_full_text = ocr_response.full_text if ocr_response.success else ""
+            # 1. Run OCR on the YOLO-annotated image
+            with trace_span("ocr", "ocr.paddle_ocr_engine") as eng_span:
+                ocr_response = engine.process_image(annotated_image_path, save_outputs=False)
+                raw_full_text = ocr_response.full_text if ocr_response.success else ""
+                if eng_span is not None:
+                    eng_span.set_attribute("backend", getattr(engine, "_backend", "paddleocr"))
+                    eng_span.set_attribute("success", bool(ocr_response.success))
+                    eng_span.set_attribute("text_len", len(raw_full_text))
 
-        # 1b. Translate non-English text to English
-        translation = cls._translate_to_english(raw_full_text)
-        translated_text = translation["translated_text"]
-        is_translated = translation["is_translated"]
-        detected_lang = translation["detected_lang"]
+            # 1b. Translate non-English text to English
+            with trace_span("ocr", "ocr.translate_to_english"):
+                translation = cls._translate_to_english(raw_full_text)
+            translated_text = translation["translated_text"]
+            is_translated = translation["is_translated"]
+            detected_lang = translation["detected_lang"]
 
-        # 2. Build Site Intelligence JSON report (include translated text if non-English)
-        media_label = media.filename or os.path.basename(annotated_image_path)
-        intel_report = extractor.analyze(
-            media_name=media_label,
-            ocr_results=ocr_response.extracted_text if ocr_response.success else [],
-            full_text=translated_text if is_translated and translated_text else raw_full_text,
-            processing_time_ms=ocr_response.processing_time_ms,
-            site_id=resolved_site_id,
-        )
+            # 2. Build Site Intelligence JSON report (include translated text if non-English)
+            media_label = media.filename or os.path.basename(annotated_image_path)
+            with trace_span("ocr", "ocr.site_intelligence"):
+                intel_report = extractor.analyze(
+                    media_name=media_label,
+                    ocr_results=ocr_response.extracted_text if ocr_response.success else [],
+                    full_text=translated_text if is_translated and translated_text else raw_full_text,
+                    processing_time_ms=ocr_response.processing_time_ms,
+                    site_id=resolved_site_id,
+                )
+            if ocr_span is not None:
+                ocr_span.set_attribute("is_translated", bool(is_translated))
+                ocr_span.set_attribute("detected_language", detected_lang)
         intel_report.inspection_id = str(media.inspection_id)
 
         report_json = intel_report.model_dump(mode="json")
@@ -275,6 +291,21 @@ class OCRService:
 
         db.commit()
         db.refresh(report_row)
+
+        if intel_report.review_queue_items and media.inspection_id:
+            try:
+                from app.services.notification_service import NotificationService
+
+                NotificationService.notify_item_awaiting_review(
+                    db,
+                    inspection_id=media.inspection_id,
+                    site_id=resolved_site_id,
+                    items_count=len(intel_report.review_queue_items),
+                    low_conf_extractions=len(intel_report.review_queue_items),
+                    detail_note="low-confidence OCR field extraction",
+                )
+            except Exception:
+                pass
 
         logger.info(
             "OCR persisted for media=%s report_id=%s (entities=%d, review=%d, checks=%d)",

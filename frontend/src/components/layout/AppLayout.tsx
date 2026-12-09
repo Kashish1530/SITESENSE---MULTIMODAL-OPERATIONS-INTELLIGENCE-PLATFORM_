@@ -1,9 +1,10 @@
 
 import { useState } from 'react'
-import { Eye, X } from 'lucide-react'
+import { AlertTriangle, Eye, RotateCcw, X } from 'lucide-react'
 import Sidebar from './Sidebar'
 import Header from './Header'
 import type { DemoUser } from '../../data/users'
+import { UI_STATE_LABELS, useUiState } from '../../contexts/UiStateContext'
 
 type AppLayoutProps = {
     children: React.ReactNode
@@ -32,6 +33,7 @@ export default function AppLayout({
     const isReviewer = currentUser.role === 'reviewer'
     const isManager = currentUser.role === 'manager'
     const isFieldSupervisor = currentUser.role === 'employee'
+    const { mode: uiStateMode, resetMode } = useUiState()
 
     return (
         <div className={`relative h-screen overflow-hidden lg:flex ${isAdmin ? 'bg-[#f4f6fc]' : isReviewer ? 'bg-[#fdf9f4]' : isManager ? 'bg-[#eef4fc]' : 'bg-[#f4f7f6]'}`}>
@@ -50,6 +52,29 @@ export default function AppLayout({
             />
 
             <div className="relative z-10 flex h-screen min-w-0 flex-1 flex-col overflow-hidden">
+                {uiStateMode !== 'normal' && (
+                    <div
+                        role="status"
+                        className="shrink-0 flex flex-wrap items-center justify-between gap-3 border-b border-indigo-200 bg-indigo-50 px-4 py-2 sm:px-6"
+                    >
+                        <div className="flex items-center gap-2 text-xs text-indigo-900">
+                            <AlertTriangle size={15} className="text-indigo-700" />
+                            <span>
+                                Non-happy state preview active:{' '}
+                                <strong>{UI_STATE_LABELS[uiStateMode]}</strong>
+                            </span>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={resetMode}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-white px-2.5 py-1 text-xs font-semibold text-indigo-900 transition hover:bg-indigo-100"
+                        >
+                            <RotateCcw size={13} />
+                            Return to live view
+                        </button>
+                    </div>
+                )}
+
                 {isPreviewMode && (
                     <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 border-b border-amber-200 bg-amber-50 px-4 py-3 sm:px-6">
                         <div className="flex items-center gap-3">

@@ -32,6 +32,8 @@ import {
 import { formatFileSize } from '../../inspections/uploadAdapter'
 
 import MetricCard from '../dashboard/MetricCard'
+import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
+import { useUiState } from '../../contexts/UiStateContext'
 import LineChart from '../analytics/LineChart'
 import DonutChart from '../analytics/DonutChart'
 import BarChart from '../analytics/BarChart'
@@ -137,6 +139,8 @@ function InspectionDashboard({
     const [inspectionsToDelete, setInspectionsToDelete] = useState<InspectionRecord[]>([])
     const [isDeletingInspection, setIsDeletingInspection] = useState(false)
     const [deleteInspectionError, setDeleteInspectionError] = useState<string | null>(null)
+    const [sitesError, setSitesError] = useState<ClassifiedApiError | null>(null)
+    const { mode: uiStateMode, resetMode } = useUiState()
 
     const isTestRuntime =
         Boolean((import.meta as any).env?.VITEST) ||
@@ -474,13 +478,23 @@ function InspectionDashboard({
     useEffect(() => {
         if (!getStoredAccessToken()) return
         let mounted = true
+        setSitesError(null)
         getSitesApi()
             .then(sites => {
                 if (mounted && sites && sites.length > 0) {
                     setRemoteSites(sites)
                 }
             })
-            .catch(() => {})
+            .catch(err => {
+                if (mounted) {
+                    setSitesError(
+                        classifyApiError(
+                            err,
+                            'Site directory service is temporarily unavailable.',
+                        ),
+                    )
+                }
+            })
         return () => {
             mounted = false
         }
@@ -822,9 +836,26 @@ function InspectionDashboard({
                             <tr>
                                 <td
                                     colSpan={isAdmin ? 7 : 6}
-                                    className="px-5 py-10 text-center text-slate-400"
+                                    className="p-4"
                                 >
-                                    No inspections found.
+                                    <ScreenState
+                                        kind={visibleInspections.length === 0 ? 'empty' : 'no_results'}
+                                        compact
+                                        title={
+                                            visibleInspections.length === 0
+                                                ? 'No inspections recorded yet.'
+                                                : 'No inspections found.'
+                                        }
+                                        actionLabel={
+                                            search || statusFilter !== 'All'
+                                                ? 'Clear filters'
+                                                : undefined
+                                        }
+                                        onAction={() => {
+                                            setSearch('')
+                                            setStatusFilter('All')
+                                        }}
+                                    />
                                 </td>
                             </tr>
                         )}
@@ -847,8 +878,56 @@ function InspectionDashboard({
         )
     }
 
+    if (uiStateMode !== 'normal') {
+        return (
+            <div className="space-y-6">
+                <h1 className="text-2xl font-bold text-slate-900">
+                    Inspections
+                </h1>
+                <ScreenState
+                    kind={uiStateMode}
+                    title={
+                        uiStateMode === 'loading'
+                            ? 'Loading inspections, findings, and telemetry...'
+                            : uiStateMode === 'empty'
+                              ? 'No inspections recorded yet'
+                              : uiStateMode === 'no_results'
+                                ? 'No inspections match search or status filter'
+                                : uiStateMode === 'service_unavailable'
+                                  ? 'Inspection service unavailable'
+                                  : 'Inspection workspace permission denied'
+                    }
+                    actionLabel={
+                        uiStateMode === 'no_results'
+                            ? 'Clear filters'
+                            : uiStateMode === 'service_unavailable'
+                              ? 'Retry'
+                              : 'Return to live view'
+                    }
+                    onAction={() => {
+                        setSearch('')
+                        setStatusFilter('All')
+                        resetMode()
+                    }}
+                />
+            </div>
+        )
+    }
+
     return (
         <div className="space-y-6">
+            {sitesError && (
+                <ScreenState
+                    kind={sitesError.kind}
+                    compact
+                    title={
+                        sitesError.kind === 'permission_denied'
+                            ? 'Permission denied for site directory'
+                            : 'Site directory service unavailable'
+                    }
+                    description={sitesError.message}
+                />
+            )}
             {canManage && (
                 <div className="flex justify-end">
                     <button

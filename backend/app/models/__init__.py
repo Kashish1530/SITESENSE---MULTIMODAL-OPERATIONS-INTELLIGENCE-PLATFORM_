@@ -13,6 +13,7 @@ from app.models.account_setup import AccountSetupToken
 
 # Group A: User and site management
 from app.models.users_sites import (
+    Company,
     RefreshToken,
     Site,
     SiteMembership,
@@ -75,6 +76,7 @@ __all__ = [
     "UUIDMixin",
     "TimestampMixin",
     # Group A
+    "Company",
     "User",
     "Site",
     "SiteMembership",

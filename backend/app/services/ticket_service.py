@@ -2,15 +2,25 @@ from datetime import datetime, timezone
 from typing import List, Optional, Tuple
 import uuid
 from sqlalchemy.orm import Session
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 from app.models.agent_review import Ticket
 from app.models.knowledge_compliance import Finding
 from app.models.users_sites import User
 from app.schemas.tickets import TicketCreate, TicketResponse
 
+_FAILED_FINDING_STATUSES = {"fail", "failed", "non_compliant", "non-compliant", "violation"}
+_APPROVER_ROLES = {"admin", "manager", "supervisor"}
+
 
 class TicketService:
     """Service encapsulating database queries for Remediation Tickets."""
+
+    @staticmethod
+    def _to_response(ticket: Ticket) -> TicketResponse:
+        resp = TicketResponse.model_validate(ticket)
+        if ticket.approver is not None:
+            resp.approver_name = getattr(ticket.approver, "full_name", None) or getattr(ticket.approver, "email", None)
+        return resp
 
     @classmethod
     def list_tickets(
@@ -34,7 +44,7 @@ class TicketService:
 
         total = query.count()
         tickets = query.order_by(Ticket.created_at.desc()).offset(offset).limit(limit).all()
-        return [TicketResponse.model_validate(t) for t in tickets], total
+        return [cls._to_response(t) for t in tickets], total
 
     @classmethod
     def create_ticket(
@@ -45,6 +55,17 @@ class TicketService:
         if not finding:
             raise NotFoundError(message=f"Finding '{payload.finding_id}' not found.")
 
+        is_agent_proposal = bool(payload.proposed_by_agent)
+        if is_agent_proposal:
+            finding_status = str(finding.status or "").strip().lower()
+            if finding_status not in _FAILED_FINDING_STATUSES:
+                raise BadRequestError(
+                    message=(
+                        f"Cannot propose ticket from finding '{finding.id}' with status '{finding_status}'. "
+                        "Tickets can only be proposed from failed/non-compliant findings."
+                    )
+                )
+
         inspection_id = payload.inspection_id or finding.inspection_id
 
         ticket = Ticket(
@@ -53,11 +74,11 @@ class TicketService:
             title=payload.title,
             description=payload.description,
             priority=payload.priority or "medium",
-            status="proposed" if payload.proposed_by_agent else "approved",
-            proposed_by_agent=payload.proposed_by_agent or False,
+            status="proposed" if is_agent_proposal else "approved",
+            proposed_by_agent=is_agent_proposal,
             created_by=current_user.id,
-            approved_by=current_user.id if not payload.proposed_by_agent else None,
-            approved_at=datetime.now(timezone.utc) if not payload.proposed_by_agent else None,
+            approved_by=current_user.id if not is_agent_proposal else None,
+            approved_at=datetime.now(timezone.utc) if not is_agent_proposal else None,
         )
         db.add(ticket)
         db.flush()
@@ -80,7 +101,27 @@ class TicketService:
         )
         db.commit()
         db.refresh(ticket)
-        return TicketResponse.model_validate(ticket)
+
+        if is_agent_proposal:
+            try:
+                from app.models.inspections_media import Inspection
+                from app.services.notification_service import NotificationService
+
+                site_id = None
+                if ticket.inspection_id:
+                    insp_row = db.query(Inspection).filter(Inspection.id == ticket.inspection_id).first()
+                    site_id = insp_row.site_id if insp_row else None
+                NotificationService.notify_approval_required(
+                    db,
+                    ticket_id=ticket.id,
+                    title_summary=ticket.title or "Remediation Ticket",
+                    inspection_id=ticket.inspection_id,
+                    site_id=site_id,
+                )
+            except Exception:
+                pass
+
+        return cls._to_response(ticket)
 
     @classmethod
     def approve_or_reject_ticket(
@@ -93,11 +134,22 @@ class TicketService:
         resolution_notes: Optional[str] = None,
     ) -> TicketResponse:
         """Human manager approval gate for AI-proposed tickets."""
+        approver_role = str(approver.role or "").strip().lower()
+        if approver_role not in _APPROVER_ROLES:
+            raise ForbiddenError(
+                message=f"Role '{approver.role}' is not permitted to approve or reject tickets."
+            )
+
         ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
         if not ticket:
             raise NotFoundError(message=f"Ticket '{ticket_id}' not found.")
 
-        previous_status = ticket.status
+        previous_status = str(ticket.status or "").strip().lower()
+        if previous_status not in ("proposed", "pending"):
+            raise ConflictError(
+                message=f"Ticket '{ticket_id}' is already '{previous_status}' and cannot be modified by the approval gate."
+            )
+
         ticket.status = "approved" if approved else "rejected"
         ticket.approved_by = approver.id
         ticket.approved_at = datetime.now(timezone.utc)
@@ -119,10 +171,13 @@ class TicketService:
                 "finding_id": str(ticket.finding_id),
                 "inspection_id": str(ticket.inspection_id),
                 "title": ticket.title,
+                "approver_id": str(approver.id),
+                "approver_name": getattr(approver, "full_name", None) or approver.email,
+                "approver_role": approver_role,
                 "proposed_by_agent": bool(ticket.proposed_by_agent),
                 "resolution_notes": resolution_notes,
             },
         )
         db.commit()
         db.refresh(ticket)
-        return TicketResponse.model_validate(ticket)
+        return cls._to_response(ticket)

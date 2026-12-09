@@ -19,6 +19,8 @@ import {
   Layers,
 } from 'lucide-react'
 import type { DemoSite, DemoUser } from '../../data/users'
+import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
+import { useUiState } from '../../contexts/UiStateContext'
 import {
   API_BASE_URL,
   getPoliciesApi,
@@ -66,8 +68,10 @@ export default function PolicyManagementPage({ currentUser }: Props) {
   const [policies, setPolicies] = useState<PolicyItem[]>([])
   const [sites, setSites] = useState<DemoSite[]>([])
   const [isLoading, setIsLoading] = useState(true)
+  const [fetchErrorState, setFetchErrorState] = useState<ClassifiedApiError | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedSiteFilter, setSelectedSiteFilter] = useState('all')
+  const { mode: uiStateMode, resetMode } = useUiState()
 
   // Document Reader Modal State
   const [selectedDocForView, setSelectedDocForView] = useState<PolicyItem | null>(null)
@@ -105,6 +109,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
 
   const loadData = async () => {
     setIsLoading(true)
+    setFetchErrorState(null)
     try {
       const [polData, siteData] = await Promise.all([
         getPoliciesApi(),
@@ -137,6 +142,12 @@ export default function PolicyManagementPage({ currentUser }: Props) {
     } catch (err) {
       console.warn('Backend policy fetch failed:', err)
       setPolicies([])
+      setFetchErrorState(
+        classifyApiError(
+          err,
+          'Unable to load policy documents from the SiteSense backend.',
+        ),
+      )
     } finally {
       setIsLoading(false)
     }
@@ -615,24 +626,88 @@ export default function PolicyManagementPage({ currentUser }: Props) {
           </div>
         </div>
 
-        {isLoading ? (
-          <div className="flex min-h-[220px] flex-col items-center justify-center p-8 text-center">
-            <Loader2 className="h-8 w-8 animate-spin text-blue-600" />
-            <p className="mt-3 text-sm text-slate-500">Loading uploaded policy documents...</p>
+        {uiStateMode !== 'normal' ? (
+          <div className="p-6">
+            <ScreenState
+              kind={uiStateMode}
+              title={
+                uiStateMode === 'loading'
+                  ? 'Indexing and loading policy handbooks...'
+                  : uiStateMode === 'empty'
+                    ? 'No policy documents uploaded yet'
+                    : uiStateMode === 'no_results'
+                      ? 'No policy documents match your search'
+                      : uiStateMode === 'service_unavailable'
+                        ? 'Policy knowledge service unavailable'
+                        : 'Policy access permission denied'
+              }
+              actionLabel={
+                uiStateMode === 'no_results'
+                  ? 'Clear filters'
+                  : uiStateMode === 'service_unavailable'
+                    ? 'Retry'
+                    : 'Return to live view'
+              }
+              onAction={() => {
+                setSearchQuery('')
+                setSelectedSiteFilter('all')
+                resetMode()
+                if (uiStateMode === 'service_unavailable') void loadData()
+              }}
+            />
+          </div>
+        ) : fetchErrorState ? (
+          <div className="p-6">
+            <ScreenState
+              kind={fetchErrorState.kind}
+              title={
+                fetchErrorState.kind === 'permission_denied'
+                  ? 'Permission denied for policy documents'
+                  : 'Policy service unavailable'
+              }
+              description={fetchErrorState.message}
+              actionLabel={
+                fetchErrorState.kind === 'service_unavailable' ? 'Retry' : undefined
+              }
+              onAction={
+                fetchErrorState.kind === 'service_unavailable' ? loadData : undefined
+              }
+            />
+          </div>
+        ) : isLoading ? (
+          <div className="p-6">
+            <ScreenState
+              kind="loading"
+              title="Loading uploaded policy documents..."
+              description="Fetching authoritative standards and indexed vector clauses."
+            />
           </div>
         ) : filteredPolicies.length === 0 ? (
-          <div className="flex min-h-[240px] flex-col items-center justify-center p-8 text-center">
-            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-50 text-blue-600 dark:bg-blue-950/40 dark:text-blue-400">
-              <FileText className="h-7 w-7" />
-            </div>
-            <h3 className="mt-4 text-base font-semibold text-slate-900 dark:text-white">
-              No policy documents match your criteria
-            </h3>
-            <p className="mt-1 max-w-md text-sm text-slate-500 dark:text-slate-400">
-              {searchQuery
-                ? `No documents matching "${searchQuery}". Clear your search or upload a new policy.`
-                : 'Upload your company safety manual or warehouse standards using the top-right button to begin.'}
-            </p>
+          <div className="p-6">
+            <ScreenState
+              kind={policies.length === 0 ? 'empty' : 'no_results'}
+              title={
+                policies.length === 0
+                  ? 'No policy documents uploaded yet'
+                  : 'No policy documents match your criteria'
+              }
+              description={
+                searchQuery || selectedSiteFilter !== 'all'
+                  ? 'Clear your search query or facility filter to view available standards.'
+                  : 'Upload your company safety manual or warehouse standards using the top-right button to begin.'
+              }
+              actionLabel={
+                searchQuery || selectedSiteFilter !== 'all' ? 'Clear filters' : undefined
+              }
+              onAction={
+                searchQuery || selectedSiteFilter !== 'all'
+                  ? () => {
+                      setSearchQuery('')
+                      setSelectedSiteFilter('all')
+                    }
+                  : undefined
+              }
+            />
           </div>
         ) : (
           <div className="overflow-x-auto">

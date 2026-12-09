@@ -138,3 +138,48 @@ def verify_site_access(site_id: uuid.UUID, user: User, db: Session) -> bool:
         )
 
     return True
+
+
+def rate_limit_dependency(
+    bucket: str,
+    limit_setting_attr: str,
+    quota_setting_attr: Optional[str] = None,
+):
+    """FastAPI dependency factory enforcing per-user, per-endpoint limits and daily quotas."""
+
+    def _dependency(
+        request: Request,
+        current_user: User = Depends(get_current_user),
+    ) -> User:
+        from app.services.rate_limit_service import RateLimitService
+
+        active_settings = get_settings()
+        limit_val = int(getattr(active_settings, limit_setting_attr))
+        quota_val = (
+            int(getattr(active_settings, quota_setting_attr))
+            if quota_setting_attr
+            else None
+        )
+        headers = RateLimitService.enforce(
+            user_key=f"user:{current_user.id}",
+            bucket=bucket,
+            limit=limit_val,
+            daily_quota=quota_val,
+            quota_bucket=bucket,
+            endpoint_label=f"{request.method} {request.url.path}",
+        )
+        request.state.rate_limit_headers = headers
+        return current_user
+
+    return _dependency
+
+
+limit_agent_requests = rate_limit_dependency(
+    "agent", "RATE_LIMIT_AGENT_PER_USER", "QUOTA_DAILY_AGENT_REQUESTS_PER_USER"
+)
+limit_upload_requests = rate_limit_dependency(
+    "upload", "RATE_LIMIT_UPLOAD_PER_USER", "QUOTA_DAILY_UPLOAD_FILES_PER_USER"
+)
+limit_report_requests = rate_limit_dependency(
+    "report", "RATE_LIMIT_REPORT_PER_USER"
+)

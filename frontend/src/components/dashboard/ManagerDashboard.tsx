@@ -41,6 +41,8 @@ import type {
     InspectionRecord,
 } from '../../inspections/types'
 import MetricCard from './MetricCard'
+import ScreenState from '../common/ScreenState'
+import { useUiState } from '../../contexts/UiStateContext'
 
 type ManagerDashboardProps = {
     currentUser: DemoUser
@@ -228,6 +230,7 @@ export default function ManagerDashboard({
     correctiveActions: propCorrectiveActions,
     onNavigate,
 }: ManagerDashboardProps) {
+<<<<<<< HEAD
     const hasToken = Boolean(getStoredAccessToken())
 
     const [selectedSiteId, setSelectedSiteId] = useState<string>('all')
@@ -603,6 +606,8 @@ export default function ManagerDashboard({
     }, [filteredInspections, findingsByInspection, activeLocalFindings])
 
     // Preserve existing Team Overview, My Employees, Team Tasks & Team Activity
+    const { mode: uiStateMode, resetMode } = useUiState()
+    const [taskStatusFilter, setTaskStatusFilter] = useState<'all' | 'In Progress' | 'Pending' | 'Review'>('all')
     const employees = users.filter(
         (user) =>
             user.role === 'employee' &&
@@ -826,6 +831,44 @@ export default function ManagerDashboard({
         },
     ]
 
+    const visibleTasks = tasks.filter(
+        t => taskStatusFilter === 'all' || t.status === taskStatusFilter,
+    )
+
+    if (uiStateMode !== 'normal') {
+        return (
+            <div className="space-y-6 pb-8">
+                <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
+                    Manager Workspace
+                </h1>
+                <ScreenState
+                    kind={uiStateMode}
+                    title={
+                        uiStateMode === 'loading'
+                            ? 'Loading team performance & task assignments...'
+                            : uiStateMode === 'empty'
+                              ? 'No team tasks or assignments yet'
+                              : uiStateMode === 'no_results'
+                                ? 'No team tasks match selected filter'
+                                : uiStateMode === 'service_unavailable'
+                                  ? 'Manager dashboard service unavailable'
+                                  : 'Manager workspace permission denied'
+                    }
+                    actionLabel={
+                        uiStateMode === 'no_results'
+                            ? 'Clear filter'
+                            : uiStateMode === 'service_unavailable'
+                              ? 'Retry'
+                              : 'Return to live view'
+                    }
+                    onAction={() => {
+                        setTaskStatusFilter('all')
+                        resetMode()
+                    }}
+                />
+            </div>
+        )
+    }
     return (
         <div className="space-y-6 pb-8">
             {/* Manager Dashboard Title Strip */}
@@ -1303,8 +1346,13 @@ export default function ManagerDashboard({
                         ))}
 
                         {employees.length === 0 && (
-                            <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-6 text-sm text-slate-500 sm:col-span-2 xl:col-span-3">
-                                No active employees are currently assigned to you.
+                            <div className="sm:col-span-2 xl:col-span-3">
+                                <ScreenState
+                                    kind="empty"
+                                    compact
+                                    title="No active employees assigned yet"
+                                    description="No active employees are currently assigned to your manager profile."
+                                />
                             </div>
                         )}
                     </div>
@@ -1313,16 +1361,29 @@ export default function ManagerDashboard({
                 {/* Tasks and Activity */}
                 <div className="grid grid-cols-1 gap-5 xl:grid-cols-3">
                     <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs xl:col-span-2">
-                        <div className="flex items-center gap-2 border-b border-slate-100 px-6 py-4">
-                            <ListTodo size={18} className="text-emerald-600" />
-                            <div>
-                                <h3 className="text-lg font-bold text-slate-900">
-                                    Team Tasks
-                                </h3>
-                                <p className="mt-0.5 text-xs text-slate-500">
-                                    Assigned operational and inspection tasks
-                                </p>
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-6 py-4">
+                            <div className="flex items-center gap-2">
+                                <ListTodo size={18} className="text-emerald-600" />
+                                <div>
+                                    <h3 className="text-lg font-bold text-slate-900">
+                                        Team Tasks
+                                    </h3>
+                                    <p className="mt-0.5 text-xs text-slate-500">
+                                        Assigned operational and inspection tasks
+                                    </p>
+                                </div>
                             </div>
+                            <select
+                                aria-label="Filter team tasks"
+                                value={taskStatusFilter}
+                                onChange={e => setTaskStatusFilter(e.target.value as any)}
+                                className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700"
+                            >
+                                <option value="all">All statuses</option>
+                                <option value="In Progress">In Progress</option>
+                                <option value="Pending">Pending</option>
+                                <option value="Review">Review</option>
+                            </select>
                         </div>
 
                         <div className="overflow-x-auto">
@@ -1336,7 +1397,19 @@ export default function ManagerDashboard({
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-100">
-                                    {tasks.map((task) => (
+                                    {visibleTasks.length === 0 ? (
+                                        <tr>
+                                            <td colSpan={4} className="p-4">
+                                                <ScreenState
+                                                    kind="no_results"
+                                                    compact
+                                                    actionLabel="Clear filter"
+                                                    onAction={() => setTaskStatusFilter('all')}
+                                                />
+                                            </td>
+                                        </tr>
+                                    ) : (
+                                        visibleTasks.map((task) => (
                                         <tr
                                             key={task.id}
                                             className="transition hover:bg-slate-50/70"

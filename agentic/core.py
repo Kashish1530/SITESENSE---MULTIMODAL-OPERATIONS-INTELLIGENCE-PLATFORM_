@@ -30,7 +30,23 @@ from app.config.settings import get_settings as _get_settings
 from agentic.tools import registry
 from agentic.tools.search_policies import has_indexed_knowledge_pdfs
 from agentic.router import route_query
-from agentic.guardrails import check_input_guardrail
+from agentic.guardrails import (
+    check_input_guardrail,
+    enforce_least_privilege_tool,
+    sanitize_untrusted_content,
+    validate_output_guardrail,
+)
+
+
+def _sanitize_nested_strings(value: Any) -> Any:
+    """Recursively neutralizes untrusted prompt-injection strings while preserving JSON structure."""
+    if isinstance(value, str):
+        return sanitize_untrusted_content(value, source="tool_output")
+    if isinstance(value, list):
+        return [_sanitize_nested_strings(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _sanitize_nested_strings(v) for k, v in value.items()}
+    return value
 from agentic.memory import memory
 from agentic.security import (
     ToolContext,
@@ -225,6 +241,7 @@ class SiteSenseAgent:
         question: str,
         session_id: str = "default_session",
         user_id: Optional[str] = None,
+        site_id: Optional[str] = None,
         has_image: bool = False,
         use_cache: bool = True,
         user_role: Optional[str] = "admin",
@@ -266,6 +283,7 @@ class SiteSenseAgent:
                         question=question,
                         session_id=session_id,
                         user_id=user_id,
+                        site_id=site_id,
                         has_image=has_image,
                         use_cache=use_cache,
                         user_role=user_role,
@@ -298,6 +316,7 @@ class SiteSenseAgent:
         question: str,
         session_id: str = "default_session",
         user_id: Optional[str] = None,
+        site_id: Optional[str] = None,
         has_image: bool = False,
         use_cache: bool = True,
         user_role: Optional[str] = "admin",
@@ -317,6 +336,7 @@ class SiteSenseAgent:
             question=question,
             session_id=session_id,
             user_id=user_id,
+            site_id=site_id,
             has_image=has_image,
             use_cache=use_cache,
             user_role=user_role,
@@ -337,6 +357,7 @@ class SiteSenseAgent:
         question: str,
         session_id: str = "default_session",
         user_id: Optional[str] = None,
+        site_id: Optional[str] = None,
         has_image: bool = False,
         use_cache: bool = True,
         user_role: Optional[str] = "admin",
@@ -461,40 +482,78 @@ class SiteSenseAgent:
 
         pdfs_available = has_indexed_knowledge_pdfs()
 
-        # Check GenAI Semantic / Exact Request Cache (Feature 3.10) — enforce authorization scope & active PDF check
+        # Load short-term conversation memory (hydrated from DB if restarted) & detect contextual follow-ups
+        session_history = memory.get_history(session_id)
+        is_followup = memory.is_followup_question(question, session_history)
+        effective_use_cache = bool(use_cache and not is_followup)
+
+        # Derive fail-closed tenant/site cache scope from verified ToolContext (Feature 3.10 + SEC)
         cache_scope = None
         if tool_context is not None and tool_context.authenticated:
             scoped_namespace = tool_context.cache_scope(require_company=True)
             if scoped_namespace:
                 cache_scope = f"{scoped_namespace}|image={int(bool(has_image))}"
-        if use_cache and cache_manager and cache_scope:
-            hit, cached_data, match_type = cache_manager.get(question, scope=cache_scope)
-            if hit and cached_data:
-                cached_route = cached_data.get("route", "cached")
-                if cached_route == "policy" and not pdfs_available:
-                    cached_data = None
-                elif cached_route != "database" or role_clean in allowed_db_roles:
-                    return {
-                        "answer": cached_data.get("answer", ""),
-                        "route": cached_route,
-                        "tools_called": cached_data.get("tools_called", []),
-                        "tokens": 0,
-                        "cost": 0.0,
-                        "latency": 0.002,
-                        "audit_run_id": cached_data.get("audit_run_id"),
-                        "cache_hit": True,
-                        "cache_match_type": match_type
-                    }
 
-        # Route query
+        # Check GenAI Semantic / Exact Request Cache (Feature 3.10) — enforce RBAC, active PDF check, tenant scope & follow-up bypass
+        query_embedding = None
+        if effective_use_cache and cache_manager and cache_scope and not has_image and image_path is None and image_bytes is None:
+            with trace_span("cache", "cache.lookup") as cache_span:
+                if hasattr(cache_manager, "embed_text"):
+                    query_embedding = cache_manager.embed_text(question)
+                    hit, cached_data, match_type = cache_manager.get(
+                        question, query_embedding=query_embedding, scope=cache_scope
+                    )
+                else:
+                    hit, cached_data, match_type = cache_manager.get(question, scope=cache_scope)
+                if cache_span is not None:
+                    cache_span.set_attribute("hit", bool(hit))
+                    cache_span.set_attribute("match_type", match_type)
+                if hit and cached_data:
+                    cached_route = cached_data.get("route", "cached")
+                    if cached_route == "policy" and not pdfs_available:
+                        cached_data = None
+                    elif cached_route != "database" or role_clean in allowed_db_roles:
+                        cached_answer = cached_data.get("answer", "")
+                        _emit({"type": "route", "route": cached_route})
+                        _emit_text_tokens(cached_answer)
+                        return {
+                            "answer": cached_answer,
+                            "route": cached_route,
+                            "tools_called": cached_data.get("tools_called", []),
+                            "tokens": 0,
+                            "cost": 0.0,
+                            "latency": 0.002,
+                            "audit_run_id": cached_data.get("audit_run_id"),
+                            "cache_hit": True,
+                            "cache_match_type": match_type
+                        }
+
+        # Route query (passing prior session turns so short follow-ups resolve topic/route)
         _emit({"type": "status", "stage": "routing", "label": "Classifying query route..."})
-        with trace_span("router", "agent.query_router", {"has_image": has_image}) as route_span:
-            routing = route_query(question, has_image=has_image, groq_api_key=self.api_key)
+        with trace_span("router", "agent.query_router", {"has_image": has_image, "history_turns": len(session_history) // 2}) as route_span:
+            routing = route_query(
+                question,
+                has_image=has_image,
+                groq_api_key=self.api_key,
+                history=session_history,
+            )
             route = routing.get("route", "general")
             if route_span is not None:
                 route_span.set_attribute("route", route)
                 route_span.set_attribute("confidence", routing.get("confidence"))
         _emit({"type": "route", "route": route})
+
+        # Load longer-term per-user & per-site operational memory context
+        with trace_span("memory", "memory.context_load", {"history_turns": len(session_history) // 2}) as mem_span:
+            long_term_block = memory.build_memory_context_block(
+                session_id=session_id,
+                user_id=user_id,
+                site_id=site_id,
+                question=question,
+            )
+            if mem_span is not None:
+                mem_span.set_attribute("has_long_term", bool(long_term_block))
+        memory_used = bool(session_history or long_term_block)
 
         is_db_query = route == "database" or any(kw in question.lower() for kw in db_keywords)
 
@@ -596,6 +655,14 @@ class SiteSenseAgent:
                         "arguments": {"query": question},
                         "result": {"found": True, "results": vqa_res["policy_citations"]},
                     })
+                memory.record_turn_context(
+                    session_id=session_id,
+                    user_id=user_id,
+                    site_id=site_id,
+                    question=question,
+                    answer=vqa_res["answer"],
+                    tools_called=vqa_tools,
+                )
                 run_id = (
                     log_agent_run_to_neon(
                         user_id, question, "multimodal", vqa_tools, 0, 0.0, elapsed,
@@ -680,6 +747,14 @@ class SiteSenseAgent:
 
             elapsed = time.time() - start_time
             _emit_text_tokens(answer)
+            memory.record_turn_context(
+                session_id=session_id,
+                user_id=user_id,
+                site_id=site_id,
+                question=question,
+                answer=answer,
+                tools_called=tools_called,
+            )
             run_id = log_agent_run_to_neon(
                 user_id, question, route, tools_called, 65, 0.0001, elapsed,
                 session_id=session_id, output=answer
@@ -691,13 +766,20 @@ class SiteSenseAgent:
                 "tokens": 65,
                 "cost": 0.0001,
                 "latency": round(elapsed, 3),
-                "audit_run_id": run_id
+                "audit_run_id": run_id,
+                "memory_used": memory_used,
             }
 
-        # Prepare context and tool schemas
+        # Prepare context and least-privilege tool schemas
         client = self.llm_client or Groq(api_key=self.api_key, timeout=run_timeout, max_retries=0)
-        schemas = registry.get_all_schemas()
+        schemas = [
+            s
+            for s in registry.get_all_schemas()
+            if enforce_least_privilege_tool(s.get("function", {}).get("name", ""), role_clean)[0]
+        ]
         system_prompt = AGENT_PROMPT
+        if long_term_block:
+            system_prompt += f"\n\n{long_term_block}"
         if not pdfs_available:
             schemas = [s for s in schemas if s.get("function", {}).get("name") != "search_policies"]
             system_prompt += (
@@ -713,7 +795,7 @@ class SiteSenseAgent:
         ]
 
         # Inject session history if any exists
-        messages.extend(memory.get_history(session_id))
+        messages.extend(session_history)
         messages.append({"role": "user", "content": question})
 
         iteration = 0
@@ -721,7 +803,7 @@ class SiteSenseAgent:
 
         # Main reasoning loop
         active_model = self.model_name
-        available_models = ["qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b"]
+        available_models = ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"]
         SYNTHESIS_SYSTEM_PROMPT = prompt_manager.get_prompt("agent_synthesis")
 
         def _synthesize_from_observations(instruction: str) -> str:
@@ -734,12 +816,19 @@ class SiteSenseAgent:
                 ],
                 default=str,
             )[:7500]
+            recent_history_text = "\n".join(
+                f"{m.get('role', 'user').capitalize()}: {str(m.get('content') or '')[:240]}"
+                for m in session_history[-4:]
+                if m.get("content")
+            )
             synth_messages = [
                 {"role": "system", "content": SYNTHESIS_SYSTEM_PROMPT},
                 {
                     "role": "user",
                     "content": (
-                        f"User question: {question}\n\n"
+                        (f"Recent session history:\n{recent_history_text}\n\n" if recent_history_text else "")
+                        + (f"{long_term_block}\n\n" if long_term_block else "")
+                        + f"User question: {question}\n\n"
                         f"Collected tool observations:\n{obs_payload}\n\n"
                         f"{instruction}"
                     ),
@@ -1060,11 +1149,12 @@ class SiteSenseAgent:
                     })
                     tool_t0 = time.perf_counter()
 
-                    # Check RBAC for query_database tool
-                    if fn_name == "query_database" and role_clean not in allowed_db_roles:
+                    # Enforce least-privilege tool RBAC (including query_database restriction)
+                    is_allowed_tool, deny_reason = enforce_least_privilege_tool(fn_name, role_clean)
+                    if not is_allowed_tool:
                         exec_result = {
                             "success": False,
-                            "error": f"Permission Denied: User role '{user_role}' is not authorized to execute database queries. Only Admin, Supervisor, and Super Admin can query the database."
+                            "error": deny_reason,
                         }
                     else:
                         # Execute tool via registry inside trace span
@@ -1080,7 +1170,12 @@ class SiteSenseAgent:
                                     tool_span.status = "error"
                                     tool_span.error = str(exec_result.get("error") or "Tool execution failed")
                     tool_latency_ms = round((time.perf_counter() - tool_t0) * 1000.0, 2)
-                    output_str = json.dumps(exec_result, default=str)
+                    safe_exec_result = (
+                        _sanitize_nested_strings(exec_result)
+                        if fn_name in ("search_policies", "review_extractions", "analyse_media")
+                        else exec_result
+                    )
+                    output_str = json.dumps(safe_exec_result, default=str)
                     tool_status = "success" if exec_result.get("success", True) else "error"
 
                     tool_trace.append({
@@ -1185,6 +1280,15 @@ class SiteSenseAgent:
             except Exception:
                 pass
 
+        # Validate outgoing response against secret/script leakage & stray markup
+        with trace_span("guardrail", "agent.output_guardrail") as out_guard_span:
+            out_clean, out_reason, safe_final_answer = validate_output_guardrail(final_answer)
+            final_answer = safe_final_answer
+            if out_guard_span is not None:
+                out_guard_span.set_attribute("passed", out_clean)
+                if not out_clean:
+                    out_guard_span.set_attribute("sanitized_reason", out_reason)
+
         # Emit progressive token events when final_answer wasn't already streamed live
         if not streamed_answer_live and final_answer:
             _emit_text_tokens(final_answer)
@@ -1193,9 +1297,15 @@ class SiteSenseAgent:
         cost = _current_cost()
         elapsed = time.time() - start_time
 
-        # Update session memory
-        memory.add_message(session_id, "user", question)
-        memory.add_message(session_id, "assistant", final_answer)
+        # Update short-term session memory and persistent per-user / per-site memory
+        memory.record_turn_context(
+            session_id=session_id,
+            user_id=user_id,
+            site_id=site_id,
+            question=question,
+            answer=final_answer,
+            tools_called=tool_trace,
+        )
 
         # Log to Neon DB
         run_id = (
@@ -1225,13 +1335,41 @@ class SiteSenseAgent:
             "max_cost_usd": run_max_cost,
             "timeout_seconds": run_timeout,
             "latency": round(elapsed, 3),
-            "audit_run_id": run_id
+            "audit_run_id": run_id,
+            "memory_used": memory_used,
         }
 
-        # Cache result in GenAI Semantic Cache (avoid caching empty-KB or unscoped responses)
-        if use_cache and cache_manager and cache_scope and final_answer and (pdfs_available or route not in ("policy", "hybrid")):
+        # Cache result in GenAI Semantic Cache (avoid caching contextual follow-ups, empty-KB, unscoped, or visual-attachment turns)
+        if (
+            effective_use_cache
+            and cache_manager
+            and cache_scope
+            and final_answer
+            and not has_image
+            and image_path is None
+            and image_bytes is None
+            and (pdfs_available or route not in ("policy", "hybrid"))
+        ):
             try:
-                cache_manager.put(question, result_payload, cost=cost, latency=elapsed, scope=cache_scope)
+                if hasattr(cache_manager, "embed_text"):
+                    if query_embedding is None:
+                        query_embedding = cache_manager.embed_text(question)
+                    cache_manager.put(
+                        question,
+                        result_payload,
+                        cost=cost,
+                        latency=elapsed,
+                        query_embedding=query_embedding,
+                        scope=cache_scope,
+                    )
+                else:
+                    cache_manager.put(
+                        question,
+                        result_payload,
+                        cost=cost,
+                        latency=elapsed,
+                        scope=cache_scope,
+                    )
             except Exception:
                 pass
 

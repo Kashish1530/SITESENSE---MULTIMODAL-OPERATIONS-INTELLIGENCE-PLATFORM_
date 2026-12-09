@@ -221,3 +221,292 @@ class AdminService:
             total_tickets=total_tickets,
             pass_rate=pass_rate,
         )
+
+    @staticmethod
+    def _parse_date_filter(raw: Optional[str], *, is_end: bool = False):
+        from datetime import datetime
+
+        if not raw or not str(raw).strip():
+            return None
+        val = str(raw).strip()
+        try:
+            if len(val) == 10:
+                dt = datetime.strptime(val, "%Y-%m-%d")
+                if is_end:
+                    return dt.replace(hour=23, minute=59, second=59, microsecond=999999)
+                return dt.replace(hour=0, minute=0, second=0, microsecond=0)
+            parsed = datetime.fromisoformat(val.replace("Z", "+00:00"))
+            return parsed.replace(tzinfo=None)
+        except Exception:
+            return None
+
+    @classmethod
+    def get_management_dashboard(
+        cls,
+        db: Session,
+        *,
+        site_id: Optional[uuid.UUID] = None,
+        from_date: Optional[str] = None,
+        to_date: Optional[str] = None,
+    ):
+        """Compute cross-site Management Dashboard metrics directly from DB tables."""
+        from collections import defaultdict
+        from datetime import datetime, timedelta
+        from app.models.knowledge_compliance import Rule
+        from app.schemas.admin import (
+            DashboardFailingRule,
+            DashboardPendingReviewItem,
+            DashboardSiteRisk,
+            DashboardTrendBucket,
+            ManagementDashboardResponse,
+        )
+        from app.services.review_service import ReviewService
+
+        start_dt = cls._parse_date_filter(from_date, is_end=False)
+        end_dt = cls._parse_date_filter(to_date, is_end=True)
+
+        # 1. Filtered inspections from DB
+        insp_q = db.query(Inspection, Site.name.label("site_name")).join(
+            Site, Site.id == Inspection.site_id
+        )
+        if site_id:
+            insp_q = insp_q.filter(Inspection.site_id == site_id)
+        if start_dt:
+            insp_q = insp_q.filter(Inspection.created_at >= start_dt)
+        if end_dt:
+            insp_q = insp_q.filter(Inspection.created_at <= end_dt)
+
+        insp_rows = insp_q.order_by(Inspection.created_at.asc()).all()
+        inspections_list = [row[0] for row in insp_rows]
+        site_names: Dict[uuid.UUID, str] = {row[0].site_id: row[1] for row in insp_rows}
+        insp_ids = [i.id for i in inspections_list]
+
+        # Ensure filtered site(s) also have names resolved even if zero inspections
+        if site_id and site_id not in site_names:
+            s_obj = db.query(Site).filter(Site.id == site_id).first()
+            if s_obj:
+                site_names[s_obj.id] = s_obj.name
+        elif not site_id:
+            for s_obj in db.query(Site).all():
+                site_names.setdefault(s_obj.id, s_obj.name)
+
+        # 2. Filtered findings joined with rules & tickets
+        findings_by_insp: Dict[uuid.UUID, List[Tuple[Finding, Optional[Rule]]]] = defaultdict(list)
+        all_findings: List[Tuple[Finding, Optional[Rule]]] = []
+        open_tickets_by_site: Dict[uuid.UUID, int] = defaultdict(int)
+
+        if insp_ids:
+            f_rows = (
+                db.query(Finding, Rule)
+                .outerjoin(Rule, Rule.id == Finding.rule_id)
+                .filter(Finding.inspection_id.in_(insp_ids))
+                .all()
+            )
+            for f_obj, r_obj in f_rows:
+                findings_by_insp[f_obj.inspection_id].append((f_obj, r_obj))
+                all_findings.append((f_obj, r_obj))
+
+            t_rows = (
+                db.query(Ticket, Inspection.site_id)
+                .join(Inspection, Inspection.id == Ticket.inspection_id)
+                .filter(
+                    Ticket.inspection_id.in_(insp_ids),
+                    Ticket.status.in_(["proposed", "approved"]),
+                )
+                .all()
+            )
+            for _t, sid in t_rows:
+                if sid:
+                    open_tickets_by_site[sid] += 1
+
+        # 3. Review Queue items filtered by site_id and date window
+        raw_queue, _ = ReviewService.get_queue(db, limit=250, offset=0, site_id=site_id)
+        filtered_queue = []
+        for q_item in raw_queue:
+            q_dt = q_item.created_at.replace(tzinfo=None) if q_item.created_at else None
+            if start_dt and (q_dt is None or q_dt < start_dt):
+                continue
+            if end_dt and (q_dt is None or q_dt > end_dt):
+                continue
+            filtered_queue.append(q_item)
+
+        pending_by_site: Dict[str, int] = defaultdict(int)
+        for q_item in filtered_queue:
+            if q_item.site_id:
+                pending_by_site[str(q_item.site_id)] += 1
+
+        # 4. Classify inspections (pass/fail, overdue, monthly trend)
+        now_naive = datetime.utcnow()
+        overdue_cutoff = now_naive - timedelta(days=7)
+
+        completed_count = 0
+        passed_inspections = 0
+        failed_inspections = 0
+        overdue_count = 0
+
+        insp_outcome: Dict[uuid.UUID, str] = {}
+        trend_buckets: Dict[str, Dict[str, Any]] = {}
+
+        for insp in inspections_list:
+            st_low = str(insp.status or "").strip().lower()
+            is_comp = st_low == "completed"
+            if is_comp:
+                completed_count += 1
+
+            insp_findings = findings_by_insp.get(insp.id, [])
+            has_fail_finding = any((f.status or "").lower() == "fail" for f, _ in insp_findings)
+            has_pass_finding = any((f.status or "").lower() == "pass" for f, _ in insp_findings)
+
+            outcome = "active"
+            if is_comp:
+                if has_fail_finding or (insp.pass_rate is not None and float(insp.pass_rate) < 100.0):
+                    outcome = "failed"
+                    failed_inspections += 1
+                elif has_pass_finding or (insp.pass_rate is not None and float(insp.pass_rate) >= 100.0):
+                    outcome = "passed"
+                    passed_inspections += 1
+            insp_outcome[insp.id] = outcome
+
+            c_dt = insp.created_at.replace(tzinfo=None) if insp.created_at else None
+            if not is_comp and c_dt is not None and c_dt < overdue_cutoff:
+                overdue_count += 1
+
+            if c_dt is not None:
+                m_key = c_dt.strftime("%Y-%m")
+                bucket = trend_buckets.setdefault(
+                    m_key,
+                    {
+                        "month": m_key,
+                        "label": c_dt.strftime("%b %Y"),
+                        "created": 0,
+                        "completed": 0,
+                        "passed": 0,
+                        "failed": 0,
+                    },
+                )
+                bucket["created"] += 1
+                if is_comp:
+                    bucket["completed"] += 1
+                    if outcome == "passed":
+                        bucket["passed"] += 1
+                    elif outcome == "failed":
+                        bucket["failed"] += 1
+
+        reviewed_insp = passed_inspections + failed_inspections
+        pass_rate = round((passed_inspections / reviewed_insp) * 100.0, 1) if reviewed_insp > 0 else 0.0
+        failure_rate = round((failed_inspections / reviewed_insp) * 100.0, 1) if reviewed_insp > 0 else 0.0
+
+        # 5. Most frequently failing rules from DB findings
+        failed_findings_total = 0
+        passed_findings_total = 0
+        rule_counts: Dict[uuid.UUID, Dict[str, Any]] = {}
+        for f_obj, r_obj in all_findings:
+            fst = (f_obj.status or "").lower()
+            if fst == "fail":
+                failed_findings_total += 1
+                rid = f_obj.rule_id
+                entry = rule_counts.setdefault(
+                    rid,
+                    {
+                        "rule_id": str(rid),
+                        "rule_name": (r_obj.name if r_obj else None) or f"Rule {str(rid)[:8]}",
+                        "policy_ref": r_obj.policy_ref if r_obj else None,
+                        "severity": (r_obj.severity if r_obj else None) or f_obj.severity or "medium",
+                        "count": 0,
+                    },
+                )
+                entry["count"] += 1
+            elif fst == "pass":
+                passed_findings_total += 1
+
+        failed_rules_list = [
+            DashboardFailingRule(**item)
+            for item in sorted(
+                rule_counts.values(),
+                key=lambda x: (-x["count"], x["rule_name"]),
+            )
+        ]
+
+        # 6. Sites ranked by risk (failed inspections, failed findings, pending review, overdue)
+        candidate_site_ids = set(insp.site_id for insp in inspections_list)
+        if site_id:
+            candidate_site_ids.add(site_id)
+        for sid_str in pending_by_site.keys():
+            try:
+                candidate_site_ids.add(uuid.UUID(sid_str))
+            except Exception:
+                pass
+
+        site_risks: List[DashboardSiteRisk] = []
+        for sid in candidate_site_ids:
+            s_insps = [i for i in inspections_list if i.site_id == sid]
+            s_failed_insp = sum(1 for i in s_insps if insp_outcome.get(i.id) == "failed")
+            s_passed_insp = sum(1 for i in s_insps if insp_outcome.get(i.id) == "passed")
+            s_reviewed = s_failed_insp + s_passed_insp
+            s_pass_rate = round((s_passed_insp / s_reviewed) * 100.0, 1) if s_reviewed > 0 else 100.0
+            s_overdue = sum(
+                1
+                for i in s_insps
+                if str(i.status or "").lower() != "completed"
+                and i.created_at is not None
+                and i.created_at.replace(tzinfo=None) < overdue_cutoff
+            )
+            s_failed_findings = sum(
+                1
+                for i in s_insps
+                for f_obj, _ in findings_by_insp.get(i.id, [])
+                if (f_obj.status or "").lower() == "fail"
+            )
+            s_pending = pending_by_site.get(str(sid), 0)
+            s_open_tickets = open_tickets_by_site.get(sid, 0)
+            risk_score = (s_failed_insp * 3) + (s_failed_findings * 2) + (s_overdue * 2) + s_pending
+
+            site_risks.append(
+                DashboardSiteRisk(
+                    site_id=str(sid),
+                    site_name=site_names.get(sid) or str(sid),
+                    total_inspections=len(s_insps),
+                    failed_inspections=s_failed_insp,
+                    failed_findings=s_failed_findings,
+                    overdue_inspections=s_overdue,
+                    pending_reviews=s_pending,
+                    open_tickets=s_open_tickets,
+                    pass_rate=s_pass_rate,
+                    score=risk_score,
+                )
+            )
+
+        site_risks.sort(key=lambda r: (-r.score, -r.failed_findings, r.site_name))
+
+        pending_items_out = [
+            DashboardPendingReviewItem(
+                id=str(q.id),
+                item_type=q.item_type,
+                title=q.title,
+                site_id=str(q.site_id) if q.site_id else None,
+                site_name=q.site_name,
+                inspection_id=str(q.inspection_id) if q.inspection_id else None,
+                confidence_score=q.confidence_score,
+                flagged_reason=q.flagged_reason,
+                created_at=q.created_at,
+            )
+            for q in filtered_queue[:50]
+        ]
+
+        return ManagementDashboardResponse(
+            total=len(inspections_list),
+            completed=completed_count,
+            passed=passed_inspections,
+            failed=failed_inspections,
+            pass_rate=pass_rate,
+            failure_rate=failure_rate,
+            total_findings=len(all_findings),
+            passed_findings=passed_findings_total,
+            failed_findings=failed_findings_total,
+            pending_reviews=len(filtered_queue),
+            overdue=overdue_count,
+            trend=[DashboardTrendBucket(**trend_buckets[k]) for k in sorted(trend_buckets.keys())],
+            failed_rules=failed_rules_list,
+            site_risks=site_risks,
+            pending_review_items=pending_items_out,
+        )

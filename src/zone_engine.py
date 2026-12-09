@@ -5,8 +5,45 @@ and bidirectional entry/exit line crossing counters.
 """
 import json
 import numpy as np
-from shapely.geometry import Point, Polygon
 from typing import Dict, List, Tuple, Optional, Union
+
+try:
+    from shapely.geometry import Point, Polygon
+except ImportError:  # Pure-Python fallback when shapely is not installed
+    class Point:  # type: ignore[no-redef]
+        def __init__(self, x: float, y: float):
+            self.x = float(x)
+            self.y = float(y)
+
+    class Polygon:  # type: ignore[no-redef]
+        def __init__(self, coords: List[List[float]]):
+            self.coords = [[float(pt[0]), float(pt[1])] for pt in (coords or [])]
+
+        @property
+        def bounds(self) -> Tuple[float, float, float, float]:
+            if not self.coords:
+                return (0.0, 0.0, 0.0, 0.0)
+            xs = [p[0] for p in self.coords]
+            ys = [p[1] for p in self.coords]
+            return (min(xs), min(ys), max(xs), max(ys))
+
+        def contains(self, pt: Point) -> bool:
+            n = len(self.coords)
+            if n < 3:
+                return False
+            x, y = pt.x, pt.y
+            inside = False
+            p1x, p1y = self.coords[0]
+            for i in range(n + 1):
+                p2x, p2y = self.coords[i % n]
+                if y > min(p1y, p2y):
+                    if y <= max(p1y, p2y):
+                        if x <= max(p1x, p2x):
+                            xinters = (y - p1y) * (p2x - p1x) / (p2y - p1y) + p1x if p1y != p2y else p1x
+                            if p1x == p2x or x <= xinters:
+                                inside = not inside
+                p1x, p1y = p2x, p2y
+            return inside
 
 class CountingLine:
     """Virtual line to count entries and exits."""

@@ -39,6 +39,7 @@ psycopg2-binary>=2.9.9
 sqlalchemy>=2.0.0
 python-dotenv>=1.0.0
 groq>=0.18.0
+jsonschema>=4.20.0
 python-multipart>=0.0.9
 
 # Note: torch & torchvision are installed automatically by ultralytics.

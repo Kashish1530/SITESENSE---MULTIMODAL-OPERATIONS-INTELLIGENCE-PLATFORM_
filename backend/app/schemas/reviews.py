@@ -25,6 +25,7 @@ class ReviewResponse(BaseModel):
     item_type: str
     item_id: uuid.UUID
     inspection_id: Optional[uuid.UUID] = None
+    site_id: Optional[uuid.UUID] = None
     original_value: Dict[str, Any]
     corrected_value: Optional[Dict[str, Any]] = None
     action: str

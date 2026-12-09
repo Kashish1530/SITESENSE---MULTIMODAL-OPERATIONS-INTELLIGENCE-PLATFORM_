@@ -11,9 +11,11 @@ import sys
 import time
 from pathlib import Path
 from typing import Dict, Any, List, Optional
+from agentic.guardrails import sanitize_untrusted_content
 from agentic.security import authorization_error, get_tool_context
 from agentic.tools.query_database import get_db_url
 from agentic.tools.registry import registry
+from agentic.tracing_bridge import trace_span
 from genai.retrieval.policy_scope import filter_authorized_chunks, scope_for_context
 
 _BACKEND_DIR = str(Path(__file__).resolve().parents[2] / "backend")
@@ -74,8 +76,7 @@ def clear_retrieval_and_cache() -> None:
         from genai.caching.cache_manager import cache_manager
 
         if cache_manager is not None:
-            cache_manager.exact_cache.clear()
-            cache_manager.semantic_entries.clear()
+            cache_manager.clear()
     except Exception:
         pass
 
@@ -180,12 +181,13 @@ def search_policies(query: str, clause_id: Optional[str] = None, policy_type: Op
     def _format_hit(r: Dict[str, Any], retrieval_label: str) -> Dict[str, Any]:
         doc_id = r.get("document_id")
         source_type = r.get("source_type") or r.get("document_type") or "policy"
-        doc_title = r.get("document_title") or r.get("source_file") or "Policy Document"
+        doc_title = sanitize_untrusted_content(str(r.get("document_title") or r.get("source_file") or "Policy Document"), source="policy_metadata")
         source_doc = r.get("source_file") or doc_title
         page = r.get("page_number", 1)
-        text = r.get("text", "")
+        raw_text = r.get("text", "")
+        text = sanitize_untrusted_content(str(raw_text or ""), source=f"document:{source_doc}")
         chunk = r.get("chunk_id", "")
-        heading = r.get("section_heading") or f"Page {page}"
+        heading = sanitize_untrusted_content(str(r.get("section_heading") or f"Page {page}"), source="policy_heading")
         file_url = _build_file_url(source_type, doc_id)
         item: Dict[str, Any] = {
             "citation": f"[{doc_title}] {source_doc} (Page {page}, Section: {heading}, Chunk {chunk})",
@@ -254,24 +256,32 @@ def search_policies(query: str, clause_id: Optional[str] = None, policy_type: Op
         cosine_search_fn = get_semantic_search()
         if cosine_search_fn:
             try:
-                scope = scope_for_context(ctx)
-                results = cosine_search_fn(query=query, top_k=max(10, s.RETRIEVAL_TOP_K * 2))
-                results = filter_authorized_chunks(
-                    results,
-                    all_sites=scope.get("all_sites", False),
-                    allowed_site_ids=scope.get("allowed_site_ids"),
-                    require_explicit_site=scope.get("require_explicit_site", False),
-                )
-                results = sorted(
-                    results or [],
-                    key=lambda item: float(item.get("similarity") or 0.0),
-                    reverse=True,
-                )
-                for r in results:
-                    sim = float(r.get("similarity") or 0.0)
-                    if sim < min_cosine:
-                        continue
-                    hits.append(_format_hit(r, "Dense Cosine Similarity (pgvector <=>)"))
+                with trace_span(
+                    "retrieval",
+                    "retrieval.dense_pgvector_fallback",
+                    {"query": query[:120], "min_cosine": min_cosine},
+                ) as ret_span:
+                    scope = scope_for_context(ctx)
+                    results = cosine_search_fn(query=query, top_k=max(10, s.RETRIEVAL_TOP_K * 2))
+                    results = filter_authorized_chunks(
+                        results,
+                        all_sites=scope.get("all_sites", False),
+                        allowed_site_ids=scope.get("allowed_site_ids"),
+                        require_explicit_site=scope.get("require_explicit_site", False),
+                    )
+                    results = sorted(
+                        results or [],
+                        key=lambda item: float(item.get("similarity") or 0.0),
+                        reverse=True,
+                    )
+                    for r in results:
+                        sim = float(r.get("similarity") or 0.0)
+                        if sim < min_cosine:
+                            continue
+                        hits.append(_format_hit(r, "Dense Cosine Similarity (pgvector <=>)"))
+                    if ret_span is not None:
+                        ret_span.set_attribute("raw_candidates", len(results))
+                        ret_span.set_attribute("kept_hits", len(hits))
             except Exception as err:
                 print(f"[PolicySearch] Cosine similarity search encountered an error: {err}")
 

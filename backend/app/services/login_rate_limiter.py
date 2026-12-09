@@ -1,7 +1,9 @@
 """Shared Redis-backed fixed-window limiter for login attempts."""
 
+import asyncio
 import hashlib
-from typing import Optional
+import time
+from typing import Dict, Optional, Tuple
 
 from fastapi import Request
 from redis.asyncio import Redis
@@ -32,12 +34,17 @@ class LoginRateLimiter:
         max_account_attempts: int,
         window_seconds: int,
         redis_client=None,
+        allow_dev_fallback: bool = False,
     ) -> None:
         self.redis_url = redis_url
         self.max_ip_attempts = max_ip_attempts
         self.max_account_attempts = max_account_attempts
         self.window_seconds = window_seconds
         self._redis: Optional[Redis] = redis_client
+        self.allow_dev_fallback = allow_dev_fallback
+        self._dev_buckets: Dict[str, Tuple[int, float]] = {}
+        self._dev_lock = asyncio.Lock()
+        self._warned_dev_fallback = False
 
     def _client(self) -> Redis:
         if self._redis is None:
@@ -48,6 +55,20 @@ class LoginRateLimiter:
                 decode_responses=True,
             )
         return self._redis
+
+    async def _enforce_dev_in_memory(self, ip_key: str, account_key: str) -> Tuple[int, int]:
+        now = time.monotonic()
+        async with self._dev_lock:
+            counts = []
+            for bucket_key in (ip_key, account_key):
+                count, expires_at = self._dev_buckets.get(bucket_key, (0, 0.0))
+                if expires_at <= now:
+                    count = 0
+                    expires_at = now + float(self.window_seconds)
+                count += 1
+                self._dev_buckets[bucket_key] = (count, expires_at)
+                counts.append(count)
+            return counts[0], counts[1]
 
     async def enforce_attempt(self, client_ip: str, normalized_account: str) -> None:
         account_digest = hashlib.sha256(
@@ -71,9 +92,16 @@ class LoginRateLimiter:
                 )
             )
         except (RedisError, OSError, TimeoutError, ValueError):
-            # Do not include connection details, identifiers, or credentials in logs.
-            logger.error("Login rate-limit storage unavailable; rejecting login request.")
-            raise ServiceUnavailableError() from None
+            if not self.allow_dev_fallback:
+                # Do not include connection details, identifiers, or credentials in logs.
+                logger.error("Login rate-limit storage unavailable; rejecting login request.")
+                raise ServiceUnavailableError() from None
+            if not self._warned_dev_fallback:
+                logger.warning(
+                    "Redis unavailable in local development; using in-memory fixed-window login rate limiter."
+                )
+                self._warned_dev_fallback = True
+            ip_count, account_count = await self._enforce_dev_in_memory(ip_key, account_key)
 
         if (
             ip_count > self.max_ip_attempts

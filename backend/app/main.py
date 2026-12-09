@@ -82,6 +82,12 @@ def _ensure_media_columns() -> None:
                         """
                     ))
                 logger.info("Added and backfilled missing `media.site_id` column.")
+
+        from app.services.migration_service import MultiSiteMigrationService
+
+        migration_res = MultiSiteMigrationService.ensure_multi_site_schema_and_backfill(engine)
+        if migration_res["added_columns"] or any(v > 0 for v in migration_res["backfilled"].values()):
+            logger.info(f"Multi-site schema & backfill applied: {migration_res}")
     except Exception as exc:
         logger.warning(f"Media schema check skipped: {exc}")
 
@@ -234,6 +240,10 @@ The backend serves as the **central integration and orchestration layer** connec
         max_ip_attempts=settings.LOGIN_RATE_LIMIT_IP_MAX_ATTEMPTS,
         max_account_attempts=settings.LOGIN_RATE_LIMIT_ACCOUNT_MAX_ATTEMPTS,
         window_seconds=settings.LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+        allow_dev_fallback=(
+            settings.ENVIRONMENT.strip().lower() in {"development", "dev", "local"}
+            and "REDIS_URL" not in settings.model_fields_set
+        ),
     )
 
     # Configure CORS

@@ -35,6 +35,8 @@ import type {
     InspectionRecord,
 } from '../../inspections/types'
 import ImageLightboxModal, { type LightboxImage } from '../common/ImageLightboxModal'
+import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
+import { useUiState } from '../../contexts/UiStateContext'
 import ReviewQueueMediaPane from './ReviewQueueMediaPane'
 import {
     ReviewerBottomAnalytics,
@@ -149,6 +151,8 @@ function ReviewQueue({
     const [correctedZoneInput, setCorrectedZoneInput] = useState('')
     const [correctedFindingStatus, setCorrectedFindingStatus] = useState<'pass' | 'fail'>('fail')
     const [reviewerNotes, setReviewerNotes] = useState('')
+    const [fetchErrorState, setFetchErrorState] = useState<ClassifiedApiError | null>(null)
+    const { mode: uiStateMode, resetMode } = useUiState()
     const [aiFeedback, setAiFeedback] = useState<{
         type: 'success' | 'error'
         message: string
@@ -167,6 +171,7 @@ function ReviewQueue({
 
     const loadReviewData = useCallback(async () => {
         setIsLoadingQueue(true)
+        setFetchErrorState(null)
         try {
             const [qRes, hRes] = await Promise.allSettled([
                 getReviewQueueApi(),
@@ -174,12 +179,21 @@ function ReviewQueue({
             ])
             if (qRes.status === 'fulfilled' && Array.isArray(qRes.value)) {
                 setQueueItems(qRes.value)
+            } else if (qRes.status === 'rejected') {
+                setFetchErrorState(
+                    classifyApiError(
+                        qRes.reason,
+                        'Review queue service is temporarily unavailable.',
+                    ),
+                )
             }
             if (hRes.status === 'fulfilled' && Array.isArray(hRes.value)) {
                 setHistoryItems(hRes.value)
             }
-        } catch {
-            // Keep graceful empty/fallback state when offline
+        } catch (err) {
+            setFetchErrorState(
+                classifyApiError(err, 'Review queue service is temporarily unavailable.'),
+            )
         } finally {
             setIsLoadingQueue(false)
         }
@@ -454,13 +468,41 @@ function ReviewQueue({
                 </button>
             </div>
 
+            {uiStateMode !== 'normal' ? (
+                <ScreenState
+                    kind={uiStateMode}
+                    title={
+                        uiStateMode === 'loading'
+                            ? 'Loading low-confidence extractions and detections...'
+                            : uiStateMode === 'empty'
+                              ? 'No pending low-confidence items'
+                              : uiStateMode === 'no_results'
+                                ? 'No review items match the active type filter'
+                                : uiStateMode === 'service_unavailable'
+                                  ? 'Review queue service unavailable'
+                                  : 'Reviewer permission denied'
+                    }
+                    actionLabel={
+                        uiStateMode === 'no_results'
+                            ? 'Show all items'
+                            : uiStateMode === 'service_unavailable'
+                              ? 'Retry'
+                              : 'Return to live view'
+                    }
+                    onAction={() => {
+                        setAiFilter('all')
+                        resetMode()
+                        if (uiStateMode === 'service_unavailable') void loadReviewData()
+                    }}
+                />
+            ) : (
+            <>
             {/* Reviewer KPI Strip */}
             <ReviewerKpiStrip
                 queueItems={queueItems}
                 historyItems={historyItems}
                 inspectionQueueCount={queue.length}
             />
-
             {/* Workspace Tabs */}
             <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
                 <button
@@ -551,21 +593,46 @@ function ReviewQueue({
                         </div>
                     )}
 
-                    {isLoadingQueue && queueItems.length === 0 ? (
-                        <div className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white p-10 text-sm text-slate-600">
-                            <LoaderCircle className="h-4 w-4 animate-spin" />
-                            Loading low-confidence extractions and detections...
-                        </div>
+                    {fetchErrorState ? (
+                        <ScreenState
+                            kind={fetchErrorState.kind}
+                            title={
+                                fetchErrorState.kind === 'permission_denied'
+                                    ? 'Permission denied for review queue'
+                                    : 'Review queue service unavailable'
+                            }
+                            description={fetchErrorState.message}
+                            actionLabel={
+                                fetchErrorState.kind === 'service_unavailable' ? 'Retry' : undefined
+                            }
+                            onAction={
+                                fetchErrorState.kind === 'service_unavailable'
+                                    ? loadReviewData
+                                    : undefined
+                            }
+                        />
+                    ) : isLoadingQueue && queueItems.length === 0 ? (
+                        <ScreenState
+                            kind="loading"
+                            title="Loading low-confidence extractions and detections..."
+                            description="Querying pending verification items from backend review queue."
+                        />
                     ) : filteredQueueItems.length === 0 ? (
-                        <div className="rounded-xl border border-slate-200 bg-white p-8 text-center">
-                            <CheckCircle2 className="mx-auto h-8 w-8 text-emerald-600" />
-                            <h2 className="mt-2 text-base font-semibold text-slate-900">
-                                No pending low-confidence items
-                            </h2>
-                            <p className="mt-1 text-sm text-slate-500">
-                                All flagged extractions, vision detections, and uncertain findings have been verified.
-                            </p>
-                        </div>
+                        <ScreenState
+                            kind={queueItems.length === 0 ? 'empty' : 'no_results'}
+                            title={
+                                queueItems.length === 0
+                                    ? 'No pending low-confidence items'
+                                    : `No ${itemTypeLabel(aiFilter).toLowerCase()}s pending review`
+                            }
+                            description={
+                                queueItems.length === 0
+                                    ? 'All flagged extractions, vision detections, and uncertain findings have been verified.'
+                                    : 'Switch back to All to inspect other pending items.'
+                            }
+                            actionLabel={aiFilter !== 'all' ? 'Show all items' : undefined}
+                            onAction={aiFilter !== 'all' ? () => setAiFilter('all') : undefined}
+                        />
                     ) : (
                         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
                             {/* Queue List */}
@@ -1226,6 +1293,8 @@ function ReviewQueue({
                         </div>
                     )}
                 </div>
+            )}
+            </>
             )}
 
             {/* Reviewer Progress & Type Analytics */}

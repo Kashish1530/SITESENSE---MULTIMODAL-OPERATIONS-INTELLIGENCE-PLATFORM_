@@ -12,6 +12,7 @@ if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
 from app.config.settings import get_settings as _get_settings
+from agentic.tracing_bridge import trace_span
 from genai.retrieval.hybrid_search import HybridSearch
 from genai.qa.prompt_templates import SYSTEM_PROMPT, build_user_prompt
 
@@ -132,13 +133,21 @@ class OllamaClient:
         start_time = time.perf_counter()
 
         try:
-            with urllib.request.urlopen(
-                request,
-                timeout=self.timeout,
-            ) as response:
-                result = json.loads(
-                    response.read().decode("utf-8")
-                )
+            with trace_span(
+                "model",
+                f"model.ollama.{self.model}",
+                {"model": self.model, "phase": "grounded_qa"},
+            ) as model_span:
+                with urllib.request.urlopen(
+                    request,
+                    timeout=self.timeout,
+                ) as response:
+                    result = json.loads(
+                        response.read().decode("utf-8")
+                    )
+                if model_span is not None:
+                    model_span.set_attribute("prompt_tokens", result.get("prompt_eval_count", 0))
+                    model_span.set_attribute("completion_tokens", result.get("eval_count", 0))
 
         except urllib.error.URLError as error:
             raise RuntimeError(

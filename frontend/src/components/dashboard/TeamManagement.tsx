@@ -6,7 +6,9 @@ import {
     ArrowRightLeft, Eye,
 } from 'lucide-react'
 import { DEMO_SITES, type DemoUser } from '../../data/users'
-import { getSitesApi } from '../../api/client'
+import { getSitesApi, getStoredAccessToken } from '../../api/client'
+import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
+import { useUiState } from '../../contexts/UiStateContext'
 
 type NewEmployeeInput = {
     name: string
@@ -43,13 +45,31 @@ export default function TeamManagement({
     const [createdEmployee, setCreatedEmployee] = useState<DemoUser | null>(null)
     const [reassignments, setReassignments] = useState<Record<string, string>>({})
     const [liveSites, setLiveSites] = useState<any[]>([])
+    const [loadError, setLoadError] = useState<ClassifiedApiError | null>(null)
+    const { mode: uiStateMode, resetMode } = useUiState()
 
-    useEffect(() => {
+    const fetchSites = () => {
+        if (!getStoredAccessToken()) {
+            setLoadError(null)
+            return
+        }
+        setLoadError(null)
         getSitesApi()
             .then(res => {
                 if (Array.isArray(res) && res.length > 0) setLiveSites(res)
             })
-            .catch(() => {})
+            .catch(err => {
+                setLoadError(
+                    classifyApiError(
+                        err,
+                        'Team and site directory service is temporarily unavailable.',
+                    ),
+                )
+            })
+    }
+
+    useEffect(() => {
+        fetchSites()
     }, [])
 
     const liveTeamUsers = useMemo(() => {
@@ -156,8 +176,60 @@ export default function TeamManagement({
     const inputClass =
         'w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-800 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100'
 
+    if (uiStateMode !== 'normal') {
+        return (
+            <div className="space-y-7">
+                <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
+                    Team Management
+                </h1>
+                <ScreenState
+                    kind={uiStateMode}
+                    title={
+                        uiStateMode === 'loading'
+                            ? 'Loading organization directory & role assignments...'
+                            : uiStateMode === 'empty'
+                              ? 'No team accounts registered yet'
+                              : uiStateMode === 'no_results'
+                                ? 'No accounts match your search or filters'
+                                : uiStateMode === 'service_unavailable'
+                                  ? 'Directory service unavailable'
+                                  : 'Team management permission denied'
+                    }
+                    actionLabel={
+                        uiStateMode === 'no_results'
+                            ? 'Clear filters'
+                            : uiStateMode === 'service_unavailable'
+                              ? 'Retry'
+                              : 'Return to live view'
+                    }
+                    onAction={() => {
+                        setSearch('')
+                        setRoleFilter('all')
+                        setStatusFilter('all')
+                        resetMode()
+                        if (uiStateMode === 'service_unavailable') fetchSites()
+                    }}
+                />
+            </div>
+        )
+    }
+
     return (
         <div className="space-y-7">
+            {loadError && (
+                <ScreenState
+                    kind={loadError.kind}
+                    compact
+                    title={
+                        loadError.kind === 'permission_denied'
+                            ? 'Directory permission denied'
+                            : 'Site directory service unavailable'
+                    }
+                    description={loadError.message}
+                    actionLabel={loadError.kind === 'service_unavailable' ? 'Retry' : undefined}
+                    onAction={loadError.kind === 'service_unavailable' ? fetchSites : undefined}
+                />
+            )}
             <section className="flex justify-end">
                 <button
                     type="button"
@@ -359,7 +431,29 @@ export default function TeamManagement({
                                 </tr>
                             ))}
                             {filteredUsers.length === 0 && (
-                                <tr><td colSpan={6} className="px-5 py-12 text-center text-sm text-slate-400">No accounts match your search or filters.</td></tr>
+                                <tr>
+                                    <td colSpan={6} className="p-4">
+                                        <ScreenState
+                                            kind={liveTeamUsers.length === 0 ? 'empty' : 'no_results'}
+                                            compact
+                                            title={
+                                                liveTeamUsers.length === 0
+                                                    ? 'No team accounts registered yet'
+                                                    : 'No accounts match your search or filters'
+                                            }
+                                            actionLabel={
+                                                search || roleFilter !== 'all' || statusFilter !== 'all'
+                                                    ? 'Clear filters'
+                                                    : undefined
+                                            }
+                                            onAction={() => {
+                                                setSearch('')
+                                                setRoleFilter('all')
+                                                setStatusFilter('all')
+                                            }}
+                                        />
+                                    </td>
+                                </tr>
                             )}
                         </tbody>
                     </table>

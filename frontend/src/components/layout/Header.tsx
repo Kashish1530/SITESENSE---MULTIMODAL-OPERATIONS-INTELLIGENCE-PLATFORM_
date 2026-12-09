@@ -21,6 +21,11 @@ import {
 import type { DemoUser } from '../../data/users'
 import { getRoleConfig } from '../../data/roles'
 import {
+    UI_STATE_LABELS,
+    useUiState,
+    type UiStateMode,
+} from '../../contexts/UiStateContext'
+import {
     getInspectionsApi,
     getNotificationsApi,
     getPoliciesApi,
@@ -93,6 +98,7 @@ export default function Header({
     const [unreadCount, setUnreadCount] = useState(0)
     const [loadingNotifications, setLoadingNotifications] = useState(false)
     const notifBoxRef = useRef<HTMLDivElement | null>(null)
+    const { mode: uiStateMode, setMode: setUiStateMode } = useUiState()
 
     const isAdmin = currentUser.role === 'admin'
     const isReviewer = currentUser.role === 'reviewer'
@@ -475,6 +481,23 @@ export default function Header({
                         </div>
                     )}
                 </div>
+
+                {/* UI State Mode Switcher (Demonstrate Non-Happy States on Request) */}
+                <label className="hidden items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-600 md:inline-flex">
+                    <span className="font-medium text-slate-500">State:</span>
+                    <select
+                        aria-label="UI state mode"
+                        value={uiStateMode}
+                        onChange={e => setUiStateMode(e.target.value as UiStateMode)}
+                        className="bg-transparent font-semibold text-slate-800 outline-none"
+                    >
+                        {(Object.keys(UI_STATE_LABELS) as UiStateMode[]).map(opt => (
+                            <option key={opt} value={opt}>
+                                {UI_STATE_LABELS[opt]}
+                            </option>
+                        ))}
+                    </select>
+                </label>
 
                 {/* Notifications Dropdown Showing Title & Message */}
                 <div ref={notifBoxRef} className="relative">

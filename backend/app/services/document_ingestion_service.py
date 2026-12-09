@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import logging
 from pathlib import Path
 import sys
+import time
 from typing import Any, Dict, List, Optional
 import uuid
 import xml.etree.ElementTree as ET
@@ -13,6 +14,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
 from app.config.settings import get_settings
+from app.core.tracing import trace_span
 from app.models.inspections_media import Media
 from app.services.policy_ingestion_service import get_embedding_model
 from app.services.storage_service import storage_service
@@ -371,7 +373,14 @@ class DocumentIngestionService:
         if not abs_path.exists():
             raise FileNotFoundError(f"Uploaded file not found on disk: {abs_path}")
 
-        pages = _extract_pages_for_file(abs_path)
+        with trace_span(
+            "ingestion",
+            "ingestion.extract_document_pages",
+            {"file": filename},
+        ) as ext_span:
+            pages = _extract_pages_for_file(abs_path)
+            if ext_span is not None:
+                ext_span.set_attribute("pages", len(pages or []))
         if not pages or not any(p.get("has_text") for p in pages):
             return {"ingested": False, "reason": "no readable text found", "chunks_created": 0}
 
@@ -383,16 +392,45 @@ class DocumentIngestionService:
             "pages": pages,
         }
 
-        chunks = create_document_chunks(document_payload)
+        with trace_span("ingestion", "ingestion.chunk_document") as chunk_span:
+            chunks = create_document_chunks(document_payload)
+            if chunk_span is not None:
+                chunk_span.set_attribute("chunks", len(chunks or []))
         if not chunks:
             return {"ingested": False, "reason": "no chunks generated", "chunks_created": 0}
 
         validate_chunks(chunks)
 
+        from genai.caching.cache_manager import cache_manager as _doc_cache
         from genai.embeddings.embedding_services import generate_embeddings
 
-        model = get_embedding_model()
-        vectors = generate_embeddings(model, chunks)
+        chunk_corpus_text = "\n".join(c.get("text", "") for c in chunks)
+        embed_cache_key = f"doc_embed:{_doc_cache.hash_document_content(chunk_corpus_text)}"
+        vectors = None
+        with trace_span("cache", "cache.embedding_lookup") as ecache_span:
+            emb_hit, cached_vecs = _doc_cache.get_document(embed_cache_key)
+            if ecache_span is not None:
+                ecache_span.set_attribute("hit", bool(emb_hit))
+            if emb_hit and isinstance(cached_vecs, dict) and isinstance(cached_vecs.get("vectors"), list):
+                import numpy as _np
+
+                vectors = _np.array(cached_vecs["vectors"], dtype=_np.float32)
+
+        if vectors is None:
+            t_emb = time.perf_counter()
+            with trace_span(
+                "model",
+                "model.all_minilm_l6_v2_embed",
+                {"chunks": len(chunks)},
+            ):
+                model = get_embedding_model()
+                vectors = generate_embeddings(model, chunks)
+            _doc_cache.put_document(
+                embed_cache_key,
+                {"vectors": vectors.tolist()},
+                cost=0.0,
+                latency=max(0.01, time.perf_counter() - t_emb),
+            )
 
         now_utc = datetime.now(timezone.utc)
         dialect_name = bind.dialect.name if bind is not None else ""

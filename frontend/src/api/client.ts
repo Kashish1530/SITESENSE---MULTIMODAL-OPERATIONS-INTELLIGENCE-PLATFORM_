@@ -1309,12 +1309,17 @@ export async function getRulesApi(): Promise<any[]> {
   return Array.isArray(data) ? data : (data?.items || [])
 }
 
-export async function getZonesApi(siteId: string): Promise<{
+export async function getZonesApi(
+  siteId: string,
+  cameraId?: string,
+): Promise<{
   site_id: string
   zones: any[]
   lines: any[]
 }> {
-  return await apiFetch<any>(`/zones?site_id=${encodeURIComponent(siteId)}`)
+  const params = new URLSearchParams({ site_id: siteId })
+  if (cameraId) params.set('camera_id', cameraId)
+  return await apiFetch<any>(`/zones?${params.toString()}`)
 }
 
 export async function saveZoneApi(payload: {
@@ -1330,6 +1335,30 @@ export async function saveZoneApi(payload: {
   return await apiFetch<any>('/zones', {
     method: 'POST',
     body: JSON.stringify(payload),
+  })
+}
+
+export async function updateZoneApi(
+  zoneId: string,
+  payload: {
+    camera_id?: string
+    name?: string
+    zone_type?: 'polygon' | 'counting_line'
+    coordinates?: number[][]
+    applicable_classes?: string[]
+    rules_config?: Record<string, any>
+    is_active?: boolean
+  },
+): Promise<any> {
+  return await apiFetch<any>(`/zones/${encodeURIComponent(zoneId)}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function deleteZoneApi(zoneId: string): Promise<{ status: string; id: string }> {
+  return await apiFetch<any>(`/zones/${encodeURIComponent(zoneId)}`, {
+    method: 'DELETE',
   })
 }
 
@@ -1359,6 +1388,71 @@ export async function updateAdminUserApi(
     method: 'PATCH',
     body: JSON.stringify(payload),
   })
+}
+
+export type BackendManagementDashboard = {
+  total: number
+  completed: number
+  passed: number
+  failed: number
+  pass_rate: number
+  failure_rate: number
+  total_findings: number
+  passed_findings: number
+  failed_findings: number
+  pending_reviews: number
+  overdue: number
+  trend: {
+    month: string
+    label: string
+    created: number
+    completed: number
+    passed?: number
+    failed?: number
+  }[]
+  failed_rules: {
+    rule_id: string
+    rule_name: string
+    policy_ref?: string | null
+    severity?: string | null
+    count: number
+  }[]
+  site_risks: {
+    site_id: string
+    site_name: string
+    total_inspections?: number
+    failed_inspections: number
+    failed_findings: number
+    overdue_inspections: number
+    pending_reviews: number
+    open_tickets?: number
+    pass_rate?: number
+    score: number
+  }[]
+  pending_review_items: {
+    id: string
+    item_type: string
+    title: string
+    site_id?: string | null
+    site_name?: string | null
+    inspection_id?: string | null
+    confidence_score?: number | null
+    flagged_reason?: string | null
+    created_at?: string | null
+  }[]
+}
+
+export async function getManagementDashboardApi(params?: {
+  siteId?: string
+  fromDate?: string
+  toDate?: string
+}): Promise<BackendManagementDashboard> {
+  const sp = new URLSearchParams()
+  if (params?.siteId && params.siteId !== 'all') sp.set('site_id', params.siteId)
+  if (params?.fromDate) sp.set('from_date', params.fromDate)
+  if (params?.toDate) sp.set('to_date', params.toDate)
+  const qs = sp.toString() ? `?${sp.toString()}` : ''
+  return await apiFetch<BackendManagementDashboard>(`/admin/dashboard${qs}`)
 }
 
 export async function approveTicketApi(

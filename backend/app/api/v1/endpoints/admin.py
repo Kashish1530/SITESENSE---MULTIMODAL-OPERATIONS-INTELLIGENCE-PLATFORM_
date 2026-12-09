@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 import uuid
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
@@ -11,6 +11,7 @@ from app.schemas.admin import (
     AdminUserResponse,
     AdminUserUpdate,
     AuditLogResponse,
+    ManagementDashboardResponse,
 )
 from app.schemas.common import PaginatedResponse
 from app.services.admin_service import AdminService
@@ -156,3 +157,60 @@ def get_system_stats(
 ) -> AdminStatsResponse:
     """Retrieve platform-wide operational statistics."""
     return AdminService.get_system_stats(db)
+
+
+@router.get(
+    "/dashboard",
+    response_model=ManagementDashboardResponse,
+    summary="Cross-Site Management Dashboard Metrics (Feature 6.7)",
+    description=(
+        "Computes inspections over time, pass and fail rates, most frequently failing rules, "
+        "sites ranked by risk, and items pending review directly from database records with "
+        "optional site and date range filters."
+    ),
+)
+def get_management_dashboard(
+    site_id: Optional[uuid.UUID] = Query(None, description="Filter dashboard metrics by site UUID"),
+    from_date: Optional[str] = Query(None, description="Inclusive start date (YYYY-MM-DD or ISO-8601)"),
+    to_date: Optional[str] = Query(None, description="Inclusive end date (YYYY-MM-DD or ISO-8601)"),
+    _manager: User = Depends(require_manager),
+    db: Session = Depends(get_db),
+) -> ManagementDashboardResponse:
+    """Return DB-grounded Management Dashboard metrics for Managers and Admins."""
+    return AdminService.get_management_dashboard(
+        db,
+        site_id=site_id,
+        from_date=from_date,
+        to_date=to_date,
+    )
+
+
+@router.get(
+    "/cache-metrics",
+    response_model=Dict[str, Any],
+    summary="Semantic & Document Cache Cost/Latency Metrics",
+    description="Returns before/after cost and latency savings from exact, semantic, and document caching (Feature 3.10).",
+)
+def get_cache_metrics(
+    _manager: User = Depends(require_manager),
+) -> Dict[str, Any]:
+    """Retrieve measured cost and latency reduction percentages from caching."""
+    from genai.caching.cache_manager import cache_manager
+
+    return cache_manager.get_metrics_report()
+
+
+@router.post(
+    "/cache-clear",
+    response_model=Dict[str, Any],
+    summary="Clear Request & Document Cache (Admin Only)",
+    description="Clears in-memory exact, semantic, and document caches.",
+)
+def clear_cache_entries(
+    _admin: User = Depends(require_admin),
+) -> Dict[str, Any]:
+    """Flush cached responses while retaining cumulative telemetry or resetting."""
+    from genai.caching.cache_manager import cache_manager
+
+    cache_manager.clear()
+    return {"cleared": True, "metrics": cache_manager.get_metrics_report()}

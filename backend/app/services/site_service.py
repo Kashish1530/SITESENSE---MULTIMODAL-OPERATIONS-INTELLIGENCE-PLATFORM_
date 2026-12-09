@@ -82,6 +82,7 @@ class SiteService:
             name=payload.name.strip(),
             type=payload.type.strip(),
             location=payload.location.strip(),
+            company_id=payload.company_id,
             active=payload.active,
             metadata_json=payload.metadata_json,
         )
@@ -125,6 +126,8 @@ class SiteService:
             site.type = payload.type.strip()
         if payload.location is not None:
             site.location = payload.location.strip()
+        if payload.company_id is not None:
+            site.company_id = payload.company_id
         if payload.active is not None:
             site.active = payload.active
         if payload.metadata_json is not None:

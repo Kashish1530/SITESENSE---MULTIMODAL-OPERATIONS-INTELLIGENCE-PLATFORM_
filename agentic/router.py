@@ -14,7 +14,7 @@ import os
 import sys
 import json
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Any, Dict, List, Optional
 from dotenv import load_dotenv
 from groq import Groq
 
@@ -25,18 +25,30 @@ _BACKEND_DIR = str(_ROOT_DIR / "backend")
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 from app.config.settings import get_settings as _get_settings
+from agentic.tracing_bridge import trace_span
 from genai.prompts.prompt_manager import prompt_manager
 
 ROUTER_PROMPT = prompt_manager.get_prompt("query_router")
 
 
-def route_query(question: str, has_image: bool = False, groq_api_key: Optional[str] = None) -> Dict[str, Any]:
+def route_query(
+    question: str,
+    has_image: bool = False,
+    groq_api_key: Optional[str] = None,
+    history: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
     """
     Determines query route and confidence score.
-    Uses fast-path heuristics for images and greetings, and calls Groq for semantic classification.
+    Uses fast-path heuristics for images and greetings, conversation-history context
+    for follow-ups, and calls Groq for semantic classification when ambiguous.
     """
     import re
     q = (question or "").lower().strip()
+    prior_user_text = " ".join(
+        str(m.get("content") or "")
+        for m in (history or [])[-4:]
+        if isinstance(m, dict) and m.get("role") == "user"
+    ).lower().strip()
 
     # If an image was attached by user or query asks about image, immediately route to multimodal
     if has_image or any(w in q for w in ["in this image", "in this photo", "in this picture", "attached image", "attached media", "visual inspection"]):
@@ -68,16 +80,19 @@ def route_query(question: str, has_image: bool = False, groq_api_key: Optional[s
     has_site = has_site_num or any(w in q for w in site_evidence_keywords)
     has_db = any(w in q for w in db_keywords)
     has_ticket_action = any(w in q for w in ["remediation ticket", "raise a ticket", "raise ticket", "create a ticket", "create ticket", "create a remediation ticket"])
+    has_report_action = any(w in q for w in ["generate report", "generate a report", "generate an inspection report", "produce a report", "produce report", "create report", "create a report", "compliance report", "inspection report", "cross-site summary", "cross site summary"])
 
     # Short greeting / pleasantry shortcut - saves an LLM roundtrip
     greetings = ["hi", "hello", "hey", "good morning", "good afternoon", "good evening", "thanks", "thank you"]
-    if any(q.startswith(g) for g in greetings) and len(q.split()) <= 6 and not (has_policy or has_site or has_db or has_ticket_action):
+    if any(q.startswith(g) for g in greetings) and len(q.split()) <= 6 and not (has_policy or has_site or has_db or has_ticket_action or has_report_action):
         return {
             "route": "general",
             "confidence": 0.98,
             "reasoning": "Standard conversational greeting or pleasantry."
         }
 
+    if has_report_action:
+        return {"route": "hybrid", "confidence": 0.97, "reasoning": "Fast-path heuristic: inspection/compliance report generation or cross-site summary."}
     if has_ticket_action:
         return {"route": "hybrid", "confidence": 0.96, "reasoning": "Fast-path heuristic: links violation/finding context to remediation ticket creation."}
     if has_policy and (has_site or has_db):
@@ -90,6 +105,20 @@ def route_query(question: str, has_image: bool = False, groq_api_key: Optional[s
         w in q for w in ["detected", "detections", "bounding box", "bounding boxes", "camera", "cameras", "zone "]
     ):
         return {"route": "vision", "confidence": 0.95, "reasoning": "Fast-path heuristic: visual detections or camera evidence query."}
+
+    # Follow-up inheritance: resolve elliptical questions (e.g. "and what about last month?") using session history
+    if prior_user_text and not (has_policy or has_site or has_db or has_ticket_action or has_report_action):
+        prior_has_policy = any(w in prior_user_text for w in policy_keywords)
+        prior_has_site = bool(re.search(r"\bsite\s+\d+\b", prior_user_text)) or any(w in prior_user_text for w in site_evidence_keywords)
+        prior_has_db = any(w in prior_user_text for w in db_keywords)
+        if prior_has_policy and (prior_has_site or prior_has_db):
+            return {"route": "hybrid", "confidence": 0.92, "reasoning": "Follow-up inherits hybrid compliance/site context from prior turn."}
+        if prior_has_db:
+            return {"route": "database", "confidence": 0.91, "reasoning": "Follow-up inherits database/analytics context from prior turn."}
+        if prior_has_site:
+            return {"route": "vision" if any(w in prior_user_text for w in ["detected", "detections", "camera", "bounding box", "zone "]) else "hybrid", "confidence": 0.90, "reasoning": "Follow-up inherits site inspection context from prior turn."}
+        if prior_has_policy:
+            return {"route": "policy", "confidence": 0.91, "reasoning": "Follow-up inherits policy context from prior turn."}
 
     s = _get_settings()
     api_key = groq_api_key or s.GROQ_API_KEY or os.getenv("GROQ_API_KEY")
@@ -113,15 +142,27 @@ def route_query(question: str, has_image: bool = False, groq_api_key: Optional[s
     last_err = None
     for model in router_models:
         try:
-            resp = client.chat.completions.create(
-                messages=[
-                    {"role": "system", "content": ROUTER_PROMPT},
-                    {"role": "user", "content": f"User question: {question}"}
-                ],
-                model=model,
-                response_format={"type": "json_object"},
-                temperature=s.QA_TEMPERATURE
-            )
+            with trace_span(
+                "model",
+                f"model.groq.{model}",
+                {"model": model, "phase": "router"},
+            ) as model_span:
+                router_input = (
+                    f"Prior user context: {prior_user_text[:300]}\nCurrent question: {question}"
+                    if prior_user_text
+                    else f"User question: {question}"
+                )
+                resp = client.chat.completions.create(
+                    messages=[
+                        {"role": "system", "content": ROUTER_PROMPT},
+                        {"role": "user", "content": router_input}
+                    ],
+                    model=model,
+                    response_format={"type": "json_object"},
+                    temperature=s.QA_TEMPERATURE
+                )
+                if model_span is not None and hasattr(resp, "usage") and resp.usage:
+                    model_span.set_attribute("tokens", resp.usage.total_tokens)
             parsed = json.loads(resp.choices[0].message.content)
             route_val = str(parsed.get("route", "hybrid")).strip().lower()
             if route_val not in {"vision", "policy", "database", "multimodal", "hybrid", "general"}:

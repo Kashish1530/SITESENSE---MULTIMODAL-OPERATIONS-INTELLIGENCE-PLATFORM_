@@ -14,6 +14,7 @@ from app.api.deps import (
     get_current_user,
     get_db,
     get_download_user,
+    limit_upload_requests,
     require_admin,
     require_policy_uploader,
     verify_site_access,
@@ -355,6 +356,7 @@ def upload_policy(
     file: Optional[UploadFile] = File(None),
     files: Optional[List[UploadFile]] = File(None),
     current_user=Depends(require_policy_uploader),
+    _rate_limit=Depends(limit_upload_requests),
     db: Session = Depends(get_db),
 ):
     import json

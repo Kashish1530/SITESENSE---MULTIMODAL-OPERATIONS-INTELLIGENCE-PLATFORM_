@@ -16,59 +16,48 @@ type PlatformSuperAdminsProps = {
   admin: PlatformAdmin
   administrators: PlatformAdminAccount[]
   onAdministratorsChange: (administrators: PlatformAdminAccount[]) => void
-  onCreateAdmin?: (input: PlatformAdminInput) => Promise<PlatformAdminAccount>
-  onUpdateAdmin?: (adminId: string, updates: Partial<PlatformAdminInput> & { isActive?: boolean }) => Promise<PlatformAdminAccount>
-  onDeleteAdmin?: (adminId: string) => Promise<void>
   onRecordAuditEvent: (event: NewPlatformAuditEvent) => void
+  isSynced?: boolean
+  onCreateAdministrator?: (input: PlatformAdminInput) => Promise<PlatformAdminAccount>
+  onUpdateAdministrator?: (adminId: string, input: PlatformAdminInput) => Promise<PlatformAdminAccount>
+  onChangeAdministratorStatus?: (targetAdmin: PlatformAdminAccount, nextActive: boolean) => Promise<PlatformAdminAccount>
+  onDeleteAdministrator?: (adminId: string) => Promise<void>
 }
 
 type AdminFilter = 'All' | 'Active' | 'Inactive'
 
-const EMPTY_INPUT: PlatformAdminInput = {
-  name: '',
-  firstName: '',
-  lastName: '',
-  email: '',
-  password: '',
-  gender: '',
-  supervision: '',
-  companyName: '',
-  city: '',
-  state: '',
-  country: '',
-  pincode: '',
-}
+const EMPTY_INPUT: PlatformAdminInput = { name: '', email: '', password: '' }
 
-function splitFullName(fullName: string): { firstName: string; lastName: string } {
-  const parts = fullName.trim().split(/\s+/)
-  return {
-    firstName: parts[0] || '',
-    lastName: parts.slice(1).join(' '),
-  }
-}
-
-export default function PlatformSuperAdmins({ admin, administrators, onAdministratorsChange, onCreateAdmin, onUpdateAdmin, onDeleteAdmin, onRecordAuditEvent }: PlatformSuperAdminsProps) {
+export default function PlatformSuperAdmins({
+  admin,
+  administrators,
+  onAdministratorsChange,
+  onRecordAuditEvent,
+  isSynced = false,
+  onCreateAdministrator,
+  onUpdateAdministrator,
+  onChangeAdministratorStatus,
+  onDeleteAdministrator,
+}: PlatformSuperAdminsProps) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<AdminFilter>('All')
   const [form, setForm] = useState<PlatformAdminInput | null>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [errors, setErrors] = useState<PlatformAdminInputErrors>({})
   const [statusError, setStatusError] = useState('')
-  const [submitError, setSubmitError] = useState('')
-  const [isSubmitting, setIsSubmitting] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
 
   const counts = useMemo(() => ({
     total: administrators.length,
-    active: administrators.filter(a => a.isActive).length,
-    inactive: administrators.filter(a => !a.isActive).length,
+    active: administrators.filter(admin => admin.isActive).length,
+    inactive: administrators.filter(admin => !admin.isActive).length,
   }), [administrators])
 
   const visibleAdministrators = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase()
-    return administrators.filter(item => {
-      const matchesFilter = filter === 'All' || (filter === 'Active' ? item.isActive : !item.isActive)
-      const matchesQuery = !normalizedQuery || [item.name, item.email, item.id, item.supervision || '', item.companyName || '']
+    return administrators.filter(admin => {
+      const matchesFilter = filter === 'All' || (filter === 'Active' ? admin.isActive : !admin.isActive)
+      const matchesQuery = !normalizedQuery || [admin.name, admin.email, admin.id]
         .some(value => value.toLowerCase().includes(normalizedQuery))
       return matchesFilter && matchesQuery
     })
@@ -78,7 +67,6 @@ export default function PlatformSuperAdmins({ admin, administrators, onAdministr
     setEditingId(null)
     setErrors({})
     setStatusError('')
-    setSubmitError('')
     setShowPassword(false)
     setForm({ ...EMPTY_INPUT })
   }
@@ -87,122 +75,105 @@ export default function PlatformSuperAdmins({ admin, administrators, onAdministr
     setEditingId(targetAdmin.id)
     setErrors({})
     setStatusError('')
-    setSubmitError('')
     setShowPassword(false)
-    const split = splitFullName(targetAdmin.name)
-    setForm({
-      name: targetAdmin.name,
-      firstName: targetAdmin.firstName ?? split.firstName,
-      lastName: targetAdmin.lastName ?? split.lastName,
-      email: targetAdmin.email,
-      password: '',
-      gender: targetAdmin.gender ?? '',
-      supervision: targetAdmin.supervision ?? '',
-      companyName: targetAdmin.companyName ?? '',
-      city: targetAdmin.city ?? '',
-      state: targetAdmin.state ?? '',
-      country: targetAdmin.country ?? '',
-      pincode: targetAdmin.pincode ?? '',
-    })
+    setForm({ name: targetAdmin.name, email: targetAdmin.email, password: '' })
   }
 
   function updateField(field: keyof PlatformAdminInput, value: string) {
-    setForm(current => {
-      if (!current) return current
-      const next = { ...current, [field]: value }
-      if (field === 'firstName' || field === 'lastName') {
-        next.name = [next.firstName?.trim(), next.lastName?.trim()].filter(Boolean).join(' ')
-      }
-      return next
-    })
-    setErrors(current => ({ ...current, [field]: undefined, ...(field === 'firstName' ? { name: undefined } : {}) }))
-    if (submitError) setSubmitError('')
+    setForm(current => current ? { ...current, [field]: value } : current)
+    setErrors(current => ({ ...current, [field]: undefined }))
   }
 
   async function submitForm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!form) return
-    const normalizedForm: PlatformAdminInput = {
-      ...form,
-      name: [form.firstName?.trim(), form.lastName?.trim()].filter(Boolean).join(' ') || form.name.trim(),
-    }
-    const validationErrors = validatePlatformAdminInput(normalizedForm, administrators, editingId ?? undefined)
+    setStatusError('')
+    const validationErrors = validatePlatformAdminInput(form, administrators, editingId ?? undefined)
     setErrors(validationErrors)
     if (Object.keys(validationErrors).length > 0) return
 
-    setSubmitError('')
-    setIsSubmitting(true)
-    try {
-      const previousAdmin = editingId ? administrators.find(item => item.id === editingId) : undefined
-      if (editingId && previousAdmin) {
-        const updatedRecord = onUpdateAdmin
-          ? await onUpdateAdmin(editingId, {
-            name: normalizedForm.name,
-            firstName: normalizedForm.firstName?.trim() || '',
-            lastName: normalizedForm.lastName?.trim() || '',
-            email: normalizedForm.email.trim(),
-            gender: normalizedForm.gender || '',
-            supervision: normalizedForm.supervision?.trim() || '',
-            companyName: normalizedForm.companyName?.trim() || '',
-            city: normalizedForm.city?.trim() || '',
-            state: normalizedForm.state?.trim() || '',
-            country: normalizedForm.country?.trim() || '',
-            pincode: normalizedForm.pincode?.trim() || '',
-            ...(normalizedForm.password.trim() ? { password: normalizedForm.password } : {}),
-          })
-          : null
-        const updated = updatedRecord
-          ? administrators.map(item => item.id === editingId ? updatedRecord : item)
-          : updatePlatformAdminAccount(administrators, editingId, normalizedForm)
-        onAdministratorsChange(updated)
-        const changedFields = (['name', 'email'] as const).filter(field => previousAdmin[field] !== normalizedForm[field])
-        onRecordAuditEvent({
-          category: 'super_admins', action: 'administrator_edited', actor: admin,
-          targetType: 'Platform Administrator', targetId: previousAdmin.id, targetName: normalizedForm.name,
-          details: { changedFields: [...changedFields, ...(normalizedForm.password ? ['password'] : [])].join(', ') || 'No fields changed' },
-        })
-      } else {
-        const createdAdmin = onCreateAdmin
-          ? await onCreateAdmin(normalizedForm)
-          : createPlatformAdminAccount(normalizedForm, administrators)
-        onAdministratorsChange([...administrators, createdAdmin])
-        onRecordAuditEvent({
-          category: 'super_admins', action: 'administrator_added', actor: admin,
-          targetType: 'Platform Administrator', targetId: createdAdmin.id, targetName: createdAdmin.name,
-          details: { email: createdAdmin.email, role: createdAdmin.role },
-        })
-      }
-      setForm(null)
-      setEditingId(null)
-    } catch (err: any) {
-      setSubmitError(err?.message || 'Unable to save administrator to database.')
-    } finally {
-      setIsSubmitting(false)
-    }
-  }
-
-  async function changeStatus(targetAdmin: PlatformAdminAccount) {
-    const nextActive = !targetAdmin.isActive
-    if (nextActive) {
+    if (editingId && onUpdateAdministrator) {
       try {
-        const updatedRecord = onUpdateAdmin ? await onUpdateAdmin(targetAdmin.id, { isActive: true }) : null
-        const result = updatePlatformAdminStatus(administrators, targetAdmin.id, true)
-        onAdministratorsChange(updatedRecord
-          ? administrators.map(item => item.id === targetAdmin.id ? updatedRecord : item)
-          : result.administrators)
-        onRecordAuditEvent({
-          category: 'super_admins', action: 'administrator_reactivated', actor: admin,
-          targetType: 'Platform Administrator', targetId: targetAdmin.id, targetName: targetAdmin.name,
-          details: { status: 'Active' },
-        })
-        setStatusError('')
+        const updatedAdmin = await onUpdateAdministrator(editingId, form)
+        onAdministratorsChange(administrators.map(item => item.id === editingId ? updatedAdmin : item))
+        setForm(null)
+        setEditingId(null)
       } catch (err: any) {
-        setStatusError(err?.message || 'Unable to reactivate administrator.')
+        setStatusError(err?.message || 'Unable to update administrator.')
+      }
+      return
+    }
+    if (!editingId && onCreateAdministrator) {
+      try {
+        const createdAdmin = await onCreateAdministrator(form)
+        onAdministratorsChange([...administrators, createdAdmin])
+        setForm(null)
+        setEditingId(null)
+      } catch (err: any) {
+        setStatusError(err?.message || 'Unable to create administrator.')
       }
       return
     }
 
-    if (!window.confirm(`Deactivate ${targetAdmin.name}'s platform administrator account?`)) return
+    const previousAdmin = editingId ? administrators.find(item => item.id === editingId) : undefined
+    const updated = editingId
+      ? updatePlatformAdminAccount(administrators, editingId, form)
+      : [...administrators, createPlatformAdminAccount(form, administrators)]
+    onAdministratorsChange(updated)
+    if (editingId && previousAdmin) {
+      const changedFields = (['name', 'email'] as const).filter(field => previousAdmin[field] !== form[field])
+      onRecordAuditEvent({
+        category: 'super_admins', action: 'administrator_edited', actor: admin,
+        targetType: 'Platform Administrator', targetId: previousAdmin.id, targetName: form.name.trim(),
+        details: { changedFields: [...changedFields, ...(form.password ? ['password'] : [])].join(', ') || 'No fields changed' },
+      })
+    } else {
+      const createdAdmin = updated[updated.length - 1]
+      onRecordAuditEvent({
+        category: 'super_admins', action: 'administrator_added', actor: admin,
+        targetType: 'Platform Administrator', targetId: createdAdmin.id, targetName: createdAdmin.name,
+        details: { email: createdAdmin.email, role: createdAdmin.role },
+      })
+    }
+    setForm(null)
+    setEditingId(null)
+  }
+
+  async function changeStatus(targetAdmin: PlatformAdminAccount) {
+    const nextActive = !targetAdmin.isActive
+    if (!nextActive && !window.confirm(`Deactivate ${targetAdmin.name}'s platform administrator account?`)) return
+
+    if (onChangeAdministratorStatus) {
+      if (!nextActive && targetAdmin.isOwner) {
+        setStatusError('The platform owner cannot be deactivated.')
+        return
+      }
+      if (!nextActive && targetAdmin.isActive && administrators.filter(item => item.isActive).length <= 1) {
+        setStatusError('The last active platform administrator cannot be deactivated.')
+        return
+      }
+      try {
+        const updatedAdmin = await onChangeAdministratorStatus(targetAdmin, nextActive)
+        onAdministratorsChange(administrators.map(item => item.id === targetAdmin.id ? updatedAdmin : item))
+        setStatusError('')
+      } catch (err: any) {
+        setStatusError(err?.message || 'Unable to update administrator status.')
+      }
+      return
+    }
+
+    if (nextActive) {
+      const result = updatePlatformAdminStatus(administrators, targetAdmin.id, true)
+      onAdministratorsChange(result.administrators)
+      onRecordAuditEvent({
+        category: 'super_admins', action: 'administrator_reactivated', actor: admin,
+        targetType: 'Platform Administrator', targetId: targetAdmin.id, targetName: targetAdmin.name,
+        details: { status: 'Active' },
+      })
+      setStatusError('')
+      return
+    }
+
     const result = updatePlatformAdminStatus(administrators, targetAdmin.id, false)
     if (result.error === 'owner_protected') {
       setStatusError('The platform owner cannot be deactivated.')
@@ -213,20 +184,13 @@ export default function PlatformSuperAdmins({ admin, administrators, onAdministr
       return
     }
     if (!result.error) {
-      try {
-        const updatedRecord = onUpdateAdmin ? await onUpdateAdmin(targetAdmin.id, { isActive: false }) : null
-        setStatusError('')
-        onAdministratorsChange(updatedRecord
-          ? administrators.map(item => item.id === targetAdmin.id ? updatedRecord : item)
-          : result.administrators)
-        onRecordAuditEvent({
-          category: 'super_admins', action: 'administrator_deactivated', actor: admin,
-          targetType: 'Platform Administrator', targetId: targetAdmin.id, targetName: targetAdmin.name,
-          details: { status: 'Inactive' },
-        })
-      } catch (err: any) {
-        setStatusError(err?.message || 'Unable to deactivate administrator.')
-      }
+      setStatusError('')
+      onAdministratorsChange(result.administrators)
+      onRecordAuditEvent({
+        category: 'super_admins', action: 'administrator_deactivated', actor: admin,
+        targetType: 'Platform Administrator', targetId: targetAdmin.id, targetName: targetAdmin.name,
+        details: { status: 'Inactive' },
+      })
     }
   }
 
@@ -241,8 +205,8 @@ export default function PlatformSuperAdmins({ admin, administrators, onAdministr
     }
     if (!window.confirm(`Permanently delete ${targetAdmin.name}'s Super Admin account? This cannot be undone.`)) return
     try {
-      if (onDeleteAdmin) {
-        await onDeleteAdmin(targetAdmin.id)
+      if (onDeleteAdministrator) {
+        await onDeleteAdministrator(targetAdmin.id)
       }
       setStatusError('')
       onAdministratorsChange(administrators.filter(item => item.id !== targetAdmin.id))
@@ -256,77 +220,60 @@ export default function PlatformSuperAdmins({ admin, administrators, onAdministr
         details: { email: targetAdmin.email },
       })
     } catch (err: any) {
-      setStatusError(err?.message || 'Unable to delete administrator from database.')
+      setStatusError(err?.message || 'Unable to delete administrator.')
     }
   }
 
   if (form) {
     const isEditing = editingId !== null
     return (
-      <section className="mx-auto max-w-3xl rounded-2xl border border-slate-200/80 bg-white p-6 shadow-sm sm:p-8">
+      <section className="mx-auto max-w-2xl rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
         <div className="mb-6">
-          <p className="text-xs font-semibold uppercase tracking-wider text-indigo-600">Platform Administration</p>
+          <p className="text-sm font-semibold text-blue-600">
+            {isSynced ? 'PostgreSQL Super Admin registry' : 'Demo-only administrator registry'}
+          </p>
           <h2 className="mt-1 text-xl font-bold text-slate-900">{isEditing ? 'Edit Super Admin' : 'Add Super Admin'}</h2>
-          <p className="mt-2 text-sm text-slate-600">Super Admin accounts are persisted directly in the PostgreSQL <code className="rounded bg-slate-100 px-1.5 py-0.5 text-xs">users</code> table.</p>
+          <p className="mt-2 text-sm text-slate-600">
+            {isSynced
+              ? 'Credentials are hashed and persisted in PostgreSQL. Audit logs update in the Company Admin portal automatically.'
+              : 'Credentials exist in frontend memory only and are not sent or stored by a backend. Changes reset on reload.'}
+          </p>
         </div>
+        {statusError && <p role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{statusError}</p>}
         <form onSubmit={submitForm} noValidate className="space-y-5">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <AdminField label="First name" field="firstName" value={form.firstName ?? ''} error={errors.name} onChange={updateField} required />
-            <AdminField label="Last name" field="lastName" value={form.lastName ?? ''} error={errors.lastName} onChange={updateField} />
-            <AdminField label="Email" field="email" type="email" value={form.email} error={errors.email} onChange={updateField} required />
-            <div>
-              <label htmlFor="platform-admin-password" className="mb-1.5 block text-sm font-medium text-slate-700">
-                {isEditing ? 'New password (optional)' : 'Password'}
-              </label>
-              <div className="relative">
-                <input
-                  id="platform-admin-password"
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete="new-password"
-                  required={!isEditing}
-                  value={form.password}
-                  onChange={event => updateField('password', event.target.value)}
-                  aria-invalid={Boolean(errors.password)}
-                  aria-describedby={errors.password ? 'platform-admin-password-error' : undefined}
-                  className={`w-full rounded-xl border py-2.5 pl-3 pr-11 text-sm outline-none focus:ring-2 ${errors.password ? 'border-red-400 focus:border-red-500 focus:ring-red-500/10' : 'border-slate-200 focus:border-indigo-500 focus:ring-indigo-500/15'}`}
-                />
-                <button
-                  type="button"
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  onClick={() => setShowPassword(prev => !prev)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600"
-                >
-                  {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                </button>
-              </div>
-              {errors.password && <p id="platform-admin-password-error" role="alert" className="mt-1.5 text-xs text-red-700">{errors.password}</p>}
-              {isEditing && <p className="mt-1 text-xs text-slate-500">Leave blank to keep current password.</p>}
-            </div>
-            <div>
-              <label htmlFor="platform-admin-gender" className="mb-1.5 block text-sm font-medium text-slate-700">Gender</label>
-              <select
-                id="platform-admin-gender"
-                value={form.gender ?? ''}
-                onChange={event => updateField('gender', event.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15"
+          <AdminField label="Name" field="name" value={form.name} error={errors.name} onChange={updateField} required />
+          <AdminField label="Email" field="email" type="email" value={form.email} error={errors.email} onChange={updateField} required />
+          <div>
+            <label htmlFor="platform-admin-password" className="mb-1.5 block text-sm font-medium text-slate-700">
+              {isEditing ? 'New password (optional)' : 'Password'}
+            </label>
+            <div className="relative">
+              <input
+                id="platform-admin-password"
+                type={showPassword ? 'text' : 'password'}
+                autoComplete="new-password"
+                required={!isEditing}
+                value={form.password}
+                onChange={event => updateField('password', event.target.value)}
+                aria-invalid={Boolean(errors.password)}
+                aria-describedby={errors.password ? 'platform-admin-password-error' : undefined}
+                className={`w-full rounded-lg border py-2.5 pl-3 pr-11 text-sm outline-none focus:ring-2 ${errors.password ? 'border-red-400 focus:border-red-500 focus:ring-red-500/10' : 'border-slate-200 focus:border-blue-500 focus:ring-blue-500/10'}`}
+              />
+              <button
+                type="button"
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                onClick={() => setShowPassword(prev => !prev)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600"
               >
-                <option value="">Not specified</option>
-                <option value="Male">Male</option>
-                <option value="Female">Female</option>
-                <option value="Other">Other</option>
-              </select>
+                {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
             </div>
-            <AdminField label="City (optional)" field="city" value={form.city ?? ''} error={errors.city} onChange={updateField} />
-            <AdminField label="State (optional)" field="state" value={form.state ?? ''} error={errors.state} onChange={updateField} />
-            <AdminField label="Country (optional)" field="country" value={form.country ?? ''} error={errors.country} onChange={updateField} />
-            <AdminField label="Pincode (optional)" field="pincode" value={form.pincode ?? ''} error={errors.pincode} onChange={updateField} />
+            {errors.password && <p id="platform-admin-password-error" role="alert" className="mt-1.5 text-xs text-red-700">{errors.password}</p>}
           </div>
-          {submitError && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{submitError}</p>}
-          <div className="flex justify-end gap-3 border-t border-slate-100 pt-4">
-            <button type="button" onClick={() => { setForm(null); setEditingId(null); setSubmitError('') }} className="rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">Cancel</button>
-            <button type="submit" disabled={isSubmitting} className="rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:from-indigo-700 hover:to-violet-700 disabled:opacity-60">
-              {isSubmitting ? 'Saving...' : isEditing ? 'Save Changes' : 'Create Administrator'}
-            </button>
+          {isEditing && <p className="-mt-3 text-xs text-slate-500">Leave blank to keep the current credential. Existing passwords are never displayed.</p>}
+          <div className="flex justify-end gap-3">
+            <button type="button" onClick={() => { setForm(null); setEditingId(null) }} className="rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">Cancel</button>
+            <button type="submit" className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700">{isEditing ? 'Save Changes' : 'Create Administrator'}</button>
           </div>
         </form>
       </section>
@@ -340,8 +287,17 @@ export default function PlatformSuperAdmins({ admin, administrators, onAdministr
           <h2 className="text-2xl font-bold tracking-tight text-slate-900">Super Admin Management</h2>
           <p className="mt-1 text-sm text-slate-500">Manage platform administrator access.</p>
         </div>
-        <button type="button" onClick={startAdd} className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:from-indigo-700 hover:to-violet-700"><Plus size={17} /> Add Super Admin</button>
+        <button type="button" onClick={startAdd} className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-blue-700"><Plus size={17} /> Add Super Admin</button>
       </section>
+
+      <aside className={`rounded-xl border px-4 py-3 text-sm ${isSynced ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-amber-200 bg-amber-50 text-amber-900'}`}>
+        <p className="font-semibold">{isSynced ? 'Synced with PostgreSQL' : 'Frontend demo only'}</p>
+        <p className="mt-1">
+          {isSynced
+            ? 'Super Admin accounts and status changes persist in PostgreSQL users and are logged to the System Audit Trail.'
+            : 'Administrator records and demo credentials are held in memory and reset on reload. New administrators can log in during this app session; their sessions may not survive a reload because the registry resets. This is not production authentication or password security.'}
+        </p>
+      </aside>
 
       <section aria-label="Administrator counts" className="grid gap-3 sm:grid-cols-3">
         <Count label="Total Administrators" value={counts.total} />
@@ -356,11 +312,11 @@ export default function PlatformSuperAdmins({ admin, administrators, onAdministr
           <label className="relative block w-full sm:max-w-sm">
             <span className="sr-only">Search administrators by name, email, or ID</span>
             <Search size={17} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input type="search" aria-label="Search administrators" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search name, email, or ID" className="w-full rounded-xl border border-slate-200 py-2.5 pl-9 pr-3 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15" />
+            <input type="search" aria-label="Search administrators" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search name, email, or ID" className="w-full rounded-lg border border-slate-200 py-2.5 pl-9 pr-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10" />
           </label>
           <div role="group" aria-label="Filter administrators" className="flex flex-wrap gap-2">
             {(['All', 'Active', 'Inactive'] as const).map(option => (
-              <button key={option} type="button" aria-pressed={filter === option} onClick={() => setFilter(option)} className={`rounded-lg px-3 py-2 text-sm font-medium ${filter === option ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'text-slate-600 hover:bg-slate-50'}`}>
+              <button key={option} type="button" aria-pressed={filter === option} onClick={() => setFilter(option)} className={`rounded-lg px-3 py-2 text-sm font-medium ${filter === option ? 'bg-blue-50 text-blue-700' : 'text-slate-600 hover:bg-slate-50'}`}>
                 {option} {option === 'All' ? counts.total : option === 'Active' ? counts.active : counts.inactive}
               </button>
             ))}
@@ -374,57 +330,38 @@ export default function PlatformSuperAdmins({ admin, administrators, onAdministr
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[820px] text-left text-sm">
+            <table className="w-full min-w-[760px] text-left text-sm">
               <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
                 <tr>
                   <th scope="col" className="px-4 py-3">Administrator</th>
                   <th scope="col" className="px-4 py-3">ID</th>
-                  <th scope="col" className="px-4 py-3">Email &amp; Location</th>
-                  <th scope="col" className="px-4 py-3">Supervision</th>
+                  <th scope="col" className="px-4 py-3">Email</th>
                   <th scope="col" className="px-4 py-3">Status</th>
                   <th scope="col" className="px-4 py-3">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {visibleAdministrators.map(item => (
-                  <tr key={item.id}>
+                {visibleAdministrators.map(targetAdmin => (
+                  <tr key={targetAdmin.id}>
                     <td className="px-4 py-4">
-                      <div className="flex items-center gap-2 font-semibold text-slate-900">
-                        {item.name}
-                        {item.isOwner && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-violet-700">
-                            <ShieldCheck size={12} /> Owner
-                          </span>
-                        )}
-                      </div>
-                      {item.companyName && <p className="mt-0.5 text-xs text-slate-500">{item.companyName}</p>}
+                      <div className="flex items-center gap-2 font-semibold text-slate-900">{targetAdmin.name}{targetAdmin.isOwner && <span className="inline-flex items-center gap-1 rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-violet-700"><ShieldCheck size={12} /> Owner</span>}</div>
                     </td>
-                    <td className="px-4 py-4 font-mono text-xs text-slate-600">{item.id}</td>
-                    <td className="px-4 py-4 text-slate-600">
-                      <p>{item.email}</p>
-                      {(item.city || item.state || item.country) && (
-                        <p className="mt-0.5 text-xs text-slate-400">
-                          {[item.city, item.state, item.country].filter(Boolean).join(', ')}
-                        </p>
-                      )}
-                    </td>
-                    <td className="px-4 py-4 text-slate-600">{item.supervision || '—'}</td>
-                    <td className="px-4 py-4"><StatusBadge active={item.isActive} /></td>
+                    <td className="px-4 py-4 font-mono text-xs text-slate-600">{targetAdmin.id}</td>
+                    <td className="px-4 py-4 text-slate-600">{targetAdmin.email}</td>
+                    <td className="px-4 py-4"><StatusBadge active={targetAdmin.isActive} /></td>
                     <td className="px-4 py-4">
-                      <div className="flex flex-wrap items-center gap-1">
-                        <button type="button" aria-label={`Edit ${item.name}`} onClick={() => startEdit(item)} className="rounded-md p-2 text-slate-500 hover:bg-indigo-50 hover:text-indigo-700"><Pencil size={16} /></button>
-                        {item.isOwner ? (
+                      <div className="flex flex-wrap gap-1">
+                        <button type="button" aria-label={`Edit ${targetAdmin.name}`} onClick={() => startEdit(targetAdmin)} className="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-blue-700"><Pencil size={16} /></button>
+                        {targetAdmin.isOwner ? (
                           <span className="self-center px-2 text-xs font-medium text-slate-500">Owner protected</span>
                         ) : (
                           <>
-                            <button type="button" onClick={() => void changeStatus(item)} className="rounded-md px-2 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100">
-                              {item.isActive ? 'Deactivate' : 'Reactivate'}
-                            </button>
-                            {item.id !== admin.id && (
+                            <button type="button" onClick={() => changeStatus(targetAdmin)} className="rounded-md px-2 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100">{targetAdmin.isActive ? 'Deactivate' : 'Reactivate'}</button>
+                            {targetAdmin.id !== admin.id && (
                               <button
                                 type="button"
-                                aria-label={`Delete ${item.name}`}
-                                onClick={() => void deleteAdmin(item)}
+                                aria-label={`Delete ${targetAdmin.name}`}
+                                onClick={() => void deleteAdmin(targetAdmin)}
                                 className="rounded-md p-2 text-red-600 hover:bg-red-50"
                               >
                                 <Trash2 size={16} />
@@ -462,14 +399,14 @@ function AdminField({ label, field, value, error, onChange, type = 'text', requi
   return (
     <div>
       <label htmlFor={inputId} className="mb-1.5 block text-sm font-medium text-slate-700">{label}</label>
-      <input id={inputId} type={type} autoComplete={autoComplete} required={required} value={value} onChange={event => onChange(field, event.target.value)} aria-invalid={Boolean(error)} aria-describedby={error ? errorId : undefined} className={`w-full rounded-xl border px-3 py-2.5 text-sm outline-none focus:ring-2 ${error ? 'border-red-400 focus:border-red-500 focus:ring-red-500/10' : 'border-slate-200 focus:border-indigo-500 focus:ring-indigo-500/15'}`} />
+      <input id={inputId} type={type} autoComplete={autoComplete} required={required} value={value} onChange={event => onChange(field, event.target.value)} aria-invalid={Boolean(error)} aria-describedby={error ? errorId : undefined} className={`w-full rounded-lg border px-3 py-2.5 text-sm outline-none focus:ring-2 ${error ? 'border-red-400 focus:border-red-500 focus:ring-red-500/10' : 'border-slate-200 focus:border-blue-500 focus:ring-blue-500/10'}`} />
       {error && <p id={errorId} role="alert" className="mt-1.5 text-xs text-red-700">{error}</p>}
     </div>
   )
 }
 
 function Count({ label, value }: { label: string; value: number }) {
-  return <article className="rounded-2xl border border-slate-200/80 bg-white px-5 py-4 shadow-sm"><p className="text-xs font-medium text-slate-500">{label}</p><p className="mt-1 text-2xl font-bold text-slate-900">{value}</p></article>
+  return <article className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm"><p className="text-xs font-medium text-slate-500">{label}</p><p className="mt-1 text-xl font-bold text-slate-900">{value}</p></article>
 }
 
 function StatusBadge({ active }: { active: boolean }) {

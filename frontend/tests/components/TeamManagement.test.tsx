@@ -1,146 +1,314 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { useState } from 'react'
 import TeamManagement from '../../src/components/dashboard/TeamManagement'
+import {
+  createAdminUserApi,
+  mapBackendUserToRecord,
+  updateAdminUserApi,
+} from '../../src/api/client'
 import type { DemoUser } from '../../src/data/users'
-import type { CreateAdminUserInput } from '../../src/api/client'
-import * as apiClient from '../../src/api/client'
-import { UiStateProvider } from '../../src/contexts/UiStateContext'
 
-const adminActor: DemoUser = {
-  id: 'admin-1',
-  employeeId: 'EMP-ADMIN1',
-  name: 'Divyani Sharma',
-  email: 'divyani@company.com',
-  password: '',
-  role: 'admin',
-  siteId: null,
-  companyId: '33333333-3333-4333-8333-333333333333',
-  companyName: 'Skyline Construction Corp',
-  supervisorId: null,
-  managerId: null,
-  isActive: true,
+function jsonResponse(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
 }
+
+beforeEach(() => {
+  sessionStorage.clear()
+  localStorage.clear()
+})
 
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  sessionStorage.clear()
+  localStorage.clear()
 })
 
-describe('TeamManagement database-backed Add User workflow', () => {
-  it('supports manager, reviewer, and field inspector roles and stamps admin supervision', async () => {
-    vi.spyOn(apiClient, 'getStoredAccessToken').mockReturnValue('live-jwt')
-    vi.spyOn(apiClient, 'getSitesApi').mockResolvedValue([
-      { id: '11111111-1111-4111-8111-111111111111', name: 'Site Alpha', region: 'Pune, India' },
-    ])
-
-    const capturedPayloads: CreateAdminUserInput[] = []
-
-    function Harness() {
-      const [users, setUsers] = useState<DemoUser[]>([adminActor])
-      async function handleCreate(payload: CreateAdminUserInput): Promise<DemoUser> {
-        capturedPayloads.push(payload)
-        const created: DemoUser = {
-          id: '22222222-2222-4222-8222-222222222222',
-          employeeId: 'EMP-222222',
-          firstName: payload.first_name,
-          lastName: payload.last_name,
-          name: `${payload.first_name} ${payload.last_name || ''}`.trim(),
-          email: payload.email,
-          password: '',
-          role: 'reviewer',
-          siteId: payload.site_id || null,
-          supervisorId: null,
-          managerId: null,
-          supervision: payload.supervision || adminActor.name,
-          gender: payload.gender,
-          phoneNumber: payload.phone_number,
-          isValid: payload.is_valid,
-          address: payload.address,
-          isActive: payload.is_active ?? true,
-        }
-        setUsers(prev => [created, ...prev])
-        return created
-      }
-
-      return (
-        <UiStateProvider>
-          <TeamManagement
-            currentUser={adminActor}
-            users={users}
-            onCreateUser={handleCreate}
-            onAddEmployee={vi.fn(() => null)}
-            onReassignEmployee={vi.fn()}
-            onDeactivateEmployee={vi.fn()}
-            onPreviewUser={vi.fn()}
-          />
-        </UiStateProvider>
-      )
-    }
-
-    render(<Harness />)
-
-    fireEvent.click(screen.getByRole('button', { name: /add user/i }))
-
-    const roleSelect = screen.getByLabelText(/^Role/i) as HTMLSelectElement
-    const optionValues = Array.from(roleSelect.options).map(o => o.value)
-    expect(optionValues).toEqual(['manager', 'reviewer', 'field'])
-    expect(Array.from(roleSelect.options).map(o => o.text)).toEqual([
-      'Manager',
-      'Reviewer',
-      'Field Inspector',
-    ])
-
-    // Supervision defaults to supervising admin's name and is read-only
-    const supervisionInput = screen.getByLabelText(/Supervision/i) as HTMLInputElement
-    expect(supervisionInput.value).toBe('Divyani Sharma')
-    expect(supervisionInput).toHaveAttribute('readonly')
-
-    fireEvent.change(screen.getByLabelText(/First name/i), { target: { value: 'Rohan' } })
-    fireEvent.change(screen.getByLabelText(/Last name/i), { target: { value: 'Patil' } })
-    fireEvent.change(screen.getByLabelText(/Email address/i), { target: { value: 'rohan@company.com' } })
-    fireEvent.change(screen.getByLabelText(/Password/i), { target: { value: 'Secret@123' } })
-    fireEvent.change(roleSelect, { target: { value: 'reviewer' } })
-    await waitFor(() => expect(screen.getByText(/Site Alpha/)).toBeInTheDocument())
-    fireEvent.change(screen.getByLabelText(/Assigned site/i), {
-      target: { value: '11111111-1111-4111-8111-111111111111' },
-    })
-    fireEvent.change(screen.getByLabelText(/Gender/i), { target: { value: 'Male' } })
-    fireEvent.change(screen.getByLabelText(/^City$/i), { target: { value: 'Pune' } })
-    fireEvent.change(screen.getByLabelText(/^State$/i), { target: { value: 'Maharashtra' } })
-    fireEvent.change(screen.getByLabelText(/^Country$/i), { target: { value: 'India' } })
-    fireEvent.change(screen.getByLabelText(/^Pincode$/i), { target: { value: '411001' } })
-
-    fireEvent.click(screen.getByRole('button', { name: /Create Account/i }))
-
-    expect(await screen.findByRole('status')).toHaveTextContent('User account created and saved to PostgreSQL')
-    expect(capturedPayloads).toHaveLength(1)
-    expect(capturedPayloads[0]).toEqual({
-      name: 'Rohan Patil',
-      first_name: 'Rohan',
-      last_name: 'Patil',
-      email: 'rohan@company.com',
-      password: 'Secret@123',
+describe('Users Table Full-Column Integration & Demo Removal', () => {
+  it('maps normalized user, company, site_memberships, and address columns cleanly', async () => {
+    const mapped = mapBackendUserToRecord({
+      id: '11111111-1111-1111-1111-111111111111',
+      serial_no: 7,
+      first_name: 'Maya',
+      last_name: 'Lin',
+      name: 'Maya Lin',
+      email: 'maya@company.io',
       role: 'reviewer',
-      site_id: '11111111-1111-4111-8111-111111111111',
-      company_id: '33333333-3333-4333-8333-333333333333',
-      company_name: 'Skyline Construction Corp',
-      supervision: 'Divyani Sharma',
-      gender: 'Male',
-      city: 'Pune',
-      state: 'Maharashtra',
-      country: 'India',
-      pincode: '411001',
+      supervision: 'Admin User',
+      company_id: '99999999-9999-9999-9999-999999999999',
+      company_name: 'Apex Logistics Group',
+      site_id: null,
+      site_ids: [
+        '22222222-2222-2222-2222-222222222222',
+        '33333333-3333-3333-3333-333333333333',
+      ],
+      site_names: ['Apex Central Hub', 'Apex West Center'],
+      gender: 'Female',
       is_active: true,
       address: {
-        city: 'Pune',
-        state: 'Maharashtra',
-        country: 'India',
-        pincode: '411001',
+        city: 'London',
+        state: 'Greater London',
+        country: 'United Kingdom',
+        pincode: 'EC2A 4NE',
       },
+      last_login_at: '2026-12-09T12:00:00Z',
     })
 
-    expect(screen.getAllByText('Rohan Patil').length).toBeGreaterThanOrEqual(2)
-    expect(screen.getAllByText('Divyani Sharma').length).toBeGreaterThanOrEqual(2)
+    expect(mapped.employeeId).toBe('REV-007')
+    expect(mapped.serialNo).toBe(7)
+    expect(mapped.firstName).toBe('Maya')
+    expect(mapped.lastName).toBe('Lin')
+    expect(mapped.supervision).toBe('Admin User')
+    expect(mapped.companyName).toBe('Apex Logistics Group')
+    expect(mapped.siteId).toBeNull()
+    expect(mapped.siteIds).toEqual([
+      '22222222-2222-2222-2222-222222222222',
+      '33333333-3333-3333-3333-333333333333',
+    ])
+    expect(mapped.siteNames).toEqual(['Apex Central Hub', 'Apex West Center'])
+    expect(mapped.gender).toBe('Female')
+    expect(mapped.address?.city).toBe('London')
+    expect(mapped.lastLoginAt).toBe('2026-12-09T12:00:00Z')
+
+    const requests: Array<{ url: string; method: string; body: any }> = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const method = (init?.method || 'GET').toUpperCase()
+      const body = init?.body ? JSON.parse(String(init.body)) : null
+      requests.push({ url, method, body })
+      return jsonResponse({ id: mapped.id, name: 'Maya Lin', email: 'maya@company.io', role: 'reviewer' })
+    })
+
+    await createAdminUserApi({
+      first_name: 'Maya',
+      last_name: 'Lin',
+      name: 'Maya Lin',
+      email: 'maya@company.io',
+      password: 'Password#1',
+      role: 'supervisor',
+      company_id: '99999999-9999-9999-9999-999999999999',
+      site_id: null,
+      site_ids: ['22222222-2222-2222-2222-222222222222', '33333333-3333-3333-3333-333333333333'],
+      supervision: 'Admin User',
+      gender: 'Female',
+      country: 'United Kingdom',
+      state: 'Greater London',
+      city: 'London',
+      pincode: 'EC2A 4NE',
+    })
+
+    await updateAdminUserApi(mapped.id, {
+      is_active: false,
+      site_id: null,
+      site_ids: [],
+    })
+
+    expect(requests[0].method).toBe('POST')
+    expect(requests[0].body.role).toBe('reviewer')
+    expect(requests[0].body.site_id).toBeNull()
+    expect(requests[0].body.site_ids).toHaveLength(2)
+    expect(requests[0].body.city).toBe('London')
+    expect('phone_number' in requests[0].body).toBe(false)
+    expect('is_valid' in requests[0].body).toBe(false)
+
+    expect(requests[1].method).toBe('PATCH')
+    expect(requests[1].body.is_active).toBe(false)
+    expect(requests[1].body.site_id).toBeNull()
+  })
+
+  it('displays normalized company, multi-site memberships, supervision, and separated address columns', async () => {
+    sessionStorage.setItem('sitesense_access_token', 'mock-admin-jwt')
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/sites')) {
+        return jsonResponse({
+          items: [
+            {
+              id: 'site-uuid-1',
+              name: 'Apex Central Logistics',
+              type: 'warehouse',
+              location: 'London',
+              company_id: 'comp-uuid-1',
+              company_name: 'Apex Logistics Group',
+              active: true,
+            },
+            {
+              id: 'site-uuid-2',
+              name: 'Apex West Coast Hub',
+              type: 'warehouse',
+              location: 'Oakland',
+              company_id: 'comp-uuid-1',
+              company_name: 'Apex Logistics Group',
+              active: true,
+            },
+          ],
+        })
+      }
+      if (url.includes('/admin/companies')) {
+        return jsonResponse([
+          { id: 'comp-uuid-1', serial_no: 1, name: 'Apex Logistics Group', code: 'APEX' },
+        ])
+      }
+      return jsonResponse([])
+    })
+
+    const dbUsers: DemoUser[] = [
+      {
+        id: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+        employeeId: 'ADM-001',
+        serialNo: 1,
+        firstName: 'Admin',
+        lastName: 'User',
+        name: 'Admin User',
+        email: 'admin@sitesense.io',
+        password: '',
+        role: 'admin',
+        companyId: 'comp-uuid-1',
+        companyName: 'Apex Logistics Group',
+        supervision: 'Morgan Ellis',
+        siteId: null,
+        siteIds: ['site-uuid-1', 'site-uuid-2'],
+        siteNames: ['Apex Central Logistics', 'Apex West Coast Hub'],
+        supervisorId: null,
+        managerId: null,
+        gender: 'Male',
+        address: {
+          city: 'London',
+          state: 'Greater London',
+          country: 'United Kingdom',
+          pincode: 'EC2A 4NE',
+        },
+        isActive: true,
+        lastLoginAt: '2026-12-09T11:30:00Z',
+      },
+      {
+        id: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+        employeeId: 'EMP-002',
+        serialNo: 2,
+        firstName: 'Sam',
+        lastName: 'Operator',
+        name: 'Sam Operator',
+        email: 'sam@sitesense.io',
+        password: '',
+        role: 'employee',
+        companyId: 'comp-uuid-1',
+        companyName: 'Apex Logistics Group',
+        supervision: 'admin@sitesense.io',
+        siteId: 'site-uuid-1',
+        siteIds: ['site-uuid-1'],
+        siteNames: ['Apex Central Logistics'],
+        supervisorId: null,
+        managerId: null,
+        gender: 'Female',
+        address: {
+          city: 'Manchester',
+          country: 'United Kingdom',
+        },
+        isActive: false,
+        lastLoginAt: null,
+      },
+    ]
+
+    const onCreateUser = vi.fn(async (input) => ({
+      ...dbUsers[1],
+      id: 'cccccccc-cccc-cccc-cccc-cccccccccccc',
+      employeeId: 'EMP-003',
+      serialNo: 3,
+      firstName: input.first_name || 'Jordan',
+      lastName: input.last_name || 'Miles',
+      name: `${input.first_name} ${input.last_name}`.trim(),
+      email: input.email,
+      gender: input.gender || null,
+      isActive: input.is_active ?? true,
+      address: { city: input.city, country: input.country },
+    }))
+    const onUpdateUser = vi.fn(async () => ({ ...dbUsers[1], isActive: true }))
+
+    render(
+      <TeamManagement
+        users={dbUsers}
+        currentUser={dbUsers[0]}
+        onAddEmployee={vi.fn(() => null)}
+        onReassignEmployee={vi.fn()}
+        onDeactivateEmployee={vi.fn()}
+        onPreviewUser={vi.fn()}
+        isLiveSynced
+        onCreateUser={onCreateUser}
+        onUpdateUser={onUpdateUser}
+      />,
+    )
+
+    expect(screen.queryByText(/Demo organization/i)).not.toBeInTheDocument()
+    expect(screen.getByText(/Connected to PostgreSQL/i)).toBeInTheDocument()
+
+    await waitFor(() => {
+      expect(screen.getAllByText('Apex Central Logistics').length).toBeGreaterThanOrEqual(2)
+    })
+    expect(screen.getByText('Apex West Coast Hub')).toBeInTheDocument()
+    expect(screen.getAllByText('Apex Logistics Group').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText('site_memberships (2)')).toBeInTheDocument()
+    expect(screen.getByText('#001')).toBeInTheDocument()
+    expect(screen.getByText('#002')).toBeInTheDocument()
+    expect(screen.getByText('Morgan Ellis')).toBeInTheDocument()
+    expect(screen.getAllByText('Admin User').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByRole('columnheader', { name: 'Company Name' })).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'Assigned Sites' })).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'Country' })).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'State' })).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'City' })).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'Pincode' })).toBeInTheDocument()
+    expect(screen.getByText('London')).toBeInTheDocument()
+    expect(screen.getByText('Greater London')).toBeInTheDocument()
+    expect(screen.getByText('EC2A 4NE')).toBeInTheDocument()
+    expect(screen.getByText('Manchester')).toBeInTheDocument()
+    expect(screen.getAllByText('United Kingdom')).toHaveLength(2)
+
+    // Filter by role -> shows Employee row only
+    fireEvent.change(screen.getByDisplayValue('All roles'), { target: { value: 'employee' } })
+    expect(screen.getByText('Sam Operator')).toBeInTheDocument()
+    expect(screen.queryByText('admin@sitesense.io')).not.toBeInTheDocument()
+
+    // Reset filter and open full-column Edit modal for Sam Operator
+    fireEvent.change(screen.getByDisplayValue('Field Inspectors'), { target: { value: 'all' } })
+    const editButtons = screen.getAllByRole('button', { name: /Edit/i })
+    fireEvent.click(editButtons[1])
+
+    expect(screen.getByText('Edit User Record (PostgreSQL)')).toBeInTheDocument()
+    expect((screen.getByPlaceholderText('e.g. Admin User') as HTMLInputElement).value).toBe('Admin User')
+    fireEvent.change(screen.getByLabelText(/^City$/i), { target: { value: 'Leeds' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/i }))
+
+    await waitFor(() => {
+      expect(onUpdateUser).toHaveBeenCalledWith(
+        'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+        expect.objectContaining({
+          first_name: 'Sam',
+          last_name: 'Operator',
+          city: 'Leeds',
+        }),
+      )
+    })
+
+    // Open Add User form and create new DB user
+    fireEvent.click(screen.getByRole('button', { name: /Add User/i }))
+    fireEvent.change(screen.getByPlaceholderText('e.g. Jordan'), { target: { value: 'Nadia' } })
+    fireEvent.change(screen.getByPlaceholderText('e.g. Smith'), { target: { value: 'Kaur' } })
+    fireEvent.change(screen.getByPlaceholderText('jordan.smith@company.io'), { target: { value: 'nadia.kaur@company.io' } })
+    fireEvent.click(screen.getByRole('button', { name: /Create Account/i }))
+
+    await waitFor(() => {
+      expect(onCreateUser).toHaveBeenCalledWith(
+        expect.objectContaining({
+          first_name: 'Nadia',
+          last_name: 'Kaur',
+          email: 'nadia.kaur@company.io',
+          role: 'field',
+        }),
+      )
+    })
   })
 })

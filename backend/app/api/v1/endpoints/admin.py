@@ -6,12 +6,15 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user, get_db, require_admin, require_manager
 from app.models.users_sites import User
 from app.schemas.admin import (
+    AdminCompanyResponse,
+    AdminSettingsSyncResponse,
     AdminStatsResponse,
     AdminUserCreate,
     AdminUserResponse,
     AdminUserUpdate,
     AuditLogResponse,
     ManagementDashboardResponse,
+    OrganizationSettingsPayload,
 )
 from app.schemas.common import PaginatedResponse
 from app.services.admin_service import AdminService
@@ -34,7 +37,7 @@ def list_user_directory(
 ) -> PaginatedResponse[AdminUserResponse]:
     """Authenticated read-only user directory backed by PostgreSQL."""
     items, total = AdminService.list_users(
-        db, role=role, is_active=True, limit=limit, offset=offset
+        db, role=role, limit=limit, offset=offset
     )
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
 
@@ -43,11 +46,10 @@ def list_user_directory(
     "/users",
     response_model=PaginatedResponse[AdminUserResponse],
     summary="List All Platform Users (Admin Only)",
-    description="Returns all registered users with their assigned roles, active status, and site memberships.",
+    description="Returns all registered users with their assigned roles, location columns, and site memberships.",
 )
 def list_users(
     role: Optional[str] = Query(None, description="Filter by role (admin, manager, field, reviewer)"),
-    is_active: Optional[bool] = Query(None, description="Filter by active status"),
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
     _admin: User = Depends(require_admin),
@@ -55,7 +57,7 @@ def list_users(
 ) -> PaginatedResponse[AdminUserResponse]:
     """Admin endpoint to list system users."""
     items, total = AdminService.list_users(
-        db, role=role, is_active=is_active, limit=limit, offset=offset
+        db, role=role, limit=limit, offset=offset
     )
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
 
@@ -76,11 +78,26 @@ def create_user(
     return AdminService.create_user(db, payload, admin_user)
 
 
+@router.get(
+    "/users/{user_id}",
+    response_model=AdminUserResponse,
+    summary="Get Single User Details (Admin Only)",
+    description="Returns complete user profile and all database columns for a given user ID.",
+)
+def get_user(
+    user_id: uuid.UUID,
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> AdminUserResponse:
+    """Admin endpoint to inspect a single system user."""
+    return AdminService.get_user(db, user_id)
+
+
 @router.patch(
     "/users/{user_id}",
     response_model=AdminUserResponse,
-    summary="Update User Role or Status (Admin Only)",
-    description="Updates user attributes (role, active state, site assignment). Automatically creates audit trail.",
+    summary="Update User Profile, Role, or Sites (Admin Only)",
+    description="Updates user attributes (first_name, last_name, email, password, role, supervision, company_id, site_id, site_ids, gender, country, state, city, pincode). Automatically syncs site_memberships, linked companies, and audit trail.",
 )
 def update_user(
     user_id: uuid.UUID,
@@ -214,3 +231,49 @@ def clear_cache_entries(
 
     cache_manager.clear()
     return {"cleared": True, "metrics": cache_manager.get_metrics_report()}
+
+
+@router.get(
+    "/companies",
+    response_model=List[AdminCompanyResponse],
+    summary="List Registered Companies (Synced from Platform Super Admin)",
+)
+def list_admin_companies(
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> List[AdminCompanyResponse]:
+    """Return all registered organizations managed by Super Admins with site counts."""
+    from app.services.platform_service import PlatformService
+
+    return PlatformService.list_admin_companies(db)
+
+
+@router.get(
+    "/settings",
+    response_model=AdminSettingsSyncResponse,
+    summary="Get Synced Platform Governance & Organization Settings (Admin Only)",
+)
+def get_admin_settings(
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> AdminSettingsSyncResponse:
+    """Return both Super Admin platform settings and persisted organization settings."""
+    from app.services.platform_service import PlatformService
+
+    return PlatformService.get_admin_settings_sync(db)
+
+
+@router.put(
+    "/settings",
+    response_model=AdminSettingsSyncResponse,
+    summary="Save Organization Governance Settings (Admin Only)",
+)
+def update_admin_settings(
+    payload: OrganizationSettingsPayload,
+    admin_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> AdminSettingsSyncResponse:
+    """Persist Company Admin organization settings to PostgreSQL and record audit log."""
+    from app.services.platform_service import PlatformService
+
+    return PlatformService.update_organization_settings(db, payload, admin_user)

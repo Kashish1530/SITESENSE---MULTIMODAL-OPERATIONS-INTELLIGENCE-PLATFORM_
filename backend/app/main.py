@@ -102,25 +102,14 @@ def _ensure_classification_table() -> None:
         logger.warning(f"Classification table check skipped: {exc}")
 
 
-def _ensure_users_companies_columns() -> None:
-    """Idempotently ensure `users.is_active` and `companies.is_active` exist in PostgreSQL/Neon."""
+def _ensure_platform_sync_schema() -> None:
+    """Idempotently ensure Super Admin platform tables, columns, and initial records exist."""
     try:
-        inspector = sa_inspect(engine)
-        is_pg = "postgres" in engine.dialect.name.lower()
-        with engine.begin() as conn:
-            for tbl_name in ("users", "companies"):
-                if not inspector.has_table(tbl_name):
-                    continue
-                cols = {c["name"] for c in inspector.get_columns(tbl_name)}
-                if "is_active" not in cols:
-                    conn.execute(text(
-                        f"ALTER TABLE {tbl_name} ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT true"
-                        if is_pg
-                        else f"ALTER TABLE {tbl_name} ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT 1"
-                    ))
-                    logger.info(f"Added missing `{tbl_name}.is_active` column.")
+        from app.services.platform_service import PlatformService
+
+        PlatformService.ensure_schema_and_seed(engine)
     except Exception as exc:
-        logger.warning(f"Users/companies schema check skipped: {exc}")
+        logger.warning(f"Platform sync schema check skipped: {exc}")
 
 
 @asynccontextmanager
@@ -136,9 +125,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.info(
             f"Database connected successfully: {db_status['dialect']} (latency: {db_status['latency_ms']}ms)"
         )
-        _ensure_users_companies_columns()
         _ensure_media_columns()
         _ensure_classification_table()
+        _ensure_platform_sync_schema()
     else:
         logger.error(f"Database connection failed on startup: {db_status.get('error')}")
 

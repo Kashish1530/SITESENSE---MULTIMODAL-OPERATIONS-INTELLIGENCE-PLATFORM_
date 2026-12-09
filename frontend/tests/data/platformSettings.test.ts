@@ -14,7 +14,7 @@ describe('platform settings model', () => {
     expect(defaults).toEqual({
       platformName: 'SiteSense',
       companyAdminInvitationValidityDays: 7,
-      dateFormat: 'YYYY-MM-DD',
+      dateFormat: 'DD-MM-YYYY',
       dashboardDensity: 'Comfortable',
       notifications: { platformActivity: true, companyRequests: true, superAdminActivity: true },
     })
@@ -42,9 +42,11 @@ describe('platform settings model', () => {
   })
 
   it('formats all supported date formats and handles invalid or missing values', () => {
+    expect(formatPlatformDate('2026-07-09', 'DD-MM-YYYY')).toBe('09-07-2026')
     expect(formatPlatformDate('2026-07-09', 'DD/MM/YYYY')).toBe('09/07/2026')
     expect(formatPlatformDate('2026-07-09', 'MM/DD/YYYY')).toBe('07/09/2026')
     expect(formatPlatformDate('2026-07-09', 'YYYY-MM-DD')).toBe('2026-07-09')
+    expect(formatPlatformDateTime(new Date(2026, 11, 9, 14, 5, 9), 'DD-MM-YYYY')).toBe('09-12-2026 14:05:09')
     expect(formatPlatformDate('not a date', 'DD/MM/YYYY')).toBe('—')
     expect(formatPlatformDate('2026-02-30', 'YYYY-MM-DD')).toBe('—')
     expect(formatPlatformDate(undefined, 'YYYY-MM-DD')).toBe('—')

@@ -9,6 +9,7 @@ import {
     X,
 } from 'lucide-react'
 import type { AgentRunAuditRecord } from '../../api/client'
+import { formatStandardDateTime } from '../../data/platformSettings'
 
 type AgentAuditTrailDrawerProps = {
     runs: AgentRunAuditRecord[]
@@ -288,7 +289,7 @@ export default function AgentAuditTrailDrawer({
                                     <span>{formatRunCost(run.estimated_cost_usd)}</span>
                                     <span>
                                         {run.started_at
-                                            ? new Date(run.started_at).toLocaleString()
+                                            ? formatStandardDateTime(run.started_at, '')
                                             : ''}
                                     </span>
                                 </div>

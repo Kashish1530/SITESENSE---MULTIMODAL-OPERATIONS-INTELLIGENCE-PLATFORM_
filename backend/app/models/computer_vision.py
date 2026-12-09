@@ -14,7 +14,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
-from app.models.base import Base, TimestampMixin, UUIDMixin
+from app.models.base import Base, ist_now
 
 JSONVariant = JSON().with_variant(JSONB(), "postgresql")
 
@@ -23,25 +23,19 @@ if TYPE_CHECKING:
     from app.models.users_sites import Site
 
 
-class Detection(Base, UUIDMixin):
+class Detection(Base):
     """Object detection result produced by Computer Vision YOLO models.
     Coordinates are stored strictly as [x1, y1, x2, y2] in absolute pixel coordinates.
     """
 
     __tablename__ = "detections"
 
-    media_id: Mapped[uuid.UUID] = mapped_column(
+    id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("media.media_id", ondelete="CASCADE"),
+        primary_key=True,
+        default=uuid.uuid4,
         nullable=False,
-        index=True,
-    )
-    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("sites.site_id", ondelete="CASCADE"),
-        nullable=True,
-        index=True,
-        doc="Site ownership for multi-site query & isolation",
+        doc="Unique UUID primary key",
     )
     class_name: Mapped[str] = mapped_column(
         String(100),
@@ -78,19 +72,7 @@ class Detection(Base, UUIDMixin):
         nullable=False,
         doc="Timestamp in UTC",
     )
-
-    # Relationships
-    media: Mapped["Media"] = relationship("Media", back_populates="detections")
-    site: Mapped[Optional["Site"]] = relationship(
-        "Site", back_populates="detections", foreign_keys=[site_id]
-    )
-
-
-class TrackingResult(Base, UUIDMixin):
-    """Temporal tracking metrics for video objects across frames."""
-
-    __tablename__ = "tracking_results"
-
+    # Foreign keys at end of table
     media_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("media.media_id", ondelete="CASCADE"),
@@ -103,6 +85,26 @@ class TrackingResult(Base, UUIDMixin):
         nullable=True,
         index=True,
         doc="Site ownership for multi-site query & isolation",
+    )
+
+    # Relationships
+    media: Mapped["Media"] = relationship("Media", back_populates="detections")
+    site: Mapped[Optional["Site"]] = relationship(
+        "Site", back_populates="detections", foreign_keys=[site_id]
+    )
+
+
+class TrackingResult(Base):
+    """Temporal tracking metrics for video objects across frames."""
+
+    __tablename__ = "tracking_results"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        nullable=False,
+        doc="Unique UUID primary key",
     )
     track_id: Mapped[int] = mapped_column(
         Integer, nullable=False, index=True, doc="Unique track ID in the video"
@@ -128,21 +130,36 @@ class TrackingResult(Base, UUIDMixin):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow, nullable=False
     )
+    # Foreign keys at end of table
+    media_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("media.media_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sites.site_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+        doc="Site ownership for multi-site query & isolation",
+    )
 
     # Relationships
     media: Mapped["Media"] = relationship("Media", back_populates="tracking_results")
 
 
-class ZoneConfig(Base, UUIDMixin, TimestampMixin):
+class ZoneConfig(Base):
     """Spatial zones and counting lines defined per site or camera for compliance evaluation."""
 
     __tablename__ = "zone_configs"
 
-    site_id: Mapped[uuid.UUID] = mapped_column(
+    id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("sites.site_id", ondelete="CASCADE"),
+        primary_key=True,
+        default=uuid.uuid4,
         nullable=False,
-        index=True,
+        doc="Unique UUID primary key",
     )
     camera_id: Mapped[Optional[str]] = mapped_column(
         String(100), nullable=True, doc="Optional camera identifier"
@@ -174,33 +191,42 @@ class ZoneConfig(Base, UUIDMixin, TimestampMixin):
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, nullable=False, doc="Active status"
     )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=ist_now,
+        nullable=False,
+        doc="Record creation timestamp in IST (UTC+05:30)",
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=ist_now,
+        onupdate=ist_now,
+        nullable=False,
+        doc="Record last update timestamp in IST (UTC+05:30)",
+    )
+    # Foreign key at end of table
+    site_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sites.site_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
 
     # Relationships
     site: Mapped["Site"] = relationship("Site", back_populates="zone_configs")
 
 
-class ObstacleClassification(Base, UUIDMixin):
+class ObstacleClassification(Base):
     """Scene-level binary obstacle classification result produced by ResNet-50 (obstacles vs no_obstacles)."""
 
     __tablename__ = "obstacle_classifications"
 
-    media_id: Mapped[uuid.UUID] = mapped_column(
+    id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("media.media_id", ondelete="CASCADE"),
+        primary_key=True,
+        default=uuid.uuid4,
         nullable=False,
-        index=True,
-    )
-    inspection_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("inspections.inspection_id", ondelete="CASCADE"),
-        nullable=True,
-        index=True,
-    )
-    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("sites.site_id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
+        doc="Unique UUID primary key",
     )
     predicted_class: Mapped[str] = mapped_column(
         String(50),
@@ -243,6 +269,25 @@ class ObstacleClassification(Base, UUIDMixin):
         default=datetime.utcnow,
         nullable=False,
         doc="Timestamp in UTC",
+    )
+    # Foreign keys at end of table
+    media_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("media.media_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    inspection_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("inspections.inspection_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sites.site_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
     )
 
     # Relationships

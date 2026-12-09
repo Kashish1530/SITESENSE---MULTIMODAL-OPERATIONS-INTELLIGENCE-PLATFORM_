@@ -14,7 +14,7 @@ from sqlalchemy import (
     Uuid,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
-from app.models.base import Base, TimestampMixin, UUIDMixin
+from app.models.base import Base, ist_now
 
 if TYPE_CHECKING:
     from app.models.users_sites import Site, User
@@ -22,11 +22,35 @@ if TYPE_CHECKING:
     from app.models.knowledge_compliance import Finding
 
 
-class ChatSession(Base, UUIDMixin, TimestampMixin):
+class ChatSession(Base):
     """Conversational sessions between users and the agentic system."""
 
     __tablename__ = "chat_sessions"
 
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        nullable=False,
+        doc="Unique UUID primary key",
+    )
+    title: Mapped[str] = mapped_column(
+        String(255), default="New Conversation", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=ist_now,
+        nullable=False,
+        doc="Record creation timestamp in IST (UTC+05:30)",
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=ist_now,
+        onupdate=ist_now,
+        nullable=False,
+        doc="Record last update timestamp in IST (UTC+05:30)",
+    )
+    # Foreign keys at end of table
     user_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("users.user_id", ondelete="CASCADE"),
@@ -39,9 +63,6 @@ class ChatSession(Base, UUIDMixin, TimestampMixin):
         nullable=True,
         index=True,
         doc="Optional site context for the session",
-    )
-    title: Mapped[str] = mapped_column(
-        String(255), default="New Conversation", nullable=False
     )
 
     # Relationships
@@ -70,29 +91,11 @@ class ChatMessage(Base):
         nullable=False,
         doc="Primary UUID identifier (message_id)",
     )
-    session_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("chat_sessions.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("users.user_id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
-    )
     user_message: Mapped[Optional[str]] = mapped_column(
         Text, nullable=True, doc="User query prompt text"
     )
     assistant_response: Mapped[Optional[str]] = mapped_column(
         Text, nullable=True, doc="Assistant grounded reply text"
-    )
-    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("sites.site_id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
     )
     memory_used: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False
@@ -115,12 +118,6 @@ class ChatMessage(Base):
     safety_action: Mapped[Optional[str]] = mapped_column(
         Text, nullable=True
     )
-    attached_media_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("media.media_id", ondelete="SET NULL"),
-        nullable=True,
-        doc="Optional attached image/video/doc media_id",
-    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow, nullable=False
     )
@@ -128,6 +125,31 @@ class ChatMessage(Base):
         JSON,
         nullable=True,
         doc="Grounded citations JSON with file_type (safety_handbook, company_policy, notes, etc.)",
+    )
+    # Foreign keys at end of table
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("chat_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sites.site_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    attached_media_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("media.media_id", ondelete="SET NULL"),
+        nullable=True,
+        doc="Optional attached image/video/doc media_id",
     )
 
     def __init__(self, **kwargs: Any) -> None:
@@ -200,18 +222,6 @@ class AgentRun(Base):
         nullable=False,
         doc="Primary UUID identifier (agent_runs_id)",
     )
-    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("users.user_id", ondelete="CASCADE"),
-        nullable=True,
-        index=True,
-    )
-    session_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("chat_sessions.id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
-    )
     status: Mapped[str] = mapped_column(
         String(50), default="completed", server_default="completed", nullable=False
     )
@@ -241,6 +251,19 @@ class AgentRun(Base):
     )
     error: Mapped[Optional[str]] = mapped_column(
         Text, nullable=True
+    )
+    # Foreign keys at end of table
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    session_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("chat_sessions.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
     )
 
     def __init__(self, **kwargs: Any) -> None:
@@ -344,12 +367,6 @@ class AgentToolCall(Base):
         nullable=False,
         doc="Primary UUID identifier (agent_tool_calls_id)",
     )
-    agent_run_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("agent_runs.agent_runs_id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
     tool_name: Mapped[str] = mapped_column(
         String(100),
         nullable=False,
@@ -369,6 +386,13 @@ class AgentToolCall(Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow, nullable=False
+    )
+    # Foreign key at end of table
+    agent_run_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("agent_runs.agent_runs_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
 
     def __init__(self, **kwargs: Any) -> None:
@@ -406,11 +430,18 @@ class AgentToolCall(Base):
     agent_run: Mapped["AgentRun"] = relationship("AgentRun", back_populates="tool_calls")
 
 
-class Review(Base, UUIDMixin):
+class Review(Base):
     """Human review actions over low-confidence extractions, detections, or findings."""
 
     __tablename__ = "reviews"
 
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        nullable=False,
+        doc="Unique UUID primary key",
+    )
     item_type: Mapped[str] = mapped_column(
         String(50),
         nullable=False,
@@ -423,6 +454,24 @@ class Review(Base, UUIDMixin):
         index=True,
         doc="UUID of the reviewed row",
     )
+    original_value: Mapped[Dict[str, Any]] = mapped_column(
+        JSON, nullable=False, doc="Original model output"
+    )
+    corrected_value: Mapped[Optional[Dict[str, Any]]] = mapped_column(
+        JSON, nullable=True, doc="Human corrected value"
+    )
+    action: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        doc="Review action: accepted | corrected | rejected",
+    )
+    reviewer_notes: Mapped[Optional[str]] = mapped_column(
+        Text, nullable=True, doc="Optional feedback or notes from reviewer"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=datetime.utcnow, nullable=False
+    )
+    # Foreign keys at end of table
     inspection_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("inspections.inspection_id", ondelete="CASCADE"),
@@ -436,29 +485,12 @@ class Review(Base, UUIDMixin):
         index=True,
         doc="Site ownership for multi-site review isolation",
     )
-    original_value: Mapped[Dict[str, Any]] = mapped_column(
-        JSON, nullable=False, doc="Original model output"
-    )
-    corrected_value: Mapped[Optional[Dict[str, Any]]] = mapped_column(
-        JSON, nullable=True, doc="Human corrected value"
-    )
-    action: Mapped[str] = mapped_column(
-        String(50),
-        nullable=False,
-        doc="Review action: accepted | corrected | rejected",
-    )
     reviewer_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("users.user_id", ondelete="RESTRICT"),
         nullable=False,
         index=True,
         doc="ID of human reviewer who made the decision",
-    )
-    reviewer_notes: Mapped[Optional[str]] = mapped_column(
-        Text, nullable=True, doc="Optional feedback or notes from reviewer"
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=datetime.utcnow, nullable=False
     )
 
     # Relationships
@@ -487,6 +519,35 @@ class Ticket(Base):
         nullable=False,
         doc="Primary UUID identifier (ticket_id)",
     )
+    title: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True, default="", doc="Ticket title"
+    )
+    description: Mapped[Optional[str]] = mapped_column(
+        Text, nullable=True, default="", doc="Remediation description"
+    )
+    status: Mapped[str] = mapped_column(
+        String(50),
+        default="proposed",
+        nullable=False,
+        index=True,
+        doc="Status: proposed | approved | rejected | resolved",
+    )
+    due_date: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    approved_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True, doc="Approval timestamp in UTC"
+    )
+    resolution_notes: Mapped[Optional[str]] = mapped_column(
+        Text, nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=datetime.utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
+    # Foreign keys at end of table
     finding_id: Mapped[uuid.UUID] = mapped_column(
         "findings_id",
         Uuid(as_uuid=True),
@@ -507,19 +568,6 @@ class Ticket(Base):
         index=True,
         doc="Site ownership for multi-site review isolation",
     )
-    title: Mapped[Optional[str]] = mapped_column(
-        String(255), nullable=True, default="", doc="Ticket title"
-    )
-    description: Mapped[Optional[str]] = mapped_column(
-        Text, nullable=True, default="", doc="Remediation description"
-    )
-    status: Mapped[str] = mapped_column(
-        String(50),
-        default="proposed",
-        nullable=False,
-        index=True,
-        doc="Status: proposed | approved | rejected | resolved",
-    )
     created_by: Mapped[Optional[uuid.UUID]] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("users.user_id", ondelete="SET NULL"),
@@ -532,26 +580,11 @@ class Ticket(Base):
         nullable=True,
         doc="Assigned operations user",
     )
-    due_date: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
     approved_by: Mapped[Optional[uuid.UUID]] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("users.user_id", ondelete="SET NULL"),
         nullable=True,
         doc="Human manager/admin who approved the proposed ticket",
-    )
-    approved_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True, doc="Approval timestamp in UTC"
-    )
-    resolution_notes: Mapped[Optional[str]] = mapped_column(
-        Text, nullable=True
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=datetime.utcnow, nullable=False
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
     )
 
     def __init__(self, **kwargs: Any) -> None:

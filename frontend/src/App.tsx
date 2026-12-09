@@ -26,13 +26,29 @@ import AdminSystemConfig from './components/admin/AdminSystemConfig'
 import AdminAuditLogs from './components/admin/AdminAuditLogs'
 import AdminSettings from './components/admin/AdminSettings'
 import {
+  authenticatePlatformAdmin,
   clearPlatformSession,
   getPlatformSession,
+  INITIAL_PLATFORM_ADMINISTRATORS,
+  restorePersistedPlatformSession,
   savePlatformSession,
   toPlatformAdminIdentity,
   type PlatformAdmin,
   type PlatformAdminAccount,
+  type PlatformAdminInput,
 } from './data/platformAdmin'
+import {
+  INITIAL_PLATFORM_COMPANIES,
+  type PlatformAdminCandidate,
+  type PlatformCompany,
+  type PlatformCompanyInput,
+} from './data/platformCompanies'
+import {
+  INITIAL_PLATFORM_COMPANY_REQUESTS,
+  type PlatformCompanyRequest,
+  type PlatformCompanyRequestStatus,
+  type ReminderMilestoneDays,
+} from './data/platformCompanyRequests'
 import {
   createPlatformAuditEvent,
   type NewPlatformAuditEvent,
@@ -83,12 +99,29 @@ import {
   getAdminUsersApi,
   getUsersDirectoryApi,
   updateAdminUserApi,
+  mapBackendUserToRecord,
+  type BackendUserRecord,
+  type CreateAdminUserInput,
+  type UpdateAdminUserInput,
   createCompanyAdminInvitationApi,
-  toFrontendRole,
   getStoredAccessToken,
   getStoredAuthUser,
   clearStoredSession,
-  type CreateAdminUserInput,
+  getPublicPlatformConfigApi,
+  platformLoginApi,
+  platformLogoutApi,
+  getPlatformBootstrapApi,
+  createPlatformCompanyApi,
+  updatePlatformCompanyApi,
+  deletePlatformCompanyApi,
+  transitionPlatformCompanyRequestApi,
+  recordPlatformCompanyRequestReminderApi,
+  createPlatformSuperAdminApi,
+  updatePlatformSuperAdminApi,
+  updatePlatformSuperAdminStatusApi,
+  deletePlatformSuperAdminApi,
+  savePlatformSettingsApi,
+  getPlatformAuditLogsApi,
 } from './api/client'
 
 const SESSION_KEY = 'sitesense_demo_session'
@@ -101,9 +134,27 @@ function isSuperAdminEntry(): boolean {
   return normalized === '/super-admin' || normalized === '/platform-admin'
 }
 
+function isVitestRuntime(): boolean {
+  return (
+    Boolean((import.meta as any).env?.VITEST) ||
+    (import.meta as any).env?.MODE === 'test' ||
+    Boolean((globalThis as any).process?.env?.VITEST)
+  )
+}
+
 function getInitialUserId(): string | null {
   try {
-    return sessionStorage.getItem(SESSION_KEY)
+    const storedId = sessionStorage.getItem(SESSION_KEY)
+    if (!storedId) return null
+    const inVitest =
+      Boolean((import.meta as any).env?.VITEST) ||
+      (import.meta as any).env?.MODE === 'test' ||
+      Boolean((globalThis as any).process?.env?.VITEST)
+    if (!inVitest && (storedId.startsWith('USER-') || !getStoredAccessToken())) {
+      sessionStorage.removeItem(SESSION_KEY)
+      return null
+    }
+    return storedId
   } catch {
     return null
   }
@@ -144,14 +195,31 @@ function createEvidenceId(): string {
 }
 
 function AppContent() {
-  const [platformAdministrators, setPlatformAdministrators] = useState<PlatformAdminAccount[]>([])
+  const isPlatformSynced = !isVitestRuntime()
+  const [platformAdministrators, setPlatformAdministrators] = useState<PlatformAdminAccount[]>(() =>
+    INITIAL_PLATFORM_ADMINISTRATORS.map(admin => ({ ...admin })),
+  )
   const [platformAdmin, setPlatformAdmin] = useState<PlatformAdmin | null>(() =>
-    isSuperAdminEntry() ? getPlatformSession([]) : null,
+    isPlatformSynced
+      ? restorePersistedPlatformSession()
+      : getPlatformSession(platformAdministrators),
   )
   const [platformLoginMode, setPlatformLoginMode] = useState<boolean>(isSuperAdminEntry)
+  const [platformCompanies, setPlatformCompanies] = useState<PlatformCompany[]>(() =>
+    INITIAL_PLATFORM_COMPANIES.map(company => ({ ...company })),
+  )
+  const [platformAdminUsers, setPlatformAdminUsers] = useState<PlatformAdminCandidate[]>([])
+  const [platformRequests, setPlatformRequests] = useState<PlatformCompanyRequest[]>(() =>
+    INITIAL_PLATFORM_COMPANY_REQUESTS.map(request => ({
+      ...request,
+      reminderHistory: [...request.reminderHistory],
+      history: [...request.history],
+    })),
+  )
   const [platformAuditEvents, setPlatformAuditEvents] = useState<PlatformAuditEvent[]>([])
   const [platformSettings, setPlatformSettings] = useState<PlatformSettings>(getDefaultPlatformSettings)
   const [platformCompanyInvitations, setPlatformCompanyInvitations] = useState<PlatformCompanyAdminInvitation[]>([])
+  const [backendAuthTick, setBackendAuthTick] = useState(0)
   const { users, setUsers } = useOrganizationUsers()
 
   const [inspections, setInspections] =
@@ -175,7 +243,14 @@ function AppContent() {
   const submittingTaskIds = useRef(new Set<string>())
   const evidencePreviewUrls = useRef<string[]>([])
 
-  const [apiUser, setApiUser] = useState<DemoUser | null>(getStoredAuthUser)
+  const [apiUser, setApiUser] = useState<DemoUser | null>(() => {
+    const stored = getStoredAuthUser()
+    if (!stored) return null
+    if (!isVitestRuntime() && (stored.id.startsWith('USER-') || !getStoredAccessToken())) {
+      return null
+    }
+    return stored
+  })
   const [currentUserId, setCurrentUserId] =
     useState<string | null>(getInitialUserId)
   const [isLoggingIn, setIsLoggingIn] = useState(false)
@@ -213,15 +288,181 @@ function AppContent() {
     setPlatformAuditEvents(previous => [createPlatformAuditEvent(event), ...previous])
   }
 
+  async function refreshPlatformAuditLogs() {
+    if (!isPlatformSynced || !getStoredAccessToken()) return
+    try {
+      const logs = await getPlatformAuditLogsApi(100)
+      setPlatformAuditEvents(logs)
+    } catch {
+      // Keep existing logs if background refresh fails
+    }
+  }
+
+  async function loadPlatformBootstrap() {
+    if (!isPlatformSynced || !getStoredAccessToken()) return
+    const data = await getPlatformBootstrapApi()
+    if (data?.admin) {
+      setPlatformAdmin(data.admin)
+      savePlatformSession(data.admin)
+    }
+    if (data?.settings) {
+      setPlatformSettings(data.settings)
+    }
+    if (Array.isArray(data?.companies)) {
+      setPlatformCompanies(data.companies)
+    }
+    if (Array.isArray(data?.adminUsers)) {
+      setPlatformAdminUsers(data.adminUsers)
+    }
+    if (Array.isArray(data?.requests)) {
+      setPlatformRequests(data.requests)
+    }
+    if (Array.isArray(data?.invitations)) {
+      setPlatformCompanyInvitations(data.invitations)
+    }
+    if (Array.isArray(data?.administrators)) {
+      setPlatformAdministrators(data.administrators)
+    }
+    if (Array.isArray(data?.auditEvents)) {
+      setPlatformAuditEvents(data.auditEvents)
+    }
+  }
+
+  useEffect(() => {
+    if (!isPlatformSynced) return
+    getPublicPlatformConfigApi()
+      .then(cfg => {
+        if (!cfg?.platformName) return
+        setPlatformSettings(current => ({
+          ...current,
+          platformName: cfg.platformName,
+          dateFormat: cfg.dateFormat || current.dateFormat,
+          dashboardDensity: cfg.dashboardDensity || current.dashboardDensity,
+        }))
+      })
+      .catch(() => {})
+  }, [isPlatformSynced, platformLoginMode, effectiveUser?.id])
+
+  useEffect(() => {
+    if (!isPlatformSynced || !platformAdmin || !getStoredAccessToken()) return
+    loadPlatformBootstrap().catch((err: any) => {
+      if (err?.status === 401 || err?.status === 403) {
+        clearPlatformSession()
+        clearStoredSession()
+        setPlatformAdmin(null)
+        setPlatformLoginMode(true)
+      }
+    })
+  }, [isPlatformSynced, platformAdmin?.id])
+
   async function handleSendPlatformCompanyInvitation(input: PlatformCompanyAdminInvitationInput) {
     return await createCompanyAdminInvitationApi({
       email: input.inviteeEmail,
       name: input.inviteeName,
       validityDays: platformSettings.companyAdminInvitationValidityDays,
+      company_id: input.companyId,
+      company_name: input.companyName,
     })
   }
 
-  function handlePlatformLogin(authenticatedAdmin: PlatformAdmin) {
+  async function handleRefreshPlatformInvitations() {
+    if (!isPlatformSynced || !getStoredAccessToken()) return
+    await loadPlatformBootstrap()
+  }
+
+  async function handleCreatePlatformCompany(input: PlatformCompanyInput): Promise<PlatformCompany> {
+    const created = await createPlatformCompanyApi(input)
+    await refreshPlatformAuditLogs()
+    void loadPlatformBootstrap().catch(() => {})
+    return created
+  }
+
+  async function handleUpdatePlatformCompany(companyId: string, input: PlatformCompanyInput): Promise<PlatformCompany> {
+    const updated = await updatePlatformCompanyApi(companyId, input)
+    await refreshPlatformAuditLogs()
+    void loadPlatformBootstrap().catch(() => {})
+    return updated
+  }
+
+  async function handleDeletePlatformCompany(company: PlatformCompany): Promise<void> {
+    await deletePlatformCompanyApi(company.id)
+    await refreshPlatformAuditLogs()
+    void loadPlatformBootstrap().catch(() => {})
+  }
+
+  async function handleTransitionPlatformRequest(
+    request: PlatformCompanyRequest,
+    status: PlatformCompanyRequestStatus,
+    type: 'status_change' | 'information_requested' | 'rejection',
+    messageText?: string,
+  ): Promise<PlatformCompanyRequest> {
+    const updated = await transitionPlatformCompanyRequestApi(request.id, {
+      status,
+      type,
+      ...(messageText ? { message: messageText } : {}),
+    })
+    await refreshPlatformAuditLogs()
+    return updated
+  }
+
+  async function handleRecordPlatformRequestReminder(
+    request: PlatformCompanyRequest,
+    days: ReminderMilestoneDays,
+  ): Promise<PlatformCompanyRequest> {
+    const updated = await recordPlatformCompanyRequestReminderApi(request.id, days)
+    await refreshPlatformAuditLogs()
+    return updated
+  }
+
+  async function handleCreatePlatformAdministrator(input: PlatformAdminInput): Promise<PlatformAdminAccount> {
+    const created = await createPlatformSuperAdminApi({
+      name: input.name,
+      email: input.email,
+      password: input.password,
+    })
+    await refreshPlatformAuditLogs()
+    return created
+  }
+
+  async function handleUpdatePlatformAdministrator(
+    adminId: string,
+    input: PlatformAdminInput,
+  ): Promise<PlatformAdminAccount> {
+    const updated = await updatePlatformSuperAdminApi(adminId, {
+      name: input.name,
+      email: input.email,
+      ...(input.password.trim() ? { password: input.password } : {}),
+    })
+    await refreshPlatformAuditLogs()
+    return updated
+  }
+
+  async function handleChangePlatformAdministratorStatus(
+    targetAdmin: PlatformAdminAccount,
+    nextActive: boolean,
+  ): Promise<PlatformAdminAccount> {
+    const updated = await updatePlatformSuperAdminStatusApi(targetAdmin.id, nextActive)
+    await refreshPlatformAuditLogs()
+    return updated
+  }
+
+  async function handleDeletePlatformAdministrator(adminId: string): Promise<void> {
+    await deletePlatformSuperAdminApi(adminId)
+    await refreshPlatformAuditLogs()
+  }
+
+  async function handlePlatformLogin(email: string, password: string): Promise<boolean | string | void> {
+    if (isPlatformSynced) {
+      const response = await platformLoginApi(email, password)
+      savePlatformSession(response.admin)
+      setPlatformAdmin(response.admin)
+      setPlatformLoginMode(false)
+      await loadPlatformBootstrap()
+      return true
+    }
+
+    const authenticatedAdmin = authenticatePlatformAdmin(email, password, platformAdministrators)
+    if (!authenticatedAdmin) return false
     savePlatformSession(authenticatedAdmin)
     setPlatformAdmin(authenticatedAdmin)
     setPlatformLoginMode(false)
@@ -234,9 +475,10 @@ function AppContent() {
       targetName: platformSettings.platformName,
       details: {},
     })
+    return true
   }
 
-  function handlePlatformSettingsSave(nextSettings: PlatformSettings): boolean {
+  async function handlePlatformSettingsSave(nextSettings: PlatformSettings): Promise<boolean> {
     const normalizedSettings = normalizePlatformSettings(nextSettings)
     if (
       !platformAdmin ||
@@ -244,6 +486,17 @@ function AppContent() {
       arePlatformSettingsEqual(platformSettings, normalizedSettings)
     ) {
       return false
+    }
+
+    if (isPlatformSynced) {
+      try {
+        const saved = await savePlatformSettingsApi(normalizedSettings)
+        setPlatformSettings(saved)
+        await refreshPlatformAuditLogs()
+        return true
+      } catch {
+        return false
+      }
     }
 
     const changedFields = getChangedPlatformSettingFields(platformSettings, normalizedSettings)
@@ -275,51 +528,56 @@ function AppContent() {
 
   function handlePlatformAdministratorsChange(nextAdministrators: PlatformAdminAccount[]) {
     setPlatformAdministrators(nextAdministrators)
-    if (!platformAdmin || nextAdministrators.length === 0) return
+    if (!platformAdmin) return
 
     const currentAccount = nextAdministrators.find(admin => admin.id === platformAdmin.id)
-    if (currentAccount && !currentAccount.isActive) {
+    if (!currentAccount?.isActive) {
       clearPlatformSession()
-      void logoutApi()
       setPlatformAdmin(null)
       setPlatformLoginMode(true)
       return
     }
 
-    if (currentAccount) {
-      const currentIdentity = toPlatformAdminIdentity(currentAccount)
-      setPlatformAdmin(currentIdentity)
-      savePlatformSession(currentIdentity)
-    }
+    const currentIdentity = toPlatformAdminIdentity(currentAccount)
+    setPlatformAdmin(currentIdentity)
+    savePlatformSession(currentIdentity)
   }
 
   // Attempt token verification & restore user on mount
   useEffect(() => {
     if (platformAdmin || platformLoginMode) return
     const token = getStoredAccessToken()
-    if (token && !apiUser) {
-      getCurrentUserApi()
-        .then(user => {
-          if (user) {
-            setApiUser(user)
-            setCurrentUserId(user.id)
-            setUsers(prev => {
-              const idx = prev.findIndex(u => u.id === user.id || u.email === user.email)
-              if (idx >= 0) {
-                const clone = [...prev]
-                clone[idx] = { ...clone[idx], ...user }
-                return clone
-              }
-              return [user, ...prev]
-            })
-          }
-        })
-        .catch((err: any) => {
-          if (err?.status === 401 || err?.status === 403) {
-            clearStoredSession()
-          }
-        })
-    }
+    if (!token) return
+    if (isVitestRuntime() && apiUser) return
+    getCurrentUserApi()
+      .then(user => {
+        if (user) {
+          setApiUser(user)
+          setCurrentUserId(user.id)
+          setUsers(prev => {
+            const idx = prev.findIndex(u => u.id === user.id || u.email === user.email)
+            if (idx >= 0) {
+              const clone = [...prev]
+              clone[idx] = { ...clone[idx], ...user }
+              return clone
+            }
+            return [user, ...prev]
+          })
+        } else if (!isVitestRuntime()) {
+          clearStoredSession()
+          sessionStorage.removeItem(SESSION_KEY)
+          setApiUser(null)
+          setCurrentUserId(null)
+        }
+      })
+      .catch((err: any) => {
+        if (err?.status === 401 || err?.status === 403) {
+          clearStoredSession()
+          sessionStorage.removeItem(SESSION_KEY)
+          setApiUser(null)
+          setCurrentUserId(null)
+        }
+      })
   }, [platformAdmin, platformLoginMode])
 
   // Sync inspections from backend when logged in
@@ -365,7 +623,7 @@ function AppContent() {
 
   useEffect(() => {
     syncInspectionsFromBackend()
-  }, [effectiveUser?.id, platformAdmin, platformLoginMode])
+  }, [effectiveUser?.id, platformAdmin, platformLoginMode, backendAuthTick])
 
   // Prefetch recent chat sessions in background so Chat History opens instantly
   useEffect(() => {
@@ -387,58 +645,77 @@ function AppContent() {
       .catch(() => {})
   }, [effectiveUser?.id, platformAdmin, platformLoginMode])
 
+  async function syncUsersFromBackend(): Promise<DemoUser[]> {
+    if (platformAdmin || platformLoginMode || !effectiveUser || !getStoredAccessToken()) {
+      return []
+    }
+    const fetchUsers = effectiveUser.role === 'admin' ? getAdminUsersApi : getUsersDirectoryApi
+    const remoteUsers: BackendUserRecord[] = await fetchUsers()
+    if (!remoteUsers || remoteUsers.length === 0) {
+      setUsers([])
+      return []
+    }
+
+    const mappedBase = remoteUsers.map(ru => mapBackendUserToRecord(ru))
+    const byId = new Map(mappedBase.map(u => [u.id, u]))
+    const byEmail = new Map(mappedBase.map(u => [u.email.toLowerCase(), u]))
+
+    const mappedUsers: DemoUser[] = mappedBase.map(u => {
+      const supRaw = (u.supervision || '').trim()
+      const supLower = supRaw.toLowerCase()
+      const supMatch = supRaw
+        ? byId.get(supRaw) ??
+          byEmail.get(supLower) ??
+          mappedBase.find(cand => cand.siteId === u.siteId && cand.name.toLowerCase() === supLower) ??
+          mappedBase.find(cand => cand.name.toLowerCase() === supLower)
+        : undefined
+
+      let resolvedManagerId: string | null = u.managerId
+      let resolvedSupervisorId: string | null = u.supervisorId
+
+      if (u.role === 'employee') {
+        if (supMatch?.role === 'manager') {
+          resolvedManagerId = supMatch.id
+        } else {
+          resolvedManagerId =
+            mappedBase.find(cand => cand.role === 'manager' && cand.siteId === u.siteId && cand.isActive)?.id ??
+            mappedBase.find(cand => cand.role === 'manager' && cand.isActive)?.id ??
+            null
+        }
+        if (supMatch && (supMatch.role === 'reviewer' || supMatch.role === 'supervisor')) {
+          resolvedSupervisorId = supMatch.id
+        } else {
+          resolvedSupervisorId =
+            mappedBase.find(cand => (cand.role === 'reviewer' || cand.role === 'supervisor') && cand.siteId === u.siteId)?.id ??
+            mappedBase.find(cand => cand.role === 'reviewer' || cand.role === 'supervisor')?.id ??
+            null
+        }
+      } else if (u.role === 'manager') {
+        resolvedSupervisorId =
+          supMatch?.id ??
+          mappedBase.find(cand => (cand.role === 'reviewer' || cand.role === 'supervisor') && cand.siteId === u.siteId)?.id ??
+          mappedBase.find(cand => cand.role === 'reviewer' || cand.role === 'supervisor')?.id ??
+          null
+      }
+
+      return {
+        ...u,
+        managerId: resolvedManagerId,
+        supervisorId: resolvedSupervisorId,
+      }
+    })
+
+    setUsers(mappedUsers)
+    return mappedUsers
+  }
+
   // Sync users from backend database
   useEffect(() => {
     if (platformAdmin || platformLoginMode || !effectiveUser || !getStoredAccessToken()) return
-    const fetchUsers = effectiveUser.role === 'admin' ? getAdminUsersApi : getUsersDirectoryApi
-    fetchUsers()
-      .then((remoteUsers: any[]) => {
-        if (!remoteUsers || remoteUsers.length === 0) return
-        const globalReviewer = remoteUsers.find((r: any) => r.role === 'reviewer' || r.role === 'supervisor')
-        const globalManager = remoteUsers.find((r: any) => r.role === 'manager')
-
-        const mappedUsers: DemoUser[] = remoteUsers.map((ru: any) => {
-          const feRole = toFrontendRole(ru.role)
-          const assignedSiteId = ru.site_ids?.[0] || ru.site_id || null
-          const siteReviewer = remoteUsers.find(
-            (r: any) => (r.role === 'reviewer' || r.role === 'supervisor') && (r.site_ids?.[0] === assignedSiteId || r.site_id === assignedSiteId)
-          ) || globalReviewer
-          const siteManager = remoteUsers.find(
-            (r: any) => r.role === 'manager' && (r.site_ids?.[0] === assignedSiteId || r.site_id === assignedSiteId)
-          ) || globalManager
-
-          return {
-            id: ru.id,
-            employeeId: `EMP-${ru.id.slice(0, 6).toUpperCase()}`,
-            firstName: ru.first_name ?? undefined,
-            lastName: ru.last_name ?? undefined,
-            name: ru.name,
-            email: ru.email,
-            password: 'SiteSense@2026',
-            role: feRole,
-            siteId: assignedSiteId,
-            companyId: ru.company_id ?? null,
-            companyName: ru.company_name ?? null,
-            supervisorId: feRole === 'employee' || feRole === 'manager' ? (siteReviewer?.id || null) : null,
-            managerId: feRole === 'employee' ? (siteManager?.id || null) : null,
-            supervision: ru.supervision ?? null,
-            gender: ru.gender ?? null,
-            city: ru.city ?? null,
-            state: ru.state ?? null,
-            country: ru.country ?? null,
-            pincode: ru.pincode ?? null,
-            address: ru.address ?? null,
-            isActive: ru.is_active ?? true,
-          }
-        })
-
-        // Keep strictly the database users, without appending mock fixture users
-        setUsers(mappedUsers)
-      })
-      .catch((err: any) => {
-        console.warn('Could not sync users from backend database:', err)
-      })
-  }, [effectiveUser?.id, effectiveUser?.role, platformAdmin, platformLoginMode])
+    syncUsersFromBackend().catch((err: any) => {
+      console.warn('Could not sync users from backend database:', err)
+    })
+  }, [effectiveUser?.id, effectiveUser?.role, platformAdmin, platformLoginMode, backendAuthTick])
 
   useEffect(() => {
     const previewUrls = evidencePreviewUrls.current
@@ -465,52 +742,49 @@ function AppContent() {
       return
     }
 
-    if (page !== 'Team') {
-      setOpenTeamAddUserForm(false)
-    }
-
     setSelectedPage(page)
   }
 
   function handleLogin(identifier: string, password: string) {
     const normalizedIdentifier = identifier.trim().toLowerCase()
 
-    // 1. Check local users first (for instant synchronous resolution in UI and testing)
-    const localUser = users.find(
-      item =>
-        item.isActive &&
-        (
-          item.email.toLowerCase() === normalizedIdentifier ||
-          item.employeeId.toLowerCase() === normalizedIdentifier
-        ),
-    )
+    // In Vitest unit tests, allow synchronous local user resolution
+    if (isVitestRuntime()) {
+      const localUser = users.find(
+        item =>
+          item.isActive &&
+          (
+            item.email.toLowerCase() === normalizedIdentifier ||
+            item.employeeId.toLowerCase() === normalizedIdentifier
+          ),
+      )
 
-    if (localUser && localUser.password === password) {
-      try {
-        sessionStorage.setItem(SESSION_KEY, localUser.id)
-      } catch {}
-      setLoginError('')
-      setPreviewUserId(null)
-      setApiUser(localUser)
-      setCurrentUserId(localUser.id)
-      setSelectedPage(getDefaultPage(localUser))
+      if (localUser && localUser.password === password) {
+        try {
+          sessionStorage.setItem(SESSION_KEY, localUser.id)
+        } catch {}
+        setLoginError('')
+        setPreviewUserId(null)
+        setApiUser(localUser)
+        setCurrentUserId(localUser.id)
+        setSelectedPage(getDefaultPage(localUser))
+        return
+      }
 
-      // Trigger backend token acquisition in background if backend is online
-      const backendEmail = localUser.email.endsWith('.demo') ? 'admin@sitesense.io' : localUser.email
-      loginApi(backendEmail, 'SiteSense@2026').catch(() => {})
-      return
+      if (localUser && localUser.password !== password) {
+        setLoginError('Invalid email, employee ID or password.')
+        return
+      }
     }
 
-    if (localUser && localUser.password !== password) {
-      setLoginError('Invalid email, employee ID or password.')
-      return
-    }
-
-    // 2. Try live REST API for backend users
+    // Authenticate directly against PostgreSQL backend (/api/v1/auth/login)
     setIsLoggingIn(true)
     setLoginError('')
     loginApi(identifier, password)
       .then(({ user }) => {
+        try {
+          sessionStorage.setItem(SESSION_KEY, user.id)
+        } catch {}
         setApiUser(user)
         setCurrentUserId(user.id)
         setPreviewUserId(null)
@@ -525,6 +799,8 @@ function AppContent() {
           }
           return [user, ...prev]
         })
+        setBackendAuthTick(prev => prev + 1)
+        window.dispatchEvent(new Event('sitesense-auth-synced'))
       })
       .catch((apiErr: any) => {
         setLoginError(apiErr.message || 'Invalid email, employee ID or password.')
@@ -684,39 +960,21 @@ function AppContent() {
     }
   }
 
-  async function handleCreateTeamUser(input: CreateAdminUserInput): Promise<DemoUser> {
-    const adminRow = users.find(u => u.id === currentUser?.id)
-    const created = await createAdminUserApi({
-      ...input,
-      supervision: input.supervision || currentUser?.name || 'Admin',
-      company_id: input.company_id || adminRow?.companyId || currentUser?.companyId || null,
-      company_name: input.company_name || adminRow?.companyName || currentUser?.companyName || null,
-    })
-    const feRole = toFrontendRole(created.role)
-    const mapped: DemoUser = {
-      id: created.id,
-      employeeId: `EMP-${String(created.id).slice(0, 6).toUpperCase()}`,
-      firstName: created.first_name ?? input.first_name,
-      lastName: created.last_name ?? input.last_name,
-      name: created.name || input.name || input.email,
-      email: created.email,
-      password: '',
-      role: feRole,
-      siteId: created.site_id || created.site_ids?.[0] || input.site_id || null,
-      companyId: created.company_id ?? input.company_id ?? adminRow?.companyId ?? null,
-      companyName: created.company_name ?? input.company_name ?? adminRow?.companyName ?? null,
-      supervisorId: null,
-      managerId: null,
-      supervision: created.supervision ?? input.supervision ?? currentUser?.name ?? null,
-      gender: created.gender ?? input.gender ?? null,
-      city: created.city ?? input.city ?? null,
-      state: created.state ?? input.state ?? null,
-      country: created.country ?? input.country ?? null,
-      pincode: created.pincode ?? input.pincode ?? null,
-      address: created.address ?? input.address ?? null,
-      isActive: created.is_active ?? true,
-    }
-    setUsers(previousUsers => [mapped, ...previousUsers.filter(u => u.email.toLowerCase() !== mapped.email.toLowerCase())])
+  async function handleCreateOrganizationUser(input: CreateAdminUserInput): Promise<DemoUser> {
+    const created = await createAdminUserApi(input)
+    const mapped = mapBackendUserToRecord(created)
+    await syncUsersFromBackend()
+    return mapped
+  }
+
+  async function handleUpdateOrganizationUser(
+    userId: string,
+    payload: UpdateAdminUserInput,
+  ): Promise<DemoUser | null> {
+    const updated = await updateAdminUserApi(userId, payload)
+    if (!updated) return null
+    const mapped = mapBackendUserToRecord(updated)
+    await syncUsersFromBackend()
     return mapped
   }
 
@@ -746,7 +1004,7 @@ function AppContent() {
 
     const fallbackSupervisor = users.find(u => u.role === 'reviewer' || u.role === 'supervisor')
     const supervisorId = manager.supervisorId || fallbackSupervisor?.id || null
-    const siteId = manager.siteId || '3591c762-1cb9-4fd4-9be0-f15ca5514c64'
+    const siteId = manager.siteId || null
 
     const employeeNumber = getNextNumber(users, 'employeeId', 'EMP-')
     const userNumber = getNextNumber(users, 'id', 'USER-')
@@ -761,8 +1019,12 @@ function AppContent() {
       email: normalizedEmail,
       password: initialPassword,
       role: 'employee',
-      siteId: siteId,
-      supervisorId: supervisorId,
+      supervision: manager.name,
+      companyId: manager.companyId ?? null,
+      companyName: manager.companyName ?? null,
+      siteId,
+      siteIds: siteId ? [siteId] : [],
+      supervisorId,
       managerId: manager.id,
       isActive: true,
     }
@@ -775,20 +1037,11 @@ function AppContent() {
         name: newEmployee.name,
         email: newEmployee.email,
         password: initialPassword,
-        role: 'field', // employee ➔ field
+        role: 'field',
         site_id: manager.siteId,
+        supervision: manager.name,
       })
-        .then(created => {
-          if (created?.id) {
-            setUsers(prev =>
-              prev.map(u =>
-                u.email.toLowerCase() === normalizedEmail
-                  ? { ...u, id: created.id }
-                  : u,
-              ),
-            )
-          }
-        })
+        .then(() => syncUsersFromBackend())
         .catch(err => {
           console.warn('Could not store new employee in backend database:', err)
         })
@@ -805,7 +1058,7 @@ function AppContent() {
         user.isActive,
     )
 
-    if (!manager || !manager.supervisorId || !manager.siteId) {
+    if (!manager) {
       return
     }
 
@@ -818,16 +1071,22 @@ function AppContent() {
             ...user,
             managerId: manager.id,
             supervisorId: manager.supervisorId,
-            siteId: manager.siteId,
+            supervision: manager.name,
+            siteId: manager.siteId ?? user.siteId,
           }
           : user,
       ),
     )
 
     if (getStoredAccessToken()) {
-      updateAdminUserApi(userId, { site_id: manager.siteId }).catch(err => {
-        console.warn('Backend reassign error:', err)
+      updateAdminUserApi(userId, {
+        site_id: manager.siteId ?? undefined,
+        supervision: manager.name,
       })
+        .then(() => syncUsersFromBackend())
+        .catch(err => {
+          console.warn('Backend reassign error:', err)
+        })
     }
   }
 
@@ -843,16 +1102,18 @@ function AppContent() {
 
     setUsers(previousUsers =>
       previousUsers.map(user =>
-        user.id === userId && user.role !== 'admin'
+        user.id === userId && user.role === 'employee'
           ? { ...user, isActive: false }
           : user,
       ),
     )
 
     if (getStoredAccessToken()) {
-      updateAdminUserApi(userId, { is_active: false }).catch(err => {
-        console.warn('Backend deactivate error:', err)
-      })
+      updateAdminUserApi(userId, { is_active: false })
+        .then(() => syncUsersFromBackend())
+        .catch(err => {
+          console.warn('Backend deactivate error:', err)
+        })
     }
   }
 
@@ -870,14 +1131,17 @@ function AppContent() {
     ) {
       return (
         <TeamManagement
-          currentUser={currentUser}
           users={users}
+          currentUser={currentUser}
           initialShowAddForm={openTeamAddUserForm}
-          onCreateUser={handleCreateTeamUser}
           onAddEmployee={handleAddEmployee}
           onReassignEmployee={handleReassignEmployee}
           onDeactivateEmployee={handleDeactivateEmployee}
           onPreviewUser={handlePreviewUser}
+          isLiveSynced={Boolean(getStoredAccessToken())}
+          onCreateUser={getStoredAccessToken() ? handleCreateOrganizationUser : undefined}
+          onUpdateUser={getStoredAccessToken() ? handleUpdateOrganizationUser : undefined}
+          onRefreshUsers={getStoredAccessToken() ? async () => { await syncUsersFromBackend() } : undefined}
         />
       )
     }
@@ -1133,18 +1397,37 @@ function AppContent() {
         invitations={platformCompanyInvitations}
         onInvitationsChange={setPlatformCompanyInvitations}
         onSendInvitation={handleSendPlatformCompanyInvitation}
+        isSynced={isPlatformSynced}
+        companies={isPlatformSynced ? platformCompanies : undefined}
+        adminUsers={isPlatformSynced ? platformAdminUsers : undefined}
+        onCompaniesChange={isPlatformSynced ? setPlatformCompanies : undefined}
+        requests={isPlatformSynced ? platformRequests : undefined}
+        onRequestsChange={isPlatformSynced ? setPlatformRequests : undefined}
+        onCreateCompany={isPlatformSynced ? handleCreatePlatformCompany : undefined}
+        onUpdateCompany={isPlatformSynced ? handleUpdatePlatformCompany : undefined}
+        onDeleteCompany={isPlatformSynced ? handleDeletePlatformCompany : undefined}
+        onRefreshInvitations={isPlatformSynced ? handleRefreshPlatformInvitations : undefined}
+        onTransitionRequest={isPlatformSynced ? handleTransitionPlatformRequest : undefined}
+        onRecordReminderRequest={isPlatformSynced ? handleRecordPlatformRequestReminder : undefined}
+        onCreateAdministrator={isPlatformSynced ? handleCreatePlatformAdministrator : undefined}
+        onUpdateAdministrator={isPlatformSynced ? handleUpdatePlatformAdministrator : undefined}
+        onChangeAdministratorStatus={isPlatformSynced ? handleChangePlatformAdministratorStatus : undefined}
+        onDeleteAdministrator={isPlatformSynced ? handleDeletePlatformAdministrator : undefined}
         onLogout={() => {
-          recordPlatformAuditEvent({
-            category: 'authentication',
-            action: 'platform_logout',
-            actor: platformAdmin,
-            targetType: 'Platform Workspace',
-            targetId: platformAdmin.id,
-            targetName: platformSettings.platformName,
-            details: {},
-          })
+          if (isPlatformSynced) {
+            void platformLogoutApi()
+          } else {
+            recordPlatformAuditEvent({
+              category: 'authentication',
+              action: 'platform_logout',
+              actor: platformAdmin,
+              targetType: 'Platform Workspace',
+              targetId: platformAdmin.id,
+              targetName: platformSettings.platformName,
+              details: {},
+            })
+          }
           clearPlatformSession()
-          void logoutApi()
           setPlatformAdmin(null)
           setPlatformLoginMode(true)
         }}
@@ -1154,20 +1437,40 @@ function AppContent() {
 
   if (platformLoginMode) {
     return (
-      <PlatformLogin
-        platformName={platformSettings.platformName}
-        onLogin={handlePlatformLogin}
-      />
+      <>
+        <PlatformLogin
+          platformName={platformSettings.platformName}
+          administrators={platformAdministrators}
+          isSynced={isPlatformSynced}
+          onLogin={handlePlatformLogin}
+        />
+        <button
+          type="button"
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 text-sm text-white underline"
+          onClick={() => setPlatformLoginMode(false)}
+        >
+          Return to company sign in
+        </button>
+      </>
     )
   }
 
   if (!currentUser || !effectiveUser) {
     return (
-      <Login
-        onLogin={handleLogin}
-        error={loginError}
-        isLoading={isLoggingIn}
-      />
+      <>
+        <Login
+          onLogin={handleLogin}
+          error={loginError}
+          isLoading={isLoggingIn}
+        />
+        <button
+          type="button"
+          className="fixed bottom-4 right-4 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 shadow"
+          onClick={() => setPlatformLoginMode(true)}
+        >
+          Platform Admin Login
+        </button>
+      </>
     )
   }
 

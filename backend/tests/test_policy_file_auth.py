@@ -1,3 +1,4 @@
+from datetime import timedelta
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -155,12 +156,12 @@ def _url(env, name="site"):
     return f"/api/v1/policies/{env.policy_ids[name]}/file"
 
 
-def _token(user_id, email, role="field", version=0):
+def _token(user_id, email, role="field", expires_delta=None):
     return create_access_token(
         subject=user_id,
         email=email,
         role=role,
-        token_version=version,
+        expires_delta=expires_delta,
     )
 
 
@@ -175,19 +176,22 @@ def test_policy_file_requires_authentication(client: TestClient, policy_file_env
     assert invalid.status_code == 401
 
 
-@pytest.mark.parametrize("user_state", ["inactive", "stale"])
+@pytest.mark.parametrize("user_state", ["inactive", "expired"])
 def test_policy_file_rejects_inactive_and_stale_tokens(
     client: TestClient, user_state, policy_file_env
 ):
-    token = _token(policy_file_env.member_id, policy_file_env.member_email)
-
-    session: Session = SessionLocal()
-    changes = (
-        {"is_active": False} if user_state == "inactive" else {"token_version": 1}
-    )
-    session.query(User).filter(User.id == policy_file_env.member_id).update(changes)
-    session.commit()
-    session.close()
+    if user_state == "expired":
+        token = _token(
+            policy_file_env.member_id,
+            policy_file_env.member_email,
+            expires_delta=timedelta(seconds=-10),
+        )
+    else:
+        token = _token(policy_file_env.member_id, policy_file_env.member_email)
+        session: Session = SessionLocal()
+        session.query(User).filter(User.id == policy_file_env.member_id).update({"password_hash": None})
+        session.commit()
+        session.close()
 
     response = client.get(
         _url(policy_file_env),

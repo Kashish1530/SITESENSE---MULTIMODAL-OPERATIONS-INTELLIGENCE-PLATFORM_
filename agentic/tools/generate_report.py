@@ -544,6 +544,11 @@ def generate_report(inspection_id: str, export_pdf: bool = True) -> Dict[str, An
             }
 
             # Keep report_id & document location fields first so agent observation truncation never clips them
+            raw_insp_created = insp["created_at"]
+            if hasattr(raw_insp_created, "strftime"):
+                insp_date_str = raw_insp_created.strftime("%d-%m-%Y %H:%M:%S")
+            else:
+                insp_date_str = str(raw_insp_created)[:19]
             report_payload: Dict[str, Any] = {
                 "success": True,
                 "report_id": report_id,
@@ -551,7 +556,7 @@ def generate_report(inspection_id: str, export_pdf: bool = True) -> Dict[str, An
                 "site": insp["site_name"],
                 "location": insp["location"] or "N/A",
                 "inspector": insp["inspector"] or "Certified Lead Auditor",
-                "inspection_date": str(insp["created_at"])[:19],
+                "inspection_date": insp_date_str,
                 "download_url": download_url,
                 "pdf_path": pdf_path_str,
                 "document_location": download_url or pdf_path_str,

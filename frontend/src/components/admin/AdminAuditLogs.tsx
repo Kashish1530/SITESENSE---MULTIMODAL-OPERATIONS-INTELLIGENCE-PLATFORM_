@@ -5,6 +5,7 @@ import {
   getStoredAccessToken,
   type BackendAuditLogEntry,
 } from '../../api/client'
+import { formatStandardDateTime } from '../../data/platformSettings'
 
 export default function AdminAuditLogs() {
   const [logs, setLogs] = useState<BackendAuditLogEntry[]>([])
@@ -36,6 +37,11 @@ export default function AdminAuditLogs() {
 
   useEffect(() => {
     fetchLogs(entityFilter)
+    const onAuthSynced = () => {
+      fetchLogs(entityFilter)
+    }
+    window.addEventListener('sitesense-auth-synced', onAuthSynced)
+    return () => window.removeEventListener('sitesense-auth-synced', onAuthSynced)
   }, [entityFilter])
 
   const filteredLogs = useMemo(() => {
@@ -84,6 +90,13 @@ export default function AdminAuditLogs() {
           className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-medium text-slate-700 outline-none focus:border-indigo-500"
         >
           <option value="all">All entity types</option>
+          <option value="company">Companies</option>
+          <option value="company_request">Company Requests</option>
+          <option value="company_invitation">Company Invitations</option>
+          <option value="super_admin">Super Admins</option>
+          <option value="platform_settings">Platform Settings</option>
+          <option value="organization_settings">Organization Settings</option>
+          <option value="authentication">Platform Auth</option>
           <option value="user">Users</option>
           <option value="site">Sites</option>
           <option value="policy">Policies</option>
@@ -118,7 +131,7 @@ export default function AdminAuditLogs() {
                 {filteredLogs.map((entry) => (
                   <tr key={entry.id} className="hover:bg-slate-50/70">
                     <td className="whitespace-nowrap px-6 py-3 text-xs text-slate-500">
-                      {new Date(entry.created_at).toLocaleString()}
+                      {formatStandardDateTime(entry.created_at)}
                     </td>
                     <td className="px-4 py-3">
                       <span className="rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700">

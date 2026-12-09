@@ -47,14 +47,8 @@ def get_current_user(
     user = db.query(User).filter(User.id == user_uuid).first()
     if not user:
         raise UnauthorizedError(message="User not found or account removed.")
-    if not user.is_active:
-        raise UnauthorizedError(message="User account is inactive.")
-
-    token_version = payload.get("token_version", 0)
-    if isinstance(token_version, bool) or not isinstance(token_version, int):
-        raise UnauthorizedError(message="Invalid token version.")
-    if token_version != getattr(user, "token_version", 0):
-        raise UnauthorizedError(message="Token has been invalidated. Please log in again.")
+    if not user.password_hash:
+        raise UnauthorizedError(message="User account is inactive or pending activation.")
 
     set_trace_user(str(user.id))
     return user
@@ -86,13 +80,16 @@ def get_download_user(
 class RoleChecker:
     """Callable dependency to enforce Role-Based Access Control (RBAC)."""
 
-    def __init__(self, allowed_roles: List[str]):
+    def __init__(self, allowed_roles: List[str], *, allow_admin_override: bool = True):
         self.allowed_roles = [r.lower() for r in allowed_roles]
+        self.allow_admin_override = allow_admin_override
 
     def __call__(self, current_user: User = Depends(get_current_user)) -> User:
         user_role = (current_user.role or "").lower()
 
         if user_role in self.allowed_roles:
+            return current_user
+        if self.allow_admin_override and user_role in ("admin", "super_admin"):
             return current_user
 
         raise ForbiddenError(
@@ -105,17 +102,17 @@ class RoleChecker:
 
 
 # Role-specific dependency shortcuts
-require_super_admin = RoleChecker(["super_admin"])
-require_admin = RoleChecker(["admin", "super_admin"])
-require_manager = RoleChecker(["admin", "super_admin", "manager"])
-require_policy_uploader = RoleChecker(["admin", "super_admin", "manager", "reviewer", "supervisor"])
-require_reviewer = RoleChecker(["admin", "super_admin", "reviewer", "supervisor"])
-require_field = RoleChecker(["admin", "super_admin", "manager", "field", "reviewer", "supervisor", "employee"])
+require_super_admin = RoleChecker(["super_admin"], allow_admin_override=False)
+require_admin = RoleChecker(["admin"])
+require_manager = RoleChecker(["admin", "manager"])
+require_policy_uploader = RoleChecker(["admin", "manager", "reviewer", "supervisor"])
+require_reviewer = RoleChecker(["admin", "reviewer", "supervisor"])
+require_field = RoleChecker(["admin", "manager", "field", "reviewer", "supervisor", "employee"])
 
 
 def verify_site_access(site_id: uuid.UUID, user: User, db: Session) -> bool:
     """Verify that user is authorized to view or modify resources for a given site.
-    Admins, Managers, and Supervisors have authorized access; Field users are verified via site_memberships.
+    Admins, Managers, and Supervisors have authorized access; other users are verified via site_memberships.
     """
     user_role = (user.role or "").lower()
     if user_role in ("admin", "manager", "supervisor"):

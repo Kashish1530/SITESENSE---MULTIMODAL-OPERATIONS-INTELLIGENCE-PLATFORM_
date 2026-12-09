@@ -1,9 +1,9 @@
 import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
-from sqlalchemy import Boolean, DateTime, FetchedValue, ForeignKey, Integer, JSON, String, Text, UniqueConstraint, Uuid
+from sqlalchemy import Boolean, DateTime, FetchedValue, ForeignKey, Integer, JSON, String, UniqueConstraint, Uuid, inspect as sa_inspect
 from sqlalchemy.orm import Mapped, mapped_column, relationship
-from app.models.base import Base, TimestampMixin, UUIDMixin
+from app.models.base import Base, ist_now
 
 if TYPE_CHECKING:
     from app.models.inspections_media import Inspection, Media
@@ -13,11 +13,12 @@ if TYPE_CHECKING:
     from app.models.system import AuditLog, Report
 
 
-class User(Base, TimestampMixin):
-    """User accounts aligned strictly with Neon users schema."""
+class User(Base):
+    """User accounts aligned with normalized Neon users, companies, and site_memberships."""
 
     __tablename__ = "users"
 
+    # 1. Identity & credentials
     serial_no: Mapped[Optional[int]] = mapped_column(
         Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
     )
@@ -44,42 +45,63 @@ class User(Base, TimestampMixin):
     gender: Mapped[Optional[str]] = mapped_column(
         String(20), default=None, nullable=True, doc="Gender identity"
     )
+
+    # 2. Role, supervision & company display name
     role: Mapped[str] = mapped_column(
         String(50),
         default="field",
         nullable=False,
-        doc="User role: admin | manager | field | reviewer | super_admin",
+        doc="User role: super_admin | admin | manager | field | reviewer",
     )
     supervision: Mapped[Optional[str]] = mapped_column(
-        String(255), nullable=True, doc="Supervising admin or manager name"
+        String(255), nullable=True, doc="Reporting supervisor name (NULL for super_admin)"
     )
+    company_name: Mapped[Optional[str]] = mapped_column(
+        String(255),
+        default=None,
+        nullable=True,
+        doc="Company name synced with companies.name (NULL for platform super_admin)",
+    )
+
+    # 3. Location columns
+    country: Mapped[Optional[str]] = mapped_column(
+        String(100), default=None, nullable=True, doc="Country name"
+    )
+    state: Mapped[Optional[str]] = mapped_column(
+        String(100), default=None, nullable=True, doc="State, province, or region"
+    )
+    city: Mapped[Optional[str]] = mapped_column(
+        String(100), default=None, nullable=True, doc="City or locality"
+    )
+    pincode: Mapped[Optional[str]] = mapped_column(
+        String(20), default=None, nullable=True, doc="Postal or ZIP code"
+    )
+
+    # 4. Activity timestamps
+    last_login_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True, doc="Timestamp of latest login"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=ist_now,
+        nullable=False,
+        doc="Record creation timestamp in IST (UTC+05:30)",
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=ist_now,
+        onupdate=ist_now,
+        nullable=False,
+        doc="Record last update timestamp in IST (UTC+05:30)",
+    )
+
+    # 5. Foreign keys at end of table
     company_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("companies.company_id", ondelete="SET NULL"),
         nullable=True,
         index=True,
-        doc="Owning parent company UUID",
-    )
-    company_name: Mapped[Optional[str]] = mapped_column(
-        String(255), nullable=True, doc="Owning company display name"
-    )
-    country: Mapped[Optional[str]] = mapped_column(
-        String(100), nullable=True, doc="Country location"
-    )
-    state: Mapped[Optional[str]] = mapped_column(
-        String(100), nullable=True, doc="State or province"
-    )
-    city: Mapped[Optional[str]] = mapped_column(
-        String(100), nullable=True, doc="City location"
-    )
-    pincode: Mapped[Optional[str]] = mapped_column(
-        String(20), nullable=True, doc="Postal/PIN code"
-    )
-    is_active: Mapped[bool] = mapped_column(
-        Boolean, default=True, server_default="true", nullable=False, doc="Active status flag"
-    )
-    last_login_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True, doc="Timestamp of latest login"
+        doc="Owning tenant company UUID (NULL for platform super_admin)",
     )
 
     def __init__(self, **kwargs: Any) -> None:
@@ -93,21 +115,36 @@ class User(Base, TimestampMixin):
             kwargs["password_hash"] = kwargs.pop("hashed_password")
         else:
             kwargs.pop("hashed_password", None)
+        kwargs.pop("site_id", None)
+        kwargs.pop("is_active", None)
         display_name = kwargs.pop("name", None)
         if display_name and "first_name" not in kwargs:
             parts = str(display_name).strip().split(None, 1)
             kwargs["first_name"] = parts[0] if parts else "User"
-            kwargs.setdefault("last_name", parts[1] if len(parts) > 1 else "SiteSense")
-        addr = kwargs.pop("address", None)
-        if isinstance(addr, dict):
-            for col in ("city", "state", "country", "pincode"):
-                if col not in kwargs and addr.get(col):
-                    kwargs[col] = str(addr[col]).strip()
-        self._transient_site_id = kwargs.pop("site_id", None)
-        self._transient_phone_number = kwargs.pop("phone_number", None)
-        self._transient_is_valid = kwargs.pop("is_valid", None)
-        self._transient_token_version = kwargs.pop("token_version", 0)
+            if "last_name" not in kwargs:
+                kwargs["last_name"] = parts[1] if len(parts) > 1 else ""
+        raw_addr = kwargs.pop("address", None)
+        if isinstance(raw_addr, dict):
+            for key in ("country", "state", "city", "pincode"):
+                val = raw_addr.get(key)
+                if key not in kwargs and val is not None and str(val).strip():
+                    kwargs[key] = str(val).strip()
         super().__init__(**kwargs)
+
+    @property
+    def site_id(self) -> Optional[uuid.UUID]:
+        """Derived primary site UUID from site_memberships for single-site roles only."""
+        role_low = (self.role or "").strip().lower()
+        if role_low in ("admin", "super_admin", "supervisor", "reviewer"):
+            return None
+        try:
+            state = sa_inspect(self)
+            if state.session is None and "site_memberships" in state.unloaded:
+                return None
+            memberships = list(self.site_memberships or [])
+            return memberships[0].site_id if memberships else None
+        except Exception:
+            return None
 
     @property
     def user_id(self) -> uuid.UUID:
@@ -143,72 +180,23 @@ class User(Base, TimestampMixin):
         self.password_hash = value
 
     @property
-    def site_id(self) -> Optional[uuid.UUID]:
-        explicit = getattr(self, "_transient_site_id", None)
-        if explicit is not None:
-            return explicit
-        memberships = getattr(self, "site_memberships", None) or []
-        return memberships[0].site_id if memberships else None
-
-    @site_id.setter
-    def site_id(self, value: Optional[uuid.UUID]) -> None:
-        self._transient_site_id = value
+    def address(self) -> Optional[Dict[str, str]]:
+        data: Dict[str, str] = {}
+        for key in ("country", "state", "city", "pincode"):
+            val = getattr(self, key, None)
+            if val is not None and str(val).strip():
+                data[key] = str(val).strip()
+        return data or None
 
     @property
-    def phone_number(self) -> Optional[str]:
-        return getattr(self, "_transient_phone_number", None)
-
-    @phone_number.setter
-    def phone_number(self, value: Optional[str]) -> None:
-        self._transient_phone_number = value
-
-    @property
-    def is_valid(self) -> bool:
-        explicit = getattr(self, "_transient_is_valid", None)
-        if explicit is not None:
-            return bool(explicit)
-        return bool(self.is_active)
-
-    @is_valid.setter
-    def is_valid(self, value: Optional[bool]) -> None:
-        self._transient_is_valid = bool(value) if value is not None else None
-
-    @property
-    def token_version(self) -> int:
-        return int(getattr(self, "_transient_token_version", 0) or 0)
-
-    @token_version.setter
-    def token_version(self, value: int) -> None:
-        self._transient_token_version = int(value or 0)
-
-    @property
-    def address(self) -> Optional[Dict[str, Any]]:
-        parts = {
-            k: v
-            for k, v in (
-                ("city", self.city),
-                ("state", self.state),
-                ("country", self.country),
-                ("pincode", self.pincode),
-            )
-            if v
-        }
-        return parts or None
-
-    @address.setter
-    def address(self, value: Optional[Dict[str, Any]]) -> None:
-        if isinstance(value, dict):
-            self.city = str(value["city"]).strip() if value.get("city") else None
-            self.state = str(value["state"]).strip() if value.get("state") else None
-            self.country = str(value["country"]).strip() if value.get("country") else None
-            self.pincode = str(value["pincode"]).strip() if value.get("pincode") else None
-        elif value is None:
-            self.city = None
-            self.state = None
-            self.country = None
-            self.pincode = None
+    def is_active(self) -> bool:
+        """Derived activation state (true once password_hash is configured)."""
+        return bool(self.password_hash)
 
     # Relationships
+    company: Mapped[Optional["Company"]] = relationship(
+        "Company", back_populates="users", foreign_keys=[company_id]
+    )
     site_memberships: Mapped[List["SiteMembership"]] = relationship(
         "SiteMembership", back_populates="user", cascade="all, delete-orphan"
     )
@@ -229,7 +217,7 @@ class User(Base, TimestampMixin):
     )
 
 
-class Company(Base, TimestampMixin):
+class Company(Base):
     """Multi-site organization / tenant grouping 1-to-many physical sites."""
 
     __tablename__ = "companies"
@@ -252,31 +240,46 @@ class Company(Base, TimestampMixin):
         String(50), unique=True, index=True, nullable=False, doc="Short company code (e.g. APEX, SKYLINE)"
     )
     industry: Mapped[str] = mapped_column(
-        String(100), default="warehouse", server_default="warehouse", nullable=False
+        String(100), default="industrial", server_default="industrial", nullable=False
     )
     contact_person: Mapped[Optional[str]] = mapped_column(
-        String(255), nullable=True, doc="Primary company contact name"
+        String(255), nullable=True, doc="Assigned company admin / primary contact name"
     )
     contact_email: Mapped[Optional[str]] = mapped_column(
-        String(255), nullable=True, doc="Primary company contact email"
+        String(255), nullable=True, doc="Assigned company admin / primary contact email"
     )
     country: Mapped[Optional[str]] = mapped_column(
-        String(100), nullable=True, doc="Country location"
+        String(100), default=None, nullable=True, doc="Country name"
     )
     state: Mapped[Optional[str]] = mapped_column(
-        String(100), nullable=True, doc="State or province"
+        String(100), default=None, nullable=True, doc="State, province, or region"
     )
     city: Mapped[Optional[str]] = mapped_column(
-        String(100), nullable=True, doc="City location"
+        String(100), default=None, nullable=True, doc="City or locality"
     )
     pincode: Mapped[Optional[str]] = mapped_column(
-        String(20), nullable=True, doc="Postal/PIN code"
+        String(20), default=None, nullable=True, doc="Postal or ZIP code"
     )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=ist_now,
+        nullable=False,
+        doc="Record creation timestamp in IST (UTC+05:30)",
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=ist_now,
+        onupdate=ist_now,
+        nullable=False,
+        doc="Record last update timestamp in IST (UTC+05:30)",
+    )
+    # Foreign key placed at end of table
     user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True), nullable=True, doc="Creating or owning admin user UUID"
-    )
-    is_active: Mapped[bool] = mapped_column(
-        Boolean, default=True, server_default="true", nullable=False
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="SET NULL", use_alter=True, name="fk_companies_user_id"),
+        nullable=True,
+        index=True,
+        doc="Assigned company admin user UUID (linked to users.user_id)",
     )
 
     def __init__(self, **kwargs: Any) -> None:
@@ -284,82 +287,43 @@ class Company(Base, TimestampMixin):
             kwargs["id"] = kwargs.pop("company_id")
         else:
             kwargs.pop("company_id", None)
-        self._transient_contact_phone = kwargs.pop("contact_phone", None)
-        addr = kwargs.pop("address", None)
+        kwargs.pop("is_active", None)
+        kwargs.pop("contact_phone", None)
+        raw_addr = kwargs.pop("address", None)
+        if isinstance(raw_addr, dict):
+            for key in ("country", "state", "city", "pincode"):
+                val = raw_addr.get(key)
+                if key not in kwargs and val is not None and str(val).strip():
+                    kwargs[key] = str(val).strip()
+        elif isinstance(raw_addr, str) and raw_addr.strip() and "city" not in kwargs:
+            kwargs["city"] = raw_addr.strip()[:100]
         super().__init__(**kwargs)
-        if addr and not any((self.city, self.state, self.country, self.pincode)):
-            self.address = str(addr)
 
     @property
     def company_id(self) -> uuid.UUID:
         return self.id
 
     @property
-    def contact_phone(self) -> Optional[str]:
-        return getattr(self, "_transient_contact_phone", None)
-
-    @contact_phone.setter
-    def contact_phone(self, value: Optional[str]) -> None:
-        self._transient_contact_phone = value
-
-    @property
     def address(self) -> Optional[str]:
         parts = [p for p in (self.city, self.state, self.country, self.pincode) if p]
         return ", ".join(parts) if parts else None
 
-    @address.setter
-    def address(self, value: Optional[str]) -> None:
-        if not value or not str(value).strip():
-            self.city = None
-            self.state = None
-            self.country = None
-            self.pincode = None
-            return
-        parts = [p.strip() for p in str(value).split(",") if p.strip()]
-        if len(parts) == 1:
-            self.city = parts[0][:100]
-        elif len(parts) == 2:
-            self.city = parts[0][:100]
-            self.country = parts[1][:100]
-        elif len(parts) == 3:
-            self.city = parts[0][:100]
-            self.state = parts[1][:100]
-            self.country = parts[2][:100]
-        else:
-            self.city = parts[0][:100]
-            self.state = parts[1][:100]
-            self.country = parts[2][:100]
-            self.pincode = parts[3][:20]
+    @property
+    def is_active(self) -> bool:
+        return True
 
+    admin_user: Mapped[Optional["User"]] = relationship(
+        "User", foreign_keys=[user_id]
+    )
     sites: Mapped[List["Site"]] = relationship(
         "Site", back_populates="company", foreign_keys="Site.company_id"
     )
-
-
-class PlatformCompanyRequest(Base, TimestampMixin):
-    """Onboarding / access requests reviewed by Platform Super Admins."""
-
-    __tablename__ = "platform_company_requests"
-
-    id: Mapped[str] = mapped_column(
-        String(100), primary_key=True, default=lambda: str(uuid.uuid4()), nullable=False
+    users: Mapped[List["User"]] = relationship(
+        "User", back_populates="company", foreign_keys="User.company_id"
     )
-    company_name: Mapped[str] = mapped_column(String(255), nullable=False)
-    requester_name: Mapped[str] = mapped_column(String(255), nullable=False)
-    contact_email: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
-    phone_number: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
-    message: Mapped[str] = mapped_column(Text, nullable=False)
-    submitted_at: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
-    status: Mapped[str] = mapped_column(
-        String(50), default="pending", server_default="pending", nullable=False
-    )
-    internal_review_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    last_information_request_date: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
-    reminder_history: Mapped[Optional[List[Dict[str, Any]]]] = mapped_column(JSON, nullable=True)
-    history: Mapped[Optional[List[Dict[str, Any]]]] = mapped_column(JSON, nullable=True)
 
 
-class Site(Base, TimestampMixin):
+class Site(Base):
     """Physical locations aligned strictly with Neon sites schema."""
 
     __tablename__ = "sites"
@@ -374,19 +338,6 @@ class Site(Base, TimestampMixin):
         default=uuid.uuid4,
         nullable=False,
         doc="Primary UUID identifier (site_id)",
-    )
-    company_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("companies.company_id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
-        doc="Owning parent company UUID",
-    )
-    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("users.user_id", ondelete="SET NULL"),
-        nullable=True,
-        doc="Assigned site manager or lead user",
     )
     name: Mapped[str] = mapped_column(
         String(255), index=True, nullable=False, doc="Site name or identifier"
@@ -415,6 +366,33 @@ class Site(Base, TimestampMixin):
         server_default="true",
         nullable=False,
         doc="Active status of the site",
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=ist_now,
+        nullable=False,
+        doc="Record creation timestamp in IST (UTC+05:30)",
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=ist_now,
+        onupdate=ist_now,
+        nullable=False,
+        doc="Record last update timestamp in IST (UTC+05:30)",
+    )
+    # Foreign keys at end of table
+    company_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("companies.company_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        doc="Owning parent company UUID",
+    )
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="SET NULL"),
+        nullable=True,
+        doc="Assigned site manager or lead user",
     )
 
     def __init__(self, **kwargs: Any) -> None:
@@ -496,7 +474,7 @@ class Site(Base, TimestampMixin):
     )
 
 
-class SiteMembership(Base, UUIDMixin):
+class SiteMembership(Base):
     """Associates users with sites and defines site-scoped access control."""
 
     __tablename__ = "site_memberships"
@@ -504,6 +482,23 @@ class SiteMembership(Base, UUIDMixin):
         UniqueConstraint("user_id", "site_id", name="uq_user_site_membership"),
     )
 
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        nullable=False,
+        doc="Unique UUID primary key",
+    )
+    role_override: Mapped[Optional[str]] = mapped_column(
+        String(50), nullable=True, doc="Optional site-level role override"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=datetime.utcnow,
+        nullable=False,
+        doc="Membership assignment date in UTC",
+    )
+    # Foreign keys at end of table
     user_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("users.user_id", ondelete="CASCADE"),
@@ -516,31 +511,23 @@ class SiteMembership(Base, UUIDMixin):
         nullable=False,
         index=True,
     )
-    role_override: Mapped[Optional[str]] = mapped_column(
-        String(50), nullable=True, doc="Optional site-level role override"
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        default=datetime.utcnow,
-        nullable=False,
-        doc="Membership assignment date in UTC",
-    )
 
     # Relationships
     user: Mapped["User"] = relationship("User", back_populates="site_memberships")
     site: Mapped["Site"] = relationship("Site", back_populates="memberships")
 
 
-class RefreshToken(Base, UUIDMixin):
+class RefreshToken(Base):
     """Stores active JWT refresh tokens with revocation support."""
 
     __tablename__ = "refresh_tokens"
 
-    user_id: Mapped[uuid.UUID] = mapped_column(
+    id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("users.user_id", ondelete="CASCADE"),
+        primary_key=True,
+        default=uuid.uuid4,
         nullable=False,
-        index=True,
+        doc="Unique UUID primary key",
     )
     token: Mapped[str] = mapped_column(
         String(500), unique=True, index=True, nullable=False, doc="Cryptographic token string"
@@ -553,6 +540,13 @@ class RefreshToken(Base, UUIDMixin):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow, nullable=False
+    )
+    # Foreign key at end of table
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
 
     # Relationships

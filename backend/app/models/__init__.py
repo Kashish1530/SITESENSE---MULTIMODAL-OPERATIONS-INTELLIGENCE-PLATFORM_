@@ -10,11 +10,11 @@ F. System management (Report, Notification, AuditLog)
 
 from app.models.base import Base, TimestampMixin, UUIDMixin
 from app.models.account_setup import AccountSetupToken
+from app.models.platform import PlatformCompanyRequest, PlatformSetting
 
 # Group A: User and site management
 from app.models.users_sites import (
     Company,
-    PlatformCompanyRequest,
     RefreshToken,
     Site,
     SiteMembership,
@@ -110,6 +110,8 @@ __all__ = [
     "Notification",
     "AuditLog",
     "RequestTraceRecord",
+    "PlatformSetting",
+    "PlatformCompanyRequest",
     # Group G: Site Text Intelligence
     "SiteTextReport",
     "SiteTextEntity",

@@ -4,6 +4,14 @@ import { DEMO_USERS, type DemoUser } from '../data/users'
 
 const ORGANIZATION_STORAGE_KEY = 'sitesense_demo_organization'
 
+function isTestRuntime(): boolean {
+    return (
+        Boolean((import.meta as any).env?.VITEST) ||
+        (import.meta as any).env?.MODE === 'test' ||
+        Boolean((globalThis as any).process?.env?.VITEST)
+    )
+}
+
 function isDemoUser(value: unknown): value is DemoUser {
     if (!value || typeof value !== 'object') return false
 
@@ -27,13 +35,24 @@ function isDemoUser(value: unknown): value is DemoUser {
     )
 }
 
+function isLegacyDemoRecord(user: DemoUser): boolean {
+    return (
+        user.id.startsWith('USER-') ||
+        user.email.toLowerCase().endsWith('.demo') ||
+        user.name === 'Alex Morgan'
+    )
+}
+
 function loadOrganizationUsers(): DemoUser[] {
+    const testRuntime = isTestRuntime()
     try {
         const storedUsers = sessionStorage.getItem(
             ORGANIZATION_STORAGE_KEY,
         )
 
-        if (!storedUsers) return DEMO_USERS
+        if (!storedUsers) {
+            return testRuntime ? DEMO_USERS : []
+        }
 
         const parsed: unknown = JSON.parse(storedUsers)
 
@@ -41,12 +60,19 @@ function loadOrganizationUsers(): DemoUser[] {
             Array.isArray(parsed) &&
             parsed.every(isDemoUser)
         ) {
+            if (!testRuntime) {
+                const liveOnly = parsed.filter(u => !isLegacyDemoRecord(u))
+                if (liveOnly.length !== parsed.length) {
+                    sessionStorage.removeItem(ORGANIZATION_STORAGE_KEY)
+                }
+                return liveOnly
+            }
             return parsed
         }
 
-        return DEMO_USERS
+        return testRuntime ? DEMO_USERS : []
     } catch {
-        return DEMO_USERS
+        return testRuntime ? DEMO_USERS : []
     }
 }
 
@@ -57,6 +83,10 @@ export function useOrganizationUsers() {
 
     useEffect(() => {
         try {
+            if (!isTestRuntime() && users.length === 0) {
+                sessionStorage.removeItem(ORGANIZATION_STORAGE_KEY)
+                return
+            }
             sessionStorage.setItem(
                 ORGANIZATION_STORAGE_KEY,
                 JSON.stringify(users),

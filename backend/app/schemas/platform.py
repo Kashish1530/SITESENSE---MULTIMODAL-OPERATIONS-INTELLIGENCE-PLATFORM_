@@ -1,135 +1,217 @@
-from typing import Any, Dict, List, Optional
+"""Pydantic schemas for Platform Super Admin governance and database sync."""
+
+from datetime import datetime
+from typing import Any, Dict, List, Literal, Optional
 import uuid
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
+
+
+class PlatformAdminSummary(BaseModel):
+    id: str
+    name: str
+    email: str
+    role: Literal["super_admin"] = "super_admin"
+    isActive: bool
+    isOwner: bool
+
+
+class PlatformLoginRequest(BaseModel):
+    email: EmailStr
+    password: str = Field(..., min_length=1)
+
+
+class PlatformLoginResponse(BaseModel):
+    token: str
+    access_token: str
+    refresh_token: str
+    token_type: str = "bearer"
+    admin: PlatformAdminSummary
+
+
+class PlatformNotificationPreferencesSchema(BaseModel):
+    platformActivity: bool = True
+    companyRequests: bool = True
+    superAdminActivity: bool = True
+
+
+class PlatformSettingsPayload(BaseModel):
+    platformName: str = Field(..., min_length=1, max_length=60)
+    companyAdminInvitationValidityDays: int = Field(..., ge=1, le=30)
+    dateFormat: Literal["DD-MM-YYYY", "DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD"] = "DD-MM-YYYY"
+    dashboardDensity: Literal["Comfortable", "Compact"] = "Comfortable"
+    notifications: PlatformNotificationPreferencesSchema = Field(
+        default_factory=PlatformNotificationPreferencesSchema
+    )
+
+
+class PlatformPublicConfigResponse(BaseModel):
+    platformName: str = "SiteSense"
+    dateFormat: Literal["DD-MM-YYYY", "DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD"] = "DD-MM-YYYY"
+    dashboardDensity: Literal["Comfortable", "Compact"] = "Comfortable"
+
+
+class PlatformAdminCandidate(BaseModel):
+    id: str
+    serialNo: Optional[int] = None
+    firstName: Optional[str] = None
+    lastName: Optional[str] = None
+    name: str
+    email: str
+    country: Optional[str] = None
+    state: Optional[str] = None
+    city: Optional[str] = None
+    pincode: Optional[str] = None
+    companyId: Optional[str] = None
+    companyName: Optional[str] = None
 
 
 class PlatformCompanyCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=255)
     code: str = Field(..., min_length=1, max_length=50)
+    userId: Optional[uuid.UUID] = Field(
+        default=None, description="Existing company admin user_id to link and mirror"
+    )
+    contactPerson: Optional[str] = Field(default=None, max_length=255)
+    contactEmail: Optional[EmailStr] = None
+    country: Optional[str] = Field(default=None, max_length=100)
+    state: Optional[str] = Field(default=None, max_length=100)
+    city: Optional[str] = Field(default=None, max_length=100)
+    pincode: Optional[str] = Field(default=None, max_length=20)
     industry: str = Field(default="warehouse", max_length=100)
-    contact_person: Optional[str] = Field(default=None, max_length=255)
-    contact_email: Optional[EmailStr] = None
-    contact_phone: Optional[str] = Field(default=None, max_length=50)
-    address: Optional[str] = Field(default=None, max_length=500)
     password: Optional[str] = Field(default=None, min_length=6, max_length=128)
-    is_active: bool = True
+
+    @model_validator(mode="after")
+    def _validate_contact_or_admin(self) -> "PlatformCompanyCreate":
+        if self.userId is None:
+            if not (self.contactPerson or "").strip():
+                raise ValueError("Either select an existing Admin (userId) or provide contactPerson.")
+            if not self.contactEmail:
+                raise ValueError("Either select an existing Admin (userId) or provide contactEmail.")
+        return self
 
 
 class PlatformCompanyUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=255)
     code: Optional[str] = Field(default=None, min_length=1, max_length=50)
+    userId: Optional[uuid.UUID] = None
+    contactPerson: Optional[str] = Field(default=None, min_length=1, max_length=255)
+    contactEmail: Optional[EmailStr] = None
+    country: Optional[str] = Field(default=None, max_length=100)
+    state: Optional[str] = Field(default=None, max_length=100)
+    city: Optional[str] = Field(default=None, max_length=100)
+    pincode: Optional[str] = Field(default=None, max_length=20)
     industry: Optional[str] = Field(default=None, max_length=100)
-    contact_person: Optional[str] = Field(default=None, max_length=255)
-    contact_email: Optional[EmailStr] = None
-    contact_phone: Optional[str] = Field(default=None, max_length=50)
-    address: Optional[str] = Field(default=None, max_length=500)
     password: Optional[str] = Field(default=None, min_length=6, max_length=128)
-    is_active: Optional[bool] = None
 
 
 class PlatformCompanyResponse(BaseModel):
-    id: uuid.UUID
+    id: str
+    companyId: Optional[str] = None
+    serialNo: Optional[int] = None
     name: str
     code: str
-    industry: str
-    contact_person: Optional[str] = None
-    contact_email: Optional[str] = None
-    contact_phone: Optional[str] = None
-    address: Optional[str] = None
-    is_active: bool
-    status: str
-    created_date: str
-    sites_count: int = 0
-
-    model_config = ConfigDict(from_attributes=True)
-
-
-class PlatformAdminCreate(BaseModel):
-    name: Optional[str] = Field(default=None, max_length=200)
-    first_name: Optional[str] = Field(default=None, max_length=100)
-    last_name: Optional[str] = Field(default=None, max_length=100)
-    email: EmailStr
-    password: str = Field(..., min_length=6, max_length=128)
-    gender: Optional[str] = Field(default=None, max_length=20)
-    supervision: Optional[str] = Field(default=None, max_length=255)
-    company_name: Optional[str] = Field(default=None, max_length=255)
-    city: Optional[str] = Field(default=None, max_length=100)
-    state: Optional[str] = Field(default=None, max_length=100)
-    country: Optional[str] = Field(default=None, max_length=100)
-    pincode: Optional[str] = Field(default=None, max_length=20)
-
-    @model_validator(mode="after")
-    def _validate_name(self) -> "PlatformAdminCreate":
-        full = (
-            self.name.strip()
-            if self.name
-            else f"{self.first_name or ''} {self.last_name or ''}".strip()
-        )
-        if not full:
-            raise ValueError("Administrator name or first_name is required.")
-        return self
-
-
-class PlatformAdminUpdate(BaseModel):
-    name: Optional[str] = Field(default=None, min_length=1, max_length=200)
-    first_name: Optional[str] = Field(default=None, max_length=100)
-    last_name: Optional[str] = Field(default=None, max_length=100)
-    email: Optional[EmailStr] = None
-    password: Optional[str] = Field(default=None, min_length=6, max_length=128)
-    gender: Optional[str] = Field(default=None, max_length=20)
-    supervision: Optional[str] = Field(default=None, max_length=255)
-    company_name: Optional[str] = Field(default=None, max_length=255)
-    city: Optional[str] = Field(default=None, max_length=100)
-    state: Optional[str] = Field(default=None, max_length=100)
-    country: Optional[str] = Field(default=None, max_length=100)
-    pincode: Optional[str] = Field(default=None, max_length=20)
-    is_active: Optional[bool] = None
-
-
-class PlatformAdminResponse(BaseModel):
-    id: uuid.UUID
-    first_name: Optional[str] = None
-    last_name: Optional[str] = None
-    name: str
-    email: str
-    role: str
-    gender: Optional[str] = None
-    supervision: Optional[str] = None
-    company_name: Optional[str] = None
-    city: Optional[str] = None
-    state: Optional[str] = None
+    contactPerson: str
+    contactEmail: str
     country: Optional[str] = None
+    state: Optional[str] = None
+    city: Optional[str] = None
     pincode: Optional[str] = None
-    is_active: bool
-    is_owner: bool = False
+    userId: Optional[str] = None
+    industry: str = "warehouse"
+    createdDate: str
+    siteCount: int = 0
+    emailDeliveryStatus: Optional[Literal["sent", "failed", "skipped"]] = None
+    emailDeliveryRecipient: Optional[str] = None
+    emailDeliveryMessage: Optional[str] = None
+    emailDeliveryError: Optional[str] = None
 
 
-class PlatformCompanyRequestCreate(BaseModel):
-    company_name: str = Field(..., min_length=1, max_length=255)
-    requester_name: str = Field(..., min_length=1, max_length=255)
-    contact_email: EmailStr
-    phone_number: Optional[str] = Field(default=None, max_length=50)
-    message: str = Field(..., min_length=1, max_length=2000)
+class PlatformInvitationItemResponse(BaseModel):
+    id: str
+    companyId: str
+    companyName: str
+    inviteeName: str
+    inviteeEmail: str
+    createdAt: str
+    expiresAt: str
+    lastResentAt: Optional[str] = None
+    resendCount: int = 0
+    status: Literal["Sent", "Resent", "DeliveryFailed", "Accepted", "Expired", "Revoked"]
 
 
-class PlatformCompanyRequestUpdate(BaseModel):
-    status: Optional[str] = None
-    internal_review_notes: Optional[str] = None
-    last_information_request_date: Optional[str] = None
-    reminder_history: Optional[List[Dict[str, Any]]] = None
-    history: Optional[List[Dict[str, Any]]] = None
+class PlatformRequestTransitionInput(BaseModel):
+    status: Literal[
+        "pending",
+        "under_review",
+        "more_information_required",
+        "approved",
+        "rejected",
+        "closed",
+    ]
+    type: Literal["status_change", "information_requested", "rejection"] = "status_change"
+    message: Optional[str] = None
+    internalReviewNotes: Optional[str] = None
+
+
+class PlatformRequestReminderInput(BaseModel):
+    milestoneDays: Literal[7, 14, 21]
 
 
 class PlatformCompanyRequestResponse(BaseModel):
     id: str
-    company_name: str
-    requester_name: str
-    contact_email: str
-    phone_number: Optional[str] = None
+    companyName: str
+    requesterName: str
+    contactEmail: str
+    phoneNumber: Optional[str] = None
     message: str
-    submitted_at: str
+    submittedAt: str
     status: str
-    last_information_request_date: Optional[str] = None
-    reminder_history: List[Dict[str, Any]] = []
-    history: List[Dict[str, Any]] = []
-    internal_review_notes: Optional[str] = None
+    lastInformationRequestDate: Optional[str] = None
+    reminderHistory: List[Dict[str, Any]] = Field(default_factory=list)
+    history: List[Dict[str, Any]] = Field(default_factory=list)
+    internalReviewNotes: Optional[str] = None
+
+
+class PlatformSuperAdminCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=255)
+    email: EmailStr
+    password: str = Field(..., min_length=6, max_length=128)
+
+
+class PlatformSuperAdminUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=255)
+    email: Optional[EmailStr] = None
+    password: Optional[str] = Field(default=None, min_length=6, max_length=128)
+
+
+class PlatformSuperAdminStatusUpdate(BaseModel):
+    isActive: bool
+
+
+class PlatformAuditActorSchema(BaseModel):
+    id: str
+    name: str
+    email: str
+
+
+class PlatformAuditEventResponse(BaseModel):
+    id: str
+    category: str
+    action: str
+    actor: PlatformAuditActorSchema
+    targetType: str
+    targetId: str
+    targetName: str
+    timestamp: str
+    details: Dict[str, Any] = Field(default_factory=dict)
+
+
+class PlatformBootstrapResponse(BaseModel):
+    admin: PlatformAdminSummary
+    settings: PlatformSettingsPayload
+    companies: List[PlatformCompanyResponse]
+    adminUsers: List[PlatformAdminCandidate] = Field(default_factory=list)
+    requests: List[PlatformCompanyRequestResponse]
+    invitations: List[PlatformInvitationItemResponse]
+    administrators: List[PlatformAdminSummary]
+    auditEvents: List[PlatformAuditEventResponse]

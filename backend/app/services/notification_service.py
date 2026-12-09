@@ -90,7 +90,7 @@ class NotificationService:
         role_set = {r.strip().lower() for r in roles if r}
         users = (
             db.query(User)
-            .filter(User.is_active == True)  # noqa: E712
+            .filter(User.password_hash.isnot(None))
             .all()
         )
         matching = [u for u in users if (u.role or "").strip().lower() in role_set]
@@ -293,7 +293,7 @@ class NotificationService:
         """Notify owner/managers that an inspection finished and alert reviewers if items need review."""
         recipients: List[User] = []
         if inspection.user_id:
-            owner = db.query(User).filter(User.id == inspection.user_id, User.is_active == True).first()  # noqa: E712
+            owner = db.query(User).filter(User.id == inspection.user_id, User.password_hash.isnot(None)).first()
             if owner:
                 recipients.append(owner)
         if actor is not None:

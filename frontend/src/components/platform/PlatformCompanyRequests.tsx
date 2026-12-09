@@ -19,10 +19,20 @@ type PlatformCompanyRequestsProps = {
   admin: PlatformAdmin
   requests: PlatformCompanyRequest[]
   onRequestsChange: (requests: PlatformCompanyRequest[]) => void
-  onPersistRequestUpdate?: (request: PlatformCompanyRequest) => Promise<PlatformCompanyRequest>
   onRecordAuditEvent: (event: NewPlatformAuditEvent) => void
   dateFormat?: PlatformDateFormat
   now?: () => Date
+  isSynced?: boolean
+  onTransitionRequest?: (
+    request: PlatformCompanyRequest,
+    status: PlatformCompanyRequestStatus,
+    type: 'status_change' | 'information_requested' | 'rejection',
+    messageText?: string,
+  ) => Promise<PlatformCompanyRequest>
+  onRecordReminderRequest?: (
+    request: PlatformCompanyRequest,
+    days: ReminderMilestoneDays,
+  ) => Promise<PlatformCompanyRequest>
 }
 
 type RequestFilter = 'all' | PlatformCompanyRequestStatus
@@ -45,10 +55,12 @@ export default function PlatformCompanyRequests({
   admin,
   requests,
   onRequestsChange,
-  onPersistRequestUpdate,
   onRecordAuditEvent,
-  dateFormat = 'YYYY-MM-DD',
+  dateFormat = 'DD-MM-YYYY',
   now = () => new Date(),
+  isSynced = false,
+  onTransitionRequest,
+  onRecordReminderRequest,
 }: PlatformCompanyRequestsProps) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<RequestFilter>('all')
@@ -56,6 +68,7 @@ export default function PlatformCompanyRequests({
   const [messageAction, setMessageAction] = useState<MessageAction | null>(null)
   const [message, setMessage] = useState('')
   const [messageError, setMessageError] = useState('')
+  const [apiError, setApiError] = useState('')
 
   const counts = useMemo(() => Object.fromEntries(
     PLATFORM_COMPANY_REQUEST_STATUSES.map(status => [
@@ -77,19 +90,23 @@ export default function PlatformCompanyRequests({
   const selectedRequest = requests.find(request => request.id === selectedId) ?? null
 
   function updateRequest(requestId: string, update: (request: PlatformCompanyRequest) => PlatformCompanyRequest) {
-    let nextRecord: PlatformCompanyRequest | null = null
-    const nextList = requests.map(request => {
-      if (request.id !== requestId) return request
-      nextRecord = update(request)
-      return nextRecord
-    })
-    onRequestsChange(nextList)
-    if (nextRecord && onPersistRequestUpdate) {
-      void onPersistRequestUpdate(nextRecord)
-    }
+    onRequestsChange(requests.map(request => request.id === requestId ? update(request) : request))
   }
 
-  function transition(request: PlatformCompanyRequest, status: PlatformCompanyRequestStatus, type: 'status_change' | 'rejection', messageText?: string) {
+  async function transition(request: PlatformCompanyRequest, status: PlatformCompanyRequestStatus, type: 'status_change' | 'rejection', messageText?: string) {
+    setApiError('')
+    if (onTransitionRequest) {
+      try {
+        const updated = await onTransitionRequest(request, status, type, messageText)
+        updateRequest(request.id, () => updated)
+        setMessageAction(null)
+        setMessage('')
+        setMessageError('')
+      } catch (err: any) {
+        setApiError(err?.message || 'Unable to update company request.')
+      }
+      return
+    }
     const date = toRequestDateKey(now())
     const action = status === 'under_review' ? 'request_marked_under_review'
       : status === 'approved' ? 'request_approved'
@@ -127,7 +144,7 @@ export default function PlatformCompanyRequests({
     setMessageError('')
   }
 
-  function submitMessageAction(event: FormEvent<HTMLFormElement>) {
+  async function submitMessageAction(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!selectedRequest || !messageAction) return
     const purpose = messageAction === 'information' ? 'information request' : 'rejection reason'
@@ -137,8 +154,25 @@ export default function PlatformCompanyRequests({
       return
     }
 
-    const date = toRequestDateKey(now())
     if (messageAction === 'information') {
+      if (onTransitionRequest) {
+        try {
+          const updated = await onTransitionRequest(
+            selectedRequest,
+            'more_information_required',
+            'information_requested',
+            message.trim(),
+          )
+          updateRequest(selectedRequest.id, () => updated)
+          setMessageAction(null)
+          setMessage('')
+          setMessageError('')
+        } catch (err: any) {
+          setApiError(err?.message || 'Unable to record information request.')
+        }
+        return
+      }
+      const date = toRequestDateKey(now())
       updateRequest(selectedRequest.id, request => ({
         ...request,
         status: 'more_information_required',
@@ -167,19 +201,29 @@ export default function PlatformCompanyRequests({
       setMessageError('')
       return
     }
-    transition(selectedRequest, 'rejected', 'rejection', message.trim())
+    await transition(selectedRequest, 'rejected', 'rejection', message.trim())
   }
 
-  function approveRequest(request: PlatformCompanyRequest) {
+  async function approveRequest(request: PlatformCompanyRequest) {
     if (!window.confirm(`Approve the request from ${request.companyName}? This will not create a company or invite a Company Admin.`)) return
-    transition(request, 'approved', 'status_change', 'Request approved.')
+    await transition(request, 'approved', 'status_change', 'Request approved in the demo workflow. No company or admin account was created.')
   }
 
-  function closeRequest(request: PlatformCompanyRequest) {
-    transition(request, 'closed', 'status_change', 'Request closed.')
+  async function closeRequest(request: PlatformCompanyRequest) {
+    await transition(request, 'closed', 'status_change', 'Request closed.')
   }
 
-  function recordReminder(request: PlatformCompanyRequest, days: ReminderMilestoneDays) {
+  async function recordReminder(request: PlatformCompanyRequest, days: ReminderMilestoneDays) {
+    setApiError('')
+    if (onRecordReminderRequest) {
+      try {
+        const updated = await onRecordReminderRequest(request, days)
+        updateRequest(request.id, () => updated)
+      } catch (err: any) {
+        setApiError(err?.message || 'Unable to record reminder milestone.')
+      }
+      return
+    }
     const referenceDate = now()
     const updated = recordCompanyRequestReminder(request, days, referenceDate)
     if (updated === request) return
@@ -197,12 +241,12 @@ export default function PlatformCompanyRequests({
     return (
       <section className="mx-auto max-w-5xl space-y-5">
         <div>
-          <button type="button" onClick={() => { setSelectedId(null); setMessageAction(null) }} className="mb-4 inline-flex items-center gap-2 rounded-lg px-2 py-2 text-sm font-semibold text-indigo-700 hover:bg-indigo-50">
+          <button type="button" onClick={() => { setSelectedId(null); setMessageAction(null) }} className="mb-4 inline-flex items-center gap-2 rounded-lg px-2 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50">
             <ArrowLeft size={17} /> Back to requests
           </button>
-          <div className="flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white p-6 shadow-sm">
+          <div className="flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
             <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-indigo-600">Company request details</p>
+              <p className="text-sm font-semibold text-blue-600">Company request details</p>
               <h2 className="mt-1 text-2xl font-bold text-slate-900">{selectedRequest.companyName}</h2>
               <p className="mt-1 text-sm text-slate-500">Request ID: {selectedRequest.id}</p>
             </div>
@@ -226,7 +270,7 @@ export default function PlatformCompanyRequests({
         {selectedRequest.status === 'more_information_required' && (
           <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
             <h3 className="font-semibold text-slate-900">Simulated reminder tracking</h3>
-            <p className="mt-1 text-sm text-slate-500">Records a follow-up reminder milestone in the request history.</p>
+            <p className="mt-1 text-sm text-slate-500">Recording a reminder only updates this demo history. No email is sent and no requester is contacted.</p>
             <ul className="mt-4 space-y-3">
               {reminderStates.map(({ days, due, recorded, recordedAt }) => (
                 <li key={days} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-100 px-4 py-3">
@@ -234,7 +278,7 @@ export default function PlatformCompanyRequests({
                   {recorded ? (
                     <span className="text-sm font-medium text-emerald-700">Recorded on {formatPlatformDate(recordedAt, dateFormat)}</span>
                   ) : due ? (
-                    <button type="button" onClick={() => recordReminder(selectedRequest, days)} className="rounded-lg border border-indigo-200 px-3 py-2 text-sm font-semibold text-indigo-700 hover:bg-indigo-50">
+                    <button type="button" onClick={() => recordReminder(selectedRequest, days)} className="rounded-lg border border-blue-200 px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50">
                       Record simulated {days}-day reminder
                     </button>
                   ) : (
@@ -250,7 +294,7 @@ export default function PlatformCompanyRequests({
           <h3 className="font-semibold text-slate-900">Request history</h3>
           <ol className="mt-4 space-y-4">
             {selectedRequest.history.map(entry => (
-              <li key={entry.id} className="border-l-2 border-indigo-100 pl-4">
+              <li key={entry.id} className="border-l-2 border-blue-100 pl-4">
                 <p className="text-xs font-medium text-slate-500">{formatPlatformDate(entry.date, dateFormat)}</p>
                 <p className="mt-0.5 text-sm font-semibold text-slate-800">{historyTitle(entry.type, entry.reminderDays)}</p>
                 {entry.fromStatus && entry.toStatus && <p className="text-xs text-slate-500">{getCompanyRequestStatusLabel(entry.fromStatus)} → {getCompanyRequestStatusLabel(entry.toStatus)}</p>}
@@ -268,17 +312,17 @@ export default function PlatformCompanyRequests({
                 <label htmlFor="request-action-message" className="block text-sm font-medium text-slate-700">
                   {messageAction === 'information' ? 'Message requesting more information' : 'Rejection reason'}
                 </label>
-                <textarea id="request-action-message" value={message} onChange={event => { setMessage(event.target.value); setMessageError('') }} rows={4} aria-invalid={Boolean(messageError)} aria-describedby={messageError ? 'request-action-error' : undefined} className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15" />
-                <p className="text-xs text-slate-500">This message is saved to the request history.</p>
+                <textarea id="request-action-message" value={message} onChange={event => { setMessage(event.target.value); setMessageError('') }} rows={4} aria-invalid={Boolean(messageError)} aria-describedby={messageError ? 'request-action-error' : undefined} className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10" />
+                <p className="text-xs text-slate-500">This message is recorded in demo history only. No email is sent.</p>
                 {messageError && <p id="request-action-error" role="alert" className="text-sm text-red-700">{messageError}</p>}
                 <div className="flex flex-wrap gap-2">
-                  <button type="submit" className="rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-2 text-sm font-semibold text-white shadow-sm">{messageAction === 'information' ? 'Record Information Request' : 'Confirm Rejection'}</button>
-                  <button type="button" onClick={() => { setMessageAction(null); setMessageError('') }} className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700">Cancel</button>
+                  <button type="submit" className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white">{messageAction === 'information' ? 'Record Information Request' : 'Confirm Rejection'}</button>
+                  <button type="button" onClick={() => { setMessageAction(null); setMessageError('') }} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700">Cancel</button>
                 </div>
               </form>
             ) : (
               <div className="mt-4 flex flex-wrap gap-2">
-                {selectedRequest.status === 'pending' && <button type="button" onClick={() => transition(selectedRequest, 'under_review', 'status_change', 'Review started.')} className="rounded-lg border border-indigo-200 px-3 py-2 text-sm font-semibold text-indigo-700 hover:bg-indigo-50">Mark Under Review</button>}
+                {selectedRequest.status === 'pending' && <button type="button" onClick={() => transition(selectedRequest, 'under_review', 'status_change', 'Review started.')} className="rounded-lg border border-blue-200 px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50">Mark Under Review</button>}
                 {(selectedRequest.status === 'pending' || selectedRequest.status === 'under_review') && <button type="button" onClick={() => beginMessageAction('information')} className="rounded-lg border border-violet-200 px-3 py-2 text-sm font-semibold text-violet-700 hover:bg-violet-50">Request More Information</button>}
                 {canApproveOrReject(selectedRequest.status) && <>
                   <button type="button" onClick={() => approveRequest(selectedRequest)} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-700">Approve</button>
@@ -299,9 +343,15 @@ export default function PlatformCompanyRequests({
       <section className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h2 className="text-2xl font-bold tracking-tight text-slate-900">Company Requests</h2>
-          <p className="mt-1 text-sm text-slate-500">Review and track company onboarding and access requests.</p>
+          <p className="mt-1 text-sm text-slate-500">Review and track demo company access requests.</p>
+        </div>
+        <div className={`rounded-lg border px-3 py-2 text-xs font-medium ${isSynced ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
+          {isSynced
+            ? 'Synced with PostgreSQL & System Audit Log.'
+            : 'Demo-only data. Changes reset when the app reloads.'}
         </div>
       </section>
+      {apiError && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{apiError}</p>}
 
       <section aria-label="Request status counts" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
         {PLATFORM_COMPANY_REQUEST_STATUSES.map(status => (
@@ -317,7 +367,7 @@ export default function PlatformCompanyRequests({
           <label className="relative block w-full sm:max-w-sm">
             <span className="sr-only">Search requests by company name, requester, or email</span>
             <Search size={17} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input type="search" aria-label="Search company requests" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search company, requester, or email" className="w-full rounded-xl border border-slate-200 py-2.5 pl-9 pr-3 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15" />
+            <input type="search" aria-label="Search company requests" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search company, requester, or email" className="w-full rounded-lg border border-slate-200 py-2.5 pl-9 pr-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10" />
           </label>
           <label className="flex items-center gap-2 text-sm font-medium text-slate-600">
             Status
@@ -327,6 +377,7 @@ export default function PlatformCompanyRequests({
             </select>
           </label>
         </div>
+        <p className="border-b border-slate-100 bg-slate-50/70 px-4 py-2.5 text-xs text-slate-500">Demo requests are stored in memory only. No email is sent from this workspace.</p>
         {visibleRequests.length === 0 ? (
           <div className="px-6 py-16 text-center">
             <ClipboardList size={28} className="mx-auto text-slate-300" />
@@ -354,7 +405,7 @@ export default function PlatformCompanyRequests({
                     <td className="px-4 py-4 text-slate-600">{request.contactEmail}</td>
                     <td className="px-4 py-4 text-slate-600">{formatPlatformDate(request.submittedAt, dateFormat)}</td>
                     <td className="px-4 py-4"><StatusBadge status={request.status} /></td>
-                    <td className="px-4 py-4"><button type="button" aria-label={`View request from ${request.companyName}`} onClick={() => { setSelectedId(request.id); setMessageAction(null) }} className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold text-indigo-700 hover:bg-indigo-50"><Eye size={16} /> View</button></td>
+                    <td className="px-4 py-4"><button type="button" aria-label={`View request from ${request.companyName}`} onClick={() => { setSelectedId(request.id); setMessageAction(null) }} className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50"><Eye size={16} /> View</button></td>
                   </tr>
                 ))}
               </tbody>

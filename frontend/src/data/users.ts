@@ -8,40 +8,45 @@ export type DemoSite = {
     type?: string
     location?: string
     active?: boolean
+    companyId?: string | null
+    companyName?: string | null
+    userId?: string | null
 }
 
 export type SiteRecord = DemoSite
 export type UserRecord = DemoUser
 
+export type UserAddress = {
+    city?: string
+    state?: string
+    country?: string
+    pincode?: string
+}
+
 export type DemoUser = {
     id: string
     employeeId: string
-    firstName?: string
-    lastName?: string
+    serialNo?: number | null
+    firstName?: string | null
+    lastName?: string | null
     name: string
     email: string
     password: string
     role: DemoRole
-    siteId: string | null
+    supervision?: string | null
     companyId?: string | null
     companyName?: string | null
+    siteId: string | null
+    siteIds?: string[]
+    siteNames?: string[]
     supervisorId: string | null
     managerId: string | null
-    supervision?: string | null
     gender?: string | null
-    phoneNumber?: string | null
-    isValid?: boolean
-    city?: string | null
-    state?: string | null
-    country?: string | null
-    pincode?: string | null
-    address?: {
-        city?: string
-        state?: string
-        country?: string
-        pincode?: string
-    } | null
+    address?: UserAddress | null
     isActive: boolean
+    createdAt?: string | null
+    updatedAt?: string | null
+    lastLoginAt?: string | null
 }
 
 export const DEMO_SITES: DemoSite[] = [
@@ -396,7 +401,7 @@ export const DEMO_USERS: DemoUser[] = [
         email: 'manager@sitesense.io',
         password: 'SiteSense@2026',
         role: 'manager',
-        siteId: 'SITE-001',
+        siteId: '3591c762-1cb9-4fd4-9be0-f15ca5514c64',
         supervisorId: null,
         managerId: null,
         isActive: true,

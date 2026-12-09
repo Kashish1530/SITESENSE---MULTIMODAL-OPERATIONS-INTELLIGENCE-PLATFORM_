@@ -1,6 +1,7 @@
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
-from sqlalchemy.orm import Session
+from sqlalchemy import or_
+from sqlalchemy.orm import Session, joinedload
 from app.api.deps import verify_site_access
 from app.core.exceptions import ConflictError, NotFoundError
 from app.models.inspections_media import Inspection
@@ -23,17 +24,17 @@ class SiteService:
         active_only: bool = True,
     ) -> Tuple[List[SiteResponse], int]:
         """List sites available to the user based on RBAC clearance."""
-        query = db.query(Site)
+        query = db.query(Site).options(joinedload(Site.company))
         if active_only:
             query = query.filter(Site.active.is_(True))
 
         user_role = (current_user.role or "").lower()
-        # Field and Reviewer users are filtered to sites where they have memberships
+        # Field and Reviewer users are filtered to sites via SiteMembership
         if user_role not in ("admin", "manager"):
-            query = query.join(
-                SiteMembership,
-                (SiteMembership.site_id == Site.id) & (SiteMembership.user_id == current_user.id),
+            member_site_subquery = db.query(SiteMembership.site_id).filter(
+                SiteMembership.user_id == current_user.id
             )
+            query = query.filter(Site.id.in_(member_site_subquery))
 
         total = query.count()
         sites = query.order_by(Site.name).offset(offset).limit(limit).all()
@@ -68,16 +69,16 @@ class SiteService:
 
     @classmethod
     def list_companies(cls, db: Session) -> List[Dict[str, Any]]:
-        """List active parent companies for site assignment."""
+        """List parent companies for site assignment."""
         rows = (
             db.query(Company)
-            .filter(Company.is_active.is_(True))
-            .order_by(Company.name)
+            .order_by(Company.serial_no.asc().nulls_last(), Company.name.asc())
             .all()
         )
         return [
             {
                 "id": str(c.id),
+                "serial_no": c.serial_no,
                 "name": c.name,
                 "code": c.code,
                 "industry": c.industry,
@@ -108,7 +109,9 @@ class SiteService:
                 raise NotFoundError(message=f"User '{payload.user_id}' not found.")
 
         city_val = (payload.city or "").strip() or (
-            (payload.location or "").strip() if payload.location and payload.location != "Operational Zone" else ""
+            (payload.location or "").strip()
+            if payload.location and payload.location != "Operational Zone"
+            else ""
         )
         state_val = (payload.state or "").strip() or None
         country_val = (payload.country or "").strip() or None
@@ -129,6 +132,24 @@ class SiteService:
         )
         db.add(site)
         db.flush()
+
+        # Link company-level admins automatically via SiteMembership
+        if site.company_id is not None:
+            company_admins = (
+                db.query(User)
+                .filter(User.company_id == site.company_id, User.role == "admin")
+                .all()
+            )
+            for adm in company_admins:
+                db.add(SiteMembership(user_id=adm.id, site_id=site.id))
+        if site.user_id is not None:
+            has_lead = (
+                db.query(SiteMembership)
+                .filter(SiteMembership.user_id == site.user_id, SiteMembership.site_id == site.id)
+                .first()
+            )
+            if not has_lead:
+                db.add(SiteMembership(user_id=site.user_id, site_id=site.id))
         from app.services.audit_service import AuditService
 
         AuditService.record_event(

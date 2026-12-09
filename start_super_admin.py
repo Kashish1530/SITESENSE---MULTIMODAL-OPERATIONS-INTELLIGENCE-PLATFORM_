@@ -20,6 +20,8 @@ SUPER_ADMIN_PORT = 5174
 def _resolve_backend_python() -> str:
     """Prefer the workspace virtualenv Python when running outside an activated venv."""
     candidates = (
+        ROOT_DIR / ".venv" / "Scripts" / "python.exe",
+        ROOT_DIR / ".venv" / "bin" / "python",
         ROOT_DIR / "venv" / "Scripts" / "python.exe",
         ROOT_DIR / "venv" / "bin" / "python",
     )

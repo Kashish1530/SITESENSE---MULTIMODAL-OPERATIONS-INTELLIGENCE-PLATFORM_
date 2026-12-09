@@ -47,10 +47,10 @@ api_router.include_router(reports.router, prefix="/reports", tags=["Inspection R
 api_router.include_router(notifications.router, prefix="/notifications", tags=["Notifications"])
 api_router.include_router(traces.router, prefix="/traces", tags=["End-to-End Tracing"])
 api_router.include_router(admin.router, prefix="/admin", tags=["Admin & System Audit"])
+api_router.include_router(platform.router, prefix="/platform", tags=["Platform Super Admin"])
 
 # Domain & Orchestration Engines
 api_router.include_router(rules.router, prefix="/rules", tags=["Compliance Rules"])
 api_router.include_router(zones.router, prefix="/zones", tags=["Zone Engine & Geometries"])
 api_router.include_router(tickets.router, prefix="/tickets", tags=["Tickets & Approvals"])
 api_router.include_router(invitations.router, tags=["Company Invitations"])
-api_router.include_router(platform.router, prefix="/platform", tags=["Platform Administration"])

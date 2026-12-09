@@ -126,12 +126,6 @@ class SiteTextEntity(Base):
         default=uuid.uuid4,
         nullable=False,
     )
-    report_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("ocr_reports.report_id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
     entity_type: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
     raw_text: Mapped[str] = mapped_column(Text, nullable=False)
     normalized_value: Mapped[str] = mapped_column(Text, nullable=False)
@@ -147,6 +141,13 @@ class SiteTextEntity(Base):
         index=True,
     )
     review_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Foreign key at end of table
+    report_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("ocr_reports.report_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
 
     report: Mapped["SiteTextReport"] = relationship(
         "SiteTextReport", back_populates="entities"
@@ -176,12 +177,6 @@ class SiteTextReviewQueue(Base):
         default=uuid.uuid4,
         nullable=False,
     )
-    report_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("ocr_reports.report_id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
     entity_type: Mapped[str] = mapped_column(String(50), nullable=False)
     raw_text: Mapped[str] = mapped_column(Text, nullable=False)
     normalized_value: Mapped[str] = mapped_column(Text, nullable=False)
@@ -202,6 +197,13 @@ class SiteTextReviewQueue(Base):
         default="pending",
         server_default="pending",
         nullable=True,
+        index=True,
+    )
+    # Foreign key at end of table
+    report_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("ocr_reports.report_id", ondelete="CASCADE"),
+        nullable=False,
         index=True,
     )
 
@@ -227,18 +229,19 @@ class SiteTextComplianceCheck(Base):
         default=uuid.uuid4,
         nullable=False,
     )
-    report_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("ocr_reports.report_id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
     rule_id: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     rule_name: Mapped[str] = mapped_column(String(255), nullable=False)
     policy_reference: Mapped[str] = mapped_column(String(255), nullable=False)
     status: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
     details: Mapped[str] = mapped_column(Text, nullable=False)
     evidence_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Foreign key at end of table
+    report_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("ocr_reports.report_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
 
     report: Mapped["SiteTextReport"] = relationship(
         "SiteTextReport", back_populates="compliance_checks"
@@ -256,15 +259,16 @@ class SiteTextGenAIContext(Base):
         default=uuid.uuid4,
         nullable=False,
     )
+    prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    metadata_: Mapped[Dict[str, Any]] = mapped_column(
+        "metadata", JSONVariant, default=dict, server_default="{}", nullable=False
+    )
+    # Foreign key at end of table
     report_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("ocr_reports.report_id", ondelete="CASCADE"),
         nullable=False,
         index=True,
-    )
-    prompt: Mapped[str] = mapped_column(Text, nullable=False)
-    metadata_: Mapped[Dict[str, Any]] = mapped_column(
-        "metadata", JSONVariant, default=dict, server_default="{}", nullable=False
     )
 
     report: Mapped["SiteTextReport"] = relationship(

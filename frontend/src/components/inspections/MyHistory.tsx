@@ -8,6 +8,7 @@ import type {
 import { getCompletedTasks } from '../../inspections/taskUtils'
 import ScreenState from '../common/ScreenState'
 import { useUiState } from '../../contexts/UiStateContext'
+import { formatStandardDateTime } from '../../data/platformSettings'
 
 type Props = {
     currentUser: DemoUser
@@ -16,19 +17,7 @@ type Props = {
 }
 
 function formatDate(value?: string) {
-    if (!value) return 'Date not available'
-
-    const date = new Date(value)
-
-    if (Number.isNaN(date.getTime())) return 'Date not available'
-
-    return date.toLocaleString('en-IN', {
-        day: 'numeric',
-        month: 'short',
-        year: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit',
-    })
+    return formatStandardDateTime(value, 'Date not available')
 }
 
 export default function MyHistory({

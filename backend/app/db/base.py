@@ -15,7 +15,6 @@ from app.models import (
     Media,
     Notification,
     ObstacleClassification,
-    PlatformCompanyRequest,
     Policy,
     PolicyChunk,
     RefreshToken,
@@ -37,6 +36,7 @@ from app.models import (
 
 __all__ = [
     "Base",
+    "Company",
     "User",
     "Site",
     "SiteMembership",

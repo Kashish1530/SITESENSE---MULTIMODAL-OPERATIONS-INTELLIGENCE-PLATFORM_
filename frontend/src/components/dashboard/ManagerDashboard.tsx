@@ -43,6 +43,7 @@ import type {
 import MetricCard from './MetricCard'
 import ScreenState from '../common/ScreenState'
 import { useUiState } from '../../contexts/UiStateContext'
+import { formatStandardDateTime } from '../../data/platformSettings'
 
 type ManagerDashboardProps = {
     currentUser: DemoUser
@@ -142,14 +143,7 @@ function classifyViolationCategory(text: string): string {
 }
 
 function formatShortDate(iso?: string | null): string {
-    if (!iso) return '—'
-    const dt = new Date(iso)
-    if (Number.isNaN(dt.getTime())) return '—'
-    return dt.toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-    })
+    return formatStandardDateTime(iso)
 }
 
 function formatInspectionDisplayId(record: InspectionRecord): string {
@@ -230,6 +224,8 @@ export default function ManagerDashboard({
     correctiveActions: propCorrectiveActions,
     onNavigate,
 }: ManagerDashboardProps) {
+    const { mode: uiStateMode, resetMode } = useUiState()
+    const [taskStatusFilter, setTaskStatusFilter] = useState<'all' | 'In Progress' | 'Pending' | 'Review'>('all')
     const hasToken = Boolean(getStoredAccessToken())
 
     const [selectedSiteId, setSelectedSiteId] = useState<string>('all')
@@ -605,8 +601,6 @@ export default function ManagerDashboard({
     }, [filteredInspections, findingsByInspection, activeLocalFindings])
 
     // Preserve existing Team Overview, My Employees, Team Tasks & Team Activity
-    const { mode: uiStateMode, resetMode } = useUiState()
-    const [taskStatusFilter, setTaskStatusFilter] = useState<'all' | 'In Progress' | 'Pending' | 'Review'>('all')
     const employees = users.filter(
         (user) =>
             user.role === 'employee' &&
@@ -749,6 +743,10 @@ export default function ManagerDashboard({
         info: Activity,
     }
 
+    const visibleTasks = tasks.filter(
+        t => taskStatusFilter === 'all' || t.status === taskStatusFilter,
+    )
+
     // Donut geometry
     const donutRadius = 62
     const donutStroke = 26
@@ -830,15 +828,11 @@ export default function ManagerDashboard({
         },
     ]
 
-    const visibleTasks = tasks.filter(
-        t => taskStatusFilter === 'all' || t.status === taskStatusFilter,
-    )
-
     if (uiStateMode !== 'normal') {
         return (
             <div className="space-y-6 pb-8">
-                <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
-                    Manager Workspace
+                <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
+                    Manager Dashboard
                 </h1>
                 <ScreenState
                     kind={uiStateMode}
@@ -868,6 +862,7 @@ export default function ManagerDashboard({
             </div>
         )
     }
+
     return (
         <div className="space-y-6 pb-8">
             {/* Manager Dashboard Title Strip */}
@@ -1438,8 +1433,7 @@ export default function ManagerDashboard({
                                                 </span>
                                             </td>
                                         </tr>
-                                        ))
-                                    )}
+                                    )))}
                                 </tbody>
                             </table>
                         </div>

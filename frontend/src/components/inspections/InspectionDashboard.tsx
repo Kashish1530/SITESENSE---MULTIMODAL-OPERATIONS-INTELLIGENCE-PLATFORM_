@@ -7,6 +7,7 @@ import {
 } from '../../data/inspectionData'
 
 import { DEMO_SITES, type DemoUser, type DemoSite } from '../../data/users'
+import { formatStandardDateTime } from '../../data/platformSettings'
 import {
     getStoredAccessToken,
     loginApi,
@@ -90,17 +91,7 @@ const KNOWN_SITES: DemoSite[] = [
 ]
 
 function formatDate(value?: string) {
-    if (!value) return '—'
-
-    const date = new Date(value)
-
-    if (Number.isNaN(date.getTime())) return '—'
-
-    return date.toLocaleDateString('en-IN', {
-        day: 'numeric',
-        month: 'short',
-        year: 'numeric',
-    })
+    return formatStandardDateTime(value)
 }
 
 function getEvidenceType(file: File): EvidenceType {

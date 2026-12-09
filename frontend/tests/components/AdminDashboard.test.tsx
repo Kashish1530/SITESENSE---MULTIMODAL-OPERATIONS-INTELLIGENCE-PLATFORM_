@@ -76,7 +76,7 @@ describe('AdminDashboard & Overview integration', () => {
       { id: '11111111-1111-4111-8111-111111111111', name: 'Apex Logistics', code: 'APEX', industry: 'warehouse' },
     ])
     vi.spyOn(apiClient, 'getUsersDirectoryApi').mockResolvedValue([
-      { id: '22222222-2222-4222-8222-222222222222', name: 'Site Lead', role: 'manager' },
+      { id: '22222222-2222-4222-8222-222222222222', name: 'Site Lead', email: 'lead@sitesense.io', role: 'manager' },
     ])
     const createSiteSpy = vi.spyOn(apiClient, 'createSiteApi').mockResolvedValue({
       id: '33333333-3333-4333-8333-333333333333',

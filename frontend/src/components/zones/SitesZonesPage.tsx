@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 
 import { DEMO_SITES, type DemoSite, type DemoUser } from '../../data/users'
+import { formatStandardDateTime } from '../../data/platformSettings'
 import {
     deleteZoneApi,
     getSitesApi,
@@ -112,11 +113,7 @@ function parseCoordinatePoints(rawCoords: unknown): Array<{ x: number; y: number
 }
 
 function formatDate(value: string): string {
-    const date = new Date(value)
-
-    if (Number.isNaN(date.getTime())) return 'Not available'
-
-    return date.toLocaleString()
+    return formatStandardDateTime(value, 'Not available')
 }
 
 export default function SitesZonesPage({ currentUser }: Props) {

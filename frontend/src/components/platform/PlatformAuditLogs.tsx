@@ -9,10 +9,14 @@ import {
 } from '../../data/platformAuditLogs'
 import { formatPlatformDateTime, type PlatformDateFormat } from '../../data/platformSettings'
 
-type PlatformAuditLogsProps = { events: PlatformAuditEvent[]; dateFormat?: PlatformDateFormat }
+type PlatformAuditLogsProps = {
+  events: PlatformAuditEvent[]
+  dateFormat?: PlatformDateFormat
+  isSynced?: boolean
+}
 type CategoryFilter = 'all' | PlatformAuditCategory
 
-export default function PlatformAuditLogs({ events, dateFormat = 'YYYY-MM-DD' }: PlatformAuditLogsProps) {
+export default function PlatformAuditLogs({ events, dateFormat = 'YYYY-MM-DD', isSynced: _isSynced }: PlatformAuditLogsProps) {
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState<CategoryFilter>('all')
   const [action, setAction] = useState('all')

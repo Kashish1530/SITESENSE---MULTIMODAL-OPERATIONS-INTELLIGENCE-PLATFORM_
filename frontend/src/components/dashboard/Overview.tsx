@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import type { InspectionRecord } from '../../inspections/types'
 import { DEMO_SITES, type DemoSite, type DemoUser } from '../../data/users'
+import { formatStandardDateTime } from '../../data/platformSettings'
 import {
     getManagementDashboardApi,
     getSitesApi,
@@ -61,10 +62,7 @@ function MetricCard({
 }
 
 function formatDate(value?: string) {
-    if (!value) return '—'
-    const date = new Date(value)
-    if (Number.isNaN(date.getTime())) return '—'
-    return date.toLocaleDateString()
+    return formatStandardDateTime(value)
 }
 
 function getSiteName(siteId: string) {

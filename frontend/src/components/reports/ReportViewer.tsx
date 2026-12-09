@@ -7,8 +7,10 @@ import {
     getStoredAccessToken,
 } from '../../api/client'
 import { INSPECTION_TEMPLATES } from '../../data/inspectionData'
+import { formatStandardDateTime } from '../../data/platformSettings'
 import type { DemoUser } from '../../data/users'
 import type {
+    ChecklistAnswer,
     CorrectiveAction,
     InspectionEvidence,
     InspectionFinding,
@@ -32,19 +34,7 @@ type Props = {
 }
 
 function formatDate(value?: string) {
-    if (!value) return 'Not recorded'
-
-    const date = new Date(value)
-
-    if (Number.isNaN(date.getTime())) return 'Not recorded'
-
-    return date.toLocaleString('en-IN', {
-        day: 'numeric',
-        month: 'short',
-        year: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit',
-    })
+    return formatStandardDateTime(value, 'Not recorded')
 }
 
 function Section({
@@ -242,8 +232,8 @@ export default function ReportViewer({
             }))
             : []
 
-        const dbAnswers: InspectionRecord['answers'] = Array.isArray(liveDetail.findings) && liveDetail.findings.length > 0
-            ? liveDetail.findings.map((f: any) => ({
+        const dbAnswers: ChecklistAnswer[] = Array.isArray(liveDetail.findings) && liveDetail.findings.length > 0
+            ? liveDetail.findings.map((f: any): ChecklistAnswer => ({
                 questionId: f.rule_name || String(f.rule_id),
                 result:
                     String(f.status || '').toLowerCase() === 'fail'
@@ -252,6 +242,7 @@ export default function ReportViewer({
                           ? ('Passed' as const)
                           : ('Not Applicable' as const),
                 comment: f.reasoning || '',
+                evidenceIds: f.media_id ? [String(f.media_id)] : [],
             }))
             : baseReport.inspection.answers
 

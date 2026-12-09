@@ -7,32 +7,12 @@ export type PlatformAdmin = {
   isOwner: boolean
 }
 
-export type PlatformAdminAccount = PlatformAdmin & {
-  password: string
-  firstName?: string
-  lastName?: string
-  gender?: string
-  supervision?: string
-  companyName?: string
-  city?: string
-  state?: string
-  country?: string
-  pincode?: string
-}
+export type PlatformAdminAccount = PlatformAdmin & { password: string }
 
 export type PlatformAdminInput = {
   name: string
-  firstName?: string
-  lastName?: string
   email: string
   password: string
-  gender?: string
-  supervision?: string
-  companyName?: string
-  city?: string
-  state?: string
-  country?: string
-  pincode?: string
 }
 
 export type PlatformAdminInputErrors = Partial<Record<keyof PlatformAdminInput, string>>
@@ -42,7 +22,21 @@ export type PlatformAdminStatusUpdate = {
   error?: 'not_found' | 'owner_protected' | 'last_active'
 }
 
-export const INITIAL_PLATFORM_ADMINISTRATORS: PlatformAdminAccount[] = []
+// Demo-only identity and credential. This is not production authentication.
+export const PLATFORM_ADMIN: PlatformAdmin = {
+  id: 'PLATFORM-ADMIN-001',
+  name: 'Morgan Ellis',
+  email: 'platform-admin@sitesense.demo',
+  role: 'super_admin',
+  isActive: true,
+  isOwner: true,
+}
+
+export const PLATFORM_DEMO_PASSWORD = 'PlatformDemo@2026'
+
+export const INITIAL_PLATFORM_ADMINISTRATORS: PlatformAdminAccount[] = [
+  { ...PLATFORM_ADMIN, password: PLATFORM_DEMO_PASSWORD },
+]
 
 export const PLATFORM_SESSION_KEY = 'sitesense_platform_admin_session'
 
@@ -69,15 +63,12 @@ export function validatePlatformAdminInput(
   editingId?: string,
 ): PlatformAdminInputErrors {
   const errors: PlatformAdminInputErrors = {}
-  const resolvedName =
-    input.name.trim() ||
-    [input.firstName?.trim(), input.lastName?.trim()].filter(Boolean).join(' ')
-  if (!resolvedName) errors.name = 'Administrator name is required.'
+  if (!input.name.trim()) errors.name = 'Administrator name is required.'
   const email = normalizePlatformAdminEmail(input.email)
   if (!email) errors.email = 'Email is required.'
   else if (!EMAIL_PATTERN.test(email)) errors.email = 'Enter a valid email address.'
   else if (!isPlatformAdminEmailUnique(email, administrators, editingId)) errors.email = 'A platform administrator with this email already exists.'
-  if (!editingId && !input.password.trim()) errors.password = 'Password is required.'
+  if (!editingId && !input.password.trim()) errors.password = 'Demo password is required.'
   return errors
 }
 
@@ -118,24 +109,12 @@ export function createPlatformAdminAccount(
   input: PlatformAdminInput,
   administrators: PlatformAdminAccount[],
 ): PlatformAdminAccount {
-  const resolvedName =
-    input.name.trim() ||
-    [input.firstName?.trim(), input.lastName?.trim()].filter(Boolean).join(' ')
   return {
     id: generatePlatformAdminId(administrators),
-    firstName: input.firstName?.trim() || undefined,
-    lastName: input.lastName?.trim() || undefined,
-    name: resolvedName,
+    name: input.name.trim(),
     email: normalizePlatformAdminEmail(input.email),
     password: input.password,
     role: 'super_admin',
-    gender: input.gender?.trim() || undefined,
-    supervision: input.supervision?.trim() || undefined,
-    companyName: input.companyName?.trim() || undefined,
-    city: input.city?.trim() || undefined,
-    state: input.state?.trim() || undefined,
-    country: input.country?.trim() || undefined,
-    pincode: input.pincode?.trim() || undefined,
     isActive: true,
     isOwner: false,
   }
@@ -146,24 +125,12 @@ export function updatePlatformAdminAccount(
   adminId: string,
   input: PlatformAdminInput,
 ): PlatformAdminAccount[] {
-  const resolvedName =
-    input.name.trim() ||
-    [input.firstName?.trim(), input.lastName?.trim()].filter(Boolean).join(' ')
   return administrators.map(admin => admin.id === adminId
     ? {
       ...admin,
-      firstName: input.firstName?.trim() || admin.firstName,
-      lastName: input.lastName?.trim() || admin.lastName,
-      name: resolvedName,
+      name: input.name.trim(),
       email: normalizePlatformAdminEmail(input.email),
       password: input.password.trim() ? input.password : admin.password,
-      gender: input.gender !== undefined ? input.gender.trim() || undefined : admin.gender,
-      supervision: input.supervision !== undefined ? input.supervision.trim() || undefined : admin.supervision,
-      companyName: input.companyName !== undefined ? input.companyName.trim() || undefined : admin.companyName,
-      city: input.city !== undefined ? input.city.trim() || undefined : admin.city,
-      state: input.state !== undefined ? input.state.trim() || undefined : admin.state,
-      country: input.country !== undefined ? input.country.trim() || undefined : admin.country,
-      pincode: input.pincode !== undefined ? input.pincode.trim() || undefined : admin.pincode,
     }
     : admin)
 }
@@ -192,26 +159,6 @@ export function getPlatformSession(
     if (!serialized) return null
     const session = JSON.parse(serialized) as Partial<PlatformAdmin> | null
     if (!session || typeof session !== 'object' || 'password' in session) {
-      clearPlatformSession()
-      return null
-    }
-    if (administrators.length === 0) {
-      if (
-        typeof session.id === 'string' &&
-        typeof session.name === 'string' &&
-        typeof session.email === 'string' &&
-        session.role === 'super_admin' &&
-        session.isActive === true
-      ) {
-        return {
-          id: session.id,
-          name: session.name,
-          email: normalizePlatformAdminEmail(session.email),
-          role: 'super_admin',
-          isActive: true,
-          isOwner: Boolean(session.isOwner),
-        }
-      }
       clearPlatformSession()
       return null
     }
@@ -244,6 +191,36 @@ export function savePlatformSession(admin: PlatformAdmin): void {
     isOwner: admin.isOwner,
   }
   sessionStorage.setItem(PLATFORM_SESSION_KEY, JSON.stringify(identity))
+}
+
+export function restorePersistedPlatformSession(): PlatformAdmin | null {
+  try {
+    const serialized = sessionStorage.getItem(PLATFORM_SESSION_KEY)
+    if (!serialized) return null
+    const session = JSON.parse(serialized) as Partial<PlatformAdmin> | null
+    if (
+      !session ||
+      typeof session !== 'object' ||
+      'password' in session ||
+      !session.id ||
+      !session.email ||
+      !session.name ||
+      session.role !== 'super_admin' ||
+      session.isActive !== true
+    ) {
+      return null
+    }
+    return {
+      id: String(session.id),
+      name: String(session.name),
+      email: normalizePlatformAdminEmail(String(session.email)),
+      role: 'super_admin',
+      isActive: true,
+      isOwner: Boolean(session.isOwner),
+    }
+  } catch {
+    return null
+  }
 }
 
 export function clearPlatformSession(): void {

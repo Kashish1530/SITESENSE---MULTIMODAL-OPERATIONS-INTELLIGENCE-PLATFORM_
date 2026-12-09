@@ -1817,6 +1817,7 @@ export async function createPlatformCompanyApi(payload: {
   contact_email?: string
   contact_phone?: string
   address?: string
+  password?: string
 }): Promise<ApiPlatformCompany> {
   return await apiFetch<ApiPlatformCompany>('/platform/companies', {
     method: 'POST',
@@ -1834,6 +1835,7 @@ export async function updatePlatformCompanyApi(
     contact_email?: string
     contact_phone?: string
     address?: string
+    password?: string
     is_active?: boolean
   },
 ): Promise<ApiPlatformCompany> {

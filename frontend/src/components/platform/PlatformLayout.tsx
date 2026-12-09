@@ -181,6 +181,7 @@ export default function PlatformLayout({ admin, platformName, administrators, on
       contact_email: input.contactEmail,
       contact_phone: input.contactPhone,
       address: input.address,
+      ...(input.password ? { password: input.password } : {}),
     })
     void refreshAuditLogs()
     return mapApiCompany(created)
@@ -195,6 +196,7 @@ export default function PlatformLayout({ admin, platformName, administrators, on
       contact_email: input.contactEmail,
       contact_phone: input.contactPhone,
       address: input.address,
+      ...(input.password ? { password: input.password } : {}),
     })
     void refreshAuditLogs()
     return mapApiCompany(updated)

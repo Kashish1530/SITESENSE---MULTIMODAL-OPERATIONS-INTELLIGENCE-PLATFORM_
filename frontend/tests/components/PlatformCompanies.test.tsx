@@ -101,12 +101,13 @@ function openAddForm() {
   fireEvent.click(screen.getByRole('button', { name: 'Add Company' }))
 }
 
-function fillRequiredFields(overrides: Partial<Record<'Company name' | 'Company code' | 'Contact person' | 'Contact email', string>> = {}) {
+function fillRequiredFields(overrides: Partial<Record<'Company name' | 'Company code' | 'Contact person' | 'Contact email' | 'Admin password', string>> = {}) {
   const values = {
     'Company name': 'Summit Demo Group',
     'Company code': ' summit ',
     'Contact person': 'Taylor Rivera',
     'Contact email': 'TAYLOR@SUMMIT.DEMO',
+    'Admin password': 'Company@2026',
     ...overrides,
   }
   for (const [label, value] of Object.entries(values)) {
@@ -214,6 +215,7 @@ describe('PlatformCompanies', () => {
       contactEmail: 'taylor@summitdb.io',
       contactPhone: '+1 555 222 3333',
       address: '100 Main St',
+      password: 'Company@2026',
     })
   })
 

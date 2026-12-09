@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, status
 from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 from app.api.deps import get_db, require_super_admin
+from app.config.settings import get_settings
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError
 from app.core.security import hash_password
 from app.models.account_setup import AccountSetupToken
@@ -120,11 +121,49 @@ def create_platform_company(
         contact_email=clean_email,
         contact_phone=payload.contact_phone.strip() if payload.contact_phone else None,
         address=payload.address.strip() if payload.address else None,
-        user_id=admin_user.id,
         is_active=payload.is_active,
     )
     db.add(company)
     db.flush()
+
+    created_admin_id: Optional[uuid.UUID] = None
+    if clean_email:
+        existing_user = db.query(User).filter(func.lower(User.email) == clean_email).first()
+        if existing_user:
+            if (existing_user.role or "").lower() == "super_admin":
+                raise ConflictError(message="A Super Admin account already uses this email.")
+            existing_user.company_id = company.id
+            existing_user.company_name = company.name
+            if not existing_user.supervision:
+                existing_user.supervision = admin_user.name
+            if payload.password:
+                existing_user.password_hash = hash_password(payload.password)
+                existing_user.token_version = (existing_user.token_version or 0) + 1
+            company.user_id = existing_user.id
+            created_admin_id = existing_user.id
+        else:
+            contact_name = (payload.contact_person or "").strip() or clean_name
+            name_parts = contact_name.split(None, 1)
+            first_name = name_parts[0]
+            last_name = name_parts[1] if len(name_parts) > 1 else None
+            chosen_pw = payload.password or get_settings().DEFAULT_DEMO_PASSWORD or "SiteSense@2026"
+            company_admin = User(
+                first_name=first_name,
+                last_name=last_name,
+                email=clean_email,
+                password_hash=hash_password(chosen_pw),
+                role="admin",
+                company_id=company.id,
+                company_name=company.name,
+                supervision=admin_user.name,
+                city=company.address,
+                is_active=bool(payload.is_active),
+                is_valid=True,
+            )
+            db.add(company_admin)
+            db.flush()
+            company.user_id = company_admin.id
+            created_admin_id = company_admin.id
 
     AuditService.record_event(
         db,
@@ -138,6 +177,7 @@ def create_platform_company(
             "targetName": company.name,
             "code": company.code,
             "contactEmail": company.contact_email,
+            "companyAdminUserId": str(created_admin_id) if created_admin_id else None,
         },
     )
     db.commit()
@@ -198,6 +238,27 @@ def update_platform_company(
     if payload.address is not None:
         company.address = payload.address.strip() or None
         changed_fields.append("address")
+    if payload.password:
+        linked_admin = None
+        if company.user_id:
+            linked_admin = (
+                db.query(User)
+                .filter(User.id == company.user_id, func.lower(User.role) != "super_admin")
+                .first()
+            )
+        if not linked_admin and company.contact_email:
+            linked_admin = (
+                db.query(User)
+                .filter(
+                    func.lower(User.email) == company.contact_email.lower(),
+                    func.lower(User.role) != "super_admin",
+                )
+                .first()
+            )
+        if linked_admin:
+            linked_admin.password_hash = hash_password(payload.password)
+            linked_admin.token_version = (linked_admin.token_version or 0) + 1
+            changed_fields.append("password")
 
     action_name = "company_edited"
     if payload.is_active is not None and payload.is_active != company.is_active:
@@ -229,26 +290,27 @@ def _delete_company_and_related_data(db: Session, company: Company) -> Dict[str,
     company_name = (company.name or "").strip()
     contact_email = (company.contact_email or "").strip().lower()
 
-    site_ids = [r[0] for r in db.query(Site.id).filter(Site.company_id == company.id).all()]
+    initial_site_ids = {
+        r[0] for r in db.query(Site.id).filter(Site.company_id == company.id).all()
+    }
 
     user_filters = [User.company_id == company.id]
+    if company.user_id is not None:
+        user_filters.append(User.id == company.user_id)
     if company_name:
         user_filters.append(
-            and_(
-                User.company_id.is_(None),
-                func.lower(func.coalesce(User.company_name, "")) == company_name.lower(),
-            )
+            func.lower(func.coalesce(User.company_name, "")) == company_name.lower()
         )
-    if site_ids:
+    if initial_site_ids:
         member_user_ids = [
             r[0]
             for r in db.query(SiteMembership.user_id)
-            .filter(SiteMembership.site_id.in_(site_ids))
+            .filter(SiteMembership.site_id.in_(initial_site_ids))
             .distinct()
             .all()
         ]
         if member_user_ids:
-            user_filters.append(and_(User.id.in_(member_user_ids), User.company_id.is_(None)))
+            user_filters.append(User.id.in_(member_user_ids))
 
     user_ids = [
         r[0]
@@ -256,6 +318,39 @@ def _delete_company_and_related_data(db: Session, company: Company) -> Dict[str,
         .filter(or_(*user_filters), func.lower(User.role) != "super_admin")
         .all()
     ]
+    if user_ids:
+        supervisor_names = [
+            f"{(fn or '').strip()} {(ln or '').strip()}".strip().lower()
+            for fn, ln in db.query(User.first_name, User.last_name)
+            .filter(User.id.in_(user_ids))
+            .all()
+        ]
+        supervisor_names = [n for n in supervisor_names if n]
+        if supervisor_names:
+            sub_user_ids = [
+                r[0]
+                for r in db.query(User.id)
+                .filter(
+                    func.lower(func.coalesce(User.supervision, "")).in_(supervisor_names),
+                    func.lower(User.role) != "super_admin",
+                )
+                .all()
+            ]
+            user_ids = list(set(user_ids) | set(sub_user_ids))
+
+    site_id_set = set(initial_site_ids)
+    if user_ids:
+        site_id_set.update(
+            r[0] for r in db.query(Site.id).filter(Site.user_id.in_(user_ids)).all()
+        )
+        site_id_set.update(
+            r[0]
+            for r in db.query(SiteMembership.site_id)
+            .filter(SiteMembership.user_id.in_(user_ids))
+            .distinct()
+            .all()
+        )
+    site_ids = list(site_id_set)
 
     insp_filters = []
     if site_ids:

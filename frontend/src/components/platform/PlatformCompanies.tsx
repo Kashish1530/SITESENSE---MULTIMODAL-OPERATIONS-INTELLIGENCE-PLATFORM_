@@ -1,5 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react'
-import { ArrowLeft, Building2, Eye, Pencil, Plus, Search, Trash2 } from 'lucide-react'
+import { ArrowLeft, Building2, Eye, EyeOff, Pencil, Plus, Search, Trash2 } from 'lucide-react'
 import {
   createPlatformCompanyId,
   normalizePlatformCompanyInput,
@@ -52,6 +52,7 @@ const EMPTY_FORM: PlatformCompanyInput = {
   contactEmail: '',
   contactPhone: '',
   address: '',
+  password: '',
 }
 const EMPTY_INVITATION: PlatformCompanyAdminInvitationInput = { inviteeName: '', inviteeEmail: '' }
 
@@ -64,6 +65,7 @@ function toInput(company: PlatformCompany): PlatformCompanyInput {
     contactEmail: company.contactEmail,
     contactPhone: company.contactPhone ?? '',
     address: company.address ?? '',
+    password: '',
   }
 }
 
@@ -76,6 +78,7 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
   const [errors, setErrors] = useState<PlatformCompanyErrors>({})
   const [submitError, setSubmitError] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [showPassword, setShowPassword] = useState(false)
   const [invitationInput, setInvitationInput] = useState<PlatformCompanyAdminInvitationInput | null>(null)
   const [invitationErrors, setInvitationErrors] = useState<PlatformCompanyAdminInvitationErrors>({})
 
@@ -103,6 +106,7 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
     setEditingId(null)
     setErrors({})
     setSubmitError('')
+    setShowPassword(false)
     setForm({ ...EMPTY_FORM })
   }
 
@@ -110,6 +114,7 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
     setEditingId(company.id)
     setErrors({})
     setSubmitError('')
+    setShowPassword(false)
     setForm(toInput(company))
     setView({ type: 'list' })
   }
@@ -135,7 +140,11 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
         const existing = companies.find(company => company.id === editingId)
         if (!existing) return
         const changedFields = (Object.keys(normalized) as (keyof typeof normalized)[])
-          .filter(field => (existing[field] ?? '') !== (normalized[field] ?? ''))
+          .filter(field =>
+            field === 'password'
+              ? Boolean(normalized.password)
+              : (existing[field] ?? '') !== (normalized[field] ?? ''),
+          )
         const updatedCompany = onUpdateCompany
           ? await onUpdateCompany(editingId, normalized)
           : { ...existing, ...normalized }
@@ -146,10 +155,11 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
           details: { changedFields: changedFields.join(', ') || 'No fields changed' },
         })
       } else {
+        const { password: _omitPassword, ...companyData } = normalized
         const createdCompany: PlatformCompany = onCreateCompany
           ? await onCreateCompany(normalized)
           : {
-            ...normalized,
+            ...companyData,
             id: createPlatformCompanyId(),
             status: 'Active',
             createdDate: new Date().toISOString().slice(0, 10),
@@ -310,6 +320,38 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
           <Field label="Company code" field="code" value={form.code} error={errors.code} onChange={updateField} required />
           <Field label="Contact person" field="contactPerson" value={form.contactPerson} error={errors.contactPerson} onChange={updateField} required />
           <Field label="Contact email" field="contactEmail" value={form.contactEmail} error={errors.contactEmail} onChange={updateField} required type="email" />
+          <div>
+            <label htmlFor="platform-company-password" className="block text-sm font-medium text-slate-700">
+              {isEditing ? 'Admin password (optional)' : 'Admin password'}
+            </label>
+            <div className="relative mt-1">
+              <input
+                id="platform-company-password"
+                type={showPassword ? 'text' : 'password'}
+                autoComplete="new-password"
+                required={!isEditing}
+                value={form.password ?? ''}
+                onChange={event => updateField('password', event.target.value)}
+                placeholder={isEditing ? 'Leave blank to keep current password' : 'Minimum 6 characters'}
+                aria-invalid={Boolean(errors.password)}
+                aria-describedby={errors.password ? 'platform-company-password-error' : undefined}
+                className={`w-full rounded-lg border py-2.5 pl-3 pr-11 text-sm outline-none focus:ring-2 ${errors.password ? 'border-red-400 focus:border-red-500 focus:ring-red-500/10' : 'border-slate-200 focus:border-blue-500 focus:ring-blue-500/10'}`}
+              />
+              <button
+                type="button"
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                onClick={() => setShowPassword(prev => !prev)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600"
+              >
+                {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
+            </div>
+            {errors.password && (
+              <p id="platform-company-password-error" role="alert" className="mt-1.5 text-xs text-red-700">
+                {errors.password}
+              </p>
+            )}
+          </div>
           <Field label="Contact phone (optional)" field="contactPhone" value={form.contactPhone ?? ''} error={errors.contactPhone} onChange={updateField} />
           <Field label="Address (optional)" field="address" value={form.address ?? ''} error={errors.address} onChange={updateField} />
           <label className="block text-sm font-medium text-slate-700 sm:col-span-2">

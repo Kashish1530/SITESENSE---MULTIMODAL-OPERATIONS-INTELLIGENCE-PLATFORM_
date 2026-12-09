@@ -11,6 +11,7 @@ class PlatformCompanyCreate(BaseModel):
     contact_email: Optional[EmailStr] = None
     contact_phone: Optional[str] = Field(default=None, max_length=50)
     address: Optional[str] = Field(default=None, max_length=500)
+    password: Optional[str] = Field(default=None, min_length=6, max_length=128)
     is_active: bool = True
 
 
@@ -22,6 +23,7 @@ class PlatformCompanyUpdate(BaseModel):
     contact_email: Optional[EmailStr] = None
     contact_phone: Optional[str] = Field(default=None, max_length=50)
     address: Optional[str] = Field(default=None, max_length=500)
+    password: Optional[str] = Field(default=None, min_length=6, max_length=128)
     is_active: Optional[bool] = None
 
 

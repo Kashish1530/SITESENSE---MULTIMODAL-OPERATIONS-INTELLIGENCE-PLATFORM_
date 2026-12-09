@@ -17,7 +17,9 @@ export type PlatformCompany = {
 export type PlatformCompanyInput = Pick<
   PlatformCompany,
   'name' | 'code' | 'contactPerson' | 'contactEmail'
-> & Partial<Pick<PlatformCompany, 'contactPhone' | 'address' | 'industry'>>
+> & Partial<Pick<PlatformCompany, 'contactPhone' | 'address' | 'industry'>> & {
+  password?: string
+}
 
 export type PlatformCompanyField = keyof PlatformCompanyInput
 export type PlatformCompanyErrors = Partial<Record<PlatformCompanyField, string>>
@@ -51,6 +53,13 @@ export function validatePlatformCompany(
     errors.contactEmail = 'A company with this contact email already exists.'
   }
 
+  const password = input.password ?? ''
+  if (!editingCompanyId && !password.trim()) {
+    errors.password = 'Password is required.'
+  } else if (password && password.length < 6) {
+    errors.password = 'Password must be at least 6 characters.'
+  }
+
   return errors
 }
 
@@ -63,6 +72,7 @@ export function normalizePlatformCompanyInput(input: PlatformCompanyInput): Plat
     contactEmail: input.contactEmail.trim().toLowerCase(),
     contactPhone: input.contactPhone?.trim() || undefined,
     address: input.address?.trim() || undefined,
+    ...(input.password && input.password.trim() ? { password: input.password } : {}),
   }
 }
 

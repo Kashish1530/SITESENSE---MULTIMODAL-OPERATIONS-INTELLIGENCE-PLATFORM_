@@ -4,7 +4,7 @@ import uuid
 import pytest
 from fastapi.testclient import TestClient
 
-from app.core.security import create_access_token, hash_password
+from app.core.security import create_access_token, hash_password, verify_password
 from app.db.session import SessionLocal
 from app.models.system import AuditLog
 from app.models.users_sites import Company, PlatformCompanyRequest, User
@@ -95,6 +95,7 @@ def test_platform_company_crud_persists_to_postgres(client: TestClient, platform
             "contact_email": f" {contact_email.upper()} ",
             "contact_phone": "+1 555 888 9999",
             "address": "742 Evergreen Terrace",
+            "password": "CompanyChosen@99",
         },
     )
     assert create_res.status_code == 201, create_res.text
@@ -110,7 +111,7 @@ def test_platform_company_crud_persists_to_postgres(client: TestClient, platform
     assert created["industry"] == "construction"
     assert created["status"] == "Active"
 
-    # Verify persisted directly in PostgreSQL
+    # Verify persisted directly in PostgreSQL (companies + users table)
     db = SessionLocal()
     try:
         db_company = db.query(Company).filter(Company.id == company_id).first()
@@ -122,6 +123,16 @@ def test_platform_company_crud_persists_to_postgres(client: TestClient, platform
         assert db_company.address == "742 Evergreen Terrace"
         assert db_company.city == "742 Evergreen Terrace"
         assert db_company.is_active is True
+
+        db_admin = db.query(User).filter(User.email == contact_email).first()
+        assert db_admin is not None
+        assert db_admin.role == "admin"
+        assert db_admin.name == "Alex Mercer"
+        assert db_admin.company_id == company_id
+        assert db_admin.company_name == f"Test Co {unique_suffix}"
+        assert db_admin.supervision == "Platform Tester"
+        assert verify_password("CompanyChosen@99", db_admin.password_hash) is True
+        assert db_company.user_id == db_admin.id
     finally:
         db.close()
 
@@ -163,11 +174,19 @@ def test_platform_company_crud_persists_to_postgres(client: TestClient, platform
         for entry in logs_res.json()["items"]
     )
 
-    # Delete company
+    # Delete company -> also deletes the company admin user
     del_res = client.delete(f"/api/v1/platform/companies/{created['id']}", headers=headers)
     assert del_res.status_code == 200, del_res.text
     assert del_res.json()["deleted"] is True
+    assert del_res.json()["usersDeleted"] >= 1
     platform_actors["created_company_ids"].remove(company_id)
+
+    verify_db = SessionLocal()
+    try:
+        assert verify_db.query(Company).filter(Company.id == company_id).first() is None
+        assert verify_db.query(User).filter(User.email == contact_email).first() is None
+    finally:
+        verify_db.close()
 
 
 def test_platform_super_admin_crud_and_delete(client: TestClient, platform_actors):
@@ -459,5 +478,69 @@ def test_delete_platform_company_cascades_all_related_data(client: TestClient, p
         assert verify.query(Review).filter(Review.id == review_id).first() is None
         assert verify.query(ChatSession).filter(ChatSession.id == chat_id).first() is None
         assert verify.query(PlatformCompanyRequest).filter(PlatformCompanyRequest.id == f"REQ-{suffix}").first() is None
+    finally:
+        verify.close()
+
+
+def test_delete_platform_company_cascades_when_links_use_company_name_only(client: TestClient, platform_actors):
+    from app.models.users_sites import Site, SiteMembership
+
+    headers = platform_actors["super_headers"]
+    suffix = uuid.uuid4().hex[:6].upper()
+    company_name = f"NameLink Co {suffix}"
+
+    db = SessionLocal()
+    try:
+        company = Company(
+            name=company_name,
+            code=f"NML{suffix}",
+            industry="warehouse",
+            contact_person="NameLink Owner",
+            contact_email=f"owner_{suffix.lower()}@namelink.test",
+            is_active=True,
+        )
+        db.add(company)
+        db.flush()
+
+        comp_user = User(
+            name=f"NameUser {suffix}",
+            email=f"nameuser_{suffix.lower()}@namelink.test",
+            role="admin",
+            company_id=None,
+            company_name=company_name,
+            password_hash=hash_password("NameLink@2026"),
+            is_active=True,
+            is_valid=True,
+        )
+        db.add(comp_user)
+        db.flush()
+
+        site = Site(
+            name=f"NameSite {suffix}",
+            type="warehouse",
+            company_id=None,
+            user_id=comp_user.id,
+        )
+        db.add(site)
+        db.flush()
+        db.add(SiteMembership(user_id=comp_user.id, site_id=site.id))
+        db.commit()
+
+        company_id = company.id
+        site_id = site.id
+        user_id = comp_user.id
+    finally:
+        db.close()
+
+    del_res = client.delete(f"/api/v1/platform/companies/{company_id}", headers=headers)
+    assert del_res.status_code == 200, del_res.text
+    assert del_res.json()["sitesDeleted"] == 1
+    assert del_res.json()["usersDeleted"] == 1
+
+    verify = SessionLocal()
+    try:
+        assert verify.query(Company).filter(Company.id == company_id).first() is None
+        assert verify.query(Site).filter(Site.id == site_id).first() is None
+        assert verify.query(User).filter(User.id == user_id).first() is None
     finally:
         verify.close()

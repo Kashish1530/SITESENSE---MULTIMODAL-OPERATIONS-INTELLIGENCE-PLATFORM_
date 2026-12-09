@@ -29,6 +29,10 @@ export type PlatformCompany = {
   industry?: string
   createdDate: string
   siteCount: number
+  emailDeliveryStatus?: 'sent' | 'failed' | 'skipped' | null
+  emailDeliveryRecipient?: string | null
+  emailDeliveryMessage?: string | null
+  emailDeliveryError?: string | null
 }
 
 export type PlatformCompanyInput = {

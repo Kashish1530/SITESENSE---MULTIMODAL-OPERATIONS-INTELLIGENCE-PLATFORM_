@@ -272,4 +272,52 @@ describe('PlatformCompanies', () => {
       details: { expiresAt: '2026-06-08T12:00:00.000Z', expiryRefreshed: false, delivery: 'Sent', deliveryError: null },
     })
   })
+
+  it('displays SMTP credential delivery confirmation after synced company creation', async () => {
+    const onCreateCompany = vi.fn().mockResolvedValue({
+      id: 'PLATFORM-COMPANY-NEW',
+      serialNo: 5,
+      name: 'Nova Logistics',
+      code: 'NOVA',
+      contactPerson: 'Aarav Mehta',
+      contactEmail: 'aarav@nova.example',
+      createdDate: '2026-06-01',
+      siteCount: 0,
+      emailDeliveryStatus: 'sent',
+      emailDeliveryRecipient: 'aarav@nova.example',
+    })
+    function SyncedHarness() {
+      const [companies, setCompanies] = useState<PlatformCompany[]>([])
+      const [invitations, setInvitations] = useState<PlatformCompanyAdminInvitation[]>([])
+      return (
+        <PlatformCompanies
+          admin={actor}
+          companies={companies}
+          invitations={invitations}
+          onInvitationsChange={setInvitations}
+          invitationValidityDays={7}
+          dateFormat="DD-MM-YYYY"
+          onCompaniesChange={setCompanies}
+          onRecordAuditEvent={() => {}}
+          isSynced
+          onCreateCompany={onCreateCompany}
+        />
+      )
+    }
+
+    render(<SyncedHarness />)
+    openAddForm()
+    fillRequiredFields({
+      'Company name': 'Nova Logistics',
+      'Company code': 'NOVA',
+      'Contact person': 'Aarav Mehta',
+      'Contact email': 'aarav@nova.example',
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Create Company' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'User ID and password were emailed via SMTP to aarav@nova.example.',
+    )
+    expect(onCreateCompany).toHaveBeenCalledTimes(1)
+  })
 })

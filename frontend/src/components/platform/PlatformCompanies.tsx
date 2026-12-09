@@ -179,6 +179,7 @@ export default function PlatformCompanies({
   const [form, setForm] = useState<CompanyForm>(EMPTY_FORM)
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [formNotice, setFormNotice] = useState('')
+  const [companyNotice, setCompanyNotice] = useState<{ tone: 'success' | 'warning'; text: string } | null>(null)
   const [savingCompany, setSavingCompany] = useState(false)
   const [inviteOpen, setInviteOpen] = useState(false)
   const [inviteForm, setInviteForm] = useState<InviteForm>(EMPTY_INVITE_FORM)
@@ -268,6 +269,19 @@ export default function PlatformCompanies({
       if (isSynced && modal?.type === 'add' && onCreateCompany) {
         const created = await onCreateCompany(normalized)
         onCompaniesChange([created, ...companies])
+        if (created.emailDeliveryStatus === 'sent') {
+          setCompanyNotice({
+            tone: 'success',
+            text: `Company "${created.name}" created. User ID and password were emailed via SMTP to ${created.emailDeliveryRecipient || created.contactEmail}.`,
+          })
+        } else if (created.emailDeliveryStatus === 'failed') {
+          setCompanyNotice({
+            tone: 'warning',
+            text: `Company "${created.name}" created, but sending credentials to ${created.emailDeliveryRecipient || created.contactEmail} failed: ${created.emailDeliveryError || 'Check SMTP settings.'}`,
+          })
+        } else {
+          setCompanyNotice(null)
+        }
         setModal(null)
         return
       }
@@ -581,6 +595,27 @@ export default function PlatformCompanies({
             </button>
           </div>
 
+          {companyNotice && (
+            <div
+              role="status"
+              className={`flex items-start justify-between gap-3 rounded-2xl border px-4 py-3 text-sm font-medium ${
+                companyNotice.tone === 'success'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  : 'border-amber-200 bg-amber-50 text-amber-800'
+              }`}
+            >
+              <span>{companyNotice.text}</span>
+              <button
+                type="button"
+                onClick={() => setCompanyNotice(null)}
+                aria-label="Dismiss notification"
+                className="text-xs font-semibold opacity-75 hover:opacity-100"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
           <section aria-label="Company registry totals" className="grid gap-4 sm:grid-cols-3">
             <CountCard label="Total Companies" value={companies.length} icon={Building2} />
             <CountCard label="Assigned Admins" value={companies.filter(c => Boolean(c.userId)).length} icon={Users} />
@@ -668,7 +703,9 @@ export default function PlatformCompanies({
           <form onSubmit={submitForm} className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-xl" noValidate>
             <h3 className="text-lg font-bold text-slate-900">{modal.type === 'add' ? 'Add Company' : 'Edit Company'}</h3>
             <p className="mt-1 text-xs text-slate-500">
-              Select an existing Admin to automatically match their name, email, and location from PostgreSQL <code>users</code>, or enter contact details directly.
+              {modal.type === 'add'
+                ? 'Select an existing Admin or enter new contact details. When a new Company Admin is created from the contact email, their User ID and password are sent automatically via SMTP.'
+                : 'Select an existing Admin to automatically match their name, email, and location from PostgreSQL users, or enter contact details directly.'}
             </p>
             {formNotice && (
               <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">

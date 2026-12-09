@@ -1,5 +1,8 @@
 """Service managing Platform Super Admin authentication, DB persistence, and Admin portal sync."""
 
+import html
+import secrets
+import string
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -51,8 +54,10 @@ from app.schemas.platform import (
     PlatformSuperAdminCreate,
     PlatformSuperAdminUpdate,
 )
+from app.config.settings import get_settings
 from app.services.audit_service import AuditService
 from app.services.auth_service import AuthService
+from app.services.email_service import EmailDeliveryResult, send_email
 
 logger = get_logger("app.services.platform")
 
@@ -382,8 +387,130 @@ def sync_company_and_admin_user(
             db.add(SiteMembership(user_id=admin_user.id, site_id=c_site.id))
 
 
-def _to_company_response(company: Company, site_count: int = 0) -> PlatformCompanyResponse:
+def _generate_temporary_password(length: int = 14) -> str:
+    """Generate a cryptographically random temporary password meeting complexity rules."""
+    rng = secrets.SystemRandom()
+    upper = string.ascii_uppercase
+    lower = string.ascii_lowercase
+    digits = string.digits
+    symbols = "@#$%!*-_"
+    chars = [
+        rng.choice(upper),
+        rng.choice(lower),
+        rng.choice(digits),
+        rng.choice(symbols),
+    ]
+    pool = upper + lower + digits + symbols
+    chars.extend(rng.choice(pool) for _ in range(max(length - len(chars), 4)))
+    rng.shuffle(chars)
+    return "".join(chars)
+
+
+def _format_admin_employee_id(user: User) -> Optional[str]:
+    if user.serial_no is not None:
+        return f"ADM-{int(user.serial_no):03d}"
+    return None
+
+
+def _send_company_admin_credentials_email(
+    *,
+    company: Company,
+    admin_user: User,
+    raw_password: Optional[str],
+) -> EmailDeliveryResult:
+    """Send Company Admin User ID and password via SMTP to the company contact email."""
+    settings = get_settings()
+    recipient = (company.contact_email or admin_user.email or "").strip().lower()
+    login_url = (settings.FRONTEND_BASE_URL or "http://localhost:5173").rstrip("/")
+    employee_id = _format_admin_employee_id(admin_user)
+    greeting_name = (company.contact_person or admin_user.name or "Company Administrator").strip()
+    app_name = settings.PROJECT_NAME or "SiteSense"
+
+    if raw_password:
+        subject = f"[{app_name}] Your Company Admin Credentials for {company.name}"
+        password_line_text = f"Password: {raw_password}"
+        password_row_html = (
+            f"<tr><td style='padding:6px 12px;font-weight:600;color:#334155;'>Password</td>"
+            f"<td style='padding:6px 12px;font-family:monospace;color:#0f172a;'>{html.escape(raw_password)}</td></tr>"
+        )
+        note_text = "Please sign in and update your password after your first login."
+    else:
+        subject = f"[{app_name}] Company Admin Access Linked for {company.name}"
+        password_line_text = "Password: Use your existing account password"
+        password_row_html = (
+            "<tr><td style='padding:6px 12px;font-weight:600;color:#334155;'>Password</td>"
+            "<td style='padding:6px 12px;color:#0f172a;'>Use your existing account password</td></tr>"
+        )
+        note_text = "Your existing SiteSense account password remains active."
+
+    employee_line_text = f"Employee ID: {employee_id}\n" if employee_id else ""
+    employee_row_html = (
+        f"<tr><td style='padding:6px 12px;font-weight:600;color:#334155;'>Employee ID</td>"
+        f"<td style='padding:6px 12px;font-family:monospace;color:#0f172a;'>{html.escape(employee_id)}</td></tr>"
+        if employee_id
+        else ""
+    )
+
+    text_body = (
+        f"Hello {greeting_name},\n\n"
+        f"Your company has been registered on {app_name}.\n\n"
+        f"Company Name: {company.name}\n"
+        f"Company Code: {company.code}\n"
+        f"User ID (Email): {admin_user.email}\n"
+        f"{employee_line_text}"
+        f"Account UUID: {admin_user.id}\n"
+        f"{password_line_text}\n"
+        f"Sign In URL: {login_url}\n\n"
+        f"{note_text}\n"
+    )
+
+    html_body = (
+        "<div style='font-family:Arial,sans-serif;max-width:560px;margin:0 auto;color:#0f172a;'>"
+        f"<h2 style='margin-bottom:8px;'>Welcome to {html.escape(app_name)}</h2>"
+        f"<p>Hello {html.escape(greeting_name)},</p>"
+        f"<p>Your company <strong>{html.escape(company.name)}</strong> "
+        f"(<code>{html.escape(company.code)}</code>) has been added. "
+        "Use the credentials below to access the portal:</p>"
+        "<table style='border-collapse:collapse;width:100%;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;'>"
+        f"<tr><td style='padding:6px 12px;font-weight:600;color:#334155;'>User ID (Email)</td>"
+        f"<td style='padding:6px 12px;color:#0f172a;'>{html.escape(admin_user.email)}</td></tr>"
+        f"{employee_row_html}"
+        f"{password_row_html}"
+        f"<tr><td style='padding:6px 12px;font-weight:600;color:#334155;'>Account UUID</td>"
+        f"<td style='padding:6px 12px;font-family:monospace;font-size:12px;color:#475569;'>{html.escape(str(admin_user.id))}</td></tr>"
+        "</table>"
+        f"<p style='margin-top:16px;'><a href='{html.escape(login_url)}' "
+        "style='display:inline-block;background:#2563eb;color:#ffffff;padding:10px 18px;"
+        "border-radius:8px;text-decoration:none;font-weight:600;'>Sign In to SiteSense</a></p>"
+        f"<p style='font-size:13px;color:#475569;'>{html.escape(note_text)}</p>"
+        "</div>"
+    )
+
+    return send_email(
+        to_email=recipient,
+        subject=subject,
+        body=text_body,
+        html_body=html_body,
+        from_email=settings.SMTP_FROM_EMAIL,
+        from_name=settings.SMTP_FROM_NAME,
+    )
+
+
+def _to_company_response(
+    company: Company,
+    site_count: int = 0,
+    delivery: Optional[EmailDeliveryResult] = None,
+) -> PlatformCompanyResponse:
     contact_person, contact_email = _default_company_contact(company)
+    delivery_status: Optional[str] = None
+    delivery_recipient: Optional[str] = None
+    delivery_message: Optional[str] = None
+    delivery_error: Optional[str] = None
+    if delivery is not None:
+        delivery_status = "sent" if delivery.success else "failed"
+        delivery_recipient = delivery.recipient
+        delivery_message = delivery.message
+        delivery_error = delivery.error
     return PlatformCompanyResponse(
         id=str(company.id),
         companyId=str(company.id),
@@ -400,6 +527,10 @@ def _to_company_response(company: Company, site_count: int = 0) -> PlatformCompa
         industry=company.industry or "warehouse",
         createdDate=_date_only(company.created_at),
         siteCount=site_count,
+        emailDeliveryStatus=delivery_status,
+        emailDeliveryRecipient=delivery_recipient,
+        emailDeliveryMessage=delivery_message,
+        emailDeliveryError=delivery_error,
     )
 
 
@@ -822,6 +953,17 @@ class PlatformService:
         ):
             raise ConflictError(message="A company with this contact email already exists.")
 
+        if assigned_admin is None:
+            existing_non_admin = (
+                db.query(User)
+                .filter(func.lower(User.email) == contact_email)
+                .first()
+            )
+            if existing_non_admin is not None:
+                raise ConflictError(
+                    message="A user with this contact email already exists with a non-admin role."
+                )
+
         company = Company(
             name=name,
             code=code,
@@ -837,8 +979,29 @@ class PlatformService:
         db.add(company)
         db.flush()
 
-        if assigned_admin is not None:
-            sync_company_and_admin_user(db, company, assigned_admin)
+        raw_password_to_send: Optional[str] = None
+        if assigned_admin is None:
+            raw_password_to_send = _generate_temporary_password()
+            assigned_admin = User(
+                name=contact_person or f"{name} Admin",
+                email=contact_email,
+                role="admin",
+                password_hash=hash_password(raw_password_to_send),
+                country=country,
+                state=state,
+                city=city,
+                pincode=pincode,
+                company_id=company.id,
+                company_name=company.name,
+            )
+            db.add(assigned_admin)
+            db.flush()
+        elif not assigned_admin.password_hash:
+            raw_password_to_send = _generate_temporary_password()
+            assigned_admin.password_hash = hash_password(raw_password_to_send)
+            db.flush()
+
+        sync_company_and_admin_user(db, company, assigned_admin)
 
         cls._record_audit(
             db,
@@ -854,11 +1017,27 @@ class PlatformService:
                 "code": company.code,
                 "contactEmail": company.contact_email,
                 "userId": str(company.user_id) if company.user_id else None,
+                "credentialsProvisioned": raw_password_to_send is not None,
             },
         )
         db.commit()
         db.refresh(company)
-        return _to_company_response(company, 0)
+        db.refresh(assigned_admin)
+
+        delivery = _send_company_admin_credentials_email(
+            company=company,
+            admin_user=assigned_admin,
+            raw_password=raw_password_to_send,
+        )
+        if delivery.success:
+            logger.info(
+                f"Company admin credentials email sent for company '{company.code}' to '{delivery.recipient}'."
+            )
+        else:
+            logger.warning(
+                f"Company admin credentials email failed for company '{company.code}' to '{delivery.recipient}': {delivery.error}"
+            )
+        return _to_company_response(company, 0, delivery=delivery)
 
     @classmethod
     def update_company(

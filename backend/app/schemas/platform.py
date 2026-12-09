@@ -118,6 +118,10 @@ class PlatformCompanyResponse(BaseModel):
     industry: str = "warehouse"
     createdDate: str
     siteCount: int = 0
+    emailDeliveryStatus: Optional[Literal["sent", "failed", "skipped"]] = None
+    emailDeliveryRecipient: Optional[str] = None
+    emailDeliveryMessage: Optional[str] = None
+    emailDeliveryError: Optional[str] = None
 
 
 class PlatformInvitationItemResponse(BaseModel):

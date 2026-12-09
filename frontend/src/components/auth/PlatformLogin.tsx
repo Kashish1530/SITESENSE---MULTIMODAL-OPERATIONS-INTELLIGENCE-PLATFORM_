@@ -2,8 +2,6 @@ import { useState, type FormEvent } from 'react'
 import { Eye, EyeOff, HardHat } from 'lucide-react'
 import {
   authenticatePlatformAdmin,
-  PLATFORM_ADMIN,
-  PLATFORM_DEMO_PASSWORD,
   type PlatformAdminAccount,
 } from '../../data/platformAdmin'
 
@@ -107,7 +105,7 @@ export default function PlatformLogin({ platformName, administrators, isSynced =
         >
           {submitting ? 'Signing in...' : 'Platform Login'}
         </button>
-        <p className="text-xs text-slate-500">Default Super Admin: {PLATFORM_ADMIN.email} / {PLATFORM_DEMO_PASSWORD}</p>
+        <p className="text-xs text-slate-500">Sessions are authenticated against the live SiteSense backend and PostgreSQL database.</p>
         {!isSynced && (
           <p className="text-xs text-slate-500">
             New demo administrators can sign in during this app session. Their account and session may not survive a reload.

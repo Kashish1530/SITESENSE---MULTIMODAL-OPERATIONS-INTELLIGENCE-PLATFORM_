@@ -359,10 +359,26 @@ export function mapBackendUserToRecord(
   }
 }
 
+const AUTH_ONBOARDING_KEY = 'sitesense_auth_onboarding'
+
+export function isOnboardingPending(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.sessionStorage.getItem(AUTH_ONBOARDING_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function clearOnboardingPending(): void {
+  try {
+    if (typeof window !== 'undefined') window.sessionStorage.removeItem(AUTH_ONBOARDING_KEY)
+  } catch {}
+}
+
 export async function loginApi(
   identifier: string,
   password: string,
-): Promise<{ user: DemoUser; token: string }> {
+): Promise<{ user: DemoUser; token: string; requiresOnboarding: boolean }> {
   const payload = {
     email: identifier.trim(),
     password: password.trim(),
@@ -372,15 +388,51 @@ export async function loginApi(
     token: string
     access_token: string
     refresh_token: string
-    user: BackendUserRecord
+    requires_onboarding?: boolean
+    user: BackendUserRecord & { requires_onboarding?: boolean }
   }>('/auth/login', {
     method: 'POST',
     body: JSON.stringify(payload),
   })
 
   const mappedUser = mapBackendUserToRecord(data.user)
+  const requiresOnboarding = Boolean(data.requires_onboarding ?? data.user?.requires_onboarding)
 
   setStoredSession(data.access_token || data.token, data.refresh_token, mappedUser)
+  try {
+    if (typeof window !== 'undefined') {
+      if (requiresOnboarding) window.sessionStorage.setItem(AUTH_ONBOARDING_KEY, '1')
+      else window.sessionStorage.removeItem(AUTH_ONBOARDING_KEY)
+    }
+  } catch {}
+
+  return { user: mappedUser, token: data.access_token || data.token, requiresOnboarding }
+}
+
+export async function firstLoginSetupApi(payload: {
+  new_password: string
+  first_name?: string
+  last_name?: string
+  gender: string
+  country: string
+  state: string
+  city: string
+  pincode: string
+  address?: string
+}): Promise<{ user: DemoUser; token: string }> {
+  const data = await apiFetch<{
+    token: string
+    access_token: string
+    refresh_token: string
+    user: BackendUserRecord
+  }>('/auth/first-login-setup', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+
+  const mappedUser = mapBackendUserToRecord(data.user)
+  setStoredSession(data.access_token || data.token, data.refresh_token, mappedUser)
+  clearOnboardingPending()
   return { user: mappedUser, token: data.access_token || data.token }
 }
 
@@ -390,6 +442,7 @@ export async function logoutApi(): Promise<void> {
   } catch {
     // Ignore backend failure on logout
   } finally {
+    clearOnboardingPending()
     clearStoredSession()
   }
 }
@@ -1281,14 +1334,18 @@ export async function createAdminUserApi(input: CreateAdminUserInput): Promise<B
   if (input.country !== undefined) bodyPayload.country = input.country
   if (input.pincode !== undefined) bodyPayload.pincode = input.pincode
 
-  return await apiFetch<BackendUserRecord>('/admin/users', {
+  const actorRole = getStoredAuthUser()?.role
+  const endpoint = actorRole === 'manager' ? '/admin/team' : '/admin/users'
+  return await apiFetch<BackendUserRecord>(endpoint, {
     method: 'POST',
     body: JSON.stringify(bodyPayload),
   })
 }
 
 export async function getAdminUsersApi(limit = 100): Promise<BackendUserRecord[]> {
-  const data = await apiFetch<any>(`/admin/users?limit=${limit}`)
+  const actorRole = getStoredAuthUser()?.role
+  const endpoint = actorRole === 'manager' ? `/admin/team?limit=${limit}` : `/admin/users?limit=${limit}`
+  const data = await apiFetch<any>(endpoint)
   return Array.isArray(data) ? data : (data?.items || [])
 }
 
@@ -1551,7 +1608,9 @@ export async function updateAdminUserApi(
     normalizedPayload.role = toBackendRole(payload.role as any)
   }
 
-  return await apiFetch<BackendUserRecord>(`/admin/users/${userId}`, {
+  const actorRole = getStoredAuthUser()?.role
+  const endpoint = actorRole === 'manager' ? `/admin/team/${userId}` : `/admin/users/${userId}`
+  return await apiFetch<BackendUserRecord>(endpoint, {
     method: 'PATCH',
     body: JSON.stringify(normalizedPayload),
   })

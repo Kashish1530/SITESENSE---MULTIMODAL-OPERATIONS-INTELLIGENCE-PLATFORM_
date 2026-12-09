@@ -15,6 +15,7 @@ import ReviewQueue from './components/inspections/ReviewQueue'
 import ChatPage from './components/chat/ChatPage'
 import SitesZonesPage from './components/zones/SitesZonesPage'
 import Login from './components/auth/Login'
+import FirstLoginOnboarding from './components/auth/FirstLoginOnboarding'
 import AppLoadingScreen from './components/common/AppLoadingScreen'
 import ScreenState from './components/common/ScreenState'
 import HelpSupportPage from './components/common/HelpSupportPage'
@@ -122,6 +123,8 @@ import {
   deletePlatformSuperAdminApi,
   savePlatformSettingsApi,
   getPlatformAuditLogsApi,
+  isOnboardingPending,
+  clearOnboardingPending,
 } from './api/client'
 
 const SESSION_KEY = 'sitesense_demo_session'
@@ -254,6 +257,7 @@ function AppContent() {
   const [currentUserId, setCurrentUserId] =
     useState<string | null>(getInitialUserId)
   const [isLoggingIn, setIsLoggingIn] = useState(false)
+  const [needsOnboarding, setNeedsOnboarding] = useState<boolean>(() => isOnboardingPending())
   const [previewUserId, setPreviewUserId] = useState<string | null>(null)
   const [loginError, setLoginError] = useState('')
   const [selectedPage, setSelectedPage] = useState('Overview')
@@ -649,7 +653,10 @@ function AppContent() {
     if (platformAdmin || platformLoginMode || !effectiveUser || !getStoredAccessToken()) {
       return []
     }
-    const fetchUsers = effectiveUser.role === 'admin' ? getAdminUsersApi : getUsersDirectoryApi
+    const fetchUsers =
+      effectiveUser.role === 'admin' || effectiveUser.role === 'manager'
+        ? getAdminUsersApi
+        : getUsersDirectoryApi
     const remoteUsers: BackendUserRecord[] = await fetchUsers()
     if (!remoteUsers || remoteUsers.length === 0) {
       setUsers([])
@@ -781,10 +788,11 @@ function AppContent() {
     setIsLoggingIn(true)
     setLoginError('')
     loginApi(identifier, password)
-      .then(({ user }) => {
+      .then(({ user, requiresOnboarding }) => {
         try {
           sessionStorage.setItem(SESSION_KEY, user.id)
         } catch {}
+        setNeedsOnboarding(requiresOnboarding)
         setApiUser(user)
         setCurrentUserId(user.id)
         setPreviewUserId(null)
@@ -817,7 +825,9 @@ function AppContent() {
       sessionStorage.removeItem('sitesense_chat_sessions_cache')
       sessionStorage.removeItem('sitesense_active_chat_session')
     } catch {}
+    clearOnboardingPending()
     clearStoredSession()
+    setNeedsOnboarding(false)
     setApiUser(null)
     setCurrentUserId(null)
     setPreviewUserId(null)
@@ -1126,7 +1136,7 @@ function AppContent() {
     }
     if (
       activePage === 'Team' &&
-      currentUser?.role === 'admin' &&
+      (currentUser?.role === 'admin' || currentUser?.role === 'manager') &&
       !previewUser
     ) {
       return (
@@ -1457,20 +1467,39 @@ function AppContent() {
 
   if (!currentUser || !effectiveUser) {
     return (
-      <>
-        <Login
-          onLogin={handleLogin}
-          error={loginError}
-          isLoading={isLoggingIn}
-        />
-        <button
-          type="button"
-          className="fixed bottom-4 right-4 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 shadow"
-          onClick={() => setPlatformLoginMode(true)}
-        >
-          Platform Admin Login
-        </button>
-      </>
+      <Login
+        onLogin={handleLogin}
+        error={loginError}
+        isLoading={isLoggingIn}
+      />
+    )
+  }
+
+  if (needsOnboarding) {
+    return (
+      <FirstLoginOnboarding
+        user={currentUser}
+        onComplete={updatedUser => {
+          setNeedsOnboarding(false)
+          setApiUser(updatedUser)
+          setCurrentUserId(updatedUser.id)
+          setSelectedPage(getDefaultPage(updatedUser))
+          setUsers(prev => {
+            const idx = prev.findIndex(
+              u => u.email.toLowerCase() === updatedUser.email.toLowerCase() || u.id === updatedUser.id,
+            )
+            if (idx >= 0) {
+              const clone = [...prev]
+              clone[idx] = { ...clone[idx], ...updatedUser }
+              return clone
+            }
+            return [updatedUser, ...prev]
+          })
+          setBackendAuthTick(prev => prev + 1)
+          window.dispatchEvent(new Event('sitesense-auth-synced'))
+        }}
+        onLogout={handleLogout}
+      />
     )
   }
 

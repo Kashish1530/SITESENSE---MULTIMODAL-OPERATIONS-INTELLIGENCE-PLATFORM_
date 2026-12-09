@@ -2,10 +2,7 @@ import { useEffect, useState } from 'react'
 import { Building2, CheckCircle2, Loader2, X } from 'lucide-react'
 import {
   createSiteApi,
-  getCompaniesApi,
   getStoredAccessToken,
-  getUsersDirectoryApi,
-  type ApiCompany,
 } from '../../api/client'
 import type { DemoSite, DemoUser } from '../../data/users'
 
@@ -16,26 +13,19 @@ type AddSiteModalProps = {
   users?: DemoUser[]
 }
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-
 export default function AddSiteModal({
   isOpen,
   onClose,
   onCreated,
-  users = [],
 }: AddSiteModalProps) {
   const [name, setName] = useState('')
   const [type, setType] = useState<'warehouse' | 'construction'>('warehouse')
-  const [companyId, setCompanyId] = useState('')
-  const [userId, setUserId] = useState('')
   const [city, setCity] = useState('')
   const [state, setState] = useState('')
   const [country, setCountry] = useState('')
   const [pincode, setPincode] = useState('')
   const [isActive, setIsActive] = useState(true)
 
-  const [companies, setCompanies] = useState<ApiCompany[]>([])
-  const [directoryUsers, setDirectoryUsers] = useState<Array<{ id: string; name: string; role: string }>>([])
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
   const [successMessage, setSuccessMessage] = useState('')
@@ -44,50 +34,13 @@ export default function AddSiteModal({
     if (!isOpen) return
     setErrorMessage('')
     setSuccessMessage('')
-
-    if (!getStoredAccessToken()) {
-      return
-    }
-
-    let cancelled = false
-    Promise.all([
-      getCompaniesApi().catch(() => []),
-      getUsersDirectoryApi().catch(() => []),
-    ]).then(([companyList, userList]) => {
-      if (cancelled) return
-      if (Array.isArray(companyList)) {
-        setCompanies(companyList)
-      }
-      if (Array.isArray(userList) && userList.length > 0) {
-        setDirectoryUsers(
-          userList.map((u: any) => ({
-            id: String(u.id),
-            name: u.name || u.full_name || u.email || String(u.id),
-            role: String(u.role || 'manager'),
-          })),
-        )
-      }
-    })
-
-    return () => {
-      cancelled = true
-    }
   }, [isOpen])
 
   if (!isOpen) return null
 
-  const assignableUsers =
-    directoryUsers.length > 0
-      ? directoryUsers
-      : users
-          .filter((u) => UUID_RE.test(u.id))
-          .map((u) => ({ id: u.id, name: u.name, role: u.role }))
-
   const resetForm = () => {
     setName('')
     setType('warehouse')
-    setCompanyId('')
-    setUserId('')
     setCity('')
     setState('')
     setCountry('')
@@ -118,8 +71,8 @@ export default function AddSiteModal({
       const created = await createSiteApi({
         name: cleanName,
         type,
-        company_id: companyId || null,
-        user_id: userId || null,
+        company_id: null,
+        user_id: null,
         city: city.trim() || null,
         state: state.trim() || null,
         country: country.trim() || null,
@@ -205,7 +158,7 @@ export default function AddSiteModal({
               />
             </label>
 
-            <label className="block text-xs font-semibold text-slate-700">
+            <label className="block text-xs font-semibold text-slate-700 sm:col-span-2">
               Site Type <span className="text-rose-500">*</span>
               <select
                 value={type}
@@ -214,22 +167,6 @@ export default function AddSiteModal({
               >
                 <option value="warehouse">Warehouse</option>
                 <option value="construction">Construction</option>
-              </select>
-            </label>
-
-            <label className="block text-xs font-semibold text-slate-700">
-              Company
-              <select
-                value={companyId}
-                onChange={(e) => setCompanyId(e.target.value)}
-                className="mt-1.5 block w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:bg-white"
-              >
-                <option value="">Unassigned / Default</option>
-                {companies.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({c.code})
-                  </option>
-                ))}
               </select>
             </label>
 
@@ -279,22 +216,6 @@ export default function AddSiteModal({
                 placeholder="e.g., 400001"
                 className="mt-1.5 block w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:bg-white"
               />
-            </label>
-
-            <label className="block text-xs font-semibold text-slate-700 sm:col-span-2">
-              Assigned Lead / Manager (User)
-              <select
-                value={userId}
-                onChange={(e) => setUserId(e.target.value)}
-                className="mt-1.5 block w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:bg-white"
-              >
-                <option value="">None (Assign later)</option>
-                {assignableUsers.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.name} ({u.role})
-                  </option>
-                ))}
-              </select>
             </label>
 
             <label className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-800 sm:col-span-2">

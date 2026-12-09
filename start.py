@@ -15,15 +15,16 @@ FRONTEND_DIR = ROOT_DIR / "frontend"
 
 
 def _resolve_backend_python() -> Tuple[str, Optional[Path]]:
-    """Prefer repository `.venv` Python so backend dependencies resolve even without shell activation."""
-    venv_dir = ROOT_DIR / ".venv"
-    venv_python = (
-        venv_dir / "Scripts" / "python.exe"
-        if os.name == "nt"
-        else venv_dir / "bin" / "python"
-    )
-    if venv_python.is_file():
-        return str(venv_python), venv_dir
+    """Prefer repository `venv` / `.venv` Python so backend dependencies resolve even without shell activation."""
+    for folder in ("venv", ".venv"):
+        venv_dir = ROOT_DIR / folder
+        venv_python = (
+            venv_dir / "Scripts" / "python.exe"
+            if os.name == "nt"
+            else venv_dir / "bin" / "python"
+        )
+        if venv_python.is_file():
+            return str(venv_python), venv_dir
     return sys.executable, None
 
 

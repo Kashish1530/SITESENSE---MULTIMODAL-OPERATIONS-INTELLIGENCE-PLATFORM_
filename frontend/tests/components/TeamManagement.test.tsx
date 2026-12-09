@@ -306,7 +306,64 @@ describe('Users Table Full-Column Integration & Demo Removal', () => {
           first_name: 'Nadia',
           last_name: 'Kaur',
           email: 'nadia.kaur@company.io',
-          role: 'field',
+          role: 'manager',
+        }),
+      )
+    })
+  })
+
+  it('allows Manager to add only Field Inspector and Reviewer roles', async () => {
+    const mgrUser: DemoUser = {
+      id: '33333333-3333-3333-3333-333333333333',
+      employeeId: 'MGR-003',
+      name: 'Sam Manager',
+      email: 'sam.mgr@company.io',
+      password: '',
+      role: 'manager',
+      siteId: null,
+      supervisorId: null,
+      managerId: null,
+      isActive: true,
+      companyId: '22222222-2222-2222-2222-222222222222',
+      companyName: 'Alpha Industrial',
+    }
+    const onCreateUser = vi.fn().mockResolvedValue({
+      ...mgrUser,
+      id: '44444444-4444-4444-4444-444444444444',
+      name: 'Riya Reviewer',
+      email: 'riya@company.io',
+      role: 'reviewer',
+    })
+
+    render(
+      <TeamManagement
+        users={[mgrUser]}
+        currentUser={mgrUser}
+        isLiveSynced
+        onAddEmployee={vi.fn()}
+        onReassignEmployee={vi.fn()}
+        onPreviewUser={vi.fn()}
+        onCreateUser={onCreateUser}
+        onUpdateUser={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /Add User/i }))
+    expect(screen.queryByRole('option', { name: 'Manager' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: 'Admin' })).not.toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'Field Inspector' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'Reviewer / Supervisor' })).toBeInTheDocument()
+
+    fireEvent.change(screen.getByPlaceholderText('e.g. Jordan'), { target: { value: 'Riya' } })
+    fireEvent.change(screen.getByPlaceholderText('jordan.smith@company.io'), { target: { value: 'riya@company.io' } })
+    fireEvent.change(screen.getByDisplayValue('Field Inspector'), { target: { value: 'reviewer' } })
+    fireEvent.click(screen.getByRole('button', { name: /Create Account/i }))
+
+    await waitFor(() => {
+      expect(onCreateUser).toHaveBeenCalledWith(
+        expect.objectContaining({
+          email: 'riya@company.io',
+          role: 'reviewer',
         }),
       )
     })

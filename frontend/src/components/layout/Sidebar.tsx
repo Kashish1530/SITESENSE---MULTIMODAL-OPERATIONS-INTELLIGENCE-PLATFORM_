@@ -68,6 +68,10 @@ const adminDisplayLabels: Record<string, string> = {
     'Report Viewer': 'Reports',
 }
 
+const managerDisplayLabels: Record<string, string> = {
+    Team: 'Users & Roles',
+}
+
 const reviewerDisplayLabels: Record<string, string> = {
     'Report Viewer': 'Reports',
 }
@@ -219,7 +223,9 @@ export default function Sidebar({
               ? (adminDisplayLabels[item] ?? item)
               : isReviewer
                 ? (reviewerDisplayLabels[item] ?? item)
-                : item
+                : isManager
+                  ? (managerDisplayLabels[item] ?? item)
+                  : item
         const active = activePage === item
         const isChat = item === 'Intelligence Chat'
 

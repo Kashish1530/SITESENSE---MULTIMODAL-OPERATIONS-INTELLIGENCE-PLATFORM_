@@ -11,6 +11,7 @@ from app.core.exceptions import BadRequestError
 from app.models.users_sites import User
 from app.schemas.auth import (
     ChangePasswordRequest,
+    FirstLoginSetupRequest,
     LoginRequest,
     LogoutResponse,
     RefreshTokenRequest,
@@ -109,6 +110,32 @@ def get_me(
 ) -> UserSummary:
     """Return authenticated caller identity."""
     return AuthService._build_user_summary(current_user)
+
+
+@router.post(
+    "/first-login-setup",
+    response_model=TokenResponse,
+    summary="Complete First-Time Login Password Reset and Profile Info",
+    description="Resets initial password and updates gender/location details on first sign-in.",
+)
+def first_login_setup(
+    payload: FirstLoginSetupRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> TokenResponse:
+    return AuthService.complete_first_login_setup(
+        db,
+        current_user,
+        new_password=payload.new_password,
+        gender=payload.gender,
+        country=payload.country,
+        state=payload.state,
+        city=payload.city,
+        pincode=payload.pincode,
+        address=payload.address,
+        first_name=payload.first_name,
+        last_name=payload.last_name,
+    )
 
 
 @router.post(

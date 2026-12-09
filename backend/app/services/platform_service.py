@@ -690,13 +690,24 @@ class PlatformService:
         ]
 
     @classmethod
-    def list_admin_companies(cls, db: Session) -> List[AdminCompanyResponse]:
+    def list_admin_companies(
+        cls, db: Session, current_user: Optional[User] = None
+    ) -> List[AdminCompanyResponse]:
         cls._ensure_ready(db)
-        companies = (
-            db.query(Company)
-            .order_by(Company.serial_no.asc().nulls_last(), Company.name.asc())
-            .all()
-        )
+        query = db.query(Company)
+        if current_user is not None and (current_user.role or "").strip().lower() != "super_admin":
+            company_id = getattr(current_user, "company_id", None)
+            if company_id is not None:
+                query = query.filter(Company.id == company_id)
+            elif getattr(current_user, "company_name", None):
+                query = query.filter(
+                    func.lower(Company.name) == current_user.company_name.strip().lower()
+                )
+            else:
+                query = query.filter(Company.user_id == current_user.id)
+        companies = query.order_by(
+            Company.serial_no.asc().nulls_last(), Company.name.asc()
+        ).all()
         site_counts = cls._site_counts_by_company(db)
         result: List[AdminCompanyResponse] = []
         for c in companies:
@@ -839,7 +850,6 @@ class PlatformService:
         elif payload.password:
             raw_password_to_send = payload.password
             assigned_admin.password_hash = hash_password(raw_password_to_send)
-            assigned_admin.token_version = (assigned_admin.token_version or 0) + 1
             if not assigned_admin.supervision:
                 assigned_admin.supervision = actor.name
             db.flush()
@@ -1030,7 +1040,6 @@ class PlatformService:
                 )
             if target_admin is not None:
                 target_admin.password_hash = hash_password(payload.password)
-                target_admin.token_version = (target_admin.token_version or 0) + 1
                 changed_fields.append("password")
 
         cls._record_audit(

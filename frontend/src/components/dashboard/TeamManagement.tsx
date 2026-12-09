@@ -117,12 +117,18 @@ export default function TeamManagement({
         }
     }, [initialShowAddForm])
 
+    const actorRole = currentUser?.role
+    const isAdminActor = actorRole === 'admin'
+    const isManagerActor = actorRole === 'manager'
+
     // Create User Form state (covers users columns, company_id & site_memberships)
     const [firstName, setFirstName] = useState('')
     const [lastName, setLastName] = useState('')
     const [email, setEmail] = useState('')
     const [password, setPassword] = useState('SiteSense@2026')
-    const [role, setRole] = useState<'field' | 'manager' | 'reviewer' | 'admin'>('field')
+    const [role, setRole] = useState<'field' | 'manager' | 'reviewer' | 'admin'>(
+        isAdminActor ? 'manager' : 'field',
+    )
     const [companyId, setCompanyId] = useState('')
     const [siteId, setSiteId] = useState('')
     const [selectedSiteIds, setSelectedSiteIds] = useState<string[]>([])
@@ -189,12 +195,24 @@ export default function TeamManagement({
     }, [users])
 
     const visibleDirectorySource = useMemo(() => {
-        return isLiveSynced
+        const base = isLiveSynced
             ? organizationUsers
             : organizationUsers.length > 0
                 ? organizationUsers
                 : users
-    }, [isLiveSynced, organizationUsers, users])
+        if (isManagerActor && currentUser) {
+            const managerNames = new Set(
+                [formatFullName(currentUser).trim().toLowerCase(), (currentUser.name || '').trim().toLowerCase()]
+                    .filter(Boolean),
+            )
+            return base.filter(
+                user =>
+                    (user.role === 'reviewer' || user.role === 'supervisor' || user.role === 'employee') &&
+                    managerNames.has((user.supervision || '').trim().toLowerCase()),
+            )
+        }
+        return base
+    }, [isLiveSynced, organizationUsers, users, isManagerActor, currentUser])
 
     const managers = useMemo(
         () => visibleDirectorySource.filter(user => user.role === 'manager' && user.isActive),
@@ -692,21 +710,34 @@ export default function TeamManagement({
                                     }}
                                     className={inputClass}
                                 >
-                                    <option value="field">Field Inspector</option>
-                                    <option value="manager">Manager</option>
-                                    <option value="reviewer">Reviewer / Supervisor</option>
-                                    <option value="admin">Admin</option>
+                                    {isAdminActor ? (
+                                        <option value="manager">Manager</option>
+                                    ) : isManagerActor ? (
+                                        <>
+                                            <option value="field">Field Inspector</option>
+                                            <option value="reviewer">Reviewer / Supervisor</option>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <option value="field">Field Inspector</option>
+                                            <option value="manager">Manager</option>
+                                            <option value="reviewer">Reviewer / Supervisor</option>
+                                            <option value="admin">Admin</option>
+                                        </>
+                                    )}
                                 </select>
                             </label>
-                            <label className="block">
-                                <span className="mb-1.5 block text-xs font-semibold text-slate-700">Company</span>
-                                <select value={companyId} onChange={e => setCompanyId(e.target.value)} className={inputClass}>
-                                    <option value="">Infer from site / admin company</option>
-                                    {liveCompanies.map(comp => (
-                                        <option key={comp.id} value={comp.id}>{comp.name} ({comp.code})</option>
-                                    ))}
-                                </select>
-                            </label>
+                            {!isAdminActor && !isManagerActor && (
+                                <label className="block">
+                                    <span className="mb-1.5 block text-xs font-semibold text-slate-700">Company</span>
+                                    <select value={companyId} onChange={e => setCompanyId(e.target.value)} className={inputClass}>
+                                        <option value="">Infer from site / admin company</option>
+                                        {liveCompanies.map(comp => (
+                                            <option key={comp.id} value={comp.id}>{comp.name} ({comp.code})</option>
+                                        ))}
+                                    </select>
+                                </label>
+                            )}
 
                             {isMultiSiteRole(role) ? (
                                 <div className="block md:col-span-3">
@@ -751,17 +782,19 @@ export default function TeamManagement({
                                 </label>
                             )}
 
-                            <label className="block">
-                                <span className="mb-1.5 block text-xs font-semibold text-slate-700">Assign Manager</span>
-                                <select value={managerId} onChange={e => setManagerId(e.target.value)} className={inputClass}>
-                                    <option value="">Select manager (optional)</option>
-                                    {managers.map(manager => (
-                                        <option key={manager.id} value={manager.id}>
-                                            {formatFullName(manager)} — {getSiteName(manager)}
-                                        </option>
-                                    ))}
-                                </select>
-                            </label>
+                            {!isAdminActor && (
+                                <label className="block">
+                                    <span className="mb-1.5 block text-xs font-semibold text-slate-700">Assign Manager</span>
+                                    <select value={managerId} onChange={e => setManagerId(e.target.value)} className={inputClass}>
+                                        <option value="">Select manager (optional)</option>
+                                        {managers.map(manager => (
+                                            <option key={manager.id} value={manager.id}>
+                                                {formatFullName(manager)} — {getSiteName(manager)}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </label>
+                            )}
                             <label className="block">
                                 <span className="mb-1.5 block text-xs font-semibold text-slate-700">Supervision (First &amp; Last Name)</span>
                                 <input
@@ -832,8 +865,8 @@ export default function TeamManagement({
                             </div>
                             <select value={roleFilter} onChange={event => setRoleFilter(event.target.value as RoleFilter)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700">
                                 <option value="all">All roles</option>
-                                <option value="admin">Admins</option>
-                                <option value="manager">Managers</option>
+                                {!isManagerActor && <option value="admin">Admins</option>}
+                                {!isManagerActor && <option value="manager">Managers</option>}
                                 <option value="reviewer">Reviewers</option>
                                 <option value="employee">Field Inspectors</option>
                             </select>
@@ -1062,21 +1095,37 @@ export default function TeamManagement({
                                     }}
                                     className={`mt-1 ${inputClass}`}
                                 >
-                                    <option value="field">Field Inspector</option>
-                                    <option value="manager">Manager</option>
-                                    <option value="reviewer">Reviewer / Supervisor</option>
-                                    <option value="admin">Admin</option>
+                                    {isAdminActor ? (
+                                        <>
+                                            <option value="manager">Manager</option>
+                                            <option value="admin">Admin</option>
+                                        </>
+                                    ) : isManagerActor ? (
+                                        <>
+                                            <option value="field">Field Inspector</option>
+                                            <option value="reviewer">Reviewer / Supervisor</option>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <option value="field">Field Inspector</option>
+                                            <option value="manager">Manager</option>
+                                            <option value="reviewer">Reviewer / Supervisor</option>
+                                            <option value="admin">Admin</option>
+                                        </>
+                                    )}
                                 </select>
                             </label>
-                            <label className="block text-xs font-semibold text-slate-700">
-                                Company
-                                <select value={editing.companyId} onChange={e => setEditing({ ...editing, companyId: e.target.value })} className={`mt-1 ${inputClass}`}>
-                                    <option value="">Unassigned / Derived from site</option>
-                                    {liveCompanies.map(comp => (
-                                        <option key={comp.id} value={comp.id}>{comp.name} ({comp.code})</option>
-                                    ))}
-                                </select>
-                            </label>
+                            {!isAdminActor && !isManagerActor && (
+                                <label className="block text-xs font-semibold text-slate-700">
+                                    Company
+                                    <select value={editing.companyId} onChange={e => setEditing({ ...editing, companyId: e.target.value })} className={`mt-1 ${inputClass}`}>
+                                        <option value="">Unassigned / Derived from site</option>
+                                        {liveCompanies.map(comp => (
+                                            <option key={comp.id} value={comp.id}>{comp.name} ({comp.code})</option>
+                                        ))}
+                                    </select>
+                                </label>
+                            )}
                             {isMultiSiteRole(editing.role) ? (
                                 <div className="block text-xs font-semibold text-slate-700 sm:col-span-2">
                                     Assigned Sites via <code>site_memberships</code> (company-linked multi-site access)

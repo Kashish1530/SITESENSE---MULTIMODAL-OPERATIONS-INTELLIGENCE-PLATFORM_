@@ -226,3 +226,75 @@ def test_role_based_access_control_enforcement(client: TestClient, setup_auth_us
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert adm_res.status_code == 200
+
+
+def test_first_login_setup_resets_password_and_profile(client: TestClient, setup_auth_users):
+    from app.core.security import hash_password
+    from app.db.session import SessionLocal
+    from app.models.users_sites import User
+
+    db = SessionLocal()
+    try:
+        db.query(User).filter(User.email == "fresh_onboard@sitesense.io").delete(synchronize_session=False)
+        db.add(
+            User(
+                name="Fresh User",
+                email="fresh_onboard@sitesense.io",
+                role="field",
+                password_hash=hash_password("SiteSense@2026"),
+                is_active=True,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    # First login on a brand-new account (last_login_at is None) -> requires_onboarding=True
+    first_login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "fresh_onboard@sitesense.io", "password": "SiteSense@2026"},
+    )
+    assert first_login.status_code == 200, first_login.text
+    first_body = first_login.json()
+    assert first_body["requires_onboarding"] is True
+    assert first_body["user"]["requires_onboarding"] is True
+
+    # Complete first-login setup: reset password + fill gender/location columns
+    setup_res = client.post(
+        "/api/v1/auth/first-login-setup",
+        headers={"Authorization": f"Bearer {first_body['token']}"},
+        json={
+            "new_password": "NewFieldPass@2026",
+            "first_name": "Rohan",
+            "last_name": "Sharma",
+            "gender": "Male",
+            "country": "India",
+            "state": "Maharashtra",
+            "city": "Pune",
+            "pincode": "411001",
+            "address": "MG Road",
+        },
+    )
+    assert setup_res.status_code == 200, setup_res.text
+    setup_body = setup_res.json()
+    assert setup_body["requires_onboarding"] is False
+    assert setup_body["user"]["gender"] == "Male"
+    assert setup_body["user"]["country"] == "India"
+    assert setup_body["user"]["state"] == "Maharashtra"
+    assert setup_body["user"]["city"] == "MG Road, Pune"
+    assert setup_body["user"]["pincode"] == "411001"
+
+    # Old password no longer works
+    old_pw_res = client.post(
+        "/api/v1/auth/login",
+        json={"email": "fresh_onboard@sitesense.io", "password": "SiteSense@2026"},
+    )
+    assert old_pw_res.status_code == 401
+
+    # Subsequent login with new password works and requires_onboarding is False
+    second_login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "fresh_onboard@sitesense.io", "password": "NewFieldPass@2026"},
+    )
+    assert second_login.status_code == 200, second_login.text
+    assert second_login.json()["requires_onboarding"] is False

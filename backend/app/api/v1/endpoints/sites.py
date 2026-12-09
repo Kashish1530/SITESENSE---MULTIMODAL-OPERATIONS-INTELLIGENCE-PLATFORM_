@@ -37,11 +37,11 @@ def list_sites(
     description="Returns parent companies from PostgreSQL for site creation and filtering.",
 )
 def list_companies(
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """List parent companies from the database."""
-    return {"items": SiteService.list_companies(db)}
+    """List parent companies visible to the authenticated user."""
+    return {"items": SiteService.list_companies(db, current_user=current_user)}
 
 
 @router.get(
@@ -72,7 +72,9 @@ def create_site(
     db: Session = Depends(get_db),
 ) -> SiteResponse:
     """Register a new site."""
-    return SiteService.create_site(db, payload, actor_user_id=current_user.id)
+    return SiteService.create_site(
+        db, payload, actor_user_id=current_user.id, actor_user=current_user
+    )
 
 
 @router.put(

@@ -36,12 +36,13 @@ def _build_fake_psycopg2_ticket_db(
         def execute(self, sql, params=None):
             s = " ".join(str(sql).split()).lower()
             params = params or ()
-            if "from findings where findings_id::text" in s:
+            if "from findings" in s and "findings_id::text" in s:
                 fid = str(params[0])
                 if fid == fail_finding_id:
                     self._one = {
                         "id": uuid.UUID(fail_finding_id),
                         "inspection_id": uuid.UUID(inspection_id),
+                        "site_id": uuid.uuid4(),
                         "status": "fail",
                         "rule_id": uuid.uuid4(),
                         "severity": "high",
@@ -50,6 +51,7 @@ def _build_fake_psycopg2_ticket_db(
                     self._one = {
                         "id": uuid.UUID(pass_finding_id),
                         "inspection_id": uuid.UUID(inspection_id),
+                        "site_id": uuid.uuid4(),
                         "status": "pass",
                         "rule_id": uuid.uuid4(),
                         "severity": "low",
@@ -146,46 +148,52 @@ def test_raise_ticket_tool_schema_and_approval_gate(monkeypatch):
     monkeypatch.setattr("agentic.tools.raise_ticket.get_db_url", lambda: "postgresql://fake/sitesense")
     monkeypatch.setattr("agentic.tools.raise_ticket.psycopg2.connect", lambda _url: fake_conn_cls())
 
-    # 1. Passing finding must be rejected
-    bad_pass = raise_ticket(pass_id, "Unnecessary ticket")
-    assert bad_pass["success"] is False
-    assert "pass" in bad_pass["error"].lower()
-    assert len(tickets_store) == 0
+    from agentic.security import ToolContext, reset_tool_context, set_tool_context
 
-    # 2. Failed finding creates ticket strictly in 'proposed' state (no approver)
-    res = raise_ticket(fail_id, "Worker missing helmet near Bay 2.", title="Missing Safety Helmet")
-    assert res["success"] is True
-    assert res["status"] == "proposed"
-    assert res["requires_approval"] is True
-    assert res["proposed_by_agent"] is True
-    assert res["approved_by"] is None
-    assert res["approved_at"] is None
-    tck_id = res["ticket_id"]
-    assert tickets_store[tck_id]["status"] == "proposed"
-    assert tickets_store[tck_id]["approved_by"] is None
+    ctx_token = set_tool_context(ToolContext.create(mgr_id, "manager", all_sites=True))
+    try:
+        # 1. Passing finding must be rejected
+        bad_pass = raise_ticket(pass_id, "Unnecessary ticket")
+        assert bad_pass["success"] is False
+        assert "pass" in bad_pass["error"].lower()
+        assert len(tickets_store) == 0
 
-    # 3. Field role cannot approve
-    denied = approve_ticket(tck_id, field_id)
-    assert denied["success"] is False
-    assert "not authorized" in denied["error"].lower()
-    assert tickets_store[tck_id]["status"] == "proposed"
+        # 2. Failed finding creates ticket strictly in 'proposed' state (no approver)
+        res = raise_ticket(fail_id, "Worker missing helmet near Bay 2.", title="Missing Safety Helmet")
+        assert res["success"] is True
+        assert res["status"] == "proposed"
+        assert res["requires_approval"] is True
+        assert res["proposed_by_agent"] is True
+        assert res["approved_by"] is None
+        assert res["approved_at"] is None
+        tck_id = res["ticket_id"]
+        assert tickets_store[tck_id]["status"] == "proposed"
+        assert tickets_store[tck_id]["approved_by"] is None
 
-    # 4. Manager approval transitions status and records both approval & approver
-    approved = approve_ticket(tck_id, mgr_id, resolution_notes="Issued replacement helmet to shift lead.")
-    assert approved["success"] is True
-    assert approved["status"] == "approved"
-    assert approved["approver_id"] == mgr_id
-    assert approved["approved_by"] == mgr_id
-    assert approved["approver_name"] == "Priya Manager"
-    assert approved["approved_at"] is not None
-    assert tickets_store[tck_id]["status"] == "approved"
-    assert str(tickets_store[tck_id]["approved_by"]) == mgr_id
-    assert len(audit_store) >= 2
+        # 3. Field role cannot approve
+        denied = approve_ticket(tck_id, field_id)
+        assert denied["success"] is False
+        assert "not authorized" in denied["error"].lower()
+        assert tickets_store[tck_id]["status"] == "proposed"
 
-    # 5. Re-approving same ticket is blocked
-    dup = approve_ticket(tck_id, mgr_id)
-    assert dup["success"] is False
-    assert "already 'approved'" in dup["error"].lower()
+        # 4. Manager approval transitions status and records both approval & approver
+        approved = approve_ticket(tck_id, mgr_id, resolution_notes="Issued replacement helmet to shift lead.")
+        assert approved["success"] is True
+        assert approved["status"] == "approved"
+        assert approved["approver_id"] == mgr_id
+        assert approved["approved_by"] == mgr_id
+        assert approved["approver_name"] == "Priya Manager"
+        assert approved["approved_at"] is not None
+        assert tickets_store[tck_id]["status"] == "approved"
+        assert str(tickets_store[tck_id]["approved_by"]) == mgr_id
+        assert len(audit_store) >= 2
+
+        # 5. Re-approving same ticket is blocked
+        dup = approve_ticket(tck_id, mgr_id)
+        assert dup["success"] is False
+        assert "already 'approved'" in dup["error"].lower()
+    finally:
+        reset_tool_context(ctx_token)
 
 
 def test_ticket_api_approval_gate_rbac_and_audit(client):

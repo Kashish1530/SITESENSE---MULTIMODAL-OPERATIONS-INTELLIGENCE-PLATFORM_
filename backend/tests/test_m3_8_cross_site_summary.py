@@ -195,20 +195,26 @@ def test_cross_site_summary_over_20_inspections_matches_direct_db_queries(client
 
 def test_cross_site_agent_tool_registered_and_validates_args(monkeypatch):
     """3.8: Agent tool `summarize_cross_site` is registered and rejects out-of-range limits."""
+    from agentic.security import ToolContext, reset_tool_context, set_tool_context
+
     assert "summarize_cross_site" in registry.list_tool_names()
-    bad = registry.execute("summarize_cross_site", {"limit_inspections": 0})
-    assert bad["success"] is False
+    ctx_token = set_tool_context(ToolContext.create("test-admin", "admin", all_sites=True))
+    try:
+        bad = registry.execute("summarize_cross_site", {"limit_inspections": 0})
+        assert bad["success"] is False
 
-    import genai.summarisation.cross_site_summary as css_mod
+        import genai.summarisation.cross_site_summary as css_mod
 
-    monkeypatch.setattr(
-        css_mod,
-        "generate_cross_site_summary",
-        lambda limit_inspections=20: {"success": True, "inspections_analyzed": limit_inspections},
-    )
-    ok = registry.execute("summarize_cross_site", {"limit_inspections": 20})
-    assert ok["success"] is True
-    assert ok["result"]["inspections_analyzed"] == 20
+        monkeypatch.setattr(
+            css_mod,
+            "generate_cross_site_summary",
+            lambda limit_inspections=20: {"success": True, "inspections_analyzed": limit_inspections},
+        )
+        ok = registry.execute("summarize_cross_site", {"limit_inspections": 20})
+        assert ok["success"] is True
+        assert ok["result"]["inspections_analyzed"] == 20
+    finally:
+        reset_tool_context(ctx_token)
 
 
 def test_standalone_generate_cross_site_summary_handles_missing_db_url(monkeypatch):

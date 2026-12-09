@@ -34,6 +34,8 @@ class AdminService:
         query = db.query(User)
         if role:
             query = query.filter(User.role == role.strip().lower())
+        else:
+            query = query.filter(User.role != "super_admin")
         if is_active is not None:
             query = query.filter(User.is_active == is_active)
 
@@ -199,7 +201,7 @@ class AdminService:
     @classmethod
     def get_system_stats(cls, db: Session) -> AdminStatsResponse:
         """Calculate system-wide platform statistics."""
-        total_users = db.query(User).count()
+        total_users = db.query(User).filter(User.role != "super_admin").count()
         total_sites = db.query(Site).count()
         total_inspections = db.query(Inspection).count()
         total_findings = db.query(Finding).count()

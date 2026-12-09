@@ -1,0 +1,294 @@
+"""Platform Super Admin API endpoints synced with PostgreSQL and Company Admin workspace."""
+
+from typing import List, Optional
+import uuid
+
+from fastapi import APIRouter, Depends, Query, status
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_db, require_super_admin
+from app.models.users_sites import User
+from app.schemas.platform import (
+    PlatformAdminSummary,
+    PlatformAuditEventResponse,
+    PlatformBootstrapResponse,
+    PlatformCompanyCreate,
+    PlatformCompanyRequestResponse,
+    PlatformCompanyResponse,
+    PlatformCompanyStatusUpdate,
+    PlatformCompanyUpdate,
+    PlatformInvitationItemResponse,
+    PlatformLoginRequest,
+    PlatformLoginResponse,
+    PlatformPublicConfigResponse,
+    PlatformRequestReminderInput,
+    PlatformRequestTransitionInput,
+    PlatformSettingsPayload,
+    PlatformSuperAdminCreate,
+    PlatformSuperAdminStatusUpdate,
+    PlatformSuperAdminUpdate,
+)
+from app.services.platform_service import PlatformService
+
+router = APIRouter()
+
+
+class PlatformLogoutInput(BaseModel):
+    refresh_token: Optional[str] = None
+
+
+@router.get(
+    "/public-config",
+    response_model=PlatformPublicConfigResponse,
+    summary="Get Public Platform Branding & Formatting Config",
+)
+def get_public_config(db: Session = Depends(get_db)) -> PlatformPublicConfigResponse:
+    """Return non-sensitive platform preferences saved by Super Admin."""
+    return PlatformService.get_public_config(db)
+
+
+@router.post(
+    "/auth/login",
+    response_model=PlatformLoginResponse,
+    summary="Platform Super Admin Login",
+)
+def platform_login(
+    payload: PlatformLoginRequest,
+    db: Session = Depends(get_db),
+) -> PlatformLoginResponse:
+    """Authenticate a persisted Super Admin account and return JWT credentials."""
+    return PlatformService.login(db, str(payload.email), payload.password)
+
+
+@router.post(
+    "/auth/logout",
+    summary="Platform Super Admin Logout",
+)
+def platform_logout(
+    payload: Optional[PlatformLogoutInput] = None,
+    admin_user: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Record platform logout audit trail and revoke refresh token if supplied."""
+    PlatformService.logout(
+        db,
+        admin_user,
+        refresh_token=payload.refresh_token if payload else None,
+    )
+    return {"success": True}
+
+
+@router.get(
+    "/bootstrap",
+    response_model=PlatformBootstrapResponse,
+    summary="Load Synchronized Platform Super Admin Workspace",
+)
+def get_platform_bootstrap(
+    admin_user: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> PlatformBootstrapResponse:
+    """Return live companies, requests, invitations, super admins, settings, and audit logs."""
+    return PlatformService.get_bootstrap(db, admin_user)
+
+
+@router.get(
+    "/companies",
+    response_model=List[PlatformCompanyResponse],
+    summary="List Registered Companies",
+)
+def list_companies(
+    _admin: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> List[PlatformCompanyResponse]:
+    return PlatformService.list_companies(db)
+
+
+@router.post(
+    "/companies",
+    response_model=PlatformCompanyResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create Company",
+)
+def create_company(
+    payload: PlatformCompanyCreate,
+    admin_user: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> PlatformCompanyResponse:
+    return PlatformService.create_company(db, payload, admin_user)
+
+
+@router.patch(
+    "/companies/{company_id}",
+    response_model=PlatformCompanyResponse,
+    summary="Update Company",
+)
+def update_company(
+    company_id: uuid.UUID,
+    payload: PlatformCompanyUpdate,
+    admin_user: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> PlatformCompanyResponse:
+    return PlatformService.update_company(db, company_id, payload, admin_user)
+
+
+@router.post(
+    "/companies/{company_id}/status",
+    response_model=PlatformCompanyResponse,
+    summary="Activate or Deactivate Company",
+)
+def update_company_status(
+    company_id: uuid.UUID,
+    payload: PlatformCompanyStatusUpdate,
+    admin_user: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> PlatformCompanyResponse:
+    return PlatformService.set_company_status(db, company_id, payload.status, admin_user)
+
+
+@router.get(
+    "/invitations",
+    response_model=List[PlatformInvitationItemResponse],
+    summary="List Issued Company Admin Invitations",
+)
+def list_invitations(
+    _admin: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> List[PlatformInvitationItemResponse]:
+    return PlatformService.list_invitations(db)
+
+
+@router.get(
+    "/requests",
+    response_model=List[PlatformCompanyRequestResponse],
+    summary="List Company Onboarding Requests",
+)
+def list_requests(
+    _admin: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> List[PlatformCompanyRequestResponse]:
+    return PlatformService.list_requests(db)
+
+
+@router.post(
+    "/requests/{request_id}/transition",
+    response_model=PlatformCompanyRequestResponse,
+    summary="Transition Company Request Status",
+)
+def transition_request(
+    request_id: str,
+    payload: PlatformRequestTransitionInput,
+    admin_user: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> PlatformCompanyRequestResponse:
+    return PlatformService.transition_request(db, request_id, payload, admin_user)
+
+
+@router.post(
+    "/requests/{request_id}/reminder",
+    response_model=PlatformCompanyRequestResponse,
+    summary="Record Follow-Up Reminder Milestone on Company Request",
+)
+def record_request_reminder(
+    request_id: str,
+    payload: PlatformRequestReminderInput,
+    admin_user: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> PlatformCompanyRequestResponse:
+    return PlatformService.record_request_reminder(
+        db, request_id, payload.milestoneDays, admin_user
+    )
+
+
+@router.get(
+    "/super-admins",
+    response_model=List[PlatformAdminSummary],
+    summary="List Platform Super Administrators",
+)
+def list_super_admins(
+    _admin: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> List[PlatformAdminSummary]:
+    return PlatformService.list_super_admins(db)
+
+
+@router.post(
+    "/super-admins",
+    response_model=PlatformAdminSummary,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create Platform Super Administrator",
+)
+def create_super_admin(
+    payload: PlatformSuperAdminCreate,
+    admin_user: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> PlatformAdminSummary:
+    return PlatformService.create_super_admin(db, payload, admin_user)
+
+
+@router.patch(
+    "/super-admins/{admin_id}",
+    response_model=PlatformAdminSummary,
+    summary="Edit Platform Super Administrator",
+)
+def update_super_admin(
+    admin_id: uuid.UUID,
+    payload: PlatformSuperAdminUpdate,
+    admin_user: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> PlatformAdminSummary:
+    return PlatformService.update_super_admin(db, admin_id, payload, admin_user)
+
+
+@router.post(
+    "/super-admins/{admin_id}/status",
+    response_model=PlatformAdminSummary,
+    summary="Activate or Deactivate Platform Super Administrator",
+)
+def update_super_admin_status(
+    admin_id: uuid.UUID,
+    payload: PlatformSuperAdminStatusUpdate,
+    admin_user: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> PlatformAdminSummary:
+    return PlatformService.set_super_admin_status(
+        db, admin_id, payload.isActive, admin_user
+    )
+
+
+@router.get(
+    "/settings",
+    response_model=PlatformSettingsPayload,
+    summary="Get Platform Governance Settings",
+)
+def get_platform_settings(
+    _admin: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> PlatformSettingsPayload:
+    return PlatformService.get_platform_settings(db)
+
+
+@router.put(
+    "/settings",
+    response_model=PlatformSettingsPayload,
+    summary="Update Platform Governance Settings",
+)
+def update_platform_settings(
+    payload: PlatformSettingsPayload,
+    admin_user: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> PlatformSettingsPayload:
+    return PlatformService.update_platform_settings(db, payload, admin_user)
+
+
+@router.get(
+    "/audit-logs",
+    response_model=List[PlatformAuditEventResponse],
+    summary="List Persisted Platform Audit Logs",
+)
+def list_platform_audit_logs(
+    limit: int = Query(100, ge=1, le=500),
+    _admin: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> List[PlatformAuditEventResponse]:
+    return PlatformService.list_audit_events(db, limit=limit)

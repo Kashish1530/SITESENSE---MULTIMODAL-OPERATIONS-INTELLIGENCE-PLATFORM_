@@ -1,5 +1,11 @@
-import { useState } from 'react'
-import { Bell, CheckCircle2, Lock, Shield } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Bell, CheckCircle2, Globe, Lock, RefreshCw, Shield } from 'lucide-react'
+import {
+  getAdminSettingsSyncApi,
+  getStoredAccessToken,
+  saveOrganizationSettingsApi,
+  type BackendPlatformGovernanceSummary,
+} from '../../api/client'
 
 type AdminSettingsState = {
   organizationName: string
@@ -30,13 +36,77 @@ export default function AdminSettings() {
     return DEFAULT_SETTINGS
   })
   const [savedMessage, setSavedMessage] = useState('')
+  const [errorMessage, setErrorMessage] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [syncing, setSyncing] = useState(false)
+  const [platformGovernance, setPlatformGovernance] =
+    useState<BackendPlatformGovernanceSummary | null>(null)
 
-  function handleSave(e: React.FormEvent) {
+  const syncFromBackend = async () => {
+    if (!getStoredAccessToken()) return
+    setSyncing(true)
+    try {
+      const synced = await getAdminSettingsSyncApi()
+      setPlatformGovernance(synced.platform_settings)
+      const org = synced.organization_settings
+      if (org) {
+        const nextForm: AdminSettingsState = {
+          organizationName: org.organization_name,
+          defaultReviewThreshold: org.default_review_threshold,
+          requireDualApprovalHighRisk: org.require_dual_approval_high_risk,
+          emailAlertsForCriticalHazards: org.email_alerts_for_critical_hazards,
+          auditRetentionDays: org.audit_retention_days,
+        }
+        setForm(nextForm)
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(nextForm))
+        } catch {
+          // ignore storage errors
+        }
+      }
+    } catch {
+      // Keep local state if backend sync fails
+    } finally {
+      setSyncing(false)
+    }
+  }
+
+  useEffect(() => {
+    void syncFromBackend()
+    const onAuthSynced = () => {
+      void syncFromBackend()
+    }
+    window.addEventListener('sitesense-auth-synced', onAuthSynced)
+    return () => window.removeEventListener('sitesense-auth-synced', onAuthSynced)
+  }, [])
+
+  async function handleSave(e: React.FormEvent) {
     e.preventDefault()
+    setSavedMessage('')
+    setErrorMessage('')
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(form))
     } catch {
       // ignore storage errors
+    }
+    if (getStoredAccessToken()) {
+      setSaving(true)
+      try {
+        const synced = await saveOrganizationSettingsApi({
+          organization_name: form.organizationName,
+          default_review_threshold: form.defaultReviewThreshold,
+          require_dual_approval_high_risk: form.requireDualApprovalHighRisk,
+          email_alerts_for_critical_hazards: form.emailAlertsForCriticalHazards,
+          audit_retention_days: form.auditRetentionDays,
+        })
+        setPlatformGovernance(synced.platform_settings)
+        setSavedMessage('Organization settings saved to PostgreSQL.')
+      } catch (err: any) {
+        setErrorMessage(err?.message || 'Unable to persist organization settings.')
+      } finally {
+        setSaving(false)
+      }
+      return
     }
     setSavedMessage('Organization settings saved successfully.')
   }
@@ -48,6 +118,58 @@ export default function AdminSettings() {
           <CheckCircle2 className="h-4 w-4" />
           {savedMessage}
         </div>
+      )}
+      {errorMessage && (
+        <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700">
+          {errorMessage}
+        </div>
+      )}
+
+      {platformGovernance && (
+        <section className="rounded-2xl border border-indigo-100 bg-gradient-to-br from-white to-indigo-50/40 p-6 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Globe className="h-4 w-4 text-indigo-600" />
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Platform Governance (Synced from Super Admin)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Global defaults configured in Super Admin Platform Settings and stored in PostgreSQL
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void syncFromBackend()}
+              disabled={syncing}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 disabled:opacity-60"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
+              Refresh Sync
+            </button>
+          </div>
+          <dl className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-3">
+              <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Platform Name</dt>
+              <dd className="mt-1 text-sm font-bold text-slate-900">{platformGovernance.platform_name}</dd>
+            </div>
+            <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-3">
+              <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Admin Invite Validity</dt>
+              <dd className="mt-1 text-sm font-bold text-slate-900">
+                {platformGovernance.company_admin_invitation_validity_days} days
+              </dd>
+            </div>
+            <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-3">
+              <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Date Format</dt>
+              <dd className="mt-1 text-sm font-bold text-slate-900">{platformGovernance.date_format}</dd>
+            </div>
+            <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-3">
+              <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Dashboard Density</dt>
+              <dd className="mt-1 text-sm font-bold text-slate-900">{platformGovernance.dashboard_density}</dd>
+            </div>
+          </dl>
+        </section>
       )}
 
       <form onSubmit={handleSave} className="grid gap-6 lg:grid-cols-2">
@@ -152,9 +274,10 @@ export default function AdminSettings() {
           <div className="flex justify-end pt-2">
             <button
               type="submit"
-              className="rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:opacity-95"
+              disabled={saving}
+              className="rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:opacity-95 disabled:opacity-60"
             >
-              Save Settings
+              {saving ? 'Saving...' : 'Save Settings'}
             </button>
           </div>
         </div>

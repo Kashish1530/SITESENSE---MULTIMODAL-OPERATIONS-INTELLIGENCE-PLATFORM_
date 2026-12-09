@@ -43,6 +43,12 @@ class AuthService:
                 detail={"field": "credentials"},
             )
 
+        if (user.role or "").lower() == "super_admin":
+            raise UnauthorizedError(
+                message="Use the Platform Super Admin portal to sign in with this account.",
+                detail={"field": "credentials"},
+            )
+
         if not verify_password(password, user.password_hash):
             logger.warning(f"Failed login attempt: incorrect password for user '{email}'")
             raise UnauthorizedError(

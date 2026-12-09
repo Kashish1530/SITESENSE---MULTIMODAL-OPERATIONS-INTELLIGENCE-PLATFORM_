@@ -11,6 +11,7 @@ from app.api.v1.endpoints import (
     media,
     modules,
     notifications,
+    platform,
     policies,  # harsh changes
     reports,
     reviews,
@@ -46,6 +47,7 @@ api_router.include_router(reports.router, prefix="/reports", tags=["Inspection R
 api_router.include_router(notifications.router, prefix="/notifications", tags=["Notifications"])
 api_router.include_router(traces.router, prefix="/traces", tags=["End-to-End Tracing"])
 api_router.include_router(admin.router, prefix="/admin", tags=["Admin & System Audit"])
+api_router.include_router(platform.router, prefix="/platform", tags=["Platform Super Admin"])
 
 # Domain & Orchestration Engines
 api_router.include_router(rules.router, prefix="/rules", tags=["Compliance Rules"])

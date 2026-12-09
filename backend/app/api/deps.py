@@ -86,14 +86,16 @@ def get_download_user(
 class RoleChecker:
     """Callable dependency to enforce Role-Based Access Control (RBAC)."""
 
-    def __init__(self, allowed_roles: List[str]):
+    def __init__(self, allowed_roles: List[str], *, allow_admin_override: bool = True):
         self.allowed_roles = [r.lower() for r in allowed_roles]
+        self.allow_admin_override = allow_admin_override
 
     def __call__(self, current_user: User = Depends(get_current_user)) -> User:
         user_role = (current_user.role or "").lower()
 
-        # Admin role possesses universal superuser access
-        if user_role == "admin" or user_role in self.allowed_roles:
+        if user_role in self.allowed_roles:
+            return current_user
+        if self.allow_admin_override and user_role in ("admin", "super_admin"):
             return current_user
 
         raise ForbiddenError(
@@ -106,6 +108,7 @@ class RoleChecker:
 
 
 # Role-specific dependency shortcuts
+require_super_admin = RoleChecker(["super_admin"], allow_admin_override=False)
 require_admin = RoleChecker(["admin"])
 require_manager = RoleChecker(["admin", "manager"])
 require_policy_uploader = RoleChecker(["admin", "manager", "reviewer", "supervisor"])

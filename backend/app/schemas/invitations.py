@@ -11,6 +11,15 @@ class InvitationCreate(BaseModel):
         default=None,
         description="Optional initial site assignment for the invited Company Admin",
     )
+    company_id: Optional[uuid.UUID] = Field(
+        default=None,
+        description="Optional owning company UUID from Platform Companies",
+    )
+    company_name: Optional[str] = Field(
+        default=None,
+        max_length=255,
+        description="Optional owning company display name",
+    )
     validity_days: Optional[int] = Field(
         default=None,
         ge=1,

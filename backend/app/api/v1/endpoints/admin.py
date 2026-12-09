@@ -6,12 +6,15 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user, get_db, require_admin, require_manager
 from app.models.users_sites import User
 from app.schemas.admin import (
+    AdminCompanyResponse,
+    AdminSettingsSyncResponse,
     AdminStatsResponse,
     AdminUserCreate,
     AdminUserResponse,
     AdminUserUpdate,
     AuditLogResponse,
     ManagementDashboardResponse,
+    OrganizationSettingsPayload,
 )
 from app.schemas.common import PaginatedResponse
 from app.services.admin_service import AdminService
@@ -214,3 +217,49 @@ def clear_cache_entries(
 
     cache_manager.clear()
     return {"cleared": True, "metrics": cache_manager.get_metrics_report()}
+
+
+@router.get(
+    "/companies",
+    response_model=List[AdminCompanyResponse],
+    summary="List Registered Companies (Synced from Platform Super Admin)",
+)
+def list_admin_companies(
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> List[AdminCompanyResponse]:
+    """Return all registered organizations managed by Super Admins with site counts."""
+    from app.services.platform_service import PlatformService
+
+    return PlatformService.list_admin_companies(db)
+
+
+@router.get(
+    "/settings",
+    response_model=AdminSettingsSyncResponse,
+    summary="Get Synced Platform Governance & Organization Settings (Admin Only)",
+)
+def get_admin_settings(
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> AdminSettingsSyncResponse:
+    """Return both Super Admin platform settings and persisted organization settings."""
+    from app.services.platform_service import PlatformService
+
+    return PlatformService.get_admin_settings_sync(db)
+
+
+@router.put(
+    "/settings",
+    response_model=AdminSettingsSyncResponse,
+    summary="Save Organization Governance Settings (Admin Only)",
+)
+def update_admin_settings(
+    payload: OrganizationSettingsPayload,
+    admin_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> AdminSettingsSyncResponse:
+    """Persist Company Admin organization settings to PostgreSQL and record audit log."""
+    from app.services.platform_service import PlatformService
+
+    return PlatformService.update_organization_settings(db, payload, admin_user)

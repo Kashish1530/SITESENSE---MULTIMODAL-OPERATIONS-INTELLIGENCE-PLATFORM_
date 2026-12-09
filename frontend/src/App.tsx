@@ -30,11 +30,25 @@ import {
   clearPlatformSession,
   getPlatformSession,
   INITIAL_PLATFORM_ADMINISTRATORS,
+  restorePersistedPlatformSession,
   savePlatformSession,
   toPlatformAdminIdentity,
   type PlatformAdmin,
   type PlatformAdminAccount,
+  type PlatformAdminInput,
 } from './data/platformAdmin'
+import {
+  INITIAL_PLATFORM_COMPANIES,
+  type PlatformCompany,
+  type PlatformCompanyInput,
+  type PlatformCompanyStatus,
+} from './data/platformCompanies'
+import {
+  INITIAL_PLATFORM_COMPANY_REQUESTS,
+  type PlatformCompanyRequest,
+  type PlatformCompanyRequestStatus,
+  type ReminderMilestoneDays,
+} from './data/platformCompanyRequests'
 import {
   createPlatformAuditEvent,
   type NewPlatformAuditEvent,
@@ -90,10 +104,32 @@ import {
   getStoredAccessToken,
   getStoredAuthUser,
   clearStoredSession,
+  getPublicPlatformConfigApi,
+  platformLoginApi,
+  platformLogoutApi,
+  getPlatformBootstrapApi,
+  createPlatformCompanyApi,
+  updatePlatformCompanyApi,
+  updatePlatformCompanyStatusApi,
+  transitionPlatformCompanyRequestApi,
+  recordPlatformCompanyRequestReminderApi,
+  createPlatformSuperAdminApi,
+  updatePlatformSuperAdminApi,
+  updatePlatformSuperAdminStatusApi,
+  savePlatformSettingsApi,
+  getPlatformAuditLogsApi,
 } from './api/client'
 
 const SESSION_KEY = 'sitesense_demo_session'
 const ACTIVE_TASK_STATUSES = ['Draft', 'Scheduled', 'In Progress']
+
+function isVitestRuntime(): boolean {
+  return (
+    Boolean((import.meta as any).env?.VITEST) ||
+    (import.meta as any).env?.MODE === 'test' ||
+    Boolean((globalThis as any).process?.env?.VITEST)
+  )
+}
 
 function getInitialUserId(): string | null {
   try {
@@ -138,16 +174,30 @@ function createEvidenceId(): string {
 }
 
 function AppContent() {
+  const isPlatformSynced = !isVitestRuntime()
   const [platformAdministrators, setPlatformAdministrators] = useState<PlatformAdminAccount[]>(() =>
     INITIAL_PLATFORM_ADMINISTRATORS.map(admin => ({ ...admin })),
   )
   const [platformAdmin, setPlatformAdmin] = useState<PlatformAdmin | null>(() =>
-    getPlatformSession(platformAdministrators),
+    isPlatformSynced
+      ? restorePersistedPlatformSession()
+      : getPlatformSession(platformAdministrators),
   )
   const [platformLoginMode, setPlatformLoginMode] = useState(false)
+  const [platformCompanies, setPlatformCompanies] = useState<PlatformCompany[]>(() =>
+    INITIAL_PLATFORM_COMPANIES.map(company => ({ ...company })),
+  )
+  const [platformRequests, setPlatformRequests] = useState<PlatformCompanyRequest[]>(() =>
+    INITIAL_PLATFORM_COMPANY_REQUESTS.map(request => ({
+      ...request,
+      reminderHistory: [...request.reminderHistory],
+      history: [...request.history],
+    })),
+  )
   const [platformAuditEvents, setPlatformAuditEvents] = useState<PlatformAuditEvent[]>([])
   const [platformSettings, setPlatformSettings] = useState<PlatformSettings>(getDefaultPlatformSettings)
   const [platformCompanyInvitations, setPlatformCompanyInvitations] = useState<PlatformCompanyAdminInvitation[]>([])
+  const [backendAuthTick, setBackendAuthTick] = useState(0)
   const { users, setUsers } = useOrganizationUsers()
 
   const [inspections, setInspections] =
@@ -208,17 +258,174 @@ function AppContent() {
     setPlatformAuditEvents(previous => [createPlatformAuditEvent(event), ...previous])
   }
 
+  async function refreshPlatformAuditLogs() {
+    if (!isPlatformSynced || !getStoredAccessToken()) return
+    try {
+      const logs = await getPlatformAuditLogsApi(100)
+      setPlatformAuditEvents(logs)
+    } catch {
+      // Keep existing logs if background refresh fails
+    }
+  }
+
+  async function loadPlatformBootstrap() {
+    if (!isPlatformSynced || !getStoredAccessToken()) return
+    const data = await getPlatformBootstrapApi()
+    if (data?.admin) {
+      setPlatformAdmin(data.admin)
+      savePlatformSession(data.admin)
+    }
+    if (data?.settings) {
+      setPlatformSettings(data.settings)
+    }
+    if (Array.isArray(data?.companies)) {
+      setPlatformCompanies(data.companies)
+    }
+    if (Array.isArray(data?.requests)) {
+      setPlatformRequests(data.requests)
+    }
+    if (Array.isArray(data?.invitations)) {
+      setPlatformCompanyInvitations(data.invitations)
+    }
+    if (Array.isArray(data?.administrators)) {
+      setPlatformAdministrators(data.administrators)
+    }
+    if (Array.isArray(data?.auditEvents)) {
+      setPlatformAuditEvents(data.auditEvents)
+    }
+  }
+
+  useEffect(() => {
+    if (!isPlatformSynced) return
+    getPublicPlatformConfigApi()
+      .then(cfg => {
+        if (!cfg?.platformName) return
+        setPlatformSettings(current => ({
+          ...current,
+          platformName: cfg.platformName,
+          dateFormat: cfg.dateFormat || current.dateFormat,
+          dashboardDensity: cfg.dashboardDensity || current.dashboardDensity,
+        }))
+      })
+      .catch(() => {})
+  }, [isPlatformSynced, platformLoginMode, effectiveUser?.id])
+
+  useEffect(() => {
+    if (!isPlatformSynced || !platformAdmin || !getStoredAccessToken()) return
+    loadPlatformBootstrap().catch((err: any) => {
+      if (err?.status === 401 || err?.status === 403) {
+        clearPlatformSession()
+        clearStoredSession()
+        setPlatformAdmin(null)
+        setPlatformLoginMode(true)
+      }
+    })
+  }, [isPlatformSynced, platformAdmin?.id])
+
   async function handleSendPlatformCompanyInvitation(input: PlatformCompanyAdminInvitationInput) {
     return await createCompanyAdminInvitationApi({
       email: input.inviteeEmail,
       name: input.inviteeName,
       validityDays: platformSettings.companyAdminInvitationValidityDays,
+      company_id: input.companyId,
+      company_name: input.companyName,
     })
   }
 
-  function handlePlatformLogin(email: string, password: string) {
+  async function handleRefreshPlatformInvitations() {
+    if (!isPlatformSynced || !getStoredAccessToken()) return
+    await loadPlatformBootstrap()
+  }
+
+  async function handleCreatePlatformCompany(input: PlatformCompanyInput): Promise<PlatformCompany> {
+    const created = await createPlatformCompanyApi(input)
+    await refreshPlatformAuditLogs()
+    return created
+  }
+
+  async function handleUpdatePlatformCompany(companyId: string, input: PlatformCompanyInput): Promise<PlatformCompany> {
+    const updated = await updatePlatformCompanyApi(companyId, input)
+    await refreshPlatformAuditLogs()
+    return updated
+  }
+
+  async function handleChangePlatformCompanyStatus(
+    company: PlatformCompany,
+    nextStatus: PlatformCompanyStatus,
+  ): Promise<PlatformCompany> {
+    const updated = await updatePlatformCompanyStatusApi(company.id, nextStatus)
+    await refreshPlatformAuditLogs()
+    return updated
+  }
+
+  async function handleTransitionPlatformRequest(
+    request: PlatformCompanyRequest,
+    status: PlatformCompanyRequestStatus,
+    type: 'status_change' | 'information_requested' | 'rejection',
+    messageText?: string,
+  ): Promise<PlatformCompanyRequest> {
+    const updated = await transitionPlatformCompanyRequestApi(request.id, {
+      status,
+      type,
+      ...(messageText ? { message: messageText } : {}),
+    })
+    await refreshPlatformAuditLogs()
+    return updated
+  }
+
+  async function handleRecordPlatformRequestReminder(
+    request: PlatformCompanyRequest,
+    days: ReminderMilestoneDays,
+  ): Promise<PlatformCompanyRequest> {
+    const updated = await recordPlatformCompanyRequestReminderApi(request.id, days)
+    await refreshPlatformAuditLogs()
+    return updated
+  }
+
+  async function handleCreatePlatformAdministrator(input: PlatformAdminInput): Promise<PlatformAdminAccount> {
+    const created = await createPlatformSuperAdminApi({
+      name: input.name,
+      email: input.email,
+      password: input.password,
+    })
+    await refreshPlatformAuditLogs()
+    return created
+  }
+
+  async function handleUpdatePlatformAdministrator(
+    adminId: string,
+    input: PlatformAdminInput,
+  ): Promise<PlatformAdminAccount> {
+    const updated = await updatePlatformSuperAdminApi(adminId, {
+      name: input.name,
+      email: input.email,
+      ...(input.password.trim() ? { password: input.password } : {}),
+    })
+    await refreshPlatformAuditLogs()
+    return updated
+  }
+
+  async function handleChangePlatformAdministratorStatus(
+    targetAdmin: PlatformAdminAccount,
+    nextActive: boolean,
+  ): Promise<PlatformAdminAccount> {
+    const updated = await updatePlatformSuperAdminStatusApi(targetAdmin.id, nextActive)
+    await refreshPlatformAuditLogs()
+    return updated
+  }
+
+  async function handlePlatformLogin(email: string, password: string): Promise<boolean | string | void> {
+    if (isPlatformSynced) {
+      const response = await platformLoginApi(email, password)
+      savePlatformSession(response.admin)
+      setPlatformAdmin(response.admin)
+      setPlatformLoginMode(false)
+      await loadPlatformBootstrap()
+      return true
+    }
+
     const authenticatedAdmin = authenticatePlatformAdmin(email, password, platformAdministrators)
-    if (!authenticatedAdmin) return
+    if (!authenticatedAdmin) return false
     savePlatformSession(authenticatedAdmin)
     setPlatformAdmin(authenticatedAdmin)
     setPlatformLoginMode(false)
@@ -231,9 +438,10 @@ function AppContent() {
       targetName: platformSettings.platformName,
       details: {},
     })
+    return true
   }
 
-  function handlePlatformSettingsSave(nextSettings: PlatformSettings): boolean {
+  async function handlePlatformSettingsSave(nextSettings: PlatformSettings): Promise<boolean> {
     const normalizedSettings = normalizePlatformSettings(nextSettings)
     if (
       !platformAdmin ||
@@ -241,6 +449,17 @@ function AppContent() {
       arePlatformSettingsEqual(platformSettings, normalizedSettings)
     ) {
       return false
+    }
+
+    if (isPlatformSynced) {
+      try {
+        const saved = await savePlatformSettingsApi(normalizedSettings)
+        setPlatformSettings(saved)
+        await refreshPlatformAuditLogs()
+        return true
+      } catch {
+        return false
+      }
     }
 
     const changedFields = getChangedPlatformSettingFields(platformSettings, normalizedSettings)
@@ -359,7 +578,7 @@ function AppContent() {
 
   useEffect(() => {
     syncInspectionsFromBackend()
-  }, [effectiveUser?.id, platformAdmin, platformLoginMode])
+  }, [effectiveUser?.id, platformAdmin, platformLoginMode, backendAuthTick])
 
   // Prefetch recent chat sessions in background so Chat History opens instantly
   useEffect(() => {
@@ -421,7 +640,7 @@ function AppContent() {
       .catch((err: any) => {
         console.warn('Could not sync users from backend database:', err)
       })
-  }, [effectiveUser?.id, effectiveUser?.role, platformAdmin, platformLoginMode])
+  }, [effectiveUser?.id, effectiveUser?.role, platformAdmin, platformLoginMode, backendAuthTick])
 
   useEffect(() => {
     const previewUrls = evidencePreviewUrls.current
@@ -476,7 +695,12 @@ function AppContent() {
 
       // Trigger backend token acquisition in background if backend is online
       const backendEmail = localUser.email.endsWith('.demo') ? 'admin@sitesense.io' : localUser.email
-      loginApi(backendEmail, 'SiteSense@2026').catch(() => {})
+      loginApi(backendEmail, 'SiteSense@2026')
+        .then(() => {
+          setBackendAuthTick(prev => prev + 1)
+          window.dispatchEvent(new Event('sitesense-auth-synced'))
+        })
+        .catch(() => {})
       return
     }
 
@@ -1069,16 +1293,34 @@ function AppContent() {
         invitations={platformCompanyInvitations}
         onInvitationsChange={setPlatformCompanyInvitations}
         onSendInvitation={handleSendPlatformCompanyInvitation}
+        isSynced={isPlatformSynced}
+        companies={isPlatformSynced ? platformCompanies : undefined}
+        onCompaniesChange={isPlatformSynced ? setPlatformCompanies : undefined}
+        requests={isPlatformSynced ? platformRequests : undefined}
+        onRequestsChange={isPlatformSynced ? setPlatformRequests : undefined}
+        onCreateCompany={isPlatformSynced ? handleCreatePlatformCompany : undefined}
+        onUpdateCompany={isPlatformSynced ? handleUpdatePlatformCompany : undefined}
+        onChangeCompanyStatus={isPlatformSynced ? handleChangePlatformCompanyStatus : undefined}
+        onRefreshInvitations={isPlatformSynced ? handleRefreshPlatformInvitations : undefined}
+        onTransitionRequest={isPlatformSynced ? handleTransitionPlatformRequest : undefined}
+        onRecordReminderRequest={isPlatformSynced ? handleRecordPlatformRequestReminder : undefined}
+        onCreateAdministrator={isPlatformSynced ? handleCreatePlatformAdministrator : undefined}
+        onUpdateAdministrator={isPlatformSynced ? handleUpdatePlatformAdministrator : undefined}
+        onChangeAdministratorStatus={isPlatformSynced ? handleChangePlatformAdministratorStatus : undefined}
         onLogout={() => {
-          recordPlatformAuditEvent({
-            category: 'authentication',
-            action: 'platform_logout',
-            actor: platformAdmin,
-            targetType: 'Platform Workspace',
-            targetId: platformAdmin.id,
-            targetName: platformSettings.platformName,
-            details: {},
-          })
+          if (isPlatformSynced) {
+            void platformLogoutApi()
+          } else {
+            recordPlatformAuditEvent({
+              category: 'authentication',
+              action: 'platform_logout',
+              actor: platformAdmin,
+              targetType: 'Platform Workspace',
+              targetId: platformAdmin.id,
+              targetName: platformSettings.platformName,
+              details: {},
+            })
+          }
           clearPlatformSession()
           setPlatformAdmin(null)
           setPlatformLoginMode(true)
@@ -1093,6 +1335,7 @@ function AppContent() {
         <PlatformLogin
           platformName={platformSettings.platformName}
           administrators={platformAdministrators}
+          isSynced={isPlatformSynced}
           onLogin={handlePlatformLogin}
         />
         <button

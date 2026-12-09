@@ -42,6 +42,8 @@ def create_invitation(
         name=payload.name,
         created_by=admin_user,
         site_id=payload.site_id,
+        company_id=payload.company_id,
+        company_name=payload.company_name,
         validity_days=payload.validity_days,
     )
 

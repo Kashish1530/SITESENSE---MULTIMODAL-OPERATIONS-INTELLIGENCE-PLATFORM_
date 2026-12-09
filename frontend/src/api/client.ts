@@ -1600,6 +1600,8 @@ export async function createCompanyAdminInvitationApi(input: {
   email: string
   name: string
   site_id?: string
+  company_id?: string
+  company_name?: string
   validityDays?: number
 }): Promise<CompanyAdminInvitationDelivery> {
   const data = await apiFetch<{
@@ -1615,6 +1617,8 @@ export async function createCompanyAdminInvitationApi(input: {
       email: input.email.trim(),
       name: input.name.trim(),
       ...(input.site_id ? { site_id: input.site_id } : {}),
+      ...(input.company_id ? { company_id: input.company_id } : {}),
+      ...(input.company_name ? { company_name: input.company_name } : {}),
       ...(Number.isInteger(input.validityDays) ? { validity_days: input.validityDays } : {}),
     }),
   })
@@ -1692,4 +1696,265 @@ export async function getAdminAuditLogsApi(params?: {
     items: Array.isArray(data?.items) ? data.items : (Array.isArray(data) ? data : []),
     total: typeof data?.total === 'number' ? data.total : (Array.isArray(data) ? data.length : 0),
   }
+}
+
+// ==========================================
+// PLATFORM SUPER ADMIN & ADMIN SYNC API
+// ==========================================
+
+export interface BackendAdminCompany {
+  id: string
+  name: string
+  code: string
+  industry: string
+  contact_person?: string | null
+  contact_email?: string | null
+  contact_phone?: string | null
+  address?: string | null
+  is_active: boolean
+  site_count: number
+  active_site_count: number
+  created_at?: string | null
+  updated_at?: string | null
+}
+
+export interface BackendOrganizationSettings {
+  organization_name: string
+  default_review_threshold: number
+  require_dual_approval_high_risk: boolean
+  email_alerts_for_critical_hazards: boolean
+  audit_retention_days: number
+}
+
+export interface BackendPlatformGovernanceSummary {
+  platform_name: string
+  company_admin_invitation_validity_days: number
+  date_format: 'DD/MM/YYYY' | 'MM/DD/YYYY' | 'YYYY-MM-DD'
+  dashboard_density: 'Comfortable' | 'Compact'
+  notifications: {
+    platformActivity: boolean
+    companyRequests: boolean
+    superAdminActivity: boolean
+  }
+  updated_at?: string | null
+}
+
+export interface BackendAdminSettingsSync {
+  platform_settings: BackendPlatformGovernanceSummary
+  organization_settings: BackendOrganizationSettings
+}
+
+export async function getAdminCompaniesApi(): Promise<BackendAdminCompany[]> {
+  const data = await apiFetch<BackendAdminCompany[]>('/admin/companies')
+  return Array.isArray(data) ? data : []
+}
+
+export async function getAdminSettingsSyncApi(): Promise<BackendAdminSettingsSync> {
+  return await apiFetch<BackendAdminSettingsSync>('/admin/settings')
+}
+
+export async function saveOrganizationSettingsApi(
+  payload: BackendOrganizationSettings,
+): Promise<BackendAdminSettingsSync> {
+  return await apiFetch<BackendAdminSettingsSync>('/admin/settings', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function getPublicPlatformConfigApi(): Promise<{
+  platformName: string
+  dateFormat: 'DD/MM/YYYY' | 'MM/DD/YYYY' | 'YYYY-MM-DD'
+  dashboardDensity: 'Comfortable' | 'Compact'
+}> {
+  return await apiFetch('/platform/public-config')
+}
+
+export async function platformLoginApi(email: string, password: string): Promise<{
+  token: string
+  refresh_token: string
+  admin: {
+    id: string
+    name: string
+    email: string
+    role: 'super_admin'
+    isActive: boolean
+    isOwner: boolean
+  }
+}> {
+  const data = await apiFetch<{
+    token: string
+    access_token: string
+    refresh_token: string
+    admin: {
+      id: string
+      name: string
+      email: string
+      role: 'super_admin'
+      isActive: boolean
+      isOwner: boolean
+    }
+  }>('/platform/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ email: email.trim(), password }),
+  })
+
+  setStoredSession(data.token, data.refresh_token, {
+    id: data.admin.id,
+    employeeId: data.admin.id,
+    name: data.admin.name,
+    email: data.admin.email,
+    password: '',
+    role: 'admin',
+    siteId: null,
+    supervisorId: null,
+    managerId: null,
+    isActive: data.admin.isActive,
+  })
+  return {
+    token: data.token,
+    refresh_token: data.refresh_token,
+    admin: data.admin,
+  }
+}
+
+export async function platformLogoutApi(): Promise<void> {
+  const refresh = getStoredRefreshToken()
+  try {
+    await apiFetch('/platform/auth/logout', {
+      method: 'POST',
+      body: JSON.stringify({ refresh_token: refresh }),
+    })
+  } catch {
+    // ignore network failure during logout cleanup
+  } finally {
+    clearStoredSession()
+  }
+}
+
+export async function getPlatformBootstrapApi(): Promise<any> {
+  return await apiFetch<any>('/platform/bootstrap')
+}
+
+export async function createPlatformCompanyApi(payload: {
+  name: string
+  code: string
+  contactPerson: string
+  contactEmail: string
+  contactPhone?: string
+  address?: string
+}): Promise<any> {
+  return await apiFetch<any>('/platform/companies', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function updatePlatformCompanyApi(
+  companyId: string,
+  payload: {
+    name?: string
+    code?: string
+    contactPerson?: string
+    contactEmail?: string
+    contactPhone?: string
+    address?: string
+  },
+): Promise<any> {
+  return await apiFetch<any>(`/platform/companies/${encodeURIComponent(companyId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function updatePlatformCompanyStatusApi(
+  companyId: string,
+  status: 'Active' | 'Inactive',
+): Promise<any> {
+  return await apiFetch<any>(`/platform/companies/${encodeURIComponent(companyId)}/status`, {
+    method: 'POST',
+    body: JSON.stringify({ status }),
+  })
+}
+
+export async function transitionPlatformCompanyRequestApi(
+  requestId: string,
+  payload: {
+    status: string
+    type: 'status_change' | 'information_requested' | 'rejection'
+    message?: string
+    internalReviewNotes?: string
+  },
+): Promise<any> {
+  return await apiFetch<any>(`/platform/requests/${encodeURIComponent(requestId)}/transition`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function recordPlatformCompanyRequestReminderApi(
+  requestId: string,
+  milestoneDays: 7 | 14 | 21,
+): Promise<any> {
+  return await apiFetch<any>(`/platform/requests/${encodeURIComponent(requestId)}/reminder`, {
+    method: 'POST',
+    body: JSON.stringify({ milestoneDays }),
+  })
+}
+
+export async function createPlatformSuperAdminApi(payload: {
+  name: string
+  email: string
+  password: string
+}): Promise<any> {
+  return await apiFetch<any>('/platform/super-admins', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function updatePlatformSuperAdminApi(
+  adminId: string,
+  payload: {
+    name?: string
+    email?: string
+    password?: string
+  },
+): Promise<any> {
+  return await apiFetch<any>(`/platform/super-admins/${encodeURIComponent(adminId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function updatePlatformSuperAdminStatusApi(
+  adminId: string,
+  isActive: boolean,
+): Promise<any> {
+  return await apiFetch<any>(`/platform/super-admins/${encodeURIComponent(adminId)}/status`, {
+    method: 'POST',
+    body: JSON.stringify({ isActive }),
+  })
+}
+
+export async function savePlatformSettingsApi(payload: {
+  platformName: string
+  companyAdminInvitationValidityDays: number
+  dateFormat: string
+  dashboardDensity: string
+  notifications: {
+    platformActivity: boolean
+    companyRequests: boolean
+    superAdminActivity: boolean
+  }
+}): Promise<any> {
+  return await apiFetch<any>('/platform/settings', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function getPlatformAuditLogsApi(limit: number = 100): Promise<any[]> {
+  const data = await apiFetch<any[]>(`/platform/audit-logs?limit=${limit}`)
+  return Array.isArray(data) ? data : []
 }

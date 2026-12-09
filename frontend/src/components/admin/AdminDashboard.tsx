@@ -21,14 +21,18 @@ import {
 } from 'lucide-react'
 import {
   getAdminAuditLogsApi,
+  getAdminCompaniesApi,
+  getAdminSettingsSyncApi,
   getAdminStatsApi,
   getHealthApi,
   getPoliciesApi,
   getRulesApi,
   getSitesApi,
   getStoredAccessToken,
+  type BackendAdminCompany,
   type BackendAuditLogEntry,
   type BackendHealthStatus,
+  type BackendPlatformGovernanceSummary,
 } from '../../api/client'
 import type { DemoUser } from '../../data/users'
 import type { InspectionRecord } from '../../inspections/types'
@@ -60,9 +64,11 @@ function formatRelativeTime(iso?: string | null): string {
 function formatAuditTitle(entry: BackendAuditLogEntry): string {
   const details = entry.details || {}
   const target =
-    details.email ||
-    details.title ||
+    details.targetName ||
     details.name ||
+    details.email ||
+    details.code ||
+    details.title ||
     details.site_name ||
     entry.entity_id ||
     entry.entity_type
@@ -79,6 +85,25 @@ function formatAuditTitle(entry: BackendAuditLogEntry): string {
     approve_ticket: 'Ticket approved',
     create_invitation: 'Admin invitation sent',
     accept_invitation: 'Account setup completed',
+    company_created: 'Company registered',
+    company_edited: 'Company updated',
+    company_deactivated: 'Company deactivated',
+    company_reactivated: 'Company reactivated',
+    company_admin_invitation_created: 'Company Admin invited',
+    company_admin_invitation_resent: 'Company Admin invite resent',
+    request_approved: 'Company request approved',
+    request_rejected: 'Company request rejected',
+    request_marked_under_review: 'Company request under review',
+    request_more_information: 'Company request info requested',
+    request_closed: 'Company request closed',
+    administrator_added: 'Super Admin added',
+    administrator_edited: 'Super Admin updated',
+    administrator_deactivated: 'Super Admin deactivated',
+    administrator_reactivated: 'Super Admin reactivated',
+    platform_settings_updated: 'Platform settings updated',
+    organization_settings_updated: 'Organization settings updated',
+    platform_login: 'Super Admin signed in',
+    platform_logout: 'Super Admin signed out',
   }
   const prefix =
     actionMap[entry.action] ||
@@ -229,31 +254,47 @@ export default function AdminDashboard({
   const [rulesCount, setRulesCount] = useState<number>(0)
   const [health, setHealth] = useState<BackendHealthStatus | null>(null)
   const [auditLogs, setAuditLogs] = useState<BackendAuditLogEntry[]>([])
+  const [companies, setCompanies] = useState<BackendAdminCompany[]>([])
+  const [platformGovernance, setPlatformGovernance] =
+    useState<BackendPlatformGovernanceSummary | null>(null)
 
   useEffect(() => {
-    const token = getStoredAccessToken()
-    if (!token) return
-
     let cancelled = false
-    Promise.all([
-      getAdminStatsApi().catch(() => null),
-      getSitesApi().catch(() => []),
-      getPoliciesApi().catch(() => []),
-      getRulesApi().catch(() => []),
-      getHealthApi().catch(() => null),
-      getAdminAuditLogsApi({ limit: 5 }).catch(() => ({ items: [], total: 0 })),
-    ]).then(([st, sites, policies, rules, hlth, logs]) => {
-      if (cancelled) return
-      if (st) setStats(st)
-      if (Array.isArray(sites)) setSitesCount(sites.length)
-      if (Array.isArray(policies)) setPoliciesCount(policies.length)
-      if (Array.isArray(rules)) setRulesCount(rules.length)
-      if (hlth) setHealth(hlth)
-      if (logs?.items) setAuditLogs(logs.items)
-    })
+
+    const loadDashboardData = () => {
+      const token = getStoredAccessToken()
+      if (!token) return
+      Promise.all([
+        getAdminStatsApi().catch(() => null),
+        getSitesApi().catch(() => []),
+        getPoliciesApi().catch(() => []),
+        getRulesApi().catch(() => []),
+        getHealthApi().catch(() => null),
+        getAdminAuditLogsApi({ limit: 5 }).catch(() => ({ items: [], total: 0 })),
+        getAdminCompaniesApi().catch(() => []),
+        getAdminSettingsSyncApi().catch(() => null),
+      ]).then(([st, sites, policies, rules, hlth, logs, companyList, settingsSync]) => {
+        if (cancelled) return
+        if (st) setStats(st)
+        if (Array.isArray(sites)) setSitesCount(sites.length)
+        if (Array.isArray(policies)) setPoliciesCount(policies.length)
+        if (Array.isArray(rules)) setRulesCount(rules.length)
+        if (hlth) setHealth(hlth)
+        if (logs?.items) setAuditLogs(logs.items)
+        if (Array.isArray(companyList)) setCompanies(companyList)
+        if (settingsSync?.platform_settings) {
+          setPlatformGovernance(settingsSync.platform_settings)
+        }
+      })
+    }
+
+    loadDashboardData()
+    const onAuthSynced = () => loadDashboardData()
+    window.addEventListener('sitesense-auth-synced', onAuthSynced)
 
     return () => {
       cancelled = true
+      window.removeEventListener('sitesense-auth-synced', onAuthSynced)
     }
   }, [])
 
@@ -604,6 +645,73 @@ export default function AdminDashboard({
           </div>
         </div>
       </section>
+
+      {/* Synced Super Admin Platform Governance & Registered Companies */}
+      {(platformGovernance || companies.length > 0) && (
+        <section className="rounded-2xl border border-indigo-100/80 bg-white p-6 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-lg font-bold text-slate-900">
+                Platform Sync Summary
+              </h3>
+              <p className="text-xs text-slate-500">
+                Live updates propagated from Super Admin settings and company registry
+              </p>
+            </div>
+            {onNavigate && (
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('System Configuration')}
+                  className="text-xs font-semibold text-indigo-600 hover:text-indigo-800"
+                >
+                  View companies &rarr;
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('Settings')}
+                  className="text-xs font-semibold text-indigo-600 hover:text-indigo-800"
+                >
+                  View governance &rarr;
+                </button>
+              </div>
+            )}
+          </div>
+          {platformGovernance && (
+            <div className="mt-4 flex flex-wrap gap-3 text-xs text-slate-600">
+              <span className="rounded-lg bg-indigo-50 px-3 py-1.5 font-semibold text-indigo-700">
+                Platform: {platformGovernance.platform_name}
+              </span>
+              <span className="rounded-lg bg-slate-100 px-3 py-1.5 font-medium text-slate-700">
+                Invite Validity: {platformGovernance.company_admin_invitation_validity_days}d
+              </span>
+              <span className="rounded-lg bg-slate-100 px-3 py-1.5 font-medium text-slate-700">
+                Date Format: {platformGovernance.date_format}
+              </span>
+              <span className="rounded-lg bg-slate-100 px-3 py-1.5 font-medium text-slate-700">
+                Density: {platformGovernance.dashboard_density}
+              </span>
+            </div>
+          )}
+          {companies.length > 0 && (
+            <div className="mt-4 flex flex-wrap gap-2">
+              {companies.map((company) => (
+                <span
+                  key={company.id}
+                  className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold ${
+                    company.is_active
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                      : 'border-slate-200 bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  <span>{company.name} ({company.code})</span>
+                  <span>{company.is_active ? 'Active' : 'Inactive'}</span>
+                </span>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
     </div>
   )
 }

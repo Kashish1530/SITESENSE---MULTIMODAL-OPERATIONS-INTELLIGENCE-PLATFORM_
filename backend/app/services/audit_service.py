@@ -1,9 +1,21 @@
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from app.models.system import AuditLog
 from app.schemas.admin import AuditLogResponse
+
+
+def _to_audit_response(log: AuditLog) -> AuditLogResponse:
+    base = AuditLogResponse.model_validate(log)
+    user_name: Optional[str] = None
+    if getattr(log, "user", None) is not None:
+        role_label = " (Super Admin)" if (log.user.role or "").lower() == "super_admin" else ""
+        user_name = f"{log.user.name}{role_label}"
+    elif isinstance(log.details, dict):
+        user_name = log.details.get("actorName") or log.details.get("actor_name")
+    base.user_name = user_name
+    return base
 
 
 class AuditService:
@@ -71,12 +83,13 @@ class AuditService:
 
         total = query.count()
         logs = (
-            query.order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+            query.options(joinedload(AuditLog.user))
+            .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
             .offset(offset)
             .limit(limit)
             .all()
         )
-        return [AuditLogResponse.model_validate(log) for log in logs], total
+        return [_to_audit_response(log) for log in logs], total
 
     @classmethod
     def reconstruct_entity_history(
@@ -89,6 +102,7 @@ class AuditService:
         """Return chronological audit trail entries reconstructing an entity's full lifecycle."""
         logs = (
             db.query(AuditLog)
+            .options(joinedload(AuditLog.user))
             .filter(
                 AuditLog.entity_type == entity_type.strip().lower(),
                 AuditLog.entity_id == entity_id,
@@ -96,4 +110,4 @@ class AuditService:
             .order_by(AuditLog.created_at.asc())
             .all()
         )
-        return [AuditLogResponse.model_validate(log) for log in logs]
+        return [_to_audit_response(log) for log in logs]

@@ -25,6 +25,8 @@ export type PlatformCompanyAdminInvitation = {
 export type PlatformCompanyAdminInvitationInput = {
   inviteeName: string
   inviteeEmail: string
+  companyId?: string
+  companyName?: string
 }
 
 export type PlatformCompanyAdminInvitationErrors = Partial<Record<keyof PlatformCompanyAdminInvitationInput, string>>

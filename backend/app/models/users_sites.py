@@ -69,7 +69,7 @@ class User(Base, TimestampMixin):
         String(50),
         default="field",
         nullable=False,
-        doc="User role: admin | manager | field | reviewer",
+        doc="User role: super_admin | admin | manager | field | reviewer",
     )
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False, doc="Active status flag"
@@ -163,6 +163,18 @@ class Company(Base, UUIDMixin, TimestampMixin):
     )
     industry: Mapped[str] = mapped_column(
         String(100), default="industrial", server_default="industrial", nullable=False
+    )
+    contact_person: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True, doc="Primary company contact person"
+    )
+    contact_email: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True, doc="Primary company contact email"
+    )
+    contact_phone: Mapped[Optional[str]] = mapped_column(
+        String(100), nullable=True, doc="Primary company contact telephone"
+    )
+    address: Mapped[Optional[str]] = mapped_column(
+        String(500), nullable=True, doc="Registered headquarters address"
     )
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False

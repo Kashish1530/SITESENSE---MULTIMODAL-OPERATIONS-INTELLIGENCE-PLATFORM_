@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react'
-import { CheckCircle2, Database, Layers, RefreshCw, ShieldCheck } from 'lucide-react'
+import { Building2, CheckCircle2, Database, Layers, RefreshCw, ShieldCheck } from 'lucide-react'
 import {
+  getAdminCompaniesApi,
   getHealthApi,
   getModulesApi,
   getRulesApi,
   getStoredAccessToken,
+  type BackendAdminCompany,
   type BackendHealthStatus,
   type BackendModuleInfo,
 } from '../../api/client'
@@ -17,19 +19,23 @@ export default function AdminSystemConfig({ onNavigate }: AdminSystemConfigProps
   const [rules, setRules] = useState<any[]>([])
   const [modules, setModules] = useState<BackendModuleInfo[]>([])
   const [health, setHealth] = useState<BackendHealthStatus | null>(null)
+  const [companies, setCompanies] = useState<BackendAdminCompany[]>([])
   const [loading, setLoading] = useState(false)
 
   const loadData = async () => {
     setLoading(true)
     try {
-      const [hlth, mods, ruleList] = await Promise.all([
+      const hasToken = Boolean(getStoredAccessToken())
+      const [hlth, mods, ruleList, companyList] = await Promise.all([
         getHealthApi().catch(() => null),
         getModulesApi().catch(() => null),
-        getStoredAccessToken() ? getRulesApi().catch(() => []) : Promise.resolve([]),
+        hasToken ? getRulesApi().catch(() => []) : Promise.resolve([]),
+        hasToken ? getAdminCompaniesApi().catch(() => []) : Promise.resolve([]),
       ])
       if (hlth) setHealth(hlth)
       if (mods?.modules) setModules(mods.modules)
       if (Array.isArray(ruleList)) setRules(ruleList)
+      if (Array.isArray(companyList)) setCompanies(companyList)
     } finally {
       setLoading(false)
     }
@@ -37,6 +43,11 @@ export default function AdminSystemConfig({ onNavigate }: AdminSystemConfigProps
 
   useEffect(() => {
     loadData()
+    const onAuthSynced = () => {
+      void loadData()
+    }
+    window.addEventListener('sitesense-auth-synced', onAuthSynced)
+    return () => window.removeEventListener('sitesense-auth-synced', onAuthSynced)
   }, [])
 
   return (
@@ -149,6 +160,67 @@ export default function AdminSystemConfig({ onNavigate }: AdminSystemConfigProps
           </div>
         )}
       </div>
+
+      {/* Registered Companies synced from Super Admin */}
+      {companies.length > 0 && (
+        <div className="overflow-hidden rounded-2xl border border-indigo-100/80 bg-white shadow-xs">
+          <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
+            <div className="flex items-center gap-2">
+              <Building2 className="h-4 w-4 text-indigo-600" />
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Registered Companies (Synced from Super Admin)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Live company registry status and contact details synchronized from PostgreSQL
+                </p>
+              </div>
+            </div>
+            <span className="rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700">
+              {companies.length} Total
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-100 bg-slate-50 text-xs font-semibold text-slate-500">
+                <tr>
+                  <th className="px-6 py-3">Company</th>
+                  <th className="px-4 py-3">Code</th>
+                  <th className="px-4 py-3">Primary Contact</th>
+                  <th className="px-4 py-3">Sites</th>
+                  <th className="px-6 py-3">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {companies.map((company) => (
+                  <tr key={company.id} className="hover:bg-slate-50/70">
+                    <td className="px-6 py-3 font-semibold text-slate-900">{company.name}</td>
+                    <td className="px-4 py-3 font-mono text-xs text-slate-600">{company.code}</td>
+                    <td className="px-4 py-3 text-xs text-slate-600">
+                      <span className="font-medium text-slate-800">{company.contact_person || '—'}</span>
+                      {company.contact_email ? ` · ${company.contact_email}` : ''}
+                    </td>
+                    <td className="px-4 py-3 text-xs text-slate-600">
+                      {company.active_site_count}/{company.site_count} active
+                    </td>
+                    <td className="px-6 py-3">
+                      <span
+                        className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                          company.is_active
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {company.is_active ? 'Active' : 'Inactive'}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Platform Module Readiness */}
       {modules.length > 0 && (

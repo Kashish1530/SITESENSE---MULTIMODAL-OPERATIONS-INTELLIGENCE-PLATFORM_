@@ -1,4 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import type { PlatformCompanyInput, PlatformCompanyStatus } from '../../data/platformCompanies'
+import type { PlatformCompanyRequestStatus, ReminderMilestoneDays } from '../../data/platformCompanyRequests'
+import type { PlatformAdminInput } from '../../data/platformAdmin'
 import type { PlatformAdmin } from '../../data/platformAdmin'
 import type { PlatformAdminAccount } from '../../data/platformAdmin'
 import { INITIAL_PLATFORM_COMPANIES, type PlatformCompany } from '../../data/platformCompanies'
@@ -25,11 +28,33 @@ type PlatformLayoutProps = {
   auditEvents: PlatformAuditEvent[]
   onRecordAuditEvent: (event: NewPlatformAuditEvent) => void
   settings: PlatformSettings
-  onSaveSettings: (settings: PlatformSettings) => boolean
+  onSaveSettings: (settings: PlatformSettings) => boolean | Promise<boolean>
   invitations: PlatformCompanyAdminInvitation[]
   onInvitationsChange: (invitations: PlatformCompanyAdminInvitation[]) => void
   onSendInvitation?: (input: PlatformCompanyAdminInvitationInput) => Promise<CompanyAdminInvitationDelivery>
   onLogout: () => void
+  isSynced?: boolean
+  companies?: PlatformCompany[]
+  onCompaniesChange?: (companies: PlatformCompany[]) => void
+  requests?: PlatformCompanyRequest[]
+  onRequestsChange?: (requests: PlatformCompanyRequest[]) => void
+  onCreateCompany?: (input: PlatformCompanyInput) => Promise<PlatformCompany>
+  onUpdateCompany?: (companyId: string, input: PlatformCompanyInput) => Promise<PlatformCompany>
+  onChangeCompanyStatus?: (company: PlatformCompany, nextStatus: PlatformCompanyStatus) => Promise<PlatformCompany>
+  onRefreshInvitations?: () => Promise<void>
+  onTransitionRequest?: (
+    request: PlatformCompanyRequest,
+    status: PlatformCompanyRequestStatus,
+    type: 'status_change' | 'information_requested' | 'rejection',
+    messageText?: string,
+  ) => Promise<PlatformCompanyRequest>
+  onRecordReminderRequest?: (
+    request: PlatformCompanyRequest,
+    days: ReminderMilestoneDays,
+  ) => Promise<PlatformCompanyRequest>
+  onCreateAdministrator?: (input: PlatformAdminInput) => Promise<PlatformAdminAccount>
+  onUpdateAdministrator?: (adminId: string, input: PlatformAdminInput) => Promise<PlatformAdminAccount>
+  onChangeAdministratorStatus?: (targetAdmin: PlatformAdminAccount, nextActive: boolean) => Promise<PlatformAdminAccount>
 }
 
 function PlatformPlaceholder({ page, platformName }: { page: Exclude<PlatformPage, 'Dashboard'>; platformName: string }) {
@@ -42,11 +67,38 @@ function PlatformPlaceholder({ page, platformName }: { page: Exclude<PlatformPag
   )
 }
 
-export default function PlatformLayout({ admin, platformName, administrators, onAdministratorsChange, auditEvents, onRecordAuditEvent, settings, onSaveSettings, invitations, onInvitationsChange, onSendInvitation, onLogout }: PlatformLayoutProps) {
+export default function PlatformLayout({
+  admin,
+  platformName,
+  administrators,
+  onAdministratorsChange,
+  auditEvents,
+  onRecordAuditEvent,
+  settings,
+  onSaveSettings,
+  invitations,
+  onInvitationsChange,
+  onSendInvitation,
+  onLogout,
+  isSynced = false,
+  companies: controlledCompanies,
+  onCompaniesChange,
+  requests: controlledRequests,
+  onRequestsChange,
+  onCreateCompany,
+  onUpdateCompany,
+  onChangeCompanyStatus,
+  onRefreshInvitations,
+  onTransitionRequest,
+  onRecordReminderRequest,
+  onCreateAdministrator,
+  onUpdateAdministrator,
+  onChangeAdministratorStatus,
+}: PlatformLayoutProps) {
   const [activePage, setActivePage] = useState<PlatformPage>('Dashboard')
   const [mobileOpen, setMobileOpen] = useState(false)
-  const [companies, setCompanies] = useState<PlatformCompany[]>(() => INITIAL_PLATFORM_COMPANIES.map(company => ({ ...company })))
-  const [requests, setRequests] = useState<PlatformCompanyRequest[]>(() => INITIAL_PLATFORM_COMPANY_REQUESTS.map(request => ({
+  const [localCompanies, setLocalCompanies] = useState<PlatformCompany[]>(() => INITIAL_PLATFORM_COMPANIES.map(company => ({ ...company })))
+  const [localRequests, setLocalRequests] = useState<PlatformCompanyRequest[]>(() => INITIAL_PLATFORM_COMPANY_REQUESTS.map(request => ({
     ...request,
     reminderHistory: [...request.reminderHistory],
     history: [...request.history],
@@ -55,6 +107,18 @@ export default function PlatformLayout({ admin, platformName, administrators, on
     ...settings,
     notifications: { ...settings.notifications },
   }))
+
+  const companies = controlledCompanies ?? localCompanies
+  const setCompanies = onCompaniesChange ?? setLocalCompanies
+  const requests = controlledRequests ?? localRequests
+  const setRequests = onRequestsChange ?? setLocalRequests
+
+  useEffect(() => {
+    setDraftSettings({
+      ...settings,
+      notifications: { ...settings.notifications },
+    })
+  }, [settings])
 
   function handleLogout() {
     if (!arePlatformSettingsEqual(settings, draftSettings) &&
@@ -84,17 +148,50 @@ export default function PlatformLayout({ admin, platformName, administrators, on
         <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
           <div className="mx-auto w-full max-w-[1600px]">
             {activePage === 'Dashboard' ? (
-              <PlatformDashboard admin={admin} companies={companies} requests={requests} auditEvents={auditEvents} dateFormat={settings.dateFormat} density={settings.dashboardDensity} />
+              <PlatformDashboard admin={admin} companies={companies} requests={requests} auditEvents={auditEvents} dateFormat={settings.dateFormat} density={settings.dashboardDensity} isSynced={isSynced} />
             ) : activePage === 'Companies' ? (
-              <PlatformCompanies admin={admin} companies={companies} invitations={invitations} onInvitationsChange={onInvitationsChange} invitationValidityDays={settings.companyAdminInvitationValidityDays} onRecordAuditEvent={onRecordAuditEvent} onCompaniesChange={setCompanies} dateFormat={settings.dateFormat} onSendInvitation={onSendInvitation} />
+              <PlatformCompanies
+                admin={admin}
+                companies={companies}
+                invitations={invitations}
+                onInvitationsChange={onInvitationsChange}
+                invitationValidityDays={settings.companyAdminInvitationValidityDays}
+                onRecordAuditEvent={onRecordAuditEvent}
+                onCompaniesChange={setCompanies}
+                dateFormat={settings.dateFormat}
+                onSendInvitation={onSendInvitation}
+                isSynced={isSynced}
+                onCreateCompany={onCreateCompany}
+                onUpdateCompany={onUpdateCompany}
+                onChangeCompanyStatus={onChangeCompanyStatus}
+                onRefreshInvitations={onRefreshInvitations}
+              />
             ) : activePage === 'Company Requests' ? (
-              <PlatformCompanyRequests admin={admin} requests={requests} onRequestsChange={setRequests} onRecordAuditEvent={onRecordAuditEvent} dateFormat={settings.dateFormat} />
+              <PlatformCompanyRequests
+                admin={admin}
+                requests={requests}
+                onRequestsChange={setRequests}
+                onRecordAuditEvent={onRecordAuditEvent}
+                dateFormat={settings.dateFormat}
+                isSynced={isSynced}
+                onTransitionRequest={onTransitionRequest}
+                onRecordReminderRequest={onRecordReminderRequest}
+              />
             ) : activePage === 'Super Admin Management' ? (
-              <PlatformSuperAdmins admin={admin} administrators={administrators} onAdministratorsChange={onAdministratorsChange} onRecordAuditEvent={onRecordAuditEvent} />
+              <PlatformSuperAdmins
+                admin={admin}
+                administrators={administrators}
+                onAdministratorsChange={onAdministratorsChange}
+                onRecordAuditEvent={onRecordAuditEvent}
+                isSynced={isSynced}
+                onCreateAdministrator={onCreateAdministrator}
+                onUpdateAdministrator={onUpdateAdministrator}
+                onChangeAdministratorStatus={onChangeAdministratorStatus}
+              />
             ) : activePage === 'Audit Logs' ? (
-              <PlatformAuditLogs events={auditEvents} dateFormat={settings.dateFormat} />
+              <PlatformAuditLogs events={auditEvents} dateFormat={settings.dateFormat} isSynced={isSynced} />
             ) : activePage === 'Platform Settings' ? (
-              <PlatformSettingsPage settings={settings} draft={draftSettings} onDraftChange={setDraftSettings} onSave={onSaveSettings} />
+              <PlatformSettingsPage settings={settings} draft={draftSettings} onDraftChange={setDraftSettings} onSave={onSaveSettings} isSynced={isSynced} />
             ) : (
               <PlatformPlaceholder page={activePage} platformName={platformName} />
             )}

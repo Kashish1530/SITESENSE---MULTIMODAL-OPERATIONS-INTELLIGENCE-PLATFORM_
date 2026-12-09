@@ -35,6 +35,11 @@ type PlatformCompaniesProps = {
   dateFormat?: PlatformDateFormat
   now?: () => Date
   onSendInvitation?: (input: PlatformCompanyAdminInvitationInput) => Promise<CompanyAdminInvitationDelivery>
+  isSynced?: boolean
+  onCreateCompany?: (input: PlatformCompanyInput) => Promise<PlatformCompany>
+  onUpdateCompany?: (companyId: string, input: PlatformCompanyInput) => Promise<PlatformCompany>
+  onChangeCompanyStatus?: (company: PlatformCompany, nextStatus: PlatformCompanyStatus) => Promise<PlatformCompany>
+  onRefreshInvitations?: () => Promise<void>
 }
 
 type CompanyFilter = 'All' | PlatformCompanyStatus
@@ -61,13 +66,30 @@ function toInput(company: PlatformCompany): PlatformCompanyInput {
   }
 }
 
-export default function PlatformCompanies({ admin, companies, invitations, onInvitationsChange, invitationValidityDays, onCompaniesChange, onRecordAuditEvent, dateFormat = 'YYYY-MM-DD', now = () => new Date(), onSendInvitation }: PlatformCompaniesProps) {
+export default function PlatformCompanies({
+  admin,
+  companies,
+  invitations,
+  onInvitationsChange,
+  invitationValidityDays,
+  onCompaniesChange,
+  onRecordAuditEvent,
+  dateFormat = 'YYYY-MM-DD',
+  now = () => new Date(),
+  onSendInvitation,
+  isSynced = false,
+  onCreateCompany,
+  onUpdateCompany,
+  onChangeCompanyStatus,
+  onRefreshInvitations,
+}: PlatformCompaniesProps) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<CompanyFilter>('All')
   const [view, setView] = useState<CompanyView>({ type: 'list' })
   const [form, setForm] = useState<PlatformCompanyInput | null>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [errors, setErrors] = useState<PlatformCompanyErrors>({})
+  const [apiError, setApiError] = useState('')
   const [invitationInput, setInvitationInput] = useState<PlatformCompanyAdminInvitationInput | null>(null)
   const [invitationErrors, setInvitationErrors] = useState<PlatformCompanyAdminInvitationErrors>({})
 
@@ -109,9 +131,10 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
     setErrors(current => ({ ...current, [field]: undefined }))
   }
 
-  function submitForm(event: FormEvent<HTMLFormElement>) {
+  async function submitForm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!form) return
+    setApiError('')
     const validationErrors = validatePlatformCompany(form, companies, editingId ?? undefined)
     setErrors(validationErrors)
     if (Object.keys(validationErrors).length > 0) return
@@ -120,29 +143,49 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
     if (editingId) {
       const existing = companies.find(company => company.id === editingId)
       if (!existing) return
-      const changedFields = (Object.keys(normalized) as (keyof typeof normalized)[])
-        .filter(field => (existing[field] ?? '') !== (normalized[field] ?? ''))
-      onCompaniesChange(companies.map(company => company.id === editingId
-        ? { ...company, ...normalized }
-        : company))
-      onRecordAuditEvent({
-        category: 'companies', action: 'company_edited', actor: admin,
-        targetType: 'Company', targetId: existing.id, targetName: normalized.name,
-        details: { changedFields: changedFields.join(', ') || 'No fields changed' },
-      })
-    } else {
-      const createdCompany: PlatformCompany = {
-        ...normalized,
-        id: createPlatformCompanyId(),
-        status: 'Active',
-        createdDate: new Date().toISOString().slice(0, 10),
+      if (onUpdateCompany) {
+        try {
+          const updatedCompany = await onUpdateCompany(editingId, normalized)
+          onCompaniesChange(companies.map(company => company.id === editingId ? updatedCompany : company))
+        } catch (err: any) {
+          setApiError(err?.message || 'Unable to update company in database.')
+          return
+        }
+      } else {
+        const changedFields = (Object.keys(normalized) as (keyof typeof normalized)[])
+          .filter(field => (existing[field] ?? '') !== (normalized[field] ?? ''))
+        onCompaniesChange(companies.map(company => company.id === editingId
+          ? { ...company, ...normalized }
+          : company))
+        onRecordAuditEvent({
+          category: 'companies', action: 'company_edited', actor: admin,
+          targetType: 'Company', targetId: existing.id, targetName: normalized.name,
+          details: { changedFields: changedFields.join(', ') || 'No fields changed' },
+        })
       }
-      onCompaniesChange([createdCompany, ...companies])
-      onRecordAuditEvent({
-        category: 'companies', action: 'company_created', actor: admin,
-        targetType: 'Company', targetId: createdCompany.id, targetName: createdCompany.name,
-        details: { code: createdCompany.code, contactEmail: createdCompany.contactEmail },
-      })
+    } else {
+      if (onCreateCompany) {
+        try {
+          const createdCompany = await onCreateCompany(normalized)
+          onCompaniesChange([createdCompany, ...companies])
+        } catch (err: any) {
+          setApiError(err?.message || 'Unable to create company in database.')
+          return
+        }
+      } else {
+        const createdCompany: PlatformCompany = {
+          ...normalized,
+          id: createPlatformCompanyId(),
+          status: 'Active',
+          createdDate: new Date().toISOString().slice(0, 10),
+        }
+        onCompaniesChange([createdCompany, ...companies])
+        onRecordAuditEvent({
+          category: 'companies', action: 'company_created', actor: admin,
+          targetType: 'Company', targetId: createdCompany.id, targetName: createdCompany.name,
+          details: { code: createdCompany.code, contactEmail: createdCompany.contactEmail },
+        })
+      }
       setQuery('')
       setFilter('All')
     }
@@ -150,10 +193,20 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
     setEditingId(null)
   }
 
-  function changeStatus(company: PlatformCompany) {
+  async function changeStatus(company: PlatformCompany) {
+    setApiError('')
     const nextStatus: PlatformCompanyStatus = company.status === 'Active' ? 'Inactive' : 'Active'
     const verb = nextStatus === 'Inactive' ? 'deactivate' : 'reactivate'
     if (!window.confirm(`Are you sure you want to ${verb} ${company.name}?`)) return
+    if (onChangeCompanyStatus) {
+      try {
+        const updatedCompany = await onChangeCompanyStatus(company, nextStatus)
+        onCompaniesChange(companies.map(item => item.id === company.id ? updatedCompany : item))
+      } catch (err: any) {
+        setApiError(err?.message || 'Unable to update company status in database.')
+      }
+      return
+    }
     onCompaniesChange(companies.map(item => item.id === company.id
       ? { ...item, status: nextStatus }
       : item))
@@ -167,6 +220,7 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
   async function createInvitation(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!selectedCompany || !invitationInput) return
+    setApiError('')
     const validationErrors = validatePlatformCompanyAdminInvitation(invitationInput)
     setInvitationErrors(validationErrors)
     if (Object.keys(validationErrors).length > 0) return
@@ -175,9 +229,20 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
       { id: selectedCompany.id, name: selectedCompany.name }, invitationInput, invitationValidityDays, now(),
     )
 
-    const delivery = onSendInvitation
-      ? await onSendInvitation({ inviteeName: invitationInput.inviteeName, inviteeEmail: invitationInput.inviteeEmail })
-      : null
+    let delivery: CompanyAdminInvitationDelivery | null = null
+    if (onSendInvitation) {
+      try {
+        delivery = await onSendInvitation({
+          inviteeName: invitationInput.inviteeName,
+          inviteeEmail: invitationInput.inviteeEmail,
+          companyId: selectedCompany.id,
+          companyName: selectedCompany.name,
+        })
+      } catch (err: any) {
+        setApiError(err?.message || 'Unable to issue invitation.')
+        return
+      }
+    }
     // Prefer the backend-reported expiry of the persisted token over the
     // locally computed one so the displayed expiry is always the real one.
     const finalInvitation: PlatformCompanyAdminInvitation = delivery
@@ -188,53 +253,73 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
         }
       : invitation
 
-    onInvitationsChange([finalInvitation, ...invitations])
-    onRecordAuditEvent({
-      category: 'company_invitations', action: 'company_admin_invitation_created', actor: admin,
-      targetType: 'Company Admin Invitation', targetId: invitation.id,
-      targetName: `${selectedCompany.name} — ${invitation.inviteeName}`,
-      timestamp: invitation.createdAt,
-      details: {
-        companyId: selectedCompany.id,
-        companyName: selectedCompany.name,
-        inviteeName: invitation.inviteeName,
-        inviteeEmail: invitation.inviteeEmail,
-        expiresAt: finalInvitation.expiresAt,
-        validityDays: invitationValidityDays,
-        delivery: delivery ? (delivery.success ? 'Sent' : 'Failed') : 'Not sent',
-        deliveryError: delivery?.error ?? null,
-      },
-    })
+    if (onRefreshInvitations) {
+      await onRefreshInvitations()
+    } else {
+      onInvitationsChange([finalInvitation, ...invitations])
+      onRecordAuditEvent({
+        category: 'company_invitations', action: 'company_admin_invitation_created', actor: admin,
+        targetType: 'Company Admin Invitation', targetId: invitation.id,
+        targetName: `${selectedCompany.name} — ${invitation.inviteeName}`,
+        timestamp: invitation.createdAt,
+        details: {
+          companyId: selectedCompany.id,
+          companyName: selectedCompany.name,
+          inviteeName: invitation.inviteeName,
+          inviteeEmail: invitation.inviteeEmail,
+          expiresAt: finalInvitation.expiresAt,
+          validityDays: invitationValidityDays,
+          delivery: delivery ? (delivery.success ? 'Sent' : 'Failed') : 'Not sent',
+          deliveryError: delivery?.error ?? null,
+        },
+      })
+    }
     setInvitationInput(null)
     setInvitationErrors({})
   }
 
   async function resendInvitation(invitation: PlatformCompanyAdminInvitation) {
+    setApiError('')
     const resentAt = now()
-    const delivery = onSendInvitation
-      ? await onSendInvitation({ inviteeName: invitation.inviteeName, inviteeEmail: invitation.inviteeEmail })
-      : null
+    let delivery: CompanyAdminInvitationDelivery | null = null
+    if (onSendInvitation) {
+      try {
+        delivery = await onSendInvitation({
+          inviteeName: invitation.inviteeName,
+          inviteeEmail: invitation.inviteeEmail,
+          companyId: invitation.companyId,
+          companyName: invitation.companyName,
+        })
+      } catch (err: any) {
+        setApiError(err?.message || 'Unable to resend invitation.')
+        return
+      }
+    }
     const updatedInvitation: PlatformCompanyAdminInvitation = {
       ...resendPlatformCompanyAdminInvitation(invitation, resentAt, delivery?.expires_at),
       status: delivery ? (delivery.success ? 'Resent' : 'DeliveryFailed') as PlatformCompanyAdminInvitationStatus : invitation.status,
     }
-    onInvitationsChange(invitations.map(item => item.id === invitation.id ? updatedInvitation : item))
-    onRecordAuditEvent({
-      category: 'company_invitations', action: 'company_admin_invitation_resent', actor: admin,
-      targetType: 'Company Admin Invitation', targetId: invitation.id,
-      targetName: `${invitation.companyName} — ${invitation.inviteeName}`,
-      timestamp: updatedInvitation.lastResentAt ?? resentAt,
-      details: {
-        companyId: invitation.companyId,
-        companyName: invitation.companyName,
-        inviteeName: invitation.inviteeName,
-        inviteeEmail: invitation.inviteeEmail,
-        expiresAt: updatedInvitation.expiresAt,
-        expiryRefreshed: Boolean(delivery?.expires_at),
-        delivery: delivery ? (delivery.success ? 'Sent' : 'Failed') : 'Not sent',
-        deliveryError: delivery?.error ?? null,
-      },
-    })
+    if (onRefreshInvitations) {
+      await onRefreshInvitations()
+    } else {
+      onInvitationsChange(invitations.map(item => item.id === invitation.id ? updatedInvitation : item))
+      onRecordAuditEvent({
+        category: 'company_invitations', action: 'company_admin_invitation_resent', actor: admin,
+        targetType: 'Company Admin Invitation', targetId: invitation.id,
+        targetName: `${invitation.companyName} — ${invitation.inviteeName}`,
+        timestamp: updatedInvitation.lastResentAt ?? resentAt,
+        details: {
+          companyId: invitation.companyId,
+          companyName: invitation.companyName,
+          inviteeName: invitation.inviteeName,
+          inviteeEmail: invitation.inviteeEmail,
+          expiresAt: updatedInvitation.expiresAt,
+          expiryRefreshed: Boolean(delivery?.expires_at),
+          delivery: delivery ? (delivery.success ? 'Sent' : 'Failed') : 'Not sent',
+          deliveryError: delivery?.error ?? null,
+        },
+      })
+    }
   }
 
   if (form) {
@@ -247,9 +332,14 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
           </button>
           <div>
             <h2 className="text-xl font-bold text-slate-900">{isEditing ? 'Edit Company' : 'Add Company'}</h2>
-            <p className="mt-1 text-sm text-slate-500">Demo-only company registry. Changes reset when the app reloads.</p>
+            <p className="mt-1 text-sm text-slate-500">
+              {isSynced
+                ? 'Synced with PostgreSQL companies table and Company Admin portal.'
+                : 'Demo-only company registry. Changes reset when the app reloads.'}
+            </p>
           </div>
         </div>
+        {apiError && <p role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{apiError}</p>}
         <form onSubmit={submitForm} noValidate className="grid gap-5 sm:grid-cols-2">
           <Field label="Company name" field="name" value={form.name} error={errors.name} onChange={updateField} required />
           <Field label="Company code" field="code" value={form.code} error={errors.code} onChange={updateField} required />
@@ -347,7 +437,11 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
       <section className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h2 className="text-2xl font-bold tracking-tight text-slate-900">Companies</h2>
-          <p className="mt-1 text-sm text-slate-500">Manage the demo platform company registry.</p>
+          <p className="mt-1 text-sm text-slate-500">
+            {isSynced
+              ? 'Manage registered organizations synced across PostgreSQL and Admin views.'
+              : 'Manage the demo platform company registry.'}
+          </p>
         </div>
         <button type="button" onClick={startAdd} className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-blue-700">
           <Plus size={17} /> Add Company
@@ -376,7 +470,12 @@ export default function PlatformCompanies({ admin, companies, invitations, onInv
           </div>
         </div>
 
-        <p className="border-b border-slate-100 bg-slate-50/70 px-4 py-2.5 text-xs text-slate-500">Demo-only data. Changes are held in memory and reset when the app reloads.</p>
+        <p className={`border-b px-4 py-2.5 text-xs ${isSynced ? 'border-emerald-100 bg-emerald-50/70 text-emerald-800' : 'border-slate-100 bg-slate-50/70 text-slate-500'}`}>
+          {isSynced
+            ? 'Connected to PostgreSQL. Company creations, updates, status changes, and admin invitations persist in the database and appear in the Company Admin portal.'
+            : 'Demo-only data. Changes are held in memory and reset when the app reloads.'}
+        </p>
+        {apiError && <p role="alert" className="mx-4 mt-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{apiError}</p>}
 
         {visibleCompanies.length === 0 ? (
           <div className="px-6 py-16 text-center">

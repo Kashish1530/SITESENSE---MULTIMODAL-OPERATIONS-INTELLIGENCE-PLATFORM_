@@ -50,6 +50,7 @@ class AdminUserResponse(BaseModel):
 class AuditLogResponse(BaseModel):
     id: uuid.UUID
     user_id: Optional[uuid.UUID] = None
+    user_name: Optional[str] = None
     action: str
     entity_type: str
     entity_id: Optional[uuid.UUID] = None
@@ -58,6 +59,44 @@ class AuditLogResponse(BaseModel):
     created_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class AdminCompanyResponse(BaseModel):
+    id: uuid.UUID
+    name: str
+    code: str
+    industry: str = "industrial"
+    contact_person: Optional[str] = None
+    contact_email: Optional[str] = None
+    contact_phone: Optional[str] = None
+    address: Optional[str] = None
+    is_active: bool = True
+    site_count: int = 0
+    active_site_count: int = 0
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+
+class OrganizationSettingsPayload(BaseModel):
+    organization_name: str = Field(..., min_length=1, max_length=255)
+    default_review_threshold: int = Field(..., ge=40, le=95)
+    require_dual_approval_high_risk: bool = True
+    email_alerts_for_critical_hazards: bool = True
+    audit_retention_days: int = Field(..., ge=30, le=3650)
+
+
+class AdminPlatformGovernanceSummary(BaseModel):
+    platform_name: str = "SiteSense"
+    company_admin_invitation_validity_days: int = 7
+    date_format: str = "YYYY-MM-DD"
+    dashboard_density: str = "Comfortable"
+    notifications: Dict[str, bool] = Field(default_factory=dict)
+    updated_at: Optional[datetime] = None
+
+
+class AdminSettingsSyncResponse(BaseModel):
+    platform_settings: AdminPlatformGovernanceSummary
+    organization_settings: OrganizationSettingsPayload
 
 
 class AdminStatsResponse(BaseModel):

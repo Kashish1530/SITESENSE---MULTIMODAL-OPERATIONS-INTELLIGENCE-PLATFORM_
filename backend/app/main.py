@@ -102,6 +102,16 @@ def _ensure_classification_table() -> None:
         logger.warning(f"Classification table check skipped: {exc}")
 
 
+def _ensure_platform_sync_schema() -> None:
+    """Idempotently ensure Super Admin platform tables, columns, and initial records exist."""
+    try:
+        from app.services.platform_service import PlatformService
+
+        PlatformService.ensure_schema_and_seed(engine)
+    except Exception as exc:
+        logger.warning(f"Platform sync schema check skipped: {exc}")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Application lifespan manager to initialize logging, database, and background services."""
@@ -117,6 +127,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         )
         _ensure_media_columns()
         _ensure_classification_table()
+        _ensure_platform_sync_schema()
     else:
         logger.error(f"Database connection failed on startup: {db_status.get('error')}")
 

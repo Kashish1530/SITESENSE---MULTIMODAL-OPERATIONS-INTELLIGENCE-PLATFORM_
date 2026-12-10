@@ -72,10 +72,7 @@ export function toBackendRole(frontendRole: string): BackendRole {
 
 export function getStoredAccessToken(): string | null {
   try {
-    return (
-      sessionStorage.getItem(ACCESS_TOKEN_KEY) ||
-      localStorage.getItem(ACCESS_TOKEN_KEY)
-    )
+    return sessionStorage.getItem(ACCESS_TOKEN_KEY)
   } catch {
     return null
   }
@@ -83,10 +80,7 @@ export function getStoredAccessToken(): string | null {
 
 export function getStoredRefreshToken(): string | null {
   try {
-    return (
-      sessionStorage.getItem(REFRESH_TOKEN_KEY) ||
-      localStorage.getItem(REFRESH_TOKEN_KEY)
-    )
+    return sessionStorage.getItem(REFRESH_TOKEN_KEY)
   } catch {
     return null
   }
@@ -94,9 +88,7 @@ export function getStoredRefreshToken(): string | null {
 
 export function getStoredAuthUser(): DemoUser | null {
   try {
-    const raw =
-      sessionStorage.getItem(AUTH_USER_KEY) ||
-      localStorage.getItem(AUTH_USER_KEY)
+    const raw = sessionStorage.getItem(AUTH_USER_KEY)
     if (!raw) return null
     return JSON.parse(raw)
   } catch {
@@ -113,10 +105,10 @@ export function setStoredSession(
     sessionStorage.setItem(ACCESS_TOKEN_KEY, accessToken)
     sessionStorage.setItem(REFRESH_TOKEN_KEY, refreshToken)
     sessionStorage.setItem(AUTH_USER_KEY, JSON.stringify(user))
-    // Also mirror to localStorage for reliability
-    localStorage.setItem(ACCESS_TOKEN_KEY, accessToken)
-    localStorage.setItem(REFRESH_TOKEN_KEY, refreshToken)
-    localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user))
+    // Remove any legacy shared localStorage tokens so tabs stay strictly isolated
+    localStorage.removeItem(ACCESS_TOKEN_KEY)
+    localStorage.removeItem(REFRESH_TOKEN_KEY)
+    localStorage.removeItem(AUTH_USER_KEY)
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event('sitesense-auth-changed'))
     }
@@ -385,6 +377,10 @@ export async function loginApi(
   identifier: string,
   password: string,
 ): Promise<{ user: DemoUser; token: string; requiresOnboarding: boolean }> {
+  // Always clear any prior session before authenticating a new account
+  clearStoredSession()
+  clearOnboardingPending()
+
   const payload = {
     email: identifier.trim(),
     password: password.trim(),
@@ -457,7 +453,8 @@ export async function getCurrentUserApi(): Promise<DemoUser | null> {
   try {
     const data = await apiFetch<BackendUserRecord>('/auth/me')
     const stored = getStoredAuthUser()
-    return mapBackendUserToRecord(data, stored)
+    const matchingStored = stored && stored.id === data.id ? stored : null
+    return mapBackendUserToRecord(data, matchingStored)
   } catch {
     return null
   }

@@ -547,14 +547,19 @@ function AppContent() {
     savePlatformSession(currentIdentity)
   }
 
+  const authEpochRef = useRef(0)
+
   // Attempt token verification & restore user on mount
   useEffect(() => {
     if (platformAdmin || platformLoginMode) return
     const token = getStoredAccessToken()
     if (!token) return
     if (isVitestRuntime() && apiUser) return
+    let cancelled = false
+    const epoch = authEpochRef.current
     getCurrentUserApi()
       .then(user => {
+        if (cancelled || authEpochRef.current !== epoch) return
         if (user) {
           setApiUser(user)
           setCurrentUserId(user.id)
@@ -575,6 +580,7 @@ function AppContent() {
         }
       })
       .catch((err: any) => {
+        if (cancelled || authEpochRef.current !== epoch) return
         if (err?.status === 401 || err?.status === 403) {
           clearStoredSession()
           sessionStorage.removeItem(SESSION_KEY)
@@ -582,6 +588,9 @@ function AppContent() {
           setCurrentUserId(null)
         }
       })
+    return () => {
+      cancelled = true
+    }
   }, [platformAdmin, platformLoginMode])
 
   // Sync inspections from backend when logged in
@@ -785,10 +794,17 @@ function AppContent() {
     }
 
     // Authenticate directly against PostgreSQL backend (/api/v1/auth/login)
+    authEpochRef.current += 1
+    const loginEpoch = authEpochRef.current
+    clearStoredSession()
+    try {
+      sessionStorage.removeItem(SESSION_KEY)
+    } catch {}
     setIsLoggingIn(true)
     setLoginError('')
     loginApi(identifier, password)
       .then(({ user, requiresOnboarding }) => {
+        if (authEpochRef.current !== loginEpoch) return
         try {
           sessionStorage.setItem(SESSION_KEY, user.id)
         } catch {}
@@ -819,6 +835,7 @@ function AppContent() {
   }
 
   function handleLogout() {
+    authEpochRef.current += 1
     logoutApi().catch(() => {})
     try {
       sessionStorage.removeItem(SESSION_KEY)

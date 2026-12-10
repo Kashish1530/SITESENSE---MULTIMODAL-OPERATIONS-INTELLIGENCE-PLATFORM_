@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import {
     UserPlus, Search, Users, UserCheck, Building2,
     ShieldCheck, Mail, X, CheckCircle2, AlertCircle,
-    ArrowRightLeft, Eye, Pencil, RefreshCw,
+    ArrowRightLeft, Eye, Pencil, RefreshCw, Trash2,
 } from 'lucide-react'
 import type { DemoUser } from '../../data/users'
 import {
@@ -35,6 +35,7 @@ type TeamManagementProps = {
     isLiveSynced?: boolean
     onCreateUser?: (input: CreateAdminUserInput) => Promise<DemoUser>
     onUpdateUser?: (userId: string, payload: UpdateAdminUserInput) => Promise<DemoUser | null>
+    onDeleteUser?: (userId: string) => Promise<void>
     onRefreshUsers?: () => Promise<void>
 }
 
@@ -105,6 +106,7 @@ export default function TeamManagement({
     isLiveSynced = Boolean(getStoredAccessToken()),
     onCreateUser,
     onUpdateUser,
+    onDeleteUser,
     onRefreshUsers,
 }: TeamManagementProps) {
     const [search, setSearch] = useState('')
@@ -148,6 +150,7 @@ export default function TeamManagement({
     const [editing, setEditing] = useState<EditFormState | null>(null)
     const [editError, setEditError] = useState('')
     const [editSaving, setEditSaving] = useState(false)
+    const [deletingUserId, setDeletingUserId] = useState<string | null>(null)
 
     const [reassignments, setReassignments] = useState<Record<string, string>>({})
     const [liveSites, setLiveSites] = useState<any[]>([])
@@ -277,16 +280,6 @@ export default function TeamManagement({
                 ? [user.siteId]
                 : []
         return ids.map(resolveSiteNameById)
-    }
-
-    function getCompanyDisplay(user: DemoUser): string {
-        if (user.companyName) return user.companyName
-        const primaryOrFirstSite = user.siteId || user.siteIds?.[0]
-        if (primaryOrFirstSite) {
-            const matchedSite = liveSites.find(s => s.id === primaryOrFirstSite)
-            if (matchedSite?.companyName) return matchedSite.companyName
-        }
-        return '—'
     }
 
     function getSiteName(user: DemoUser): string {
@@ -543,6 +536,25 @@ export default function TeamManagement({
         })
     }
 
+    async function handleDeleteUser(user: DemoUser) {
+        if (!onDeleteUser) return
+        if (currentUser?.id && user.id === currentUser.id) return
+        const confirmed = window.confirm(
+            `Permanently delete ${user.name} (${user.email}) from PostgreSQL? This action cannot be undone.`
+        )
+        if (!confirmed) return
+        setDeletingUserId(user.id)
+        setFormError('')
+        try {
+            await onDeleteUser(user.id)
+            setActionMessage(`Deleted ${user.name} (${user.email}) from PostgreSQL.`)
+        } catch (err: any) {
+            setFormError(err?.message || `Unable to delete ${user.name}.`)
+        } finally {
+            setDeletingUserId(null)
+        }
+    }
+
     const inputClass =
         'w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100'
 
@@ -600,42 +612,6 @@ export default function TeamManagement({
                 />
             )}
 
-            <section className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-900">
-                    <ShieldCheck size={17} className="shrink-0" />
-                    <span>
-                        {isLiveSynced
-                            ? 'Connected to PostgreSQL — Users, companies, site memberships, supervision & address columns sync live.'
-                            : 'Organization directory bound to database schema (offline test mode).'}
-                    </span>
-                </div>
-                <div className="flex items-center gap-2">
-                    {onRefreshUsers && (
-                        <button
-                            type="button"
-                            onClick={() => void handleRefresh()}
-                            disabled={refreshing}
-                            className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-                        >
-                            <RefreshCw size={15} className={refreshing ? 'animate-spin' : ''} />
-                            Refresh
-                        </button>
-                    )}
-                    <button
-                        type="button"
-                        onClick={() => {
-                            setShowAddForm(!showAddForm)
-                            setCreatedAccount(null)
-                            setFormError('')
-                        }}
-                        className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700"
-                    >
-                        {showAddForm ? <X size={17} /> : <UserPlus size={17} />}
-                        {showAddForm ? 'Close Form' : 'Add User'}
-                    </button>
-                </div>
-            </section>
-
             {actionMessage && (
                 <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-800">
                     <CheckCircle2 size={17} />
@@ -666,33 +642,60 @@ export default function TeamManagement({
             </section>
 
             {showAddForm && (
-                <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-                    <h2 className="text-lg font-semibold text-slate-900">Provision User Account</h2>
-                    <p className="mt-1 text-sm text-slate-500">
-                        Creates a user record directly in the PostgreSQL <code>users</code> table and synchronizes site memberships.
-                    </p>
-
-                    {createdAccount && (
-                        <div className="mt-5 rounded-lg border border-emerald-200 bg-emerald-50 p-4">
-                            <div className="flex items-center gap-2 text-sm font-semibold text-emerald-800">
-                                <CheckCircle2 size={18} /> Account saved to PostgreSQL
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="add-user-modal-title"
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+                >
+                    <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-indigo-100 bg-white shadow-2xl">
+                        <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
+                            <div className="flex items-center gap-3">
+                                <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600">
+                                    <UserPlus className="h-5 w-5" />
+                                </span>
+                                <div>
+                                    <h2 id="add-user-modal-title" className="text-lg font-bold text-slate-900">
+                                        Provision User Account
+                                    </h2>
+                                    <p className="text-xs text-slate-500">
+                                        Register a new user directly in the PostgreSQL <code>users</code> table
+                                    </p>
+                                </div>
                             </div>
-                            <div className="mt-3 grid gap-2 text-sm text-emerald-900 sm:grid-cols-3">
-                                <p><strong>Name:</strong> {createdAccount.name}</p>
-                                <p><strong>Serial / Code:</strong> {createdAccount.serialNo != null ? `#${createdAccount.serialNo} · ` : ''}{createdAccount.employeeId}</p>
-                                <p><strong>Email:</strong> {createdAccount.email}</p>
-                            </div>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setShowAddForm(false)
+                                    setFormError('')
+                                }}
+                                aria-label="Close Add User modal"
+                                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                            >
+                                <X className="h-5 w-5" />
+                            </button>
                         </div>
-                    )}
 
-                    {formError && (
-                        <div role="alert" className="mt-4 flex items-center gap-2 rounded-lg bg-red-50 px-3 py-2.5 text-sm text-red-700">
-                            <AlertCircle size={17} /> {formError}
-                        </div>
-                    )}
+                        <form onSubmit={handleCreateSubmit} className="space-y-4 p-6">
+                            {createdAccount && (
+                                <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-4">
+                                    <div className="flex items-center gap-2 text-sm font-semibold text-emerald-800">
+                                        <CheckCircle2 size={18} /> Account saved to PostgreSQL
+                                    </div>
+                                    <div className="mt-2.5 grid gap-1.5 text-xs text-emerald-900 sm:grid-cols-2">
+                                        <p><strong>Name:</strong> {createdAccount.name}</p>
+                                        <p><strong>Email:</strong> {createdAccount.email}</p>
+                                    </div>
+                                </div>
+                            )}
 
-                    <form onSubmit={handleCreateSubmit} className="mt-5 space-y-4">
-                        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                            {formError && (
+                                <div role="alert" className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-700">
+                                    <AlertCircle size={17} /> {formError}
+                                </div>
+                            )}
+
+                            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                             <label className="block">
                                 <span className="mb-1.5 block text-xs font-semibold text-slate-700">First Name *</span>
                                 <input value={firstName} onChange={e => setFirstName(e.target.value)} className={inputClass} placeholder="e.g. Jordan" required />
@@ -850,13 +853,28 @@ export default function TeamManagement({
                             </label>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 pt-4">
-                            <button type="submit" disabled={submitting} className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50">
+                        <div className="flex items-center justify-end gap-3 border-t border-slate-100 pt-4">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setShowAddForm(false)
+                                    setFormError('')
+                                }}
+                                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="submit"
+                                disabled={submitting}
+                                className="rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-5 py-2 text-sm font-semibold text-white shadow-sm transition hover:from-indigo-700 hover:to-violet-700 disabled:opacity-60"
+                            >
                                 {submitting ? 'Saving...' : 'Create Account'}
                             </button>
                         </div>
                     </form>
-                </section>
+                    </div>
+                </div>
             )}
 
             <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
@@ -885,25 +903,42 @@ export default function TeamManagement({
                                 <option value="reviewer">Reviewers</option>
                                 <option value="employee">Field Inspectors</option>
                             </select>
+                            {onRefreshUsers && (
+                                <button
+                                    type="button"
+                                    onClick={() => void handleRefresh()}
+                                    disabled={refreshing}
+                                    className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                                >
+                                    <RefreshCw size={15} className={refreshing ? 'animate-spin' : ''} />
+                                    Refresh
+                                </button>
+                            )}
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setShowAddForm(true)
+                                    setCreatedAccount(null)
+                                    setFormError('')
+                                }}
+                                className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700"
+                            >
+                                <UserPlus size={16} />
+                                Add User
+                            </button>
                         </div>
                     </div>
                 </div>
 
-                <div className="overflow-x-auto">
-                    <table className="w-full min-w-[1580px] text-left text-sm">
-                        <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-400">
+                <div className="max-h-[420px] overflow-x-auto overflow-y-auto">
+                    <table className="w-full min-w-[820px] text-left text-sm">
+                        <thead className="sticky top-0 z-10 bg-slate-50 text-xs uppercase tracking-wide text-slate-400 shadow-[0_1px_0_0_rgb(241,245,249)]">
                             <tr>
-                                <th className="px-4 py-3 font-semibold">Serial / ID</th>
                                 <th className="px-4 py-3 font-semibold">User &amp; Email</th>
                                 <th className="px-4 py-3 font-semibold">Role</th>
                                 <th className="px-4 py-3 font-semibold">Supervision</th>
-                                <th className="px-4 py-3 font-semibold">Company Name</th>
                                 <th className="px-4 py-3 font-semibold">Assigned Sites</th>
-                                <th className="px-4 py-3 font-semibold">Country</th>
-                                <th className="px-4 py-3 font-semibold">State</th>
                                 <th className="px-4 py-3 font-semibold">City</th>
-                                <th className="px-4 py-3 font-semibold">Pincode</th>
-                                <th className="px-4 py-3 font-semibold">Activity &amp; Logins</th>
                                 <th className="px-4 py-3 font-semibold">Actions</th>
                             </tr>
                         </thead>
@@ -912,15 +947,6 @@ export default function TeamManagement({
                                 const assignedSiteNames = getAssignedSiteNames(user)
                                 return (
                                     <tr key={user.id} className="hover:bg-slate-50 align-top">
-                                        <td className="px-4 py-3.5 text-xs">
-                                            <p className="font-bold text-slate-800">
-                                                {user.serialNo != null ? `#${String(user.serialNo).padStart(3, '0')}` : '—'}
-                                            </p>
-                                            <p className="mt-0.5 font-mono text-[11px] text-slate-500">{user.employeeId}</p>
-                                            <p className="mt-0.5 font-mono text-[10px] text-slate-400" title={user.id}>
-                                                {user.id.slice(0, 8)}…
-                                            </p>
-                                        </td>
                                         <td className="px-4 py-3.5">
                                             <p className="font-semibold text-slate-900">
                                                 {user.name}
@@ -966,9 +992,6 @@ export default function TeamManagement({
                                                 </div>
                                             )}
                                         </td>
-                                        <td className="px-4 py-3.5 text-xs font-medium text-slate-700">
-                                            {getCompanyDisplay(user)}
-                                        </td>
                                         <td className="px-4 py-3.5 text-xs text-slate-700">
                                             <div className="flex flex-wrap gap-1">
                                                 {assignedSiteNames.length > 0 ? (
@@ -985,20 +1008,7 @@ export default function TeamManagement({
                                                 <p className="mt-1 font-mono text-[10px] text-slate-400">site_memberships ({(user.siteIds ?? []).length})</p>
                                             )}
                                         </td>
-                                        <td className="px-4 py-3.5 text-xs text-slate-600">{user.address?.country || '—'}</td>
-                                        <td className="px-4 py-3.5 text-xs text-slate-600">{user.address?.state || '—'}</td>
                                         <td className="px-4 py-3.5 text-xs text-slate-600">{user.address?.city || '—'}</td>
-                                        <td className="px-4 py-3.5 font-mono text-xs text-slate-600">{user.address?.pincode || '—'}</td>
-                                        <td className="px-4 py-3.5 text-xs">
-                                            <p className="font-medium text-slate-600">
-                                                Last login: {formatDateTime(user.lastLoginAt)}
-                                            </p>
-                                            {user.createdAt && (
-                                                <p className="mt-1 text-[11px] text-slate-400">
-                                                    Created: {formatDateTime(user.createdAt)}
-                                                </p>
-                                            )}
-                                        </td>
                                         <td className="px-4 py-3.5">
                                             <div className="flex flex-wrap items-center gap-1">
                                                 {onUpdateUser && (
@@ -1019,6 +1029,16 @@ export default function TeamManagement({
                                                         <Eye size={13} /> Preview
                                                     </button>
                                                 )}
+                                                {onDeleteUser && user.id !== currentUser?.id && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => void handleDeleteUser(user)}
+                                                        disabled={deletingUserId === user.id}
+                                                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:opacity-50"
+                                                    >
+                                                        <Trash2 size={13} /> {deletingUserId === user.id ? 'Deleting…' : 'Delete'}
+                                                    </button>
+                                                )}
                                             </div>
                                         </td>
                                     </tr>
@@ -1026,7 +1046,7 @@ export default function TeamManagement({
                             })}
                             {filteredUsers.length === 0 && (
                                 <tr>
-                                    <td colSpan={12} className="p-4">
+                                    <td colSpan={6} className="p-4">
                                         <ScreenState
                                             kind={visibleDirectorySource.length === 0 ? 'empty' : 'no_results'}
                                             compact

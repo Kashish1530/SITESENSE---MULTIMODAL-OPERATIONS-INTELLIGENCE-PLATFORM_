@@ -90,6 +90,18 @@ def update_team_user(
     return AdminService.update_user(db, user_id, payload, manager_user)
 
 
+@router.delete(
+    "/team/{user_id}",
+    summary="Delete Reviewer or Field Inspector (Manager & Admin)",
+)
+def delete_team_user(
+    user_id: uuid.UUID,
+    manager_user: User = Depends(require_manager),
+    db: Session = Depends(get_db),
+) -> dict:
+    return AdminService.delete_user(db, user_id, manager_user)
+
+
 @router.get(
     "/users",
     response_model=PaginatedResponse[AdminUserResponse],
@@ -155,6 +167,19 @@ def update_user(
 ) -> AdminUserResponse:
     """Admin endpoint to update user settings."""
     return AdminService.update_user(db, user_id, payload, admin_user)
+
+
+@router.delete(
+    "/users/{user_id}",
+    summary="Delete User Account (Admin Only)",
+)
+def delete_user(
+    user_id: uuid.UUID,
+    admin_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Admin endpoint to permanently delete a user account within the admin's company."""
+    return AdminService.delete_user(db, user_id, admin_user)
 
 
 @router.get(

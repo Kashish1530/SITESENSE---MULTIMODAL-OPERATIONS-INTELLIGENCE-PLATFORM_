@@ -95,6 +95,7 @@ import {
   listChatSessionsApi,
   batchUploadMediaApi,
   createAdminUserApi,
+  deleteAdminUserApi,
   getAdminUsersApi,
   getUsersDirectoryApi,
   updateAdminUserApi,
@@ -1003,6 +1004,12 @@ function AppContent() {
     return mapped
   }
 
+  async function handleDeleteOrganizationUser(userId: string): Promise<void> {
+    await deleteAdminUserApi(userId)
+    setUsers(prev => prev.filter(u => u.id !== userId))
+    await syncUsersFromBackend()
+  }
+
   function handleAddEmployee(input: {
     name: string
     email: string
@@ -1166,6 +1173,7 @@ function AppContent() {
           isLiveSynced={Boolean(getStoredAccessToken())}
           onCreateUser={getStoredAccessToken() ? handleCreateOrganizationUser : undefined}
           onUpdateUser={getStoredAccessToken() ? handleUpdateOrganizationUser : undefined}
+          onDeleteUser={getStoredAccessToken() ? handleDeleteOrganizationUser : undefined}
           onRefreshUsers={getStoredAccessToken() ? async () => { await syncUsersFromBackend() } : undefined}
         />
       )

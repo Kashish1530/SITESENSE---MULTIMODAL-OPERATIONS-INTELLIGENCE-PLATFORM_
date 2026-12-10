@@ -742,6 +742,111 @@ class AdminService:
         return cls.get_user(db, user.id)
 
     @classmethod
+    def delete_user(
+        cls,
+        db: Session,
+        user_id: uuid.UUID,
+        admin_user: User,
+    ) -> Dict[str, Any]:
+        """Permanently delete a user account scoped to the caller's company/supervision."""
+        if user_id == admin_user.id:
+            raise BadRequestError(message="You cannot delete your own account.")
+
+        user = db.query(User).filter(User.id == user_id).first()
+        if not user:
+            raise NotFoundError(message=f"User '{user_id}' not found.")
+
+        target_role = (user.role or "").strip().lower()
+        if target_role == "super_admin":
+            raise ForbiddenError(message="Super Admin accounts cannot be deleted from this portal.")
+
+        actor_company_id = cls._resolve_user_company_id(db, admin_user)
+        if actor_company_id is not None:
+            target_company_id = cls._resolve_user_company_id(db, user)
+            if target_company_id != actor_company_id:
+                raise ForbiddenError(message="You can only delete users within your own company.")
+
+        caller_role = (admin_user.role or "").strip().lower()
+        if caller_role == "manager":
+            if target_role not in ("field", "reviewer"):
+                raise ForbiddenError(
+                    message="Managers can only delete Reviewer or Field Inspector accounts."
+                )
+            actor_name = cls._format_user_display_name(admin_user).lower()
+            target_sup = (user.supervision or "").strip().lower()
+            if actor_name and target_sup != actor_name:
+                raise ForbiddenError(
+                    message="Managers can only delete team members they supervise."
+                )
+
+        from app.models.agent_review import AgentRun, ChatMessage, ChatSession, Review
+        from app.models.inspections_media import Media
+        from app.models.system import Notification
+        from app.models.users_sites import AccountSetupToken
+
+        deleted_email = user.email
+        deleted_name = cls._format_user_display_name(user)
+
+        db.query(SiteMembership).filter(SiteMembership.user_id == user_id).delete(
+            synchronize_session=False
+        )
+        db.query(RefreshToken).filter(RefreshToken.user_id == user_id).delete(
+            synchronize_session=False
+        )
+        db.query(AccountSetupToken).filter(AccountSetupToken.user_id == user_id).delete(
+            synchronize_session=False
+        )
+        db.query(Notification).filter(Notification.user_id == user_id).delete(
+            synchronize_session=False
+        )
+        db.query(ChatMessage).filter(ChatMessage.user_id == user_id).update(
+            {ChatMessage.user_id: None}, synchronize_session=False
+        )
+        db.query(ChatSession).filter(ChatSession.user_id == user_id).delete(
+            synchronize_session=False
+        )
+        db.query(AgentRun).filter(AgentRun.user_id == user_id).delete(
+            synchronize_session=False
+        )
+        db.query(Site).filter(Site.user_id == user_id).update(
+            {Site.user_id: None}, synchronize_session=False
+        )
+        db.query(Company).filter(Company.user_id == user_id).update(
+            {Company.user_id: None}, synchronize_session=False
+        )
+        db.query(Inspection).filter(Inspection.created_by == user_id).update(
+            {Inspection.created_by: None}, synchronize_session=False
+        )
+        db.query(Media).filter(Media.uploaded_by == user_id).update(
+            {Media.uploaded_by: None}, synchronize_session=False
+        )
+        db.query(Review).filter(Review.reviewer_id == user_id).update(
+            {Review.reviewer_id: None}, synchronize_session=False
+        )
+        db.query(Ticket).filter(Ticket.assigned_to == user_id).update(
+            {Ticket.assigned_to: None}, synchronize_session=False
+        )
+        db.query(Ticket).filter(Ticket.approved_by == user_id).update(
+            {Ticket.approved_by: None}, synchronize_session=False
+        )
+        db.query(AuditLog).filter(AuditLog.user_id == user_id).update(
+            {AuditLog.user_id: None}, synchronize_session=False
+        )
+
+        db.delete(user)
+        db.add(
+            AuditLog(
+                user_id=admin_user.id,
+                action="delete_user",
+                entity_type="user",
+                entity_id=user_id,
+                details={"email": deleted_email, "name": deleted_name, "role": target_role},
+            )
+        )
+        db.commit()
+        return {"deleted": True, "id": str(user_id), "email": deleted_email}
+
+    @classmethod
     def list_audit_logs(
         cls,
         db: Session,

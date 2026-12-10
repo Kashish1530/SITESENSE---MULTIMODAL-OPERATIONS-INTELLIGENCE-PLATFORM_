@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { Activity, Eye, EyeOff, HardHat, ShieldCheck } from 'lucide-react'
+import { Activity, Eye, EyeOff, HardHat } from 'lucide-react'
 import ThreeBackground from './ThreeBackground'
 import {
   authenticatePlatformAdmin,
@@ -68,11 +68,6 @@ export default function PlatformLogin({ platformName, administrators, isSynced =
           </div>
 
           <div className="relative my-12">
-            <div className="mb-5 inline-flex items-center gap-2 rounded-full border border-blue-400/20 bg-blue-400/10 px-3 py-1.5 text-xs font-medium text-blue-200">
-              <ShieldCheck size={14} />
-              Intelligent operations platform
-            </div>
-
             <h2 className="max-w-md text-4xl font-semibold leading-tight tracking-tight">
               See more.
               <br />

@@ -1722,6 +1722,16 @@ export async function updateAdminUserApi(
   })
 }
 
+export async function deleteAdminUserApi(userId: string): Promise<void> {
+  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId)
+  if (!isUuid) return
+  const actorRole = getStoredAuthUser()?.role
+  const endpoint = actorRole === 'manager' ? `/admin/team/${userId}` : `/admin/users/${userId}`
+  await apiFetch<any>(endpoint, {
+    method: 'DELETE',
+  })
+}
+
 export type BackendManagementDashboard = {
   total: number
   completed: number

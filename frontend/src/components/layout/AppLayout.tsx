@@ -109,8 +109,20 @@ export default function AppLayout({
                     onNavigate={onNavigate}
                 />
 
-                <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
-                    <div className="mx-auto w-full max-w-[1600px] space-y-5">
+                <main
+                    className={`flex-1 p-4 sm:p-6 lg:p-8 ${
+                        activePage === 'Team'
+                            ? 'flex min-h-0 flex-col overflow-hidden'
+                            : 'overflow-y-auto'
+                    }`}
+                >
+                    <div
+                        className={`mx-auto w-full max-w-[1600px] ${
+                            activePage === 'Team'
+                                ? 'flex min-h-0 flex-1 flex-col'
+                                : 'space-y-5'
+                        }`}
+                    >
                         {children}
                     </div>
                 </main>

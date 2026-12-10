@@ -596,7 +596,7 @@ export default function TeamManagement({
     }
 
     return (
-        <div className="space-y-6">
+        <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-hidden">
             {loadError && (
                 <ScreenState
                     kind={loadError.kind}
@@ -619,7 +619,7 @@ export default function TeamManagement({
                 </div>
             )}
 
-            <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <section className="shrink-0 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 {[
                     { label: 'Total Accounts', value: visibleDirectorySource.length, icon: Users, style: 'bg-blue-50 text-blue-600' },
                     { label: 'Active Employees', value: activeEmployees.length, icon: UserCheck, style: 'bg-emerald-50 text-emerald-600' },
@@ -648,8 +648,8 @@ export default function TeamManagement({
                     aria-labelledby="add-user-modal-title"
                     className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
                 >
-                    <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-indigo-100 bg-white shadow-2xl">
-                        <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
+                    <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-indigo-100 bg-white shadow-2xl">
+                        <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-6 py-4">
                             <div className="flex items-center gap-3">
                                 <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600">
                                     <UserPlus className="h-5 w-5" />
@@ -676,7 +676,7 @@ export default function TeamManagement({
                             </button>
                         </div>
 
-                        <form onSubmit={handleCreateSubmit} className="space-y-4 p-6">
+                        <form onSubmit={handleCreateSubmit} className="flex-1 space-y-4 overflow-y-scroll p-6">
                             {createdAccount && (
                                 <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-4">
                                     <div className="flex items-center gap-2 text-sm font-semibold text-emerald-800">
@@ -877,8 +877,8 @@ export default function TeamManagement({
                 </div>
             )}
 
-            <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-                <div className="border-b border-slate-100 p-5">
+            <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+                <div className="shrink-0 border-b border-slate-100 p-5">
                     <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
                         <div>
                             <h2 className="font-semibold text-slate-900">Organization Users Directory</h2>
@@ -930,7 +930,7 @@ export default function TeamManagement({
                     </div>
                 </div>
 
-                <div className="max-h-[420px] overflow-x-auto overflow-y-auto">
+                <div className="min-h-0 flex-1 overflow-x-auto overflow-y-auto">
                     <table className="w-full min-w-[820px] text-left text-sm">
                         <thead className="sticky top-0 z-10 bg-slate-50 text-xs uppercase tracking-wide text-slate-400 shadow-[0_1px_0_0_rgb(241,245,249)]">
                             <tr>

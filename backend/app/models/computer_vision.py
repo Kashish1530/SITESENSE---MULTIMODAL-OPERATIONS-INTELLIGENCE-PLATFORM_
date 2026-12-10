@@ -24,9 +24,7 @@ if TYPE_CHECKING:
 
 
 class Detection(Base):
-    """Object detection result produced by Computer Vision YOLO models.
-    Coordinates are stored strictly as [x1, y1, x2, y2] in absolute pixel coordinates.
-    """
+    """Object detection result produced by Computer Vision YOLO models."""
 
     __tablename__ = "detections"
 
@@ -42,11 +40,6 @@ class Detection(Base):
         nullable=False,
         index=True,
         doc="Detected object class (person, safety_helmet, fire_extinguisher, pallet, etc.)",
-    )
-    bbox: Mapped[List[float]] = mapped_column(
-        JSON,
-        nullable=False,
-        doc="Bounding box [x1, y1, x2, y2] in absolute pixel coordinates of original image",
     )
     confidence: Mapped[float] = mapped_column(
         Float, nullable=False, doc="Detector model confidence score (0.0 - 1.0)"

@@ -14,11 +14,8 @@ from sqlalchemy.orm import Session
 from app.core.tracing import trace_span
 from app.models.inspections_media import Inspection, Media
 from app.models.site_text_intelligence import (
-    SiteTextComplianceCheck,
     SiteTextEntity,
-    SiteTextGenAIContext,
     SiteTextReport,
-    SiteTextReviewQueue,
 )
 from app.services.storage_service import storage_service
 
@@ -189,9 +186,7 @@ class OCRService:
         rel_json_path = os.path.relpath(json_abs_path, str(storage_service.base_dir)).replace("\\", "/")
         storage_service.upload_local_file(json_abs_path, rel_json_path, content_type="application/json")
 
-        # 4. Persist into the 5 Neon OCR tables
-        annotated_b64 = cls._encode_image_base64(annotated_image_path)
-
+        # 4. Persist into the 2 normalized Neon OCR tables (ocr_reports & ocr_entities)
         report_row = SiteTextReport(
             report_id=uuid.uuid4(),
             site_id=resolved_site_id,
@@ -199,15 +194,11 @@ class OCRService:
             media_name=media_label,
             full_text=raw_full_text,
             translated_text=translated_text,
-            is_translated=is_translated,
-            processing_time_ms=float(intel_report.processing_time_ms or 0.0),
-            annotated_image_base64=annotated_b64,
         )
         db.add(report_row)
         db.flush()
 
         for ent in intel_report.entities:
-            bbox = [[float(pt[0]), float(pt[1])] for pt in (ent.bounding_box or [])]
             conf = max(0.0, min(1.0, float(ent.confidence)))
             db.add(
                 SiteTextEntity(
@@ -217,72 +208,11 @@ class OCRService:
                     raw_text=ent.raw_text,
                     normalized_value=ent.normalized_value,
                     confidence=conf,
-                    bounding_box=bbox,
                     verification_status=ent.verification_status.value,
-                    review_reason=ent.review_reason,
-                )
-            )
-
-        for rev in intel_report.review_queue_items:
-            bbox = [[float(pt[0]), float(pt[1])] for pt in (rev.bounding_box or [])]
-            conf = max(0.0, min(1.0, float(rev.confidence)))
-            db.add(
-                SiteTextReviewQueue(
-                    entity_id=uuid.uuid4(),
-                    report_id=report_row.report_id,
-                    entity_type=rev.entity_type.value,
-                    raw_text=rev.raw_text,
-                    normalized_value=rev.normalized_value,
-                    confidence=conf,
-                    bounding_box=bbox,
-                    verification_status=rev.verification_status.value,
-                    review_reason=rev.review_reason,
-                    review_status="pending",
-                )
-            )
-
-        for chk in intel_report.compliance_checks:
-            db.add(
-                SiteTextComplianceCheck(
-                    check_id=uuid.uuid4(),
-                    report_id=report_row.report_id,
-                    rule_id=chk.rule_id,
-                    rule_name=chk.rule_name,
-                    policy_reference=chk.policy_reference,
-                    status=chk.status.value,
-                    details=chk.details,
-                    evidence_text=chk.evidence_text,
                 )
             )
 
         existing_meta = dict(media.metadata_json) if isinstance(media.metadata_json, dict) else {}
-        media_provenance = {
-            "media_id": str(media.id),
-            "site_id": str(media.site_id or resolved_site_id),
-            "uploaded_by": str(media.uploaded_by) if media.uploaded_by else None,
-            "captured_at": existing_meta.get("captured_at") or (
-                media.created_at.isoformat() if media.created_at else None
-            ),
-            "device_type": existing_meta.get("device_type"),
-            "gps": existing_meta.get("gps"),
-        }
-
-        genai_ctx = intel_report.genai_context or {}
-        prompt_text = genai_ctx.get("prompt_ready_context") or f"OCR Report for {media_label}: {intel_report.full_text}"
-        context_metadata = {
-            "structured_evidence": genai_ctx.get("structured_evidence", {}),
-            "suggested_llm_actions": genai_ctx.get("suggested_llm_actions", []),
-            "media_metadata": media_provenance,
-            "ocr_json": report_json,
-        }
-        db.add(
-            SiteTextGenAIContext(
-                context_id=uuid.uuid4(),
-                report_id=report_row.report_id,
-                prompt=prompt_text,
-                metadata_=context_metadata,
-            )
-        )
 
         # Link OCR report back on the Media metadata_json
         existing_meta["ocr_report_id"] = str(report_row.report_id)

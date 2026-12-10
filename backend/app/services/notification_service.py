@@ -25,7 +25,7 @@ from app.config.settings import get_settings
 from app.models.computer_vision import Detection
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Extraction, Finding
-from app.models.site_text_intelligence import SiteTextReport, SiteTextReviewQueue
+from app.models.site_text_intelligence import SiteTextEntity, SiteTextReport
 from app.models.system import Notification
 from app.models.users_sites import SiteMembership, User
 
@@ -205,11 +205,11 @@ class NotificationService:
             ]
 
             ocr_review_items = (
-                db.query(SiteTextReviewQueue)
-                .join(SiteTextReport, SiteTextReviewQueue.report_id == SiteTextReport.report_id)
+                db.query(SiteTextEntity)
+                .join(SiteTextReport, SiteTextEntity.report_id == SiteTextReport.report_id)
                 .filter(
                     SiteTextReport.inspection_id == str(inspection_id),
-                    SiteTextReviewQueue.review_status == "pending",
+                    SiteTextEntity.verification_status == "needs_review",
                 )
                 .count()
             )

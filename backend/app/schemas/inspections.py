@@ -9,7 +9,7 @@ class DetectionItem(BaseModel):
     media_id: uuid.UUID
     site_id: Optional[uuid.UUID] = None
     class_name: str
-    bbox: List[float] = Field(..., description="[x1, y1, x2, y2] absolute pixel coordinates")
+    bbox: Optional[List[float]] = Field(default=None, description="Optional [x1, y1, x2, y2] pixel coordinates (in-memory inference only)")
     confidence: float
     zone: Optional[str] = None
     frame_no: Optional[int] = None

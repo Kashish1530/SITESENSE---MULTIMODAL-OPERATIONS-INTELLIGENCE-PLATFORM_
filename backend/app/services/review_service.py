@@ -203,7 +203,6 @@ class ReviewService:
                         description=f"Confidence {round(det.confidence * 100, 1)}% below auto-verification threshold",
                         confidence_score=det.confidence,
                         original_payload={
-                            "bbox": det.bbox,
                             "class_name": det.class_name,
                             "zone": det.zone,
                             "media_id": str(det.media_id),
@@ -338,7 +337,6 @@ class ReviewService:
                     original_value = {
                         "class_name": det.class_name,
                         "confidence": det.confidence,
-                        "bbox": det.bbox,
                         "zone": det.zone,
                         "media_id": str(det.media_id),
                     }

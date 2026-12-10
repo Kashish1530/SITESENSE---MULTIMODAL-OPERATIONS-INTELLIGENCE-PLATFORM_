@@ -408,7 +408,6 @@ class VideoService:
                                     media_id=media.id,
                                     site_id=media.site_id or inspection.site_id,
                                     class_name=cname,
-                                    bbox=[float(v) for v in trk_obj["bbox"]],
                                     confidence=trk_obj["confidence"],
                                     zone=matched_zone_name,
                                     frame_no=frame_idx,

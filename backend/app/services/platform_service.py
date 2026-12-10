@@ -32,11 +32,8 @@ from app.models.platform import (
     default_platform_notifications,
 )
 from app.models.site_text_intelligence import (
-    SiteTextComplianceCheck,
     SiteTextEntity,
-    SiteTextGenAIContext,
     SiteTextReport,
-    SiteTextReviewQueue,
 )
 from app.models.system import AuditLog, Notification, Report
 from app.models.users_sites import Company, RefreshToken, Site, SiteMembership, User
@@ -1216,15 +1213,6 @@ class PlatformService:
                 r[0] for r in db.query(SiteTextReport.report_id).filter(or_(*ocr_filters)).all()
             ]
             if ocr_report_ids:
-                db.query(SiteTextReviewQueue).filter(
-                    SiteTextReviewQueue.report_id.in_(ocr_report_ids)
-                ).delete(synchronize_session=False)
-                db.query(SiteTextComplianceCheck).filter(
-                    SiteTextComplianceCheck.report_id.in_(ocr_report_ids)
-                ).delete(synchronize_session=False)
-                db.query(SiteTextGenAIContext).filter(
-                    SiteTextGenAIContext.report_id.in_(ocr_report_ids)
-                ).delete(synchronize_session=False)
                 db.query(SiteTextEntity).filter(
                     SiteTextEntity.report_id.in_(ocr_report_ids)
                 ).delete(synchronize_session=False)

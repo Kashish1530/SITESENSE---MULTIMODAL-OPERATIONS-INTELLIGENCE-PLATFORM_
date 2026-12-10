@@ -148,7 +148,6 @@ class InspectionService:
                     id=d.id,
                     media_id=d.media_id,
                     class_name=d.class_name,
-                    bbox=d.bbox,
                     confidence=d.confidence,
                     zone=d.zone,
                     frame_no=d.frame_no,

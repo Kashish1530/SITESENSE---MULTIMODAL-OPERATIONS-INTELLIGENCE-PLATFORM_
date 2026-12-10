@@ -243,7 +243,7 @@ describe('Users Table Full-Column Integration & Demo Removal', () => {
     )
 
     expect(screen.queryByText(/Demo organization/i)).not.toBeInTheDocument()
-    expect(screen.getByText(/Connected to PostgreSQL/i)).toBeInTheDocument()
+    expect(screen.queryByText(/Connected to PostgreSQL/i)).not.toBeInTheDocument()
 
     await waitFor(() => {
       expect(screen.getAllByText('Apex Central Logistics').length).toBeGreaterThanOrEqual(2)

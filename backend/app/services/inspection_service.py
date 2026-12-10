@@ -40,7 +40,13 @@ class InspectionService:
         query = db.query(Inspection, Site.name.label("site_name")).join(Site, Site.id == Inspection.site_id)
 
         user_role = (current_user.role or "").lower()
-        if user_role not in ("admin", "manager"):
+        if user_role == "super_admin":
+            pass  # global access
+        elif user_role in ("admin", "manager"):
+            user_company_id = getattr(current_user, "company_id", None)
+            if user_company_id is not None:
+                query = query.filter(Site.company_id == user_company_id)
+        else:
             member_site_subquery = db.query(SiteMembership.site_id).filter(
                 SiteMembership.user_id == current_user.id
             )

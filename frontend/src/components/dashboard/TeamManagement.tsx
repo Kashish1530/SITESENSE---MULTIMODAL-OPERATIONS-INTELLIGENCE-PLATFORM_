@@ -601,14 +601,6 @@ export default function TeamManagement({
             )}
 
             <section className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-900">
-                    <ShieldCheck size={17} className="shrink-0" />
-                    <span>
-                        {isLiveSynced
-                            ? 'Connected to PostgreSQL — Users, companies, site memberships, supervision & address columns sync live.'
-                            : 'Organization directory bound to database schema (offline test mode).'}
-                    </span>
-                </div>
                 <div className="flex items-center gap-2">
                     {onRefreshUsers && (
                         <button

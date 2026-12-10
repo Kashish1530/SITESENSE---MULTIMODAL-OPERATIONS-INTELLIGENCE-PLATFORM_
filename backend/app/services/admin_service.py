@@ -947,7 +947,9 @@ class AdminService:
                     open_tickets_by_site[sid] += 1
 
         # 3. Review Queue items filtered by site_id and date window
-        raw_queue, _ = ReviewService.get_queue(db, limit=250, offset=0, site_id=site_id)
+        raw_queue, _ = ReviewService.get_queue(
+            db, limit=250, offset=0, site_id=site_id, current_user=current_user
+        )
         filtered_queue = []
         for q_item in raw_queue:
             q_dt = q_item.created_at.replace(tzinfo=None) if q_item.created_at else None

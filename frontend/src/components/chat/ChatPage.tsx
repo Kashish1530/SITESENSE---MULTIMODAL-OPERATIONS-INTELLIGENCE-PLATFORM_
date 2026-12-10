@@ -1868,16 +1868,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                 <Activity size={13} />
                                 Audit Trail
                             </button>
-                            {isLiveConnected ? (
-                                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F0F4F9] px-3 py-1 text-xs font-medium text-slate-600">
-                                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                                    Live ReAct Agent
-                                </span>
-                            ) : (
-                                <span className="rounded-full bg-amber-50 px-3 py-1 text-xs font-medium text-amber-700">
-                                    Simulation
-                                </span>
-                            )}
+
                         </div>
                     </div>
 

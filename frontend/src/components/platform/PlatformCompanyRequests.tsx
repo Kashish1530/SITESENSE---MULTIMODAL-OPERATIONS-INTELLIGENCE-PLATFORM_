@@ -58,7 +58,6 @@ export default function PlatformCompanyRequests({
   onRecordAuditEvent,
   dateFormat = 'DD-MM-YYYY',
   now = () => new Date(),
-  isSynced = false,
   onTransitionRequest,
   onRecordReminderRequest,
 }: PlatformCompanyRequestsProps) {
@@ -344,11 +343,6 @@ export default function PlatformCompanyRequests({
         <div>
           <h2 className="text-2xl font-bold tracking-tight text-slate-900">Company Requests</h2>
           <p className="mt-1 text-sm text-slate-500">Review and track demo company access requests.</p>
-        </div>
-        <div className={`rounded-lg border px-3 py-2 text-xs font-medium ${isSynced ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
-          {isSynced
-            ? 'Synced with PostgreSQL & System Audit Log.'
-            : 'Demo-only data. Changes reset when the app reloads.'}
         </div>
       </section>
       {apiError && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{apiError}</p>}

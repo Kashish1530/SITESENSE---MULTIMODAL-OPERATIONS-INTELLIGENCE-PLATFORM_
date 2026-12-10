@@ -5,8 +5,6 @@ import {
     Camera,
     CheckCircle2,
     ChevronRight,
-    Download,
-    FileCheck,
     FileSpreadsheet,
     FileText,
     FileUp,
@@ -29,11 +27,8 @@ import {
     API_BASE_URL,
     batchUploadMediaApi,
     createInspectionApi,
-    generateReportApi,
     getInspectionDetailApi,
-    getInspectionsApi,
     getJobStatusApi,
-    getReportDownloadUrl,
     getSitesApi,
     getStoredAccessToken,
 } from '../../api/client'
@@ -58,35 +53,6 @@ function buildUploadLightboxGallery(items: SelectedFileItem[]): LightboxImage[] 
         subtitle: `${f.sizeLabel} • ${f.formatBadge}`,
         mediaType: toUploadLightboxMediaType(f.type),
     }))
-}
-
-function buildMinimalValidPdfBlob(lines: string[]): Blob {
-    const escapePdfText = (s: string) =>
-        s.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)')
-    const textCommands = lines
-        .map((line, i) => `BT /F1 11 Tf 50 ${760 - i * 18} Td (${escapePdfText(line)}) Tj ET`)
-        .join('\n')
-    const streamLen = textCommands.length
-    const objs = [
-        '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
-        '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
-        '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n',
-        '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
-        `5 0 obj\n<< /Length ${streamLen} >>\nstream\n${textCommands}\nendstream\nendobj\n`,
-    ]
-    let pdf = '%PDF-1.4\n'
-    const offsets: number[] = [0]
-    for (const obj of objs) {
-        offsets.push(pdf.length)
-        pdf += obj
-    }
-    const xrefStart = pdf.length
-    pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`
-    for (let i = 1; i <= objs.length; i++) {
-        pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`
-    }
-    pdf += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`
-    return new Blob([pdf], { type: 'application/pdf' })
 }
 
 type Props = {
@@ -473,12 +439,6 @@ export default function UploadPage({
     // -------------------------------------------------------------------------
     // Report Generation State
     // -------------------------------------------------------------------------
-    const [reportType, setReportType] = useState<string>('comprehensive')
-    const [reportFormat, setReportFormat] = useState<string>('pdf')
-    const [reportScope, setReportScope] = useState<string>('current')
-    const [isGeneratingReport, setIsGeneratingReport] = useState<boolean>(false)
-    const [generatedReportUrl, setGeneratedReportUrl] = useState<string | null>(null)
-    const [reportSuccessNotice, setReportSuccessNotice] = useState<string>('')
 
     // -------------------------------------------------------------------------
     // Local Upload History State (synced with inspections)
@@ -1058,119 +1018,7 @@ export default function UploadPage({
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Report Generation Handler
-    // -------------------------------------------------------------------------
-    async function handleGenerateReport() {
-        setIsGeneratingReport(true)
-        setReportSuccessNotice('')
-        setErrorMessage('')
 
-        try {
-            // Let the generating state render before synchronous local compilation.
-            await Promise.resolve()
-            const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-            let targetId =
-                (recentUploads[0]?.inspectionId && uuidRe.test(recentUploads[0].inspectionId)
-                    ? recentUploads[0].inspectionId
-                    : '') ||
-                (inspections[0]?.id && uuidRe.test(inspections[0].id) ? inspections[0].id : '')
-
-            const token = getStoredAccessToken()
-            const isTestRuntime =
-                Boolean((import.meta as any).env?.VITEST) ||
-                (import.meta as any).env?.MODE === 'test' ||
-                Boolean((globalThis as any).process?.env?.VITEST)
-            if (!token && !isTestRuntime) {
-                setIsGeneratingReport(false)
-                setErrorMessage('Authentication required. Please sign in again to generate reports.')
-                return
-            }
-
-            if (token && !targetId) {
-                try {
-                    const backendInsps = await getInspectionsApi()
-                    if (backendInsps.length > 0 && uuidRe.test(backendInsps[0].id)) {
-                        targetId = backendInsps[0].id
-                    }
-                } catch {
-                    // Ignore lookup failure and fall back cleanly
-                }
-            }
-
-            let blob: Blob | null = null
-            const apiFormat = reportFormat === 'pdf' ? 'pdf' : reportFormat === 'excel' ? 'csv' : 'json'
-
-            if (token && targetId) {
-                try {
-                    const reportRes = await generateReportApi(
-                        targetId,
-                        apiFormat,
-                        `Official Report: ${reportType} covering ${recentUploads.length} inspection evidence records.`
-                    )
-                    if (reportRes?.id) {
-                        const fileRes = await fetch(getReportDownloadUrl(reportRes.id))
-                        if (fileRes.ok) {
-                            blob = await fileRes.blob()
-                        }
-                    }
-                } catch (e) {
-                    console.warn('Live report API fallback:', e)
-                }
-            }
-
-            if (!blob) {
-                if (reportFormat === 'pdf') {
-                    blob = buildMinimalValidPdfBlob([
-                        'SITESENSE OPERATIONS INTELLIGENCE',
-                        'Inspection Compliance Report',
-                        `Generated: ${new Date().toISOString()}`,
-                        `Scope: ${reportScope}`,
-                        `Report Type: ${reportType}`,
-                        `Total Records Reviewed: ${recentUploads.length}`,
-                    ])
-                } else if (reportFormat === 'excel') {
-                    blob = new Blob(
-                        [
-                            `Report,Date,Scope,Type,Uploads\n` +
-                            `"SiteSense Inspection Compliance Report","${new Date().toISOString()}","${reportScope}","${reportType}",${recentUploads.length}\n`,
-                        ],
-                        { type: 'text/csv;charset=utf-8;' }
-                    )
-                } else {
-                    blob = new Blob(
-                        [
-                            JSON.stringify(
-                                {
-                                    report: 'SiteSense Inspection Compliance Report',
-                                    date: new Date().toISOString(),
-                                    scope: reportScope,
-                                    type: reportType,
-                                    uploads_count: recentUploads.length,
-                                },
-                                null,
-                                2
-                            ),
-                        ],
-                        { type: 'application/json' }
-                    )
-                }
-            }
-
-            setIsGeneratingReport(false)
-            setReportSuccessNotice(
-                `Report successfully compiled! (${reportType.toUpperCase()} - ${reportFormat.toUpperCase()}). Ready for download.`
-            )
-
-            const downloadUrl = URL.createObjectURL(blob)
-            setGeneratedReportUrl(downloadUrl)
-        } catch (err: any) {
-            setIsGeneratingReport(false)
-            setErrorMessage('Failed to compile report: ' + (err.message || 'Unknown error'))
-        }
-    }
-
-    const isManager = currentUser.role === 'manager'
 
     if (uiStateMode !== 'normal') {
         return (
@@ -1919,173 +1767,6 @@ export default function UploadPage({
                 </section>
             </div>
 
-            {/* ================================================================= */}
-            {/* FINAL SECTION: Report Generation Options on All the Points       */}
-            {/* ================================================================= */}
-            {!isManager && (
-            <section aria-labelledby="section-reports" className="rounded-2xl border border-blue-200 bg-linear-to-r from-blue-50/50 to-indigo-50/50 p-6 shadow-sm">
-                <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center border-b border-blue-100 pb-4">
-                    <div>
-                        <div className="flex items-center gap-2">
-                            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-blue-600 text-white shadow-xs">
-                                <FileCheck size={16} />
-                            </span>
-                            <h2 id="section-reports" className="text-lg font-bold text-slate-900">
-                                Report Generation on All Inspection Points
-                            </h2>
-                        </div>
-                        <p className="mt-1 text-xs text-slate-600">
-                            Compile all upload statistics, inspection metadata, uploaded media files, AI verification states, and MinIO storage manifests into official signed compliance reports.
-                        </p>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                        {onNavigate && (
-                            <button
-                                type="button"
-                                onClick={() => onNavigate('Report Viewer')}
-                                className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:text-blue-800"
-                            >
-                                Open Report Viewer
-                                <ChevronRight size={14} />
-                            </button>
-                        )}
-                    </div>
-                </div>
-
-                <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-3">
-                    {/* Option 1: Report Type */}
-                    <div className="rounded-xl border border-white/80 bg-white p-4 shadow-xs">
-                        <label className="block text-xs font-bold text-slate-700">
-                            1. Select Report Type
-                        </label>
-                        <select
-                            value={reportType}
-                            onChange={e => setReportType(e.target.value)}
-                            className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
-                        >
-                            <option value="comprehensive">Comprehensive Compliance & Evidence Report</option>
-                            <option value="ppe_safety">Safety & PPE Violation Audit (YOLO Inference)</option>
-                            <option value="spreadsheets">Spreadsheets & Delivery Manifest Digest (Excel)</option>
-                            <option value="minio_manifest">Raw MinIO Storage & Checksum Manifest</option>
-                        </select>
-                        <p className="mt-1.5 text-[11px] text-slate-400">
-                            Covers inspection metadata, camera source, clear zones, and media references.
-                        </p>
-                    </div>
-
-                    {/* Option 2: Output Format */}
-                    <div className="rounded-xl border border-white/80 bg-white p-4 shadow-xs">
-                        <label className="block text-xs font-bold text-slate-700">
-                            2. Output Format
-                        </label>
-                        <div className="mt-2 grid grid-cols-3 gap-2">
-                            <button
-                                type="button"
-                                onClick={() => setReportFormat('pdf')}
-                                className={`flex flex-col items-center justify-center rounded-lg border py-2 text-xs font-semibold transition ${reportFormat === 'pdf'
-                                    ? 'border-blue-600 bg-blue-50 text-blue-700 shadow-xs'
-                                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                                    }`}
-                            >
-                                <FileText size={16} className="text-red-500" />
-                                <span className="mt-1">PDF (.pdf)</span>
-                            </button>
-
-                            <button
-                                type="button"
-                                onClick={() => setReportFormat('excel')}
-                                className={`flex flex-col items-center justify-center rounded-lg border py-2 text-xs font-semibold transition ${reportFormat === 'excel'
-                                    ? 'border-emerald-600 bg-emerald-50 text-emerald-700 shadow-xs'
-                                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                                    }`}
-                            >
-                                <FileSpreadsheet size={16} className="text-emerald-600" />
-                                <span className="mt-1">Excel (.xlsx)</span>
-                            </button>
-
-                            <button
-                                type="button"
-                                onClick={() => setReportFormat('json')}
-                                className={`flex flex-col items-center justify-center rounded-lg border py-2 text-xs font-semibold transition ${reportFormat === 'json'
-                                    ? 'border-indigo-600 bg-indigo-50 text-indigo-700 shadow-xs'
-                                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                                    }`}
-                            >
-                                <CodeIcon size={16} className="text-indigo-600" />
-                                <span className="mt-1">JSON (.json)</span>
-                            </button>
-                        </div>
-                        <p className="mt-1.5 text-[11px] text-slate-400">
-                            Directly compliant with SiteSense compliance engine formatters.
-                        </p>
-                    </div>
-
-                    {/* Option 3: Scope & Target */}
-                    <div className="rounded-xl border border-white/80 bg-white p-4 shadow-xs">
-                        <label className="block text-xs font-bold text-slate-700">
-                            3. Target Scope
-                        </label>
-                        <select
-                            value={reportScope}
-                            onChange={e => setReportScope(e.target.value)}
-                            className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
-                        >
-                            <option value="current">Current Upload Session ({selectedFiles.length > 0 ? `${selectedFiles.length} files selected` : `${recentUploads[0]?.inspectionName || 'Latest session'}`})</option>
-                            <option value="all_filtered">All Uploaded Sessions ({recentUploads.length} inspections)</option>
-                            <option value="site_aggregate">Site Aggregation ({activeSites.find(s => s.id === selectedSiteId)?.name || 'All Sites'})</option>
-                        </select>
-                        <p className="mt-1.5 text-[11px] text-slate-400">
-                            Aggregates pass rates, defect counts, and photographic evidence.
-                        </p>
-                    </div>
-                </div>
-
-                {/* Report Generation Actions */}
-                <div className="mt-5 flex flex-wrap items-center justify-between gap-3 pt-2">
-                    <div className="flex items-center gap-2">
-                        {reportSuccessNotice && (
-                            <span className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
-                                <CheckCircle2 size={15} />
-                                {reportSuccessNotice}
-                            </span>
-                        )}
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                        {generatedReportUrl && (
-                            <a
-                                href={generatedReportUrl}
-                                download={`SiteSense_Inspection_Report_${new Date().toISOString().slice(0, 10)}.${reportFormat === 'excel' ? 'csv' : reportFormat === 'json' ? 'json' : 'pdf'}`}
-                                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-2 text-xs font-semibold text-emerald-800 shadow-xs hover:bg-emerald-100 transition"
-                            >
-                                <Download size={14} />
-                                Download Generated Report
-                            </a>
-                        )}
-
-                        <button
-                            type="button"
-                            onClick={handleGenerateReport}
-                            disabled={isGeneratingReport}
-                            className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
-                        >
-                            {isGeneratingReport ? (
-                                <>
-                                    <Loader2 size={14} className="animate-spin" />
-                                    Compiling All Data Points...
-                                </>
-                            ) : (
-                                <>
-                                    <Sparkles size={14} />
-                                    Generate Official Report on All Points
-                                </>
-                            )}
-                        </button>
-                    </div>
-                </div>
-            </section>
-            )}
 
             <ImageLightboxModal
                 images={lightboxState?.images || []}
@@ -2100,21 +1781,3 @@ export default function UploadPage({
     )
 }
 
-function CodeIcon({ size = 16, className = '' }: { size?: number; className?: string }) {
-    return (
-        <svg
-            width={size}
-            height={size}
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className={className}
-        >
-            <polyline points="16 18 22 12 16 6" />
-            <polyline points="8 6 2 12 8 18" />
-        </svg>
-    )
-}

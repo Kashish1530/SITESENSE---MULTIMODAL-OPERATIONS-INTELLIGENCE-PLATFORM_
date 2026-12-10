@@ -59,7 +59,8 @@ describe('PlatformCompanyRequests', () => {
     expect(within(statusCounts).getByText('Pending').parentElement).toHaveTextContent('1')
     expect(within(statusCounts).getByText('Under Review').parentElement).toHaveTextContent('1')
     expect(within(statusCounts).getByText('More Information Required').parentElement).toHaveTextContent('1')
-    expect(screen.getByText(/Demo-only data/)).toBeInTheDocument()
+    expect(screen.queryByText(/Demo-only data/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Synced with PostgreSQL/)).not.toBeInTheDocument()
   })
 
   it.each([

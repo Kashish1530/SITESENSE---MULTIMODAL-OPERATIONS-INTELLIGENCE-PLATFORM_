@@ -9,7 +9,7 @@ from app.schemas.reviews import ReviewCreate, ReviewQueueItem, ReviewResponse
 from app.services.review_service import ReviewService
 
 router = APIRouter()
-require_review_access = RoleChecker(["admin", "manager", "reviewer"])
+require_review_access = RoleChecker(["admin", "manager", "reviewer", "supervisor"])
 
 
 @router.get(
@@ -23,7 +23,7 @@ def get_review_queue(
     offset: int = Query(0, ge=0),
     site_id: Optional[uuid.UUID] = Query(None, description="Optional site UUID filter"),
     item_type: Optional[str] = Query(None, description="Optional type filter: extraction | detection | finding"),
-    _user: User = Depends(require_review_access),
+    current_user: User = Depends(require_review_access),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[ReviewQueueItem]:
     """List pending review items."""
@@ -33,6 +33,7 @@ def get_review_queue(
         offset=offset,
         site_id=site_id,
         item_type=item_type,
+        current_user=current_user,
     )
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
 
@@ -63,9 +64,11 @@ def list_review_history(
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
     site_id: Optional[uuid.UUID] = Query(None, description="Optional site UUID filter"),
-    _user: User = Depends(require_review_access),
+    current_user: User = Depends(require_review_access),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[ReviewResponse]:
     """List past review actions."""
-    items, total = ReviewService.list_history(db, limit=limit, offset=offset, site_id=site_id)
+    items, total = ReviewService.list_history(
+        db, limit=limit, offset=offset, site_id=site_id, current_user=current_user
+    )
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)

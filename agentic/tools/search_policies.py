@@ -241,6 +241,7 @@ def search_policies(query: str, clause_id: Optional[str] = None, policy_type: Op
                     all_sites=scope.get("all_sites", False),
                     allowed_site_ids=scope.get("allowed_site_ids"),
                     require_explicit_site=scope.get("require_explicit_site", False),
+                    company_id=scope.get("company_id"),
                 )
                 for r in results or []:
                     rerank_score = r.get("rerank_score")
@@ -268,6 +269,7 @@ def search_policies(query: str, clause_id: Optional[str] = None, policy_type: Op
                         all_sites=scope.get("all_sites", False),
                         allowed_site_ids=scope.get("allowed_site_ids"),
                         require_explicit_site=scope.get("require_explicit_site", False),
+                        company_id=scope.get("company_id"),
                     )
                     results = sorted(
                         results or [],

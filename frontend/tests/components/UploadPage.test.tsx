@@ -51,15 +51,15 @@ describe('UploadPage component', () => {
         expect(screen.queryByText('Information & Upload Instructions')).not.toBeInTheDocument()
         expect(screen.queryByText(/MinIO Object Storage/i)).not.toBeInTheDocument()
 
-        // Final Section: Report Generation Options on All Points
-        expect(screen.getByText('Report Generation on All Inspection Points')).toBeInTheDocument()
-        expect(screen.getByText(/1\. Select Report Type/i)).toBeInTheDocument()
-        expect(screen.getByText(/2\. Output Format/i)).toBeInTheDocument()
-        expect(screen.getByText(/3\. Target Scope/i)).toBeInTheDocument()
-        expect(screen.getAllByText(/Generate Official Report on All Points/i).length).toBeGreaterThan(0)
+        // Final Section: Report Generation removed
+        expect(screen.queryByText('Report Generation on All Inspection Points')).not.toBeInTheDocument()
+        expect(screen.queryByText(/1\. Select Report Type/i)).not.toBeInTheDocument()
+        expect(screen.queryByText(/2\. Output Format/i)).not.toBeInTheDocument()
+        expect(screen.queryByText(/3\. Target Scope/i)).not.toBeInTheDocument()
+        expect(screen.queryByText(/Generate Official Report on All Points/i)).not.toBeInTheDocument()
     })
 
-    it('allows changing report options and compiling report', async () => {
+    it('does not render the removed report generation section', async () => {
         render(
             <UploadPage
                 currentUser={adminUser}
@@ -70,11 +70,8 @@ describe('UploadPage component', () => {
             />
         )
 
-        const generateBtn = screen.getAllByText(/Generate Official Report on All Points/i)[0]
-        expect(generateBtn).toBeInTheDocument()
-        fireEvent.click(generateBtn)
-
-        expect(await screen.findByText(/Compiling All Data Points/i)).toBeInTheDocument()
+        expect(screen.queryByText(/Generate Official Report on All Points/i)).not.toBeInTheDocument()
+        expect(screen.queryByText(/Open Report Viewer/i)).not.toBeInTheDocument()
     })
 
     it('enlarges uploaded photos, videos, and docs and allows swapping across all selected files', async () => {

@@ -198,6 +198,8 @@ class PolicyIngestionService:
                             "page_number": chunk["page_number"],
                             "section_heading": heading,
                             "character_count": chunk["character_count"],
+                            "site_id": str(site_id) if site_id else None,
+                            "company_id": str(site.company_id) if getattr(site, "company_id", None) else None,
                         },
                     )
                 )

@@ -191,33 +191,42 @@ class MultiSiteMigrationService:
                     text("CREATE INDEX IF NOT EXISTS ix_policies_company_id ON policies (company_id)")
                 )
                 if "sites" in existing_tables:
-                    if is_pg:
+                    needs_policy_backfill = (
                         conn.execute(
                             text(
-                                """
-                                UPDATE policies p
-                                SET company_id = s.company_id
-                                FROM sites s
-                                WHERE p.site_id = s.site_id
-                                  AND p.company_id IS NULL
-                                  AND s.company_id IS NOT NULL
-                                """
+                                "SELECT 1 FROM policies WHERE company_id IS NULL AND site_id IS NOT NULL LIMIT 1"
                             )
-                        )
-                    else:
-                        conn.execute(
-                            text(
-                                """
-                                UPDATE policies
-                                SET company_id = (
-                                    SELECT s.company_id FROM sites s
-                                    WHERE s.site_id = policies.site_id
+                        ).first()
+                        is not None
+                    )
+                    if needs_policy_backfill:
+                        if is_pg:
+                            conn.execute(
+                                text(
+                                    """
+                                    UPDATE policies p
+                                    SET company_id = s.company_id
+                                    FROM sites s
+                                    WHERE p.site_id = s.site_id
+                                      AND p.company_id IS NULL
+                                      AND s.company_id IS NOT NULL
+                                    """
                                 )
-                                WHERE company_id IS NULL
-                                  AND site_id IS NOT NULL
-                                """
                             )
-                        )
+                        else:
+                            conn.execute(
+                                text(
+                                    """
+                                    UPDATE policies
+                                    SET company_id = (
+                                        SELECT s.company_id FROM sites s
+                                        WHERE s.site_id = policies.site_id
+                                    )
+                                    WHERE company_id IS NULL
+                                      AND site_id IS NOT NULL
+                                    """
+                                )
+                            )
 
             counts = cls.backfill_site_ids_in_connection(
                 conn, existing_tables=existing_tables, is_pg=is_pg

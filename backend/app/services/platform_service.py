@@ -1649,6 +1649,28 @@ class PlatformService:
         )
         db.commit()
         db.refresh(new_admin)
+
+        from app.services.email_service import send_user_credentials_email
+
+        settings = get_settings()
+        super_admin_url = (
+            getattr(settings, "SUPER_ADMIN_FRONTEND_URL", None)
+            or "http://localhost:5174/super-admin"
+        )
+        delivery = send_user_credentials_email(
+            to_email=new_admin.email,
+            user_name=new_admin.name,
+            role="super_admin",
+            raw_password=payload.password,
+            user_id=str(new_admin.id),
+            created_by_name=actor.name,
+            login_url=super_admin_url,
+        )
+        if delivery.success:
+            logger.info(f"Super Admin credentials email sent to '{delivery.recipient}'.")
+        else:
+            logger.warning(f"Super Admin credentials email not delivered to '{delivery.recipient}': {delivery.error}")
+
         return _to_admin_summary(new_admin, db=db)
 
     @classmethod

@@ -78,6 +78,9 @@ class AdminUserResponse(BaseModel):
     last_login_at: Optional[datetime] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
+    email_delivery_status: Optional[str] = None
+    email_delivery_recipient: Optional[str] = None
+    email_delivery_error: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 

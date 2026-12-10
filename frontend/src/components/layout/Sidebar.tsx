@@ -87,15 +87,6 @@ const fieldSupervisorLabels: Record<string, string> = {
     'Help & Support': 'Help & Support',
 }
 
-function getInitials(name: string) {
-    return name
-        .split(' ')
-        .map((part) => part[0])
-        .join('')
-        .slice(0, 2)
-        .toUpperCase()
-}
-
 function FieldWorkerIllustration() {
     return (
         <svg
@@ -403,28 +394,6 @@ export default function Sidebar({
                         <ReviewerInspectorIllustration />
                     </div>
                 )}
-
-                {/* User Footer */}
-                <div className="border-t border-white/10 p-4">
-                    <div
-                        className={`flex items-center gap-3 ${
-                            collapsed ? 'lg:justify-center' : ''
-                        }`}
-                    >
-                        <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white shadow ${isAdmin ? 'bg-indigo-500' : isReviewer ? 'bg-orange-500' : isManager ? 'bg-blue-600' : 'bg-emerald-500'}`}>
-                            {getInitials(currentUser.name)}
-                        </div>
-
-                        <div className={`min-w-0 ${collapsed ? 'lg:hidden' : ''}`}>
-                            <p className="truncate text-sm font-semibold text-white">
-                                {currentUser.name}
-                            </p>
-                            <p className={`text-xs capitalize ${isAdmin || isReviewer ? 'text-indigo-200/75' : isManager ? 'text-sky-200/80' : 'text-emerald-200/75'}`}>
-                                {roleLabel}
-                            </p>
-                        </div>
-                    </div>
-                </div>
             </aside>
         </>
     )

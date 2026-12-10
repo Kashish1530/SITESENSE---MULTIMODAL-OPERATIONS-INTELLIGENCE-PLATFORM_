@@ -47,6 +47,9 @@ export type DemoUser = {
     createdAt?: string | null
     updatedAt?: string | null
     lastLoginAt?: string | null
+    emailDeliveryStatus?: 'sent' | 'failed' | 'skipped' | null
+    emailDeliveryRecipient?: string | null
+    emailDeliveryError?: string | null
 }
 
 export const DEMO_SITES: DemoSite[] = [

@@ -534,7 +534,37 @@ class AdminService:
         db.add(audit)
 
         db.commit()
-        return cls.get_user(db, new_user.id)
+        created_resp = cls.get_user(db, new_user.id)
+
+        from app.services.email_service import send_user_credentials_email
+
+        role_prefix = {
+            "admin": "ADM",
+            "manager": "MGR",
+            "reviewer": "REV",
+            "field": "EMP",
+        }.get((created_resp.role or "").lower(), "USR")
+        emp_id = (
+            f"{role_prefix}-{int(created_resp.serial_no):03d}"
+            if created_resp.serial_no is not None
+            else None
+        )
+        delivery = send_user_credentials_email(
+            to_email=created_resp.email,
+            user_name=created_resp.name,
+            role=created_resp.role,
+            raw_password=payload.password,
+            user_id=str(created_resp.id),
+            company_name=created_resp.company_name,
+            employee_id=emp_id,
+            created_by_name=admin_user.name,
+        )
+        created_resp.email_delivery_status = (
+            "sent" if delivery.success else ("failed" if delivery.smtp_enabled else "skipped")
+        )
+        created_resp.email_delivery_recipient = delivery.recipient
+        created_resp.email_delivery_error = delivery.error
+        return created_resp
 
     @classmethod
     def update_user(
@@ -753,9 +783,26 @@ class AdminService:
             users_q = users_q.filter(company_filter)
         total_users = users_q.count()
 
-        if company_id is not None:
+        caller_role = (getattr(current_user, "role", None) or "").strip().lower()
+        if caller_role == "admin" and current_user is not None:
+            site_q = db.query(Site.id)
+            if company_id is not None:
+                site_q = site_q.filter(
+                    Site.company_id == company_id,
+                    or_(Site.user_id == current_user.id, Site.user_id.is_(None)),
+                )
+            else:
+                site_q = site_q.filter(Site.user_id == current_user.id)
+            site_ids = [r[0] for r in site_q.all()]
+            total_sites = len(site_ids)
+        elif company_id is not None:
             site_ids = [r[0] for r in db.query(Site.id).filter(Site.company_id == company_id).all()]
             total_sites = len(site_ids)
+        else:
+            site_ids = None
+            total_sites = db.query(Site).count()
+
+        if site_ids is not None:
             if site_ids:
                 total_inspections = db.query(Inspection).filter(Inspection.site_id.in_(site_ids)).count()
                 total_findings = db.query(Finding).filter(Finding.site_id.in_(site_ids)).count()
@@ -771,7 +818,6 @@ class AdminService:
                 total_tickets = 0
                 inspections = []
         else:
-            total_sites = db.query(Site).count()
             total_inspections = db.query(Inspection).count()
             total_findings = db.query(Finding).count()
             total_tickets = db.query(Ticket).count()

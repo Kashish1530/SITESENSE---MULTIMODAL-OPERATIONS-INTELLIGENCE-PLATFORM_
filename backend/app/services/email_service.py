@@ -16,6 +16,7 @@ Security rules enforced by this module:
 
 from dataclasses import dataclass
 from email.message import EmailMessage
+import html
 from typing import Optional
 
 import ssl
@@ -161,3 +162,97 @@ def send_email(
             recipient=recipient,
             smtp_enabled=True,
         )
+
+
+def send_user_credentials_email(
+    *,
+    to_email: str,
+    user_name: str,
+    role: str,
+    raw_password: str,
+    user_id: str,
+    company_name: Optional[str] = None,
+    employee_id: Optional[str] = None,
+    created_by_name: Optional[str] = None,
+    login_url: Optional[str] = None,
+) -> EmailDeliveryResult:
+    """Send login credentials via SMTP to a newly created user account."""
+    settings = get_settings()
+    recipient = (to_email or "").strip().lower()
+    app_name = settings.PROJECT_NAME or "SiteSense"
+    portal_url = (login_url or settings.FRONTEND_BASE_URL or "http://localhost:5173").rstrip("/")
+    greeting_name = (user_name or recipient or "Team Member").strip()
+
+    role_labels = {
+        "super_admin": "Super Admin",
+        "admin": "Company Admin",
+        "manager": "Manager",
+        "reviewer": "Reviewer",
+        "field": "Field Inspector",
+    }
+    role_label = role_labels.get((role or "").strip().lower(), (role or "User").title())
+    subject = f"[{app_name}] Your {role_label} Account Credentials"
+
+    company_line = f"Company: {company_name}\n" if company_name else ""
+    company_row = (
+        f"<tr><td style='padding:6px 12px;font-weight:600;color:#334155;'>Company</td>"
+        f"<td style='padding:6px 12px;color:#0f172a;'>{html.escape(company_name)}</td></tr>"
+        if company_name
+        else ""
+    )
+    emp_line = f"Employee ID: {employee_id}\n" if employee_id else ""
+    emp_row = (
+        f"<tr><td style='padding:6px 12px;font-weight:600;color:#334155;'>Employee ID</td>"
+        f"<td style='padding:6px 12px;font-family:monospace;color:#0f172a;'>{html.escape(employee_id)}</td></tr>"
+        if employee_id
+        else ""
+    )
+    by_line = f"Created By: {created_by_name}\n" if created_by_name else ""
+
+    text_body = (
+        f"Hello {greeting_name},\n\n"
+        f"Your {role_label} account has been created on {app_name}.\n\n"
+        f"{company_line}"
+        f"Role: {role_label}\n"
+        f"User ID (Email): {recipient}\n"
+        f"{emp_line}"
+        f"Initial Password: {raw_password}\n"
+        f"Account UUID: {user_id}\n"
+        f"{by_line}"
+        f"Sign In URL: {portal_url}\n\n"
+        "On your first sign-in, you will be prompted to reset your password and complete your profile details.\n"
+    )
+
+    html_body = (
+        "<div style='font-family:Arial,sans-serif;max-width:560px;margin:0 auto;color:#0f172a;'>"
+        f"<h2 style='margin-bottom:8px;'>Welcome to {html.escape(app_name)}</h2>"
+        f"<p>Hello {html.escape(greeting_name)},</p>"
+        f"<p>Your <strong>{html.escape(role_label)}</strong> account has been created. "
+        "Use the credentials below to sign in:</p>"
+        "<table style='border-collapse:collapse;width:100%;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;'>"
+        f"{company_row}"
+        f"<tr><td style='padding:6px 12px;font-weight:600;color:#334155;'>Role</td>"
+        f"<td style='padding:6px 12px;color:#0f172a;'>{html.escape(role_label)}</td></tr>"
+        f"<tr><td style='padding:6px 12px;font-weight:600;color:#334155;'>User ID (Email)</td>"
+        f"<td style='padding:6px 12px;color:#0f172a;'>{html.escape(recipient)}</td></tr>"
+        f"{emp_row}"
+        f"<tr><td style='padding:6px 12px;font-weight:600;color:#334155;'>Initial Password</td>"
+        f"<td style='padding:6px 12px;font-family:monospace;color:#0f172a;'>{html.escape(raw_password)}</td></tr>"
+        f"<tr><td style='padding:6px 12px;font-weight:600;color:#334155;'>Account UUID</td>"
+        f"<td style='padding:6px 12px;font-family:monospace;font-size:12px;color:#475569;'>{html.escape(str(user_id))}</td></tr>"
+        "</table>"
+        f"<p style='margin-top:16px;'><a href='{html.escape(portal_url)}' "
+        "style='display:inline-block;background:#4f46e5;color:#ffffff;padding:10px 18px;"
+        "border-radius:8px;text-decoration:none;font-weight:600;'>Sign In to SiteSense</a></p>"
+        "<p style='font-size:13px;color:#475569;'>On your first sign-in, you will be prompted to reset your password and complete your profile details.</p>"
+        "</div>"
+    )
+
+    return send_email(
+        to_email=recipient,
+        subject=subject,
+        body=text_body,
+        html_body=html_body,
+        from_email=settings.SMTP_FROM_EMAIL,
+        from_name=settings.SMTP_FROM_NAME,
+    )

@@ -389,7 +389,22 @@ export default function TeamManagement({
                     pincode: pincode.trim() || undefined,
                 })
                 setCreatedAccount(created)
-                setActionMessage(`Created ${created.name} (${created.email}) in PostgreSQL.`)
+                const emailStatus = created.emailDeliveryStatus
+                if (emailStatus === 'sent') {
+                    setActionMessage(
+                        `Created ${created.name} (${created.email}) in PostgreSQL and sent login credentials via SMTP to ${created.emailDeliveryRecipient || created.email}.`
+                    )
+                } else if (emailStatus === 'failed') {
+                    setActionMessage(
+                        `Created ${created.name} (${created.email}) in PostgreSQL, but SMTP email delivery failed (${created.emailDeliveryError || 'check SMTP configuration'}).`
+                    )
+                } else if (emailStatus === 'skipped') {
+                    setActionMessage(
+                        `Created ${created.name} (${created.email}) in PostgreSQL. SMTP email is currently disabled (set SMTP_ENABLED=true in backend .env to send automatically).`
+                    )
+                } else {
+                    setActionMessage(`Created ${created.name} (${created.email}) in PostgreSQL.`)
+                }
                 setFirstName('')
                 setLastName('')
                 setEmail('')

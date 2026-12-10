@@ -95,7 +95,7 @@ describe('AdminDashboard & Overview integration', () => {
       />,
     )
 
-    fireEvent.click(screen.getByRole('button', { name: /add site/i }))
+    fireEvent.click(screen.getAllByRole('button', { name: /add site/i })[0])
     expect(await screen.findByRole('dialog')).toBeInTheDocument()
 
     fireEvent.change(screen.getByLabelText(/Site Name/i), {
@@ -103,9 +103,6 @@ describe('AdminDashboard & Overview integration', () => {
     })
     fireEvent.change(screen.getByLabelText(/Site Type/i), {
       target: { value: 'warehouse' },
-    })
-    fireEvent.change(screen.getByLabelText(/Company/i), {
-      target: { value: '11111111-1111-4111-8111-111111111111' },
     })
     fireEvent.change(screen.getByLabelText(/^City/i), {
       target: { value: 'Pune' },
@@ -119,9 +116,6 @@ describe('AdminDashboard & Overview integration', () => {
     fireEvent.change(screen.getByLabelText(/Pincode/i), {
       target: { value: '411001' },
     })
-    fireEvent.change(screen.getByLabelText(/Assigned Lead/i), {
-      target: { value: '22222222-2222-4222-8222-222222222222' },
-    })
 
     fireEvent.click(screen.getByRole('button', { name: /Save Site/i }))
 
@@ -129,8 +123,8 @@ describe('AdminDashboard & Overview integration', () => {
       expect(createSiteSpy).toHaveBeenCalledWith({
         name: 'Site 11 - Pune Hub',
         type: 'warehouse',
-        company_id: '11111111-1111-4111-8111-111111111111',
-        user_id: '22222222-2222-4222-8222-222222222222',
+        company_id: null,
+        user_id: null,
         city: 'Pune',
         state: 'Maharashtra',
         country: 'India',

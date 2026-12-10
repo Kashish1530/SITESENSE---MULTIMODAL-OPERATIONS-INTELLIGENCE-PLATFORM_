@@ -71,6 +71,7 @@ function getSiteName(siteId: string) {
 
 export default function Overview({
     inspections,
+    currentUser,
     users = [],
     onNavigate,
     onQuickAddUser,
@@ -89,7 +90,7 @@ export default function Overview({
         if (!getStoredAccessToken()) return
         getSitesApi()
             .then(sites => {
-                if (Array.isArray(sites) && sites.length > 0) {
+                if (Array.isArray(sites)) {
                     setLoadedSites(sites.map((s: any) => ({
                         id: s.id,
                         name: s.name,
@@ -97,11 +98,14 @@ export default function Overview({
                         type: s.type,
                         location: s.location,
                         active: s.active !== false,
+                        companyId: s.companyId ?? null,
+                        companyName: s.companyName ?? null,
+                        userId: s.userId ?? null,
                     })))
                 }
             })
             .catch(console.error)
-    }, [retryNonce])
+    }, [retryNonce, currentUser?.id])
 
     useEffect(() => {
         if (!getStoredAccessToken()) {
@@ -321,10 +325,25 @@ export default function Overview({
         )
     }
 
+    if (currentUser?.role === 'admin') {
+        return (
+            <div className="space-y-6 pb-8">
+                <AdminDashboard
+                    inspections={inspections}
+                    currentUser={currentUser}
+                    users={users}
+                    onNavigate={onNavigate}
+                    onQuickAddUser={onQuickAddUser}
+                />
+            </div>
+        )
+    }
+
     return (
         <div className="space-y-6 pb-8">
             <AdminDashboard
                 inspections={inspections}
+                currentUser={currentUser}
                 users={users}
                 onNavigate={onNavigate}
                 onQuickAddUser={onQuickAddUser}

@@ -38,9 +38,11 @@ describe('Header', () => {
         ).toBeInTheDocument()
     })
 
-    it('renders the current user name and role', () => {
+    it('shows the current user name and role when the profile circle is clicked', () => {
         renderHeader()
 
+        expect(screen.queryByText(admin.name)).not.toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }))
         expect(screen.getByText(admin.name)).toBeInTheDocument()
         expect(screen.getByText(admin.role)).toBeInTheDocument()
     })

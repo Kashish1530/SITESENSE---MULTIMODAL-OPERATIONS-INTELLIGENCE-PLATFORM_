@@ -301,6 +301,9 @@ export interface BackendUserRecord {
   updated_at?: string | null
   last_login_at?: string | null
   sites?: Array<{ id: string; name: string }>
+  email_delivery_status?: 'sent' | 'failed' | 'skipped' | null
+  email_delivery_recipient?: string | null
+  email_delivery_error?: string | null
 }
 
 export function mapBackendUserToRecord(
@@ -356,6 +359,9 @@ export function mapBackendUserToRecord(
     createdAt: ru.created_at ?? stored?.createdAt ?? null,
     updatedAt: ru.updated_at ?? stored?.updatedAt ?? null,
     lastLoginAt: ru.last_login_at ?? stored?.lastLoginAt ?? null,
+    emailDeliveryStatus: ru.email_delivery_status ?? null,
+    emailDeliveryRecipient: ru.email_delivery_recipient ?? null,
+    emailDeliveryError: ru.email_delivery_error ?? null,
   }
 }
 

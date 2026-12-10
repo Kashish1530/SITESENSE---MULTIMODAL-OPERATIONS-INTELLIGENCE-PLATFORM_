@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
     Bell,
     Bot,
-    ChevronDown,
     Crown,
     Menu,
     Search,
@@ -20,11 +19,6 @@ import {
 } from 'lucide-react'
 import type { DemoUser } from '../../data/users'
 import { getRoleConfig } from '../../data/roles'
-import {
-    UI_STATE_LABELS,
-    useUiState,
-    type UiStateMode,
-} from '../../contexts/UiStateContext'
 import {
     getInspectionsApi,
     getNotificationsApi,
@@ -99,7 +93,7 @@ export default function Header({
     const [unreadCount, setUnreadCount] = useState(0)
     const [loadingNotifications, setLoadingNotifications] = useState(false)
     const notifBoxRef = useRef<HTMLDivElement | null>(null)
-    const { mode: uiStateMode, setMode: setUiStateMode } = useUiState()
+    const profileBoxRef = useRef<HTMLDivElement | null>(null)
 
     const isAdmin = currentUser.role === 'admin'
     const isReviewer = currentUser.role === 'reviewer'
@@ -237,6 +231,9 @@ export default function Header({
             }
             if (notifBoxRef.current && !notifBoxRef.current.contains(e.target as Node)) {
                 setNotificationsOpen(false)
+            }
+            if (profileBoxRef.current && !profileBoxRef.current.contains(e.target as Node)) {
+                setProfileOpen(false)
             }
         }
         window.addEventListener('keydown', handleKeyDown)
@@ -483,23 +480,6 @@ export default function Header({
                     )}
                 </div>
 
-                {/* UI State Mode Switcher (Demonstrate Non-Happy States on Request) */}
-                <label className="hidden items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-600 md:inline-flex">
-                    <span className="font-medium text-slate-500">State:</span>
-                    <select
-                        aria-label="UI state mode"
-                        value={uiStateMode}
-                        onChange={e => setUiStateMode(e.target.value as UiStateMode)}
-                        className="bg-transparent font-semibold text-slate-800 outline-none"
-                    >
-                        {(Object.keys(UI_STATE_LABELS) as UiStateMode[]).map(opt => (
-                            <option key={opt} value={opt}>
-                                {UI_STATE_LABELS[opt]}
-                            </option>
-                        ))}
-                    </select>
-                </label>
-
                 {/* Notifications Dropdown Showing Title & Message */}
                 <div ref={notifBoxRef} className="relative">
                     <button
@@ -594,31 +574,22 @@ export default function Header({
                     )}
                 </div>
 
-                <div className="relative">
+                <div ref={profileBoxRef} className="relative">
                     <button
+                        type="button"
                         onClick={() => {
                             setSearchOpen(false)
                             setNotificationsOpen(false)
                             setProfileOpen(!profileOpen)
                         }}
-                        className="flex items-center gap-2 rounded-xl border border-slate-200/80 bg-white px-2 py-1.5 hover:bg-slate-50"
+                        className="flex h-9 w-9 items-center justify-center rounded-full p-0.5 transition hover:ring-2 hover:ring-indigo-200"
                         aria-expanded={profileOpen}
                         aria-label="Open account menu"
+                        title={currentUser.name}
                     >
-                        <div className={`flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold text-white ${isAdmin ? 'bg-indigo-600' : isReviewer ? 'bg-orange-500' : isManager ? 'bg-blue-600' : 'bg-emerald-500'}`}>
+                        <div className={`flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold text-white shadow-xs ${isAdmin ? 'bg-indigo-600' : isReviewer ? 'bg-orange-500' : isManager ? 'bg-blue-600' : 'bg-emerald-500'}`}>
                             {getInitials(currentUser.name)}
                         </div>
-
-                        <div className="hidden text-left sm:block">
-                            <p className="max-w-32 truncate text-sm font-medium text-slate-700">
-                                {currentUser.name}
-                            </p>
-                            <p className="text-xs capitalize text-slate-400">
-                                {isFieldSupervisor ? 'Field Supervisor' : currentUser.role}
-                            </p>
-                        </div>
-
-                        <ChevronDown size={15} className="hidden text-slate-400 sm:block" />
                     </button>
 
                     {profileOpen && (

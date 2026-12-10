@@ -48,7 +48,15 @@ class SiteService:
         user_role = (current_user.role or "").lower()
         company_id = cls._resolve_user_company_id(db, current_user)
 
-        if user_role in ("admin", "manager"):
+        if user_role == "admin":
+            if company_id is not None:
+                query = query.filter(
+                    Site.company_id == company_id,
+                    or_(Site.user_id == current_user.id, Site.user_id.is_(None)),
+                )
+            else:
+                query = query.filter(Site.user_id == current_user.id)
+        elif user_role == "manager":
             if company_id is not None:
                 query = query.filter(Site.company_id == company_id)
             else:

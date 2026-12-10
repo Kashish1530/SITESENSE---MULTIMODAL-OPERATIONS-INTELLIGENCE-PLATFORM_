@@ -141,6 +141,25 @@ describe('InspectionDashboard', () => {
         expect(screen.queryByText('South Warehouse Fire Safety Check')).not.toBeInTheDocument()
     })
 
+    it('shows no inspections to a supervisor with no assigned site', () => {
+        renderDashboard({ ...supervisor, siteId: null, siteIds: undefined })
+        openTab('All Inspections')
+
+        // Only the empty-state row remains — no inspection rows.
+        expect(getInspectionRows()).toHaveLength(1)
+        expect(screen.getByText('No inspections recorded yet.')).toBeInTheDocument()
+        expect(screen.queryByText('North Warehouse Safety Inspection')).not.toBeInTheDocument()
+    })
+
+    it('shows all permitted sites to a supervisor with multiple site assignments', () => {
+        renderDashboard({ ...supervisor, siteId: 'SITE-001', siteIds: ['SITE-001', 'SITE-002'] })
+        openTab('All Inspections')
+
+        expect(getInspectionRows()).toHaveLength(4)
+        expect(screen.getByText('North Warehouse Safety Inspection')).toBeInTheDocument()
+        expect(screen.getByText('South Warehouse Fire Safety Check')).toBeInTheDocument()
+    })
+
     it('limits a manager to their direct reports and own assigned inspections', () => {
         renderDashboard(manager)
         openTab('All Inspections')
@@ -321,6 +340,18 @@ describe('InspectionDashboard', () => {
         const updater = setInspections.mock.calls[0][0]
         const remaining = updater(INSPECTIONS)
         expect(remaining.some((i: any) => i.id === INSPECTIONS[0].id)).toBe(false)
+    })
+
+    it('does not offer inspection deletion to non-admins and makes no delete API call', async () => {
+        const apiClient = await import('../../src/api/client')
+        const deleteSpy = vi.spyOn(apiClient, 'deleteInspectionApi')
+
+        renderDashboard(manager)
+        openTab('All Inspections')
+
+        expect(screen.queryByRole('button', { name: /^Delete /i })).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Delete selected inspections' })).not.toBeInTheDocument()
+        expect(deleteSpy).not.toHaveBeenCalled()
     })
 
     it('supports selecting multiple or all inspections and bulk deleting for admin only', () => {

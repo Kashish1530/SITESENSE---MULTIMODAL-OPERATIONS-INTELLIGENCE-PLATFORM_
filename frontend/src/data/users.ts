@@ -451,6 +451,32 @@ export function getDemoSite(siteId: string | null): DemoSite | undefined {
     return DEMO_SITES.find((site) => site.id === siteId)
 }
 
+/**
+ * Site IDs a user is assigned to. An explicitly provided `siteIds`
+ * array is authoritative (including an empty array); only when it is
+ * null/undefined does the legacy single `siteId` apply. IDs are
+ * trimmed, empty values dropped, and duplicates removed without
+ * inventing assignments.
+ */
+export function getPermittedSiteIds(
+    user: Pick<DemoUser, 'siteId' | 'siteIds'> | null | undefined,
+): string[] {
+    const rawIds = Array.isArray(user?.siteIds)
+        ? user.siteIds
+        : user?.siteId
+          ? [user.siteId]
+          : []
+    const seen = new Set<string>()
+    const permitted: string[] = []
+    for (const rawId of rawIds) {
+        const id = typeof rawId === 'string' ? rawId.trim() : ''
+        if (!id || seen.has(id)) continue
+        seen.add(id)
+        permitted.push(id)
+    }
+    return permitted
+}
+
 export function getDirectReports(userId: string, users: DemoUser[] = DEMO_USERS): DemoUser[] {
     const list = users && users.length > 0 ? users : DEMO_USERS
     return list.filter(

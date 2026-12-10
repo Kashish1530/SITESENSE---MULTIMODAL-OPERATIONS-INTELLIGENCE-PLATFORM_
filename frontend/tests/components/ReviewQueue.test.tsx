@@ -6,6 +6,7 @@ import type {
     BackendReviewQueueItem,
     BackendReviewRecord,
 } from '../../src/api/client'
+import { INSPECTIONS } from '../../src/data/inspectionData'
 
 const {
     mockGetReviewQueueApi,
@@ -258,6 +259,164 @@ describe('ReviewQueue (6.6 Human review queue)', () => {
                 sampleDetectionItem.original_payload,
             )
         })
+    })
+
+    const reviewInspection = {
+        ...INSPECTIONS[0],
+        id: 'insp-rev-1',
+        siteId: 'site-1',
+        status: 'Submitted' as const,
+        reviewStatus: 'Pending' as const,
+    }
+
+    function renderInspectionQueue(user: DemoUser = reviewerUser) {
+        const setInspections = vi.fn()
+        mockGetReviewQueueApi.mockResolvedValue([])
+        render(
+            <ReviewQueue
+                currentUser={user}
+                users={[user]}
+                inspections={[reviewInspection]}
+                setInspections={setInspections}
+                evidence={[]}
+                findings={[]}
+                correctiveActions={[]}
+                initialTab="inspections"
+            />,
+        )
+        return setInspections
+    }
+
+    it('does not change inspection status or show success when approval API returns 403', async () => {
+        mockSubmitReviewDecisionApi.mockRejectedValue(
+            Object.assign(new Error('Access denied: insufficient permissions.'), { status: 403 }),
+        )
+        const setInspections = renderInspectionQueue()
+
+        fireEvent.click(await screen.findByRole('button', { name: /Approve inspection/i }))
+
+        expect(await screen.findByText(/Access denied: insufficient permissions\./i)).toBeInTheDocument()
+        expect(setInspections).not.toHaveBeenCalled()
+        expect(screen.queryByText(/Inspection approved and recorded\./i)).not.toBeInTheDocument()
+    })
+
+    it('does not change inspection status or show success when approval API fails (network)', async () => {
+        mockSubmitReviewDecisionApi.mockRejectedValue(new Error('Network connection interrupted'))
+        const setInspections = renderInspectionQueue()
+
+        fireEvent.click(await screen.findByRole('button', { name: /Approve inspection/i }))
+
+        expect(await screen.findByText(/Network connection interrupted/i)).toBeInTheDocument()
+        expect(setInspections).not.toHaveBeenCalled()
+        expect(screen.queryByText(/Inspection approved and recorded\./i)).not.toBeInTheDocument()
+    })
+
+    it('changes inspection status and shows success only after approval API confirms', async () => {
+        mockSubmitReviewDecisionApi.mockResolvedValue({
+            id: 'rev-approve-1',
+            item_type: 'finding',
+            item_id: 'insp-rev-1',
+            inspection_id: 'insp-rev-1',
+            original_value: {},
+            corrected_value: null,
+            action: 'accepted',
+            reviewer_id: 'user-rev-1',
+            reviewer_name: 'Priya Nair',
+        })
+        const setInspections = renderInspectionQueue()
+
+        fireEvent.click(await screen.findByRole('button', { name: /Approve inspection/i }))
+
+        expect(await screen.findByText(/Inspection approved and recorded\./i)).toBeInTheDocument()
+        expect(mockSubmitReviewDecisionApi).toHaveBeenCalledWith(
+            'insp-rev-1',
+            'accepted',
+            expect.anything(),
+            undefined,
+            'finding',
+        )
+        const updater = setInspections.mock.calls.at(-1)?.[0] as (prev: any[]) => any[]
+        expect(updater([reviewInspection])[0].reviewStatus).toBe('Approved')
+    })
+
+    it('prevents duplicate approval submissions on rapid double-click', async () => {
+        mockSubmitReviewDecisionApi.mockImplementation(() => new Promise(() => {}))
+        renderInspectionQueue()
+
+        const approveBtn = await screen.findByRole('button', { name: /Approve inspection/i })
+        fireEvent.click(approveBtn)
+        fireEvent.click(approveBtn)
+
+        expect(mockSubmitReviewDecisionApi).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not change status or show success when request-changes API fails', async () => {
+        mockSubmitReviewDecisionApi.mockRejectedValue(new Error('Failed to record decision'))
+        const setInspections = renderInspectionQueue()
+
+        fireEvent.change(screen.getByPlaceholderText(/Add approval comment/i), {
+            target: { value: 'Photos are blurry, please retake.' },
+        })
+        fireEvent.click(await screen.findByRole('button', { name: /Request changes/i }))
+
+        expect(await screen.findByText(/Failed to record decision/i)).toBeInTheDocument()
+        expect(setInspections).not.toHaveBeenCalled()
+        expect(screen.queryByText(/Changes requested\. Task returned/i)).not.toBeInTheDocument()
+    })
+
+    it('keeps the AI queue item visible and shows error feedback when AI decision API fails', async () => {
+        mockGetReviewQueueApi.mockResolvedValue([sampleDetectionItem])
+        mockSubmitReviewDecisionApi.mockRejectedValue(
+            Object.assign(new Error('Backend returned an error (403): Forbidden'), { status: 403 }),
+        )
+
+        render(
+            <ReviewQueue
+                currentUser={reviewerUser}
+                users={[reviewerUser]}
+                inspections={[]}
+                setInspections={vi.fn()}
+                evidence={[]}
+                findings={[]}
+                correctiveActions={[]}
+            />,
+        )
+
+        await waitFor(() => {
+            expect(screen.getByTestId('proposed-value-box')).toHaveTextContent('no_helmet')
+        })
+        fireEvent.click(screen.getByRole('button', { name: /^Reject$/i }))
+
+        expect(await screen.findByText(/Backend returned an error \(403\)/i)).toBeInTheDocument()
+        expect(screen.getByTestId('proposed-value-box')).toHaveTextContent('no_helmet')
+        expect(screen.queryByText(/Review decision \(rejected\) recorded/i)).not.toBeInTheDocument()
+    })
+
+    it('blocks review decisions for disallowed roles without calling the API', async () => {
+        const employeeUser: DemoUser = { ...reviewerUser, id: 'user-emp-1', role: 'employee' }
+        mockGetReviewQueueApi.mockResolvedValue([sampleDetectionItem])
+
+        render(
+            <ReviewQueue
+                currentUser={employeeUser}
+                users={[employeeUser]}
+                inspections={[]}
+                setInspections={vi.fn()}
+                evidence={[]}
+                findings={[]}
+                correctiveActions={[]}
+            />,
+        )
+
+        await waitFor(() => {
+            expect(screen.getByTestId('proposed-value-box')).toHaveTextContent('no_helmet')
+        })
+        fireEvent.click(screen.getByRole('button', { name: /^Reject$/i }))
+
+        expect(
+            await screen.findByText(/does not have permission to submit review decisions/i),
+        ).toBeInTheDocument()
+        expect(mockSubmitReviewDecisionApi).not.toHaveBeenCalled()
     })
 
     it('renders Reviewer KPI cards, progress bar, and Review by Type analytics', async () => {

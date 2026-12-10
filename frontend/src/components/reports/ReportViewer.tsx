@@ -634,7 +634,11 @@ export default function ReportViewer({
                             <p className="text-sm text-slate-500">No findings recorded.</p>
                         ) : (
                             <div className="space-y-3">
-                                {report.findings.map(finding => (
+                                {report.findings.map(finding => {
+                                    const findingEvidence = report.evidence.filter(
+                                        item => item.findingId === finding.id,
+                                    )
+                                    return (
                                     <div key={finding.id} className="rounded-lg border border-slate-200 p-4">
                                         <div className="flex flex-wrap justify-between gap-2">
                                             <h3 className="font-semibold text-slate-800">
@@ -653,8 +657,37 @@ export default function ReportViewer({
                                         <p className="mt-1 text-sm text-slate-600">
                                             Recommended action: {finding.recommendedAction}
                                         </p>
+                                        {findingEvidence.length > 0 && (
+                                            <div className="mt-3 border-t border-slate-100 pt-3">
+                                                <p className="text-xs font-semibold text-slate-600">
+                                                    Finding evidence ({findingEvidence.length})
+                                                </p>
+                                                <div className="mt-2 space-y-1">
+                                                    {findingEvidence.map(item => (
+                                                        <div key={item.id} className="flex flex-wrap items-center gap-2 text-sm">
+                                                            <span className="break-all text-slate-700">{item.fileName}</span>
+                                                            {item.previewUrl ? (
+                                                                <a
+                                                                    href={item.previewUrl}
+                                                                    target="_blank"
+                                                                    rel="noreferrer"
+                                                                    className="font-medium text-blue-600 hover:underline"
+                                                                >
+                                                                    Open preview
+                                                                </a>
+                                                            ) : (
+                                                                <span className="text-xs text-slate-500">
+                                                                    Metadata only · preview unavailable
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
                                     </div>
-                                ))}
+                                    )
+                                })}
                             </div>
                         )}
                     </Section>

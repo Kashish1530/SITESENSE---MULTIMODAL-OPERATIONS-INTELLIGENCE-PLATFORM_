@@ -11,7 +11,6 @@ import {
     FileText,
     FileUp,
     Film,
-    Info,
     Loader2,
     Maximize2,
     RefreshCw,
@@ -20,7 +19,7 @@ import {
     X,
 } from 'lucide-react'
 
-import { DEMO_SITES, type DemoSite, type DemoUser } from '../../data/users'
+import { DEMO_SITES, getPermittedSiteIds, type DemoSite, type DemoUser } from '../../data/users'
 import type {
     InspectionEvidence,
     InspectionRecord,
@@ -37,7 +36,6 @@ import {
     getReportDownloadUrl,
     getSitesApi,
     getStoredAccessToken,
-    loginApi,
 } from '../../api/client'
 import { useAuthenticatedMediaSrc } from '../../utils/authenticatedMedia'
 import ImageLightboxModal, {
@@ -396,24 +394,36 @@ export default function UploadPage({
         fetchSites()
     }, [])
 
+    // Admins/managers are unrestricted (matching backend site listing);
+    // all other roles are limited to their permitted sites in every source.
+    const permittedSiteIds = useMemo(() => {
+        if (currentUser.role === 'admin' || currentUser.role === 'manager') return null
+        return getPermittedSiteIds(currentUser)
+    }, [currentUser])
+
     const activeSites = useMemo(() => {
-        if (liveSites.length > 0) return liveSites
-        const map = new Map<string, string>()
-        inspections.forEach(item => {
-            if (item.siteId) {
-                map.set(item.siteId, item.siteName || item.siteId)
-            }
-        })
-        if (map.size > 0) {
-            return Array.from(map.entries()).map(([id, name]) => ({
-                id,
-                name,
-                region: 'Default',
-                active: true,
-            }))
+        let source: DemoSite[]
+        if (liveSites.length > 0) {
+            source = liveSites
+        } else {
+            const map = new Map<string, string>()
+            inspections.forEach(item => {
+                if (item.siteId) {
+                    map.set(item.siteId, item.siteName || item.siteId)
+                }
+            })
+            source = map.size > 0
+                ? Array.from(map.entries()).map(([id, name]) => ({
+                      id,
+                      name,
+                      region: 'Default',
+                      active: true,
+                  }))
+                : DEMO_SITES
         }
-        return DEMO_SITES
-    }, [liveSites, inspections])
+        if (permittedSiteIds === null) return source
+        return source.filter(site => permittedSiteIds.includes(site.id))
+    }, [liveSites, inspections, permittedSiteIds])
 
     const [selectedSiteId, setSelectedSiteId] = useState<string>('')
 
@@ -626,11 +636,11 @@ export default function UploadPage({
             ),
         )
 
-        const site = activeSites.find(s => s.id === selectedSiteId) || activeSites[0] || { id: '', name: 'Main Facility' }
+        const site = activeSites.find(s => s.id === selectedSiteId) || activeSites[0]
         const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-        const matchingInspection =
-            inspections.find(i => i.siteId === site.id && uuidRe.test(i.id)) ||
-            inspections.find(i => uuidRe.test(i.id))
+        const matchingInspection = site
+            ? inspections.find(i => i.siteId === site.id && uuidRe.test(i.id))
+            : undefined
         let targetInspectionId =
             (isRetryRun && uuidRe.test(activeUploadInspectionRef.current) ? activeUploadInspectionRef.current : '') ||
             matchingInspection?.id ||
@@ -650,19 +660,19 @@ export default function UploadPage({
             const failedReasonById = new Map<string, string>()
             const flaggedReasonById = new Map<string, string>()
 
-            let token = getStoredAccessToken()
+            const token = getStoredAccessToken()
             if (!token && !isTestRuntime) {
-                try {
-                    const authRes = await loginApi(currentUser?.email || 'admin@sitesense.io', 'SiteSense@2026')
-                    token = authRes.token
-                } catch {
-                    try {
-                        const authRes = await loginApi('admin@sitesense.io', 'SiteSense@2026')
-                        token = authRes.token
-                    } catch {
-                        // Backend may be unreachable; demo mode fallback handled cleanly below
-                    }
-                }
+                setIsUploading(false)
+                setPipelineStage('error')
+                setErrorMessage('Authentication required. Please sign in again to upload media.')
+                return
+            }
+
+            if (!site) {
+                setIsUploading(false)
+                setPipelineStage('error')
+                setErrorMessage('No assigned site is available for this upload.')
+                return
             }
 
             if (token) {
@@ -670,15 +680,15 @@ export default function UploadPage({
 
                 const ensureInspectionId = async () => {
                     if (uuidRe.test(targetInspectionId)) return targetInspectionId
-                    let siteUuid = uuidRe.test(String(site.id))
-                        ? String(site.id)
-                        : activeSites.find(s => uuidRe.test(s.id))?.id
+                    let siteUuid = uuidRe.test(String(site.id)) ? String(site.id) : undefined
                     if (!siteUuid && !isTestRuntime) {
                         try {
                             const remoteSites = await getSitesApi()
-                            siteUuid = (
-                                remoteSites.find(s => s.name === site.name && uuidRe.test(s.id)) ||
-                                remoteSites.find(s => uuidRe.test(s.id))
+                            const candidates = permittedSiteIds === null
+                                ? remoteSites
+                                : remoteSites.filter(s => permittedSiteIds.includes(s.id))
+                            siteUuid = candidates.find(
+                                s => s.name === site.name && uuidRe.test(s.id),
                             )?.id
                         } catch {
                             // Ignore and validate below
@@ -748,10 +758,7 @@ export default function UploadPage({
                         batchRes = await runChunk()
                     } catch (uploadErr: any) {
                         const msg = String(uploadErr?.message || '')
-                        if (!isTestRuntime && (uploadErr?.status === 401 || /unauthori|expired|credential|token/i.test(msg))) {
-                            await loginApi('admin@sitesense.io', 'SiteSense@2026')
-                            batchRes = await runChunk()
-                        } else if (chunks.length > 1) {
+                        if (chunks.length > 1) {
                             // Isolate failing chunk so already-uploaded files stay completed and remaining items can be retried
                             const chunkErrMsg = uploadErr?.message || 'Upload failed — check connection and retry.'
                             chunkItems.forEach(ci => {
@@ -1060,6 +1067,8 @@ export default function UploadPage({
         setErrorMessage('')
 
         try {
+            // Let the generating state render before synchronous local compilation.
+            await Promise.resolve()
             const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
             let targetId =
                 (recentUploads[0]?.inspectionId && uuidRe.test(recentUploads[0].inspectionId)
@@ -1067,14 +1076,15 @@ export default function UploadPage({
                     : '') ||
                 (inspections[0]?.id && uuidRe.test(inspections[0].id) ? inspections[0].id : '')
 
-            let token = getStoredAccessToken()
-            if (!token) {
-                try {
-                    const authRes = await loginApi('admin@sitesense.io', 'SiteSense@2026')
-                    token = authRes.token
-                } catch {
-                    // Backend may be offline
-                }
+            const token = getStoredAccessToken()
+            const isTestRuntime =
+                Boolean((import.meta as any).env?.VITEST) ||
+                (import.meta as any).env?.MODE === 'test' ||
+                Boolean((globalThis as any).process?.env?.VITEST)
+            if (!token && !isTestRuntime) {
+                setIsGeneratingReport(false)
+                setErrorMessage('Authentication required. Please sign in again to generate reports.')
+                return
             }
 
             if (token && !targetId) {
@@ -1285,47 +1295,6 @@ export default function UploadPage({
                     </div>
                 </div>
             </section>
-
-            {/* ================================================================= */}
-            {/* SECTION 8: Information Panel (Instructions & Storage Info)        */}
-            {/* ================================================================= */}
-            {!isManager && (
-                <section aria-labelledby="section-info">
-                    <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-4 shadow-sm">
-                        <div className="flex items-start gap-3">
-                            <Info className="mt-0.5 h-5 w-5 shrink-0 text-blue-600" />
-                            <div className="space-y-1 text-xs text-slate-700 sm:text-sm">
-                                <h3 className="font-semibold text-blue-900">
-                                    Information & Upload Instructions
-                                </h3>
-                                <p className="text-slate-600">
-                                    Follow these operational guidelines to guarantee high AI inference confidence and accurate compliance reports:
-                                </p>
-                                <div className="mt-2 grid grid-cols-1 gap-2 pt-1 md:grid-cols-3">
-                                    <div className="rounded-lg bg-white p-2.5 shadow-xs border border-blue-100">
-                                        <p className="font-semibold text-slate-800">📸 Quality & Framing</p>
-                                        <p className="mt-0.5 text-xs text-slate-500">
-                                            Frame PPE gear, scaffolding, and emergency walkways clearly. Avoid extreme motion blur or backlight.
-                                        </p>
-                                    </div>
-                                    <div className="rounded-lg bg-white p-2.5 shadow-xs border border-blue-100">
-                                        <p className="font-semibold text-slate-800">📦 Supported Formats</p>
-                                        <p className="mt-0.5 text-xs text-slate-500">
-                                            Photos (JPEG, PNG, WebP), Videos (MP4, MOV, AVI), Documents (PDF), Spreadsheets (XLSX, XLS, CSV).
-                                        </p>
-                                    </div>
-                                    <div className="rounded-lg bg-white p-2.5 shadow-xs border border-blue-100">
-                                        <p className="font-semibold text-slate-800">🗄️ MinIO Object Storage</p>
-                                        <p className="mt-0.5 text-xs text-slate-500">
-                                            Files stream to bucket <strong>sitesense-media</strong> (localhost:9000). Structured metadata persists in PostgreSQL.
-                                        </p>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </section>
-            )}
 
             {/* Grid for Form (Section 2) + Upload Area (Section 3 & 4) */}
             <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">

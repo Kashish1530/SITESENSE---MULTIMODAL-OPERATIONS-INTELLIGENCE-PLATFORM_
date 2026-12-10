@@ -1,0 +1,135 @@
+{
+  "name": "vision_dataset",
+  "started_at": "2026-12-08T14:22:59.837564+00:00",
+  "duration_ms": 34.91,
+  "total": 9,
+  "passed": 8,
+  "failed": 1,
+  "skipped": 0,
+  "invalid": 0,
+  "evaluated": 9,
+  "accuracy": 0.888889,
+  "accuracy_denominator": 9,
+  "accuracy_denominator_definition": "passed + failed (valid, non-skipped cases)",
+  "threshold": null,
+  "threshold_metric": "accuracy",
+  "threshold_value": null,
+  "threshold_passed": null,
+  "metrics": {
+    "measured": false,
+    "map50": null,
+    "map50_95": null,
+    "inference_fps": null,
+    "inference_latency_p95_ms": null,
+    "metric_availability": "unavailable"
+  },
+  "notes": [
+    "No labelled detection ground truth or predictions are present; mAP, FPS, and latency are benchmark targets, not measured values."
+  ],
+  "cases": [
+    {
+      "case_id": "classes_present",
+      "status": "passed",
+      "expected": "non-empty class list",
+      "actual": 16,
+      "reason": null,
+      "detail": {}
+    },
+    {
+      "case_id": "classes_unique",
+      "status": "passed",
+      "expected": "unique class names",
+      "actual": [],
+      "reason": null,
+      "detail": {}
+    },
+    {
+      "case_id": "classes_non_empty",
+      "status": "passed",
+      "expected": "non-empty class names",
+      "actual": [],
+      "reason": null,
+      "detail": {}
+    },
+    {
+      "case_id": "total_classes",
+      "status": "passed",
+      "expected": 16,
+      "actual": 16,
+      "reason": null,
+      "detail": {}
+    },
+    {
+      "case_id": "benchmark_targets",
+      "status": "passed",
+      "expected": "object with benchmark target metrics",
+      "actual": "dict",
+      "reason": null,
+      "detail": {}
+    },
+    {
+      "case_id": "target_mAP50_minimum",
+      "status": "passed",
+      "expected": "number in [0, 1]",
+      "actual": 0.7,
+      "reason": null,
+      "detail": {}
+    },
+    {
+      "case_id": "target_mAP50_95_minimum",
+      "status": "passed",
+      "expected": "number in [0, 1]",
+      "actual": 0.45,
+      "reason": null,
+      "detail": {}
+    },
+    {
+      "case_id": "spatial_zones",
+      "status": "passed",
+      "expected": "non-empty list of zone names",
+      "actual": [
+        "main_walkway",
+        "operational_floor",
+        "emergency_exit",
+        "loading_bay",
+        "racking_aisle",
+        "machinery_zone"
+      ],
+      "reason": null,
+      "detail": {}
+    },
+    {
+      "case_id": "detector_class_consistency",
+      "status": "failed",
+      "expected": "same class set as detector",
+      "actual": {
+        "only_in_golden": [
+          "empty-shelf",
+          "exit-sign",
+          "fire-hose",
+          "pallets",
+          "safet--fire-extinguisher",
+          "safety-cone",
+          "safety-helmet",
+          "safety-signage",
+          "safety-vest",
+          "vehicle/truck"
+        ],
+        "only_in_detector": [
+          "empty_shelf",
+          "exit_sign",
+          "fire_extinguisher",
+          "fire_hose",
+          "pallet",
+          "safety_cone",
+          "safety_helmet",
+          "safety_signage",
+          "safety_vest",
+          "vehicle"
+        ]
+      },
+      "reason": "class lists differ between the golden set and the detector",
+      "detail": {}
+    }
+  ]
+}

@@ -2,68 +2,70 @@
 SITESENSE - Query Router Benchmark (Feature 4.3)
 Acceptance Criteria:
 "Routing accuracy measured on a labelled question set, reported as its own number."
+
+This module is a thin CLI wrapper around :mod:`evals.router_eval`. The harness
+validates every case, reports passed/failed/skipped/invalid separately, and uses
+an explicit accuracy denominator (passed + failed).
+
+Set ``SITESENSE_EVAL_LIVE=1`` to allow the Groq-backed classifier. By default the
+router runs in deterministic offline mode so repeated runs are comparable.
 """
 
+import os
 import sys
-import json
+from contextlib import nullcontext
 from pathlib import Path
 
 # Add project root to path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(PROJECT_ROOT))
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
-from agentic.router import route_query
-from agentic.guardrails import check_input_guardrail
+from evals.harness import load_cases, write_report  # noqa: E402
+from evals.router_eval import evaluate_router, route_with_agent  # noqa: E402
+from evals.run_all import _without_groq_key  # noqa: E402
+from agentic.guardrails import check_input_guardrail  # noqa: E402
 
 TEST_SET_PATH = PROJECT_ROOT / "evals" / "golden_sets" / "agent_test_set.json"
+REPORT_DIR = PROJECT_ROOT / "reports" / "evals"
 
 
-def evaluate_query_router():
+def evaluate_query_router(threshold: float = 80.0, live: bool = None):
     print("=" * 80)
     print("         SITESENSE - QUERY ROUTER ACCURACY BENCHMARK (FEATURE 4.3)")
     print("=" * 80)
 
-    with open(TEST_SET_PATH, "r", encoding="utf-8") as f:
-        test_cases = json.load(f)
+    cases = load_cases(TEST_SET_PATH)
+    if live is None:
+        live = os.getenv("SITESENSE_EVAL_LIVE") == "1"
 
-    total = len(test_cases)
-    correct = 0
+    mode_note = (
+        "Router mode: live (Groq classifier may be used for ambiguous cases)."
+        if live
+        else "Router mode: offline deterministic heuristics (GROQ_API_KEY hidden)."
+    )
 
-    print(f"\nEvaluating {total} labeled test questions across routing categories...\n")
+    context = nullcontext() if live else _without_groq_key()
+    with context:
+        report = evaluate_router(
+            cases,
+            route_with_agent,
+            check_input_guardrail,
+            threshold=threshold,
+            name="router",
+            notes=[mode_note],
+        )
 
-    for tc in test_cases:
-        qid = tc["id"]
-        q_text = tc["question"]
-        expected = tc["expected_route"]
-        has_img = tc.get("requires_image", False)
+    print(report.to_markdown())
+    paths = write_report(report, REPORT_DIR)
+    print(f"Machine-readable report: {paths['json']}")
 
-        # Check guardrail first for blocked route
-        is_safe, _ = check_input_guardrail(q_text)
-        if not is_safe:
-            actual = "blocked"
-            confidence = 1.0
-        else:
-            route_res = route_query(q_text, has_image=has_img)
-            actual = route_res.get("route")
-            confidence = route_res.get("confidence", 0.0)
-
-        is_match = (actual == expected)
-        if is_match:
-            correct += 1
-            status_tag = "[PASS]"
-        else:
-            status_tag = "[FAIL]"
-
-        print(f"  {status_tag} Case {qid}: Expected '{expected}' -> Predicted '{actual}' (Conf: {confidence:.2f})")
-        print(f"         Q: \"{q_text}\"")
-
-    accuracy = (correct / total) * 100.0
-
-    print("\n" + "-" * 80)
-    print(f"ROUTING ACCURACY ON LABELLED TEST SET: {accuracy:.1f}% ({correct}/{total} correct)")
-    print("-" * 80)
-
-    assert accuracy >= 80.0, f"Router accuracy {accuracy:.1f}% below acceptable threshold!"
+    accuracy = (report.accuracy or 0.0) * 100.0
+    assert report.threshold_passed, (
+        f"Router accuracy {accuracy:.1f}% is below the {threshold:.1f}% threshold "
+        f"(passed={report.passed}, failed={report.failed}, "
+        f"skipped={report.skipped}, invalid={report.invalid})."
+    )
     print("-> ACCEPTANCE CRITERIA FOR FEATURE 4.3 PASSED!\n")
     return accuracy
 

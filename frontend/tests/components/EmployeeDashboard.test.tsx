@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import EmployeeDashboard from '../../src/components/dashboard/EmployeeDashboard'
-import { DEMO_USERS } from '../../src/data/users'
+import * as apiClient from '../../src/api/client'
+import { DEMO_USERS, getPermittedSiteIds } from '../../src/data/users'
 import { INSPECTIONS } from '../../src/data/inspectionData'
+import type { InspectionRecord } from '../../src/inspections/types'
 
 afterEach(cleanup)
 
@@ -78,6 +80,145 @@ describe('Field Supervisor Dashboard (EmployeeDashboard)', () => {
         expect(
             screen.getByPlaceholderText('Ask AI Agent about PPE, zones, or media...'),
         ).toBeInTheDocument()
+    })
+
+    it('helper: explicit siteIds wins (including empty), siteId is only a fallback', () => {
+        expect(getPermittedSiteIds({ siteId: 'SITE-001', siteIds: undefined })).toEqual(['SITE-001'])
+        expect(getPermittedSiteIds({ siteId: 'SITE-001', siteIds: ['SITE-001', 'SITE-002'] })).toEqual(['SITE-001', 'SITE-002'])
+        expect(getPermittedSiteIds({ siteId: 'SITE-001', siteIds: [] })).toEqual([])
+        expect(getPermittedSiteIds({ siteId: null, siteIds: undefined })).toEqual([])
+        expect(getPermittedSiteIds({ siteId: ' SITE-001 ', siteIds: [' SITE-002 ', 'SITE-002'] })).toEqual(['SITE-002'])
+    })
+
+    it('restricts site selector and inspections to the assigned site', () => {
+        const user = { ...fieldSupervisor, siteId: 'SITE-001', siteIds: undefined }
+        const mk = (id: string, title: string, siteId: string, assignedToUserId: string): InspectionRecord => ({
+            ...INSPECTIONS[0],
+            id,
+            title,
+            siteId,
+            assignedToUserId,
+        })
+        render(
+            <EmployeeDashboard
+                currentUser={user}
+                inspections={[
+                    mk('INS-9001', 'Mine At Site One', 'SITE-001', user.id),
+                    mk('INS-9002', 'Other At Site Two', 'SITE-002', 'USER-999'),
+                    mk('INS-9003', 'Teammate At Site One', 'SITE-001', 'USER-999'),
+                ]}
+                onNavigate={vi.fn()}
+            />,
+        )
+
+        const select = screen.getByLabelText('Select inspection site') as HTMLSelectElement
+        expect(Array.from(select.options).map(o => o.value)).toEqual(['SITE-001'])
+        expect(screen.getByText('INS-9001')).toBeInTheDocument()
+        expect(screen.getByText('INS-9003')).toBeInTheDocument()
+        expect(screen.queryByText('INS-9002')).not.toBeInTheDocument()
+    })
+
+    it('includes all permitted sites when siteIds has multiple assignments', () => {
+        const user = { ...fieldSupervisor, siteId: 'SITE-001', siteIds: ['SITE-001', 'SITE-002'] }
+        const mk = (id: string, title: string, siteId: string): InspectionRecord => ({
+            ...INSPECTIONS[0],
+            id,
+            title,
+            siteId,
+            assignedToUserId: 'USER-999',
+        })
+        render(
+            <EmployeeDashboard
+                currentUser={user}
+                inspections={[
+                    mk('INS-9001', 'At Site One', 'SITE-001'),
+                    mk('INS-9002', 'At Site Two', 'SITE-002'),
+                    mk('INS-9003', 'At Site Three', 'SITE-003'),
+                ]}
+                onNavigate={vi.fn()}
+            />,
+        )
+
+        const select = screen.getByLabelText('Select inspection site') as HTMLSelectElement
+        expect(Array.from(select.options).map(o => o.value)).toEqual(['SITE-001', 'SITE-002'])
+        expect(screen.getByText('INS-9002')).toBeInTheDocument()
+        expect(screen.queryByText('INS-9003')).not.toBeInTheDocument()
+    })
+
+    it('blocks creation and shows no sites when the employee has no assignments', () => {
+        const createSpy = vi.spyOn(apiClient, 'createInspectionApi')
+        const batchSpy = vi.spyOn(apiClient, 'batchUploadMediaApi')
+        const user = { ...fieldSupervisor, siteId: null, siteIds: undefined }
+        render(
+            <EmployeeDashboard
+                currentUser={user}
+                inspections={INSPECTIONS}
+                onNavigate={vi.fn()}
+            />,
+        )
+
+        const select = screen.getByLabelText('Select inspection site') as HTMLSelectElement
+        expect(select.options).toHaveLength(0)
+        expect(screen.getByText(/No assigned site available/i)).toBeInTheDocument()
+        const submit = screen.getByRole('button', { name: /New Inspection/i })
+        expect(submit).toBeDisabled()
+        fireEvent.click(submit)
+        expect(createSpy).not.toHaveBeenCalled()
+        expect(batchSpy).not.toHaveBeenCalled()
+    })
+
+    it('does not fall back to siteId when siteIds is explicitly empty', () => {
+        const user = { ...fieldSupervisor, siteId: 'SITE-001', siteIds: [] as string[] }
+        render(
+            <EmployeeDashboard
+                currentUser={user}
+                inspections={INSPECTIONS}
+                onNavigate={vi.fn()}
+            />,
+        )
+
+        const select = screen.getByLabelText('Select inspection site') as HTMLSelectElement
+        expect(select.options).toHaveLength(0)
+        expect(screen.getByText(/No assigned site available/i)).toBeInTheDocument()
+    })
+
+    it('shows an error and creates no local record when quick-create API returns 403', async () => {
+        const siteUuid = '3591c762-1cb9-4fd4-9be0-f15ca5514c64'
+        const user = { ...fieldSupervisor, siteId: siteUuid, siteIds: [siteUuid] }
+        vi.spyOn(apiClient, 'getStoredAccessToken').mockReturnValue('fake-jwt-token')
+        vi.spyOn(apiClient, 'getSitesApi').mockResolvedValue([
+            { id: siteUuid, name: 'Live Site One' },
+        ] as any)
+        vi.spyOn(apiClient, 'createInspectionApi').mockRejectedValue(
+            Object.assign(new Error('Access denied: you are not assigned to this site.'), { status: 403 }),
+        )
+        const onCreateInspection = vi.fn()
+
+        const { container } = render(
+            <EmployeeDashboard
+                currentUser={user}
+                inspections={[]}
+                onNavigate={vi.fn()}
+                onCreateInspection={onCreateInspection}
+            />,
+        )
+
+        sessionStorage.setItem('sitesense_access_token', 'fake-jwt-token')
+        const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
+        // Wait for the mocked live site list to load before submitting.
+        expect(await screen.findByRole('option', { name: 'Live Site One' })).toBeInTheDocument()
+        fireEvent.change(fileInput, {
+            target: { files: [new File(['x'], 'site.jpg', { type: 'image/jpeg' })] },
+        })
+
+        fireEvent.click(await screen.findByRole('button', { name: /Submit 1 File/i }))
+
+        expect(
+            await screen.findByText(/Access denied: you are not assigned to this site\./i),
+        ).toBeInTheDocument()
+        expect(onCreateInspection).not.toHaveBeenCalled()
+        expect(screen.queryByText(/AI processing started/i)).not.toBeInTheDocument()
+        sessionStorage.removeItem('sitesense_access_token')
     })
 
     it('opens inspection details modal when View is clicked', () => {

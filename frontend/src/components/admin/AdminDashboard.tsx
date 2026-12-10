@@ -476,12 +476,12 @@ export default function AdminDashboard({
     {
       label: 'Configure Rules',
       icon: Sliders,
-      target: 'System Configuration',
+      target: 'Settings',
     },
     {
       label: 'Manage Models',
       icon: Cpu,
-      target: 'Model Management',
+      target: 'Settings',
     },
     {
       label: 'System Settings',
@@ -804,7 +804,7 @@ export default function AdminDashboard({
               <div className="flex gap-2">
                 <button
                   type="button"
-                  onClick={() => onNavigate('System Configuration')}
+                  onClick={() => onNavigate('Settings')}
                   className="text-xs font-semibold text-indigo-600 hover:text-indigo-800"
                 >
                   View companies &rarr;

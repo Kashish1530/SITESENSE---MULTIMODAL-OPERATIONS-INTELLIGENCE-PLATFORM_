@@ -233,7 +233,7 @@ export default function ManagerDashboard({
     const [showTicketsModal, setShowTicketsModal] = useState(false)
     const [showSitePerfModal, setShowSitePerfModal] = useState(false)
     const [ticketActionLoadingId, setTicketActionLoadingId] = useState<string | null>(null)
-    const [ticketActionMessage, setTicketActionMessage] = useState<string | null>(null)
+    const [ticketActionMessage, setTicketActionMessage] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
 
     const [remoteSites, setRemoteSites] = useState<DemoSite[]>([])
     const [remoteInspections, setRemoteInspections] = useState<InspectionRecord[] | null>(null)
@@ -765,6 +765,16 @@ export default function ManagerDashboard({
         donutSegments.find((s) => s.label === hoveredViolation) ?? null
 
     async function handleTicketDecision(ticketId: string, approved: boolean) {
+        const canDecideTickets = ['admin', 'manager'].includes(
+            (currentUser.role || '').toLowerCase(),
+        )
+        if (!canDecideTickets) {
+            setTicketActionMessage({
+                type: 'error',
+                message: 'Only managers or administrators can approve or reject tickets.',
+            })
+            return
+        }
         setTicketActionLoadingId(ticketId)
         setTicketActionMessage(null)
         try {
@@ -780,11 +790,15 @@ export default function ManagerDashboard({
                         : t,
                 ),
             )
-            setTicketActionMessage(
-                approved ? 'Ticket approved successfully.' : 'Ticket rejected.',
-            )
+            setTicketActionMessage({
+                type: 'success',
+                message: approved ? 'Ticket approved successfully.' : 'Ticket rejected.',
+            })
         } catch (err: any) {
-            setTicketActionMessage(err?.message || 'Unable to update ticket status.')
+            setTicketActionMessage({
+                type: 'error',
+                message: err?.message || 'Unable to update ticket status.',
+            })
         } finally {
             setTicketActionLoadingId(null)
         }
@@ -1521,8 +1535,14 @@ export default function ManagerDashboard({
 
                         <div className="max-h-[60vh] space-y-3 overflow-y-auto p-6">
                             {ticketActionMessage && (
-                                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-800">
-                                    {ticketActionMessage}
+                                <div
+                                    className={`rounded-xl border px-4 py-2.5 text-xs font-semibold ${
+                                        ticketActionMessage.type === 'success'
+                                            ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                            : 'border-rose-200 bg-rose-50 text-rose-800'
+                                    }`}
+                                >
+                                    {ticketActionMessage.message}
                                 </div>
                             )}
 

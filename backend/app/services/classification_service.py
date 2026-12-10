@@ -145,7 +145,7 @@ class ClassificationService:
                 probs_tensor = torch.softmax(logits, dim=1).squeeze(0)
             probs = probs_tensor.cpu().tolist()
 
-        pred_idx = int(max(range(len(probs)), key=lambda i: probs[i]))
+        pred_idx = max(range(len(probs)), key=lambda i: probs[i])
         pred_class = classes[pred_idx]
         confidence = round(float(probs[pred_idx]), 4)
         prob_map = {c: round(float(p), 4) for c, p in zip(classes, probs)}

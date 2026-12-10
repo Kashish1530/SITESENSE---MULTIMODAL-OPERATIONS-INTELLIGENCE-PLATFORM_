@@ -122,6 +122,17 @@ function dateKey(date: Date): string {
     return date.toISOString().slice(0, 10)
 }
 
+/**
+ * UTC Monday key (``YYYY-MM-DD``) used by the weekly trend buckets.
+ * Returns ``null`` when the value cannot be parsed so callers can skip the
+ * record instead of guessing a period for it.
+ */
+export function weeklyBucketKey(value?: string | null): string | null {
+    const date = validDate(value)
+
+    return date ? dateKey(getMonday(date)) : null
+}
+
 export function calculateWeeklyInspectionTrend(
     inspections: AnalyticsInspection[],
     weeks = 8,

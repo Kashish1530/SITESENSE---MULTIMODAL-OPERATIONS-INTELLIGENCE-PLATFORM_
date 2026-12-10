@@ -41,10 +41,10 @@ describe('AdminDashboard & Overview integration', () => {
     expect(onNavigate).toHaveBeenCalledWith('Team')
 
     fireEvent.click(screen.getByRole('button', { name: /manage models/i }))
-    expect(onNavigate).toHaveBeenCalledWith('Model Management')
+    expect(onNavigate).toHaveBeenCalledWith('Settings')
 
     fireEvent.click(screen.getByRole('button', { name: /configure rules/i }))
-    expect(onNavigate).toHaveBeenCalledWith('System Configuration')
+    expect(onNavigate).toHaveBeenCalledWith('Settings')
 
     fireEvent.click(screen.getByRole('button', { name: /system settings/i }))
     expect(onNavigate).toHaveBeenCalledWith('Settings')

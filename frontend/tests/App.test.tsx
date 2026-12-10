@@ -152,7 +152,7 @@ describe('App integration', () => {
         render(<App />)
 
         expect(
-            screen.getByRole('heading', { name: 'Sign in to SiteSense' }),
+            screen.getByRole('heading', { name: 'Company Admin' }),
         ).toBeInTheDocument()
     })
 
@@ -219,7 +219,7 @@ describe('App integration', () => {
         render(<App />)
 
         expect(
-            screen.getByRole('heading', { name: 'Sign in to SiteSense' }),
+            screen.getByRole('heading', { name: 'Company Admin' }),
         ).toBeInTheDocument()
 
         expect(sessionStorage.getItem('sitesense_demo_session')).toBeNull()
@@ -233,7 +233,7 @@ describe('App integration', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Logout' }))
 
         expect(
-            screen.getByRole('heading', { name: 'Sign in to SiteSense' }),
+            screen.getByRole('heading', { name: 'Company Admin' }),
         ).toBeInTheDocument()
 
         expect(sessionStorage.getItem('sitesense_demo_session')).toBeNull()

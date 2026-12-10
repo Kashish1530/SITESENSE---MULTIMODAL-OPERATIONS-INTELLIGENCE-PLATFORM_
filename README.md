@@ -96,6 +96,14 @@ cd ..
 
 ## Running the Application
 
+Start the local Redis dependency before the backend. Redis binds to host loopback only and is not exposed through the ngrok tunnel:
+
+```powershell
+docker compose -f backend/docker-compose.yml up -d redis
+```
+
+Set `REDIS_URL=redis://localhost:6379/0` in `backend/.env` (the local value in `backend/.env.example`). Login limits are shared through Redis: 60 attempts per IP and 10 per normalized account per 60-second window. Non-local deployments must explicitly provide a reachable shared Redis URL; login fails closed with HTTP 503 if Redis cannot be reached.
+
 Start both the **Backend (`http://localhost:8000`)** and **Frontend (`http://localhost:5173`)** with one command from the repository root:
 
 ```powershell
@@ -129,6 +137,8 @@ The Vite dev server in [frontend/vite.config.ts](frontend/vite.config.ts) is con
    ngrok http 5173
    ```
 3. Share the generated `https://....ngrok-free.app` URL.
+
+The tunnel exposes Vite on port 5173 only; do not tunnel Redis. Ngrok appends the observed visitor IP to forwarded headers, and Vite appends its upstream peer. The backend trusts forwarded headers only from loopback, so Uvicorn resolves the visitor address into `request.client.host` without trusting an arbitrary client-supplied address.
 
 ---
 

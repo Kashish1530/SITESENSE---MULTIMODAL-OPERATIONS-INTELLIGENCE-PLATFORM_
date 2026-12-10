@@ -5,6 +5,7 @@ import {
     ArrowRight,
     Eye,
     EyeOff,
+    HardHat,
     LockKeyhole,
     Mail,
     ShieldCheck,
@@ -33,7 +34,7 @@ export default function Login({ onLogin, error, isLoading = false }: LoginProps)
             <ThreeBackground />
 
             {/* Elevated Login Card with Glassmorphic Accent */}
-            <div className="relative z-10 grid w-full max-w-5xl overflow-hidden rounded-3xl border border-white/10 bg-white/95 shadow-2xl backdrop-blur-xl transition dark:border-slate-800 dark:bg-slate-900/95 lg:grid-cols-2">
+            <div className="relative z-10 grid w-full max-w-5xl overflow-hidden rounded-3xl border border-white/10 bg-white/95 shadow-2xl backdrop-blur-xl transition lg:grid-cols-2">
 
                 <section className="relative hidden flex-col justify-between overflow-hidden bg-slate-950 p-10 text-white lg:flex">
                     <div className="absolute -right-24 -top-24 h-80 w-80 rounded-full bg-blue-600/20 blur-3xl" />
@@ -79,26 +80,18 @@ export default function Login({ onLogin, error, isLoading = false }: LoginProps)
                 </section>
 
                 <section className="flex flex-col justify-center px-6 py-10 sm:px-12 lg:px-14">
-                    <div className="mb-8 flex items-center gap-3 lg:hidden">
-                        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-600 text-white">
-                            <Activity size={23} />
-                        </div>
-                        <div>
-                            <h1 className="text-lg font-bold text-slate-900">SiteSense</h1>
-                            <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                                Operations Intelligence
-                            </p>
-                        </div>
-                    </div>
-
                     <div>
-                        <p className="text-sm font-semibold text-blue-600">
-                            Welcome back
-                        </p>
-                        <h2 className="mt-2 text-3xl font-bold tracking-tight text-slate-900">
-                            Sign in to SiteSense
-                        </h2>
-                        <p className="mt-2 text-sm leading-6 text-slate-500">
+                        <div className="mb-3 flex items-center gap-3">
+                            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-400/15 text-amber-500 ring-1 ring-amber-400/30">
+                                <HardHat size={21} />
+                            </div>
+                            <div>
+                                <p className="text-sm font-bold tracking-tight text-slate-900">SiteSense</p>
+                                <p className="text-[11px] font-semibold uppercase tracking-wider text-indigo-600">Company Administration</p>
+                            </div>
+                        </div>
+                        <h2 className="mt-2 text-2xl font-bold text-slate-900">Company Admin</h2>
+                        <p className="mt-1.5 text-sm text-slate-600">
                             Enter your account details to access your workspace.
                         </p>
                     </div>

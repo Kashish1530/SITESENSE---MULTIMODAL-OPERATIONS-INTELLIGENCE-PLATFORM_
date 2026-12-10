@@ -32,7 +32,6 @@ export default function AppLayout({
     const isAdmin = currentUser.role === 'admin'
     const isReviewer = currentUser.role === 'reviewer'
     const isManager = currentUser.role === 'manager'
-    const isFieldSupervisor = currentUser.role === 'employee'
     const { mode: uiStateMode, resetMode } = useUiState()
 
     return (
@@ -112,39 +111,6 @@ export default function AppLayout({
 
                 <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
                     <div className="mx-auto w-full max-w-[1600px] space-y-5">
-                        {/* Operational Telemetry Header */}
-                        {!isFieldSupervisor && activePage !== 'Intelligence Chat' && (
-                            <div className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border bg-white/90 px-4 py-2.5 shadow-xs backdrop-blur-md ${isAdmin ? 'border-indigo-200/80' : isReviewer ? 'border-amber-200/80' : isManager ? 'border-[#d6e2f5]' : 'border-emerald-200/80'}`}>
-                                <div className="flex items-center gap-2.5">
-                                    <span className="relative flex h-2.5 w-2.5">
-                                        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75"></span>
-                                        <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-emerald-500"></span>
-                                    </span>
-                                    <span className="text-[11px] font-bold tracking-wider text-slate-800 uppercase">
-                                        SYSTEM TELEMETRY: ONLINE
-                                    </span>
-                                    <span className="text-slate-300">|</span>
-                                    <span className="hidden text-xs text-slate-500 sm:inline">
-                                        Multimodal AI Vision &amp; pgvector Policy Engine Active
-                                    </span>
-                                </div>
-                                <div className="flex items-center gap-2.5 font-mono text-[11px] text-slate-600">
-                                    <span className="flex items-center gap-1.5 rounded-md border border-sky-200/70 bg-sky-50 px-2 py-0.5 text-sky-700">
-                                        <span className="h-1.5 w-1.5 rounded-full bg-sky-500"></span>
-                                        4 Sensor Nodes
-                                    </span>
-                                    <span className="flex items-center gap-1.5 rounded-md border border-teal-200/70 bg-teal-50 px-2 py-0.5 text-teal-700">
-                                        <span className="h-1.5 w-1.5 rounded-full bg-teal-500"></span>
-                                        RAG Grounded
-                                    </span>
-                                    <span className="flex items-center gap-1.5 rounded-md border border-emerald-200/70 bg-emerald-50 px-2 py-0.5 text-emerald-700">
-                                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
-                                        99.4% Compliance
-                                    </span>
-                                </div>
-                            </div>
-                        )}
-
                         {children}
                     </div>
                 </main>

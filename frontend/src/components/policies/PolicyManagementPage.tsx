@@ -18,7 +18,7 @@ import {
   FileCode,
   Layers,
 } from 'lucide-react'
-import type { DemoSite, DemoUser } from '../../data/users'
+import { getPermittedSiteIds, type DemoSite, type DemoUser } from '../../data/users'
 import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
 import { useUiState } from '../../contexts/UiStateContext'
 import {
@@ -56,6 +56,7 @@ export type PolicyItem = {
   pages_count?: number
   file_size?: string
   blobUrl?: string
+  status?: string
 }
 
 export type DocumentSection = {
@@ -79,6 +80,8 @@ export default function PolicyManagementPage({ currentUser }: Props) {
   const [activeViewTab, setActiveViewTab] = useState<'document' | 'pdf'>('document')
   const [modalPdfBlobUrl, setModalPdfBlobUrl] = useState<string>('')
   const [modalPdfError, setModalPdfError] = useState<string>('')
+  const [downloadError, setDownloadError] = useState<string | null>(null)
+  const [isDownloading, setIsDownloading] = useState(false)
   const [isLoadingDoc, setIsLoadingDoc] = useState(false)
   const [docSearchQuery, setDocSearchQuery] = useState('')
 
@@ -106,6 +109,32 @@ export default function PolicyManagementPage({ currentUser }: Props) {
   const roleLow = (currentUser?.role || '').toLowerCase()
   const isAdmin = roleLow === 'admin'
   const canViewPdf = ['admin', 'super_admin', 'supervisor'].includes(roleLow)
+  const canUploadPolicies = ['admin', 'manager', 'reviewer', 'supervisor', 'super_admin'].includes(roleLow)
+  // null = unrestricted (admin/manager/super_admin); otherwise only the
+  // user's permitted sites plus enterprise (site_id null) policies.
+  const permittedSiteIds = useMemo(() => {
+    if (['admin', 'manager', 'super_admin'].includes(roleLow)) return null
+    return getPermittedSiteIds(currentUser)
+  }, [currentUser, roleLow])
+  const isPolicyVisible = (p: PolicyItem) =>
+    permittedSiteIds === null || !p.site_id || permittedSiteIds.includes(p.site_id)
+  const visiblePolicies = useMemo(
+    () => policies.filter((p) => permittedSiteIds === null || !p.site_id || permittedSiteIds.includes(p.site_id)),
+    [policies, permittedSiteIds],
+  )
+
+  // Close the reader if the effective user's permissions no longer cover it
+  // (e.g. admin preview switching to a less-privileged user).
+  useEffect(() => {
+    if (selectedDocForView && !isPolicyVisible(selectedDocForView)) {
+      setSelectedDocForView(null)
+      setFetchErrorState({
+        kind: 'permission_denied',
+        message: 'You do not have permission to view this policy.',
+      })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [permittedSiteIds, selectedDocForView])
 
   const loadData = async () => {
     setIsLoading(true)
@@ -125,10 +154,11 @@ export default function PolicyManagementPage({ currentUser }: Props) {
           effective_date: p.effective_date || null,
           description: p.description || null,
           chunks_count: p.chunks_count ?? 0,
-          sections_count: Math.max(1, Math.ceil((p.chunks_count ?? 0) / 2)),
-          pages_count: Math.max(1, (p.chunks_count ?? 0) * 2),
-          file_size: p.file_path ? 'PDF Document' : 'Standard Document',
+          sections_count: typeof p.sections_count === 'number' ? p.sections_count : undefined,
+          pages_count: typeof p.pages_count === 'number' ? p.pages_count : undefined,
+          file_size: p.file_path ? 'PDF Document' : '—',
           site_id: p.site_id || undefined,
+          status: p.status || undefined,
         }))
         setPolicies(mapped)
       } else {
@@ -159,9 +189,17 @@ export default function PolicyManagementPage({ currentUser }: Props) {
 
   // Open Full Document Reader
   const handleOpenDocReader = async (policy: PolicyItem) => {
+    if (!isPolicyVisible(policy)) {
+      setFetchErrorState({
+        kind: 'permission_denied',
+        message: 'You do not have permission to view this policy.',
+      })
+      return
+    }
     setSelectedDocForView(policy)
     setDocSearchQuery('')
     setModalPdfError('')
+    setDownloadError(null)
     setModalPdfBlobUrl((prev) => {
       if (prev) URL.revokeObjectURL(prev)
       return ''
@@ -204,9 +242,61 @@ export default function PolicyManagementPage({ currentUser }: Props) {
     }
   }
 
+  const handleDownloadDocument = async () => {
+    if (!selectedDocForView) return
+    if (!canViewPdf) {
+      setDownloadError('Download is not permitted for your role.')
+      return
+    }
+    if (isDownloading) return
+
+    setIsDownloading(true)
+    setDownloadError(null)
+    try {
+      const token = getStoredAccessToken()
+      const res = await fetch(`${API_BASE_URL}/policies/${selectedDocForView.id}/file`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      })
+      if (res.status === 403) {
+        throw new Error('Download not permitted for this policy site or your role.')
+      }
+      if (res.status === 404) {
+        throw new Error('Policy file is missing and could not be downloaded.')
+      }
+      if (!res.ok) {
+        throw new Error(`Download failed (${res.status}). Please try again.`)
+      }
+
+      const blob = await res.blob()
+      const filename =
+        selectedDocForView.source_file.split(/[\\/]/).pop() || 'policy.pdf'
+      const url = URL.createObjectURL(blob)
+      try {
+        const anchor = document.createElement('a')
+        anchor.href = url
+        anchor.download = filename
+        document.body.appendChild(anchor)
+        anchor.click()
+        anchor.remove()
+      } finally {
+        URL.revokeObjectURL(url)
+      }
+    } catch (err: any) {
+      setDownloadError(
+        err?.message || 'Download failed due to a network error. Please try again.',
+      )
+    } finally {
+      setIsDownloading(false)
+    }
+  }
+
   // Delete Policy Action (Admin only — permanently removes from Postgres, chunks, storage & cache)
   const handleDeletePolicy = async () => {
     if (!policyToDelete) return
+    if (!isAdmin) {
+      setDeleteError('Only administrators can delete policies.')
+      return
+    }
     setIsDeleting(true)
     setDeleteError(null)
 
@@ -287,6 +377,14 @@ export default function PolicyManagementPage({ currentUser }: Props) {
 
   const handleUploadSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!canUploadPolicies) {
+      setUploadError('Your role does not have permission to upload policies.')
+      return
+    }
+    if (permittedSiteIds !== null && uploadSiteId && !permittedSiteIds.includes(uploadSiteId)) {
+      setUploadError('You do not have permission to upload policies to the selected site.')
+      return
+    }
     if (selectedFiles.length === 0) {
       setUploadError('Please select at least one PDF file to upload.')
       return
@@ -335,9 +433,8 @@ export default function PolicyManagementPage({ currentUser }: Props) {
           source_file: single.file.name,
           effective_date: effectiveDate,
           description: effDesc,
-          chunks_count: res?.chunks_created || 8,
-          sections_count: Math.max(3, Math.ceil((res?.chunks_created || 8) / 2)),
-          pages_count: res?.pages_extracted || 12,
+          chunks_count: res?.chunks_created ?? 0,
+          pages_count: res?.pages_extracted ?? undefined,
           file_size: `${(single.file.size / 1024 / 1024).toFixed(1)} MB`,
           site_id: uploadSiteId,
           blobUrl: URL.createObjectURL(single.file),
@@ -365,10 +462,9 @@ export default function PolicyManagementPage({ currentUser }: Props) {
             source_file: item.filename || 'policy.pdf',
             effective_date: effectiveDate,
             description: effDesc,
-            chunks_count: item.chunks_created || 8,
-            sections_count: Math.max(3, Math.ceil((item.chunks_created || 8) / 2)),
-            pages_count: item.pages_extracted || 12,
-            file_size: origFile ? `${(origFile.size / 1024 / 1024).toFixed(1)} MB` : 'PDF',
+            chunks_count: item.chunks_created ?? 0,
+            pages_count: item.pages_extracted ?? undefined,
+            file_size: origFile ? `${(origFile.size / 1024 / 1024).toFixed(1)} MB` : '—',
             site_id: uploadSiteId,
             blobUrl: origFile ? URL.createObjectURL(origFile) : undefined,
           })
@@ -407,7 +503,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
   }
 
   const filteredPolicies = useMemo(() => {
-    return policies.filter((p) => {
+    return visiblePolicies.filter((p) => {
       const query = searchQuery.toLowerCase().trim()
       const matchesSearch =
         !query ||
@@ -423,7 +519,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
 
       return matchesSearch && matchesSite
     })
-  }, [policies, searchQuery, selectedSiteFilter])
+  }, [visiblePolicies, searchQuery, selectedSiteFilter])
 
   const filteredSections = useMemo(() => {
     if (!docSearchQuery.trim()) return docSections
@@ -442,21 +538,26 @@ export default function PolicyManagementPage({ currentUser }: Props) {
   }, [sites])
 
   const totalClauses = useMemo(() => {
-    return policies.reduce((acc, p) => acc + (p.chunks_count || 8), 0)
-  }, [policies])
+    return visiblePolicies.reduce((acc, p) => acc + (p.chunks_count ?? 0), 0)
+  }, [visiblePolicies])
+
+  const activePolicyCount = useMemo(
+    () => visiblePolicies.filter((p) => p.status === 'active').length,
+    [visiblePolicies],
+  )
 
   return (
     <div className="space-y-6 p-6">
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/90 px-4 py-3 text-xs font-medium text-emerald-800 shadow-sm dark:border-emerald-900/50 dark:bg-emerald-950/50 dark:text-emerald-300">
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/90 px-4 py-3 text-xs font-medium text-emerald-800 shadow-sm">
           <div className="flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
             <span>{toastMessage}</span>
           </div>
           <button
             onClick={() => setToastMessage(null)}
-            className="text-emerald-600 hover:text-emerald-800 dark:text-emerald-400"
+            className="text-emerald-600 hover:text-emerald-800"
           >
             <X className="h-4 w-4" />
           </button>
@@ -470,12 +571,13 @@ export default function PolicyManagementPage({ currentUser }: Props) {
           <button
             onClick={loadData}
             disabled={isLoading}
-            className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 shadow-sm transition hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+            className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 shadow-sm transition hover:bg-slate-50"
             title="Refresh policies from database"
           >
             <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
             Refresh
           </button>
+          {canUploadPolicies && (
           <button
             onClick={() => setIsUploadOpen(true)}
             className="flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-md shadow-blue-500/20 transition hover:from-blue-700 hover:to-indigo-700"
@@ -483,26 +585,27 @@ export default function PolicyManagementPage({ currentUser }: Props) {
             <UploadCloud className="h-4 w-4" />
             Upload New Policy
           </button>
+          )}
         </div>
       </div>
 
       {/* KPI Stats Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm dark:border-slate-800/80 dark:bg-slate-900/60">
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-slate-500 dark:text-slate-400">
+            <span className="text-sm font-medium text-slate-500">
               Active Policy Documents
             </span>
-            <span className="rounded-lg bg-emerald-500/10 p-2 text-emerald-600 dark:text-emerald-400">
+            <span className="rounded-lg bg-emerald-500/10 p-2 text-emerald-600">
               <CheckCircle2 className="h-4 w-4" />
             </span>
           </div>
           <div className="mt-3 flex items-baseline gap-2">
-            <span className="text-3xl font-extrabold text-slate-900 dark:text-white">
-              {policies.length}
+            <span className="text-3xl font-extrabold text-slate-900">
+              {activePolicyCount}
             </span>
-            <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-              Published
+            <span className="text-xs font-semibold text-emerald-600">
+              Active
             </span>
           </div>
           <p className="mt-1 text-xs text-slate-400">
@@ -510,20 +613,20 @@ export default function PolicyManagementPage({ currentUser }: Props) {
           </p>
         </div>
 
-        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm dark:border-slate-800/80 dark:bg-slate-900/60">
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-slate-500 dark:text-slate-400">
+            <span className="text-sm font-medium text-slate-500">
               Operating Clauses Indexed
             </span>
-            <span className="rounded-lg bg-blue-500/10 p-2 text-blue-600 dark:text-blue-400">
+            <span className="rounded-lg bg-blue-500/10 p-2 text-blue-600">
               <Layers className="h-4 w-4" />
             </span>
           </div>
           <div className="mt-3 flex items-baseline gap-2">
-            <span className="text-3xl font-extrabold text-slate-900 dark:text-white">
+            <span className="text-3xl font-extrabold text-slate-900">
               {totalClauses}
             </span>
-            <span className="text-xs font-semibold text-blue-600 dark:text-blue-400">
+            <span className="text-xs font-semibold text-blue-600">
               Clauses
             </span>
           </div>
@@ -532,20 +635,20 @@ export default function PolicyManagementPage({ currentUser }: Props) {
           </p>
         </div>
 
-        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm dark:border-slate-800/80 dark:bg-slate-900/60">
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-slate-500 dark:text-slate-400">
+            <span className="text-sm font-medium text-slate-500">
               Facility Coverage
             </span>
-            <span className="rounded-lg bg-indigo-500/10 p-2 text-indigo-600 dark:text-indigo-400">
+            <span className="rounded-lg bg-indigo-500/10 p-2 text-indigo-600">
               <Building2 className="h-4 w-4" />
             </span>
           </div>
           <div className="mt-3 flex items-baseline gap-2">
-            <span className="text-3xl font-extrabold text-slate-900 dark:text-white">
+            <span className="text-3xl font-extrabold text-slate-900">
               {sites.length}
             </span>
-            <span className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+            <span className="text-xs font-semibold text-indigo-600">
               Facilities
             </span>
           </div>
@@ -554,17 +657,17 @@ export default function PolicyManagementPage({ currentUser }: Props) {
           </p>
         </div>
 
-        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm dark:border-slate-800/80 dark:bg-slate-900/60">
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-slate-500 dark:text-slate-400">
+            <span className="text-sm font-medium text-slate-500">
               Compliance Standard
             </span>
-            <span className="rounded-lg bg-purple-500/10 p-2 text-purple-600 dark:text-purple-400">
+            <span className="rounded-lg bg-purple-500/10 p-2 text-purple-600">
               <ShieldCheck className="h-4 w-4" />
             </span>
           </div>
           <div className="mt-3 flex items-baseline gap-2">
-            <span className="text-2xl font-bold text-slate-900 dark:text-white">
+            <span className="text-2xl font-bold text-slate-900">
               ISO / OSHA
             </span>
           </div>
@@ -575,7 +678,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
       </div>
 
       {/* Filter & Search Bar */}
-      <div className="flex flex-col gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm dark:border-slate-800/80 dark:bg-slate-900/60 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
         <div className="relative flex-1">
           <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
           <input
@@ -583,7 +686,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
             placeholder="Search uploaded documents by title, filename, or topic..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full rounded-xl border border-slate-200 bg-slate-50/50 py-2 pl-10 pr-4 text-sm text-slate-800 outline-none transition focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-500/20 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+            className="w-full rounded-xl border border-slate-200 bg-slate-50/50 py-2 pl-10 pr-4 text-sm text-slate-800 outline-none transition focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-500/20"
           />
         </div>
 
@@ -591,7 +694,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
           <select
             value={selectedSiteFilter}
             onChange={(e) => setSelectedSiteFilter(e.target.value)}
-            className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 outline-none transition hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
+            className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 outline-none transition hover:bg-slate-50"
           >
             <option value="all">All Facilities ({sites.length})</option>
             {sites.map((s) => (
@@ -604,21 +707,21 @@ export default function PolicyManagementPage({ currentUser }: Props) {
       </div>
 
       {/* Uploaded Documents Table - Cleaned without Status Column */}
-      <div className="rounded-2xl border border-slate-200/80 bg-white shadow-sm dark:border-slate-800/80 dark:bg-slate-900/60">
-        <div className="border-b border-slate-100 p-5 dark:border-slate-800/80">
+      <div className="rounded-2xl border border-slate-200/80 bg-white shadow-sm">
+        <div className="border-b border-slate-100 p-5">
           <div className="flex items-center justify-between">
             <div>
-              <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+              <h2 className="text-base font-semibold text-slate-900">
                 Authoritative Operational Documents ({filteredPolicies.length})
               </h2>
-              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              <p className="mt-0.5 text-xs text-slate-500">
                 All uploaded compliance manuals indexed in PostgreSQL & accessible to supervisors and admins
               </p>
             </div>
             {searchQuery && (
               <button
                 onClick={() => setSearchQuery('')}
-                className="text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
+                className="text-xs font-medium text-blue-600 hover:underline"
               >
                 Clear Search Filter
               </button>
@@ -711,8 +814,8 @@ export default function PolicyManagementPage({ currentUser }: Props) {
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm text-slate-600 dark:text-slate-400">
-              <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:bg-slate-950/60 dark:text-slate-400">
+            <table className="w-full text-left text-sm text-slate-600">
+              <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
                 <tr>
                   <th className="px-6 py-3.5">Policy Document</th>
                   <th className="px-6 py-3.5">Facility</th>
@@ -720,7 +823,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                   <th className="px-6 py-3.5 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
+              <tbody className="divide-y divide-slate-200/80">
                 {filteredPolicies.map((policy) => {
                   const facilityName = policy.site_id
                     ? siteMap.get(policy.site_id) || policy.site_id
@@ -729,26 +832,26 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                   return (
                     <tr
                       key={policy.id}
-                      className="transition hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
+                      className="transition hover:bg-slate-50/80"
                     >
                       <td className="px-6 py-4">
                         <div className="flex items-center gap-3">
-                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-950/40 dark:text-blue-400">
+                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
                             <FileText className="h-5 w-5" />
                           </div>
                           <div>
                             <div className="flex items-center gap-2">
-                              <span className="font-semibold text-slate-900 dark:text-white">
+                              <span className="font-semibold text-slate-900">
                                 {policy.title}
                               </span>
-                              <span className="rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700 dark:bg-blue-950/40 dark:text-blue-300">
+                              <span className="rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700">
                                 v{policy.version || '1.0'}
                               </span>
                             </div>
                             <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-400">
                               <span className="font-mono">{policy.source_file}</span>
                               <span>•</span>
-                              <span>~{policy.pages_count || 20} Pages</span>
+                              <span>{policy.pages_count ? `${policy.pages_count} Pages` : '—'}</span>
                               <span>•</span>
                               <span>{policy.file_size || 'PDF'}</span>
                             </div>
@@ -757,21 +860,21 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                       </td>
 
                       <td className="px-6 py-4">
-                        <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                        <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700">
                           <Building2 className="h-3.5 w-3.5 text-slate-400" />
                           {facilityName}
                         </span>
                       </td>
 
-                      <td className="px-6 py-4 text-xs text-slate-500 dark:text-slate-400">
-                        {policy.effective_date || 'Standard Effective'}
+                      <td className="px-6 py-4 text-xs text-slate-500">
+                        {policy.effective_date || 'Not recorded'}
                       </td>
 
                       <td className="px-6 py-4 text-right">
                         <div className="flex items-center justify-end gap-2">
                           <button
                             onClick={() => handleOpenDocReader(policy)}
-                            className="flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/70 px-3 py-1.5 text-xs font-semibold text-blue-700 shadow-sm transition hover:bg-blue-600 hover:text-white dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-600"
+                            className="flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/70 px-3 py-1.5 text-xs font-semibold text-blue-700 shadow-sm transition hover:bg-blue-600 hover:text-white"
                             title="Read the document"
                           >
                             <BookOpen className="h-3.5 w-3.5" />
@@ -780,7 +883,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                           {isAdmin && (
                             <button
                               onClick={() => setPolicyToDelete(policy)}
-                              className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white p-2 text-xs text-slate-400 shadow-sm transition hover:border-red-200 hover:bg-red-50 hover:text-red-600 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-red-900 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+                              className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white p-2 text-xs text-slate-400 shadow-sm transition hover:border-red-200 hover:bg-red-50 hover:text-red-600"
                               title="Delete this policy document (Admin only)"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -800,16 +903,16 @@ export default function PolicyManagementPage({ currentUser }: Props) {
       {/* Real Document Reader Modal */}
       {selectedDocForView && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
-          <div className="relative flex max-h-[92vh] w-full max-w-5xl flex-col rounded-3xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+          <div className="relative flex max-h-[92vh] w-full max-w-5xl flex-col rounded-3xl border border-slate-200 bg-white shadow-2xl">
             {/* Modal Header */}
-            <div className="flex items-center justify-between border-b border-slate-100 p-6 dark:border-slate-800">
+            <div className="flex items-center justify-between border-b border-slate-100 p-6">
               <div className="flex items-center gap-3">
                 <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-600 text-white shadow-md shadow-blue-500/20">
                   <BookOpen className="h-6 w-6" />
                 </div>
                 <div>
                   <div className="flex items-center gap-2">
-                    <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+                    <h3 className="text-lg font-bold text-slate-900">
                       {selectedDocForView.title}
                     </h3>
                   </div>
@@ -818,7 +921,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                     <span>•</span>
                     <span>Version v{selectedDocForView.version}</span>
                     <span>•</span>
-                    <span>Effective: {selectedDocForView.effective_date || 'Standard Effective'}</span>
+                    <span>Effective: {selectedDocForView.effective_date || 'Not recorded'}</span>
                     <span>•</span>
                     <span>
                       {selectedDocForView.site_id
@@ -832,13 +935,13 @@ export default function PolicyManagementPage({ currentUser }: Props) {
               <div className="flex items-center gap-2">
                 {/* View Mode Toggle */}
                 {(selectedDocForView.blobUrl || canViewPdf) && (
-                  <div className="flex items-center rounded-xl bg-slate-100 p-1 text-xs dark:bg-slate-800">
+                  <div className="flex items-center rounded-xl bg-slate-100 p-1 text-xs">
                     <button
                       onClick={() => setActiveViewTab('document')}
                       className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
                         activeViewTab === 'document'
-                          ? 'bg-white text-blue-600 shadow-sm dark:bg-slate-900 dark:text-blue-400'
-                          : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                          ? 'bg-white text-blue-600 shadow-sm'
+                          : 'text-slate-500 hover:text-slate-800'
                       }`}
                     >
                       <BookOpen className="h-3.5 w-3.5" />
@@ -849,8 +952,8 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                         onClick={() => setActiveViewTab('pdf')}
                         className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
                           activeViewTab === 'pdf'
-                            ? 'bg-white text-blue-600 shadow-sm dark:bg-slate-900 dark:text-blue-400'
-                            : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                            ? 'bg-white text-blue-600 shadow-sm'
+                            : 'text-slate-500 hover:text-slate-800'
                         }`}
                       >
                         <FileCode className="h-3.5 w-3.5" />
@@ -862,22 +965,23 @@ export default function PolicyManagementPage({ currentUser }: Props) {
 
                 <button
                   onClick={() => window.print()}
-                  className="rounded-xl border border-slate-200 p-2 text-slate-500 transition hover:bg-slate-50 hover:text-slate-700 dark:border-slate-800 dark:text-slate-400 dark:hover:bg-slate-800"
+                  className="rounded-xl border border-slate-200 p-2 text-slate-500 transition hover:bg-slate-50 hover:text-slate-700"
                   title="Print / Save Document"
                 >
                   <Printer className="h-4 w-4" />
                 </button>
                 <button
-                  onClick={() => window.print()}
-                  className="rounded-xl border border-slate-200 p-2 text-slate-500 transition hover:bg-slate-50 hover:text-slate-700 dark:border-slate-800 dark:text-slate-400 dark:hover:bg-slate-800"
-                  title="Download Document"
+                  onClick={() => void handleDownloadDocument()}
+                  disabled={!canViewPdf || isDownloading}
+                  className="rounded-xl border border-slate-200 p-2 text-slate-500 transition hover:bg-slate-50 hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  title={canViewPdf ? 'Download Document' : 'Download is not permitted for your role'}
                 >
                   <Download className="h-4 w-4" />
                 </button>
                 {isAdmin && (
                   <button
                     onClick={() => setPolicyToDelete(selectedDocForView)}
-                    className="rounded-xl border border-slate-200 p-2 text-slate-500 transition hover:border-red-200 hover:bg-red-50 hover:text-red-600 dark:border-slate-800 dark:text-slate-400 dark:hover:border-red-900 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+                    className="rounded-xl border border-slate-200 p-2 text-slate-500 transition hover:border-red-200 hover:bg-red-50 hover:text-red-600"
                     title="Delete this policy document (Admin only)"
                   >
                     <Trash2 className="h-4 w-4" />
@@ -885,16 +989,25 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                 )}
                 <button
                   onClick={() => setSelectedDocForView(null)}
-                  className="rounded-xl p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800"
+                  className="rounded-xl p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600"
                 >
                   <X className="h-5 w-5" />
                 </button>
               </div>
             </div>
 
+            {downloadError && (
+              <div
+                role="alert"
+                className="border-b border-rose-200 bg-rose-50 px-6 py-3 text-sm text-rose-800"
+              >
+                {downloadError}
+              </div>
+            )}
+
             {/* In-Document Search Bar (Active in Document View) */}
             {activeViewTab === 'document' && (
-              <div className="border-b border-slate-100 bg-slate-50/50 px-6 py-3 dark:border-slate-800 dark:bg-slate-950/30">
+              <div className="border-b border-slate-100 bg-slate-50/50 px-6 py-3">
                 <div className="relative">
                   <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                   <input
@@ -902,16 +1015,16 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                     placeholder="Search inside this document (e.g. PPE, forklift speed, walkway clearance, hazardous storage)..."
                     value={docSearchQuery}
                     onChange={(e) => setDocSearchQuery(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-10 pr-4 text-xs text-slate-800 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+                    className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-10 pr-4 text-xs text-slate-800 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
                   />
                 </div>
               </div>
             )}
 
             {/* Document Content Display */}
-            <div className="flex-1 overflow-y-auto p-6 md:p-8 bg-slate-100/60 dark:bg-slate-950/60">
+            <div className="flex-1 overflow-y-auto p-6 md:p-8 bg-slate-100/60">
               {activeViewTab === 'pdf' && canViewPdf ? (
-                <div className="mx-auto h-[640px] max-w-4xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
+                <div className="mx-auto h-[640px] max-w-4xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
                   {selectedDocForView.blobUrl || modalPdfBlobUrl ? (
                     <iframe
                       src={selectedDocForView.blobUrl || modalPdfBlobUrl}
@@ -925,21 +1038,21 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                   )}
                 </div>
               ) : (
-                <div className="mx-auto max-w-3xl rounded-2xl border border-slate-200/90 bg-white p-8 md:p-12 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+                <div className="mx-auto max-w-3xl rounded-2xl border border-slate-200/90 bg-white p-8 md:p-12 shadow-sm">
                   {/* Document Header Page Badge */}
-                  <div className="mb-8 border-b border-slate-100 pb-6 text-center dark:border-slate-800">
-                    <div className="inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700 dark:bg-blue-950/40 dark:text-blue-300">
+                  <div className="mb-8 border-b border-slate-100 pb-6 text-center">
+                    <div className="inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700">
                       <ShieldCheck className="h-3.5 w-3.5" />
                       SiteSense Operations & Compliance Manual
                     </div>
-                    <h2 className="mt-3 text-2xl font-extrabold text-slate-900 dark:text-white">
+                    <h2 className="mt-3 text-2xl font-extrabold text-slate-900">
                       {selectedDocForView.title}
                     </h2>
                     <p className="mt-2 text-xs text-slate-400">
-                      Document Reference: {selectedDocForView.source_file} | Edition: v{selectedDocForView.version} | Published: {selectedDocForView.effective_date || '2026'}
+                      Document Reference: {selectedDocForView.source_file} | Edition: v{selectedDocForView.version} | Published: {selectedDocForView.effective_date || 'Not recorded'}
                     </p>
                     {selectedDocForView.description && (
-                      <div className="mx-auto mt-4 max-w-xl rounded-xl bg-slate-50 p-3 text-xs text-slate-600 dark:bg-slate-950/40 dark:text-slate-300">
+                      <div className="mx-auto mt-4 max-w-xl rounded-xl bg-slate-50 p-3 text-xs text-slate-600">
                         <strong>Executive Summary:</strong> {selectedDocForView.description}
                       </div>
                     )}
@@ -952,22 +1065,22 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                       <p className="mt-3 text-xs text-slate-500">Loading document pages...</p>
                     </div>
                   ) : filteredSections.length === 0 ? (
-                    <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-500 dark:border-slate-800">
+                    <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-500">
                       No passages found matching "{docSearchQuery}".
                     </div>
                   ) : (
                     <div className="space-y-8">
                       {filteredSections.map((sec, idx) => (
                         <div key={idx} className="group">
-                          <div className="flex items-center justify-between border-b border-slate-100 pb-2 dark:border-slate-800">
-                            <h3 className="text-sm font-bold text-slate-900 dark:text-white group-hover:text-blue-600 transition">
+                          <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                            <h3 className="text-sm font-bold text-slate-900 group-hover:text-blue-600 transition">
                               {sec.heading}
                             </h3>
-                            <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                            <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-500">
                               Page {sec.page}
                             </span>
                           </div>
-                          <p className="mt-3 text-sm leading-relaxed text-slate-700 dark:text-slate-300 whitespace-pre-line font-serif md:text-[14px]">
+                          <p className="mt-3 text-sm leading-relaxed text-slate-700 whitespace-pre-line font-serif md:text-[14px]">
                             {sec.text}
                           </p>
                         </div>
@@ -979,10 +1092,10 @@ export default function PolicyManagementPage({ currentUser }: Props) {
             </div>
 
             {/* Modal Footer */}
-            <div className="flex items-center justify-end border-t border-slate-100 p-6 dark:border-slate-800">
+            <div className="flex items-center justify-end border-t border-slate-100 p-6">
               <button
                 onClick={() => setSelectedDocForView(null)}
-                className="rounded-xl bg-slate-100 px-5 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                className="rounded-xl bg-slate-100 px-5 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-200"
               >
                 Close Document
               </button>
@@ -994,13 +1107,13 @@ export default function PolicyManagementPage({ currentUser }: Props) {
       {/* Delete Confirmation Modal */}
       {policyToDelete && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
-          <div className="relative w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+          <div className="relative w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
             <div className="flex items-center gap-3">
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-red-100 text-red-600 dark:bg-red-950/50 dark:text-red-400">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-red-100 text-red-600">
                 <Trash2 className="h-6 w-6" />
               </div>
               <div>
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                <h3 className="text-base font-bold text-slate-900">
                   Delete Policy Document?
                 </h3>
                 <p className="text-xs text-slate-400">
@@ -1009,17 +1122,17 @@ export default function PolicyManagementPage({ currentUser }: Props) {
               </div>
             </div>
 
-            <div className="mt-4 rounded-2xl border border-red-100 bg-red-50/60 p-4 text-xs text-slate-700 dark:border-red-900/30 dark:bg-red-950/20 dark:text-slate-300">
+            <div className="mt-4 rounded-2xl border border-red-100 bg-red-50/60 p-4 text-xs text-slate-700">
               <p>
-                Are you sure you want to delete <strong className="font-semibold text-slate-900 dark:text-white">"{policyToDelete.title}"</strong>?
+                Are you sure you want to delete <strong className="font-semibold text-slate-900">"{policyToDelete.title}"</strong>?
               </p>
-              <p className="mt-2 text-slate-500 dark:text-slate-400">
-                This will delete the file (<code className="rounded bg-white/80 px-1 py-0.5 dark:bg-slate-800">{policyToDelete.source_file}</code>) and permanently purge all associated vector embeddings from PostgreSQL pgvector. AI Agent queries and automated compliance checks will no longer reference this standard.
+              <p className="mt-2 text-slate-500">
+                This will delete the file (<code className="rounded bg-white/80 px-1 py-0.5">{policyToDelete.source_file}</code>) and permanently purge all associated vector embeddings from PostgreSQL pgvector. AI Agent queries and automated compliance checks will no longer reference this standard.
               </p>
             </div>
 
             {deleteError && (
-              <div className="mt-3 flex items-center gap-2 rounded-xl bg-red-50 p-3 text-xs text-red-600 dark:bg-red-950/40 dark:text-red-400">
+              <div className="mt-3 flex items-center gap-2 rounded-xl bg-red-50 p-3 text-xs text-red-600">
                 <AlertCircle className="h-4 w-4 shrink-0" />
                 <span>{deleteError}</span>
               </div>
@@ -1030,7 +1143,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                 type="button"
                 onClick={() => setPolicyToDelete(null)}
                 disabled={isDeleting}
-                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:text-slate-300 dark:hover:bg-slate-800"
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 Cancel
               </button>
@@ -1060,14 +1173,14 @@ export default function PolicyManagementPage({ currentUser }: Props) {
       {/* Upload Policy Document Modal */}
       {isUploadOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
-          <div className="relative max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-4 dark:border-slate-800">
+          <div className="relative max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-950/40 dark:text-blue-400">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
                   <UploadCloud className="h-5 w-5" />
                 </div>
                 <div>
-                  <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  <h3 className="text-base font-bold text-slate-900">
                     Upload & Ingest Policy Document
                   </h3>
                   <p className="text-xs text-slate-400">
@@ -1078,7 +1191,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
               <button
                 onClick={() => !isIngesting && setIsUploadOpen(false)}
                 disabled={isIngesting}
-                className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800"
+                className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -1086,14 +1199,14 @@ export default function PolicyManagementPage({ currentUser }: Props) {
 
             <form onSubmit={handleUploadSubmit} className="mt-5 space-y-4">
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
                   Target Facility / Site Scope *
                 </label>
                 <select
                   value={uploadSiteId}
                   onChange={(e) => setUploadSiteId(e.target.value)}
                   disabled={isIngesting}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2 text-sm text-slate-800 outline-none focus:border-blue-500 focus:bg-white dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2 text-sm text-slate-800 outline-none focus:border-blue-500 focus:bg-white"
                 >
                   {sites.map((s) => (
                     <option key={s.id} value={s.id}>
@@ -1105,7 +1218,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
 
               {selectedFiles.length <= 1 && (
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
                     Document Title *
                   </label>
                   <input
@@ -1114,7 +1227,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
                     disabled={isIngesting}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2 text-sm text-slate-800 outline-none focus:border-blue-500 focus:bg-white dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2 text-sm text-slate-800 outline-none focus:border-blue-500 focus:bg-white"
                     required={selectedFiles.length <= 1}
                   />
                 </div>
@@ -1122,7 +1235,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
                     Version
                   </label>
                   <input
@@ -1131,11 +1244,11 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                     value={version}
                     onChange={(e) => setVersion(e.target.value)}
                     disabled={isIngesting}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2 text-sm text-slate-800 outline-none focus:border-blue-500 focus:bg-white dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2 text-sm text-slate-800 outline-none focus:border-blue-500 focus:bg-white"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
                     Effective Date
                   </label>
                   <input
@@ -1143,13 +1256,13 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                     value={effectiveDate}
                     onChange={(e) => setEffectiveDate(e.target.value)}
                     disabled={isIngesting}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2 text-sm text-slate-800 outline-none focus:border-blue-500 focus:bg-white dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2 text-sm text-slate-800 outline-none focus:border-blue-500 focus:bg-white"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
                   Summary / Scope Description
                 </label>
                 <textarea
@@ -1158,14 +1271,14 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   disabled={isIngesting}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2 text-sm text-slate-800 outline-none focus:border-blue-500 focus:bg-white dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2 text-sm text-slate-800 outline-none focus:border-blue-500 focus:bg-white"
                 />
               </div>
 
               {/* PDF multi-file dropzone */}
               <div>
                 <div className="mb-1 flex items-center justify-between">
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  <label className="block text-xs font-semibold text-slate-700">
                     Policy Documents (PDF, multiple allowed) *
                   </label>
                   {selectedFiles.length > 0 && (
@@ -1189,8 +1302,8 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                   }}
                   className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-4 text-center transition cursor-pointer ${
                     selectedFiles.length > 0
-                      ? 'border-emerald-500/50 bg-emerald-50/20 dark:bg-emerald-950/10'
-                      : 'border-slate-300 bg-slate-50/50 hover:border-blue-500 dark:border-slate-700 dark:bg-slate-900'
+                      ? 'border-emerald-500/50 bg-emerald-50/20'
+                      : 'border-slate-300 bg-slate-50/50 hover:border-blue-500'
                   }`}
                 >
                   <input
@@ -1203,7 +1316,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                   />
                   <div className="flex flex-col items-center">
                     <UploadCloud className="h-7 w-7 text-slate-400" />
-                    <span className="mt-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    <span className="mt-1.5 text-xs font-semibold text-slate-700">
                       {selectedFiles.length > 0
                         ? `${selectedFiles.length} PDF file(s) selected — click or drop to add more`
                         : 'Click to browse or drop multiple PDFs here'}
@@ -1215,11 +1328,11 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                 </label>
 
                 {selectedFiles.length > 0 && (
-                  <div className="mt-2.5 max-h-44 space-y-2 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50/60 p-2.5 dark:border-slate-800 dark:bg-slate-950/40">
+                  <div className="mt-2.5 max-h-44 space-y-2 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50/60 p-2.5">
                     {selectedFiles.map((item) => (
                       <div
                         key={item.id}
-                        className="flex items-center gap-2 rounded-lg border border-slate-200/80 bg-white px-2.5 py-2 text-xs dark:border-slate-800 dark:bg-slate-900"
+                        className="flex items-center gap-2 rounded-lg border border-slate-200/80 bg-white px-2.5 py-2 text-xs"
                       >
                         <Check className="h-4 w-4 shrink-0 text-emerald-600" />
                         <div className="min-w-0 flex-1">
@@ -1235,10 +1348,10 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                               }}
                               disabled={isIngesting}
                               placeholder="Policy title..."
-                              className="w-full rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-semibold text-slate-800 outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                              className="w-full rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-semibold text-slate-800 outline-none focus:border-blue-500"
                             />
                           ) : (
-                            <div className="truncate font-semibold text-slate-900 dark:text-white">
+                            <div className="truncate font-semibold text-slate-900">
                               {item.file.name}
                             </div>
                           )}
@@ -1253,7 +1366,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                           onClick={() =>
                             setSelectedFiles((prev) => prev.filter((q) => q.id !== item.id))
                           }
-                          className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+                          className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
                         >
                           <X className="h-3.5 w-3.5" />
                         </button>
@@ -1265,26 +1378,26 @@ export default function PolicyManagementPage({ currentUser }: Props) {
 
               {/* Ingestion progress */}
               {isIngesting && (
-                <div className="rounded-xl border border-blue-200 bg-blue-50/80 p-3.5 text-xs text-blue-800 dark:border-blue-900/50 dark:bg-blue-950/40 dark:text-blue-300">
+                <div className="rounded-xl border border-blue-200 bg-blue-50/80 p-3.5 text-xs text-blue-800">
                   <div className="flex items-center gap-2 font-semibold">
                     <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
                     <span>Processing & Indexing Document...</span>
                   </div>
-                  <div className="mt-1.5 text-blue-600 dark:text-blue-400 font-medium">
+                  <div className="mt-1.5 text-blue-600 font-medium">
                     {ingestStep}
                   </div>
                 </div>
               )}
 
               {uploadError && (
-                <div className="flex items-center gap-2 rounded-xl bg-red-50 p-3 text-xs text-red-600 dark:bg-red-950/40 dark:text-red-400">
+                <div className="flex items-center gap-2 rounded-xl bg-red-50 p-3 text-xs text-red-600">
                   <AlertCircle className="h-4 w-4 shrink-0" />
                   <span>{uploadError}</span>
                 </div>
               )}
 
               {uploadSuccess && (
-                <div className="flex items-center gap-2 rounded-xl bg-emerald-50 p-3 text-xs text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400">
+                <div className="flex items-center gap-2 rounded-xl bg-emerald-50 p-3 text-xs text-emerald-700">
                   <CheckCircle2 className="h-4 w-4 shrink-0" />
                   <span>{uploadSuccess}</span>
                 </div>
@@ -1295,7 +1408,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                   type="button"
                   onClick={() => setIsUploadOpen(false)}
                   disabled={isIngesting}
-                  className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:text-slate-300 dark:hover:bg-slate-800"
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
                 >
                   Cancel
                 </button>

@@ -47,9 +47,9 @@ describe('UploadPage component', () => {
         // Removed duplicate Recent Uploads & Previous Inspections section (now in Inspections -> All Inspections)
         expect(screen.queryByText('Recent Uploads & Previous Inspections')).not.toBeInTheDocument()
 
-        // Section 8: Information Panel
-        expect(screen.getByText('Information & Upload Instructions')).toBeInTheDocument()
-        expect(screen.getAllByText(/MinIO Object Storage/i).length).toBeGreaterThan(0)
+        // Information Panel removed
+        expect(screen.queryByText('Information & Upload Instructions')).not.toBeInTheDocument()
+        expect(screen.queryByText(/MinIO Object Storage/i)).not.toBeInTheDocument()
 
         // Final Section: Report Generation Options on All Points
         expect(screen.getByText('Report Generation on All Inspection Points')).toBeInTheDocument()
@@ -469,5 +469,114 @@ describe('UploadPage component', () => {
 
         expect(screen.queryByText('Information & Upload Instructions')).not.toBeInTheDocument()
         expect(screen.queryByText('Report Generation on All Inspection Points')).not.toBeInTheDocument()
+    })
+
+    it('limits an employee site selector to their permitted site', () => {
+        vi.spyOn(apiClient, 'getStoredAccessToken').mockReturnValue(null)
+        const employee = {
+            ...DEMO_USERS.find(u => u.role === 'employee')!,
+            siteId: 'SITE-001',
+            siteIds: undefined,
+        }
+
+        const { container } = render(
+            <UploadPage
+                currentUser={employee}
+                inspections={INSPECTIONS}
+                evidence={[]}
+                onInspect={vi.fn()}
+                onNavigate={vi.fn()}
+            />,
+        )
+
+        const siteSelect = Array.from(container.querySelectorAll('select')).find(s =>
+            Array.from(s.options).some(o => o.value === 'SITE-001'),
+        ) as HTMLSelectElement
+        expect(siteSelect).toBeTruthy()
+        expect(Array.from(siteSelect.options).map(o => o.value)).toEqual(['SITE-001'])
+    })
+
+    it('never attaches an upload to another site\u2019s inspection', async () => {
+        const permittedSite = '3591c762-1cb9-4fd4-9be0-f15ca5514c64'
+        const otherSite = '11111111-2222-3333-4444-555555555555'
+        const otherInspection = 'bbf7b0ef-013e-4fbb-8f97-5749900a72e7'
+        const createdInspection = '22222222-3333-4444-5555-666666666666'
+        const employee = {
+            ...DEMO_USERS.find(u => u.role === 'employee')!,
+            siteId: permittedSite,
+            siteIds: [permittedSite],
+        }
+
+        vi.spyOn(apiClient, 'getStoredAccessToken').mockReturnValue('fake-jwt-token')
+        vi.spyOn(apiClient, 'getSitesApi').mockResolvedValue([
+            { id: permittedSite, name: 'Permitted Site' },
+        ] as any)
+        const createSpy = vi.spyOn(apiClient, 'createInspectionApi').mockResolvedValue({
+            id: createdInspection,
+            site_id: permittedSite,
+        } as any)
+        const batchSpy = vi.spyOn(apiClient, 'batchUploadMediaApi').mockResolvedValue({
+            uploaded: [{ id: 'm-1', inspection_id: createdInspection, type: 'doc', filename: 'policy.pdf', ocr_summary: { chunks_created: 2 } }],
+            total_uploaded: 1,
+            errors: [],
+            status: 'completed',
+        } as any)
+
+        const { container } = render(
+            <UploadPage
+                currentUser={employee}
+                inspections={[
+                    { ...INSPECTIONS[0], id: otherInspection, siteId: otherSite },
+                ]}
+                evidence={[]}
+                onInspect={vi.fn()}
+                onNavigate={vi.fn()}
+            />,
+        )
+
+        const fileInput = container.querySelector('input[type="file"][multiple]') as HTMLInputElement
+        fireEvent.change(fileInput, {
+            target: { files: [new File(['%PDF-1.4'], 'policy.pdf', { type: 'application/pdf' })] },
+        })
+        fireEvent.click(await screen.findByRole('button', { name: /Upload & Process 1 File\(s\)/i }))
+
+        await vi.waitFor(() => expect(batchSpy).toHaveBeenCalled())
+        expect(createSpy).toHaveBeenCalledWith(permittedSite, expect.anything())
+        expect(batchSpy.mock.calls[0][0]).toBe(createdInspection)
+        expect(batchSpy.mock.calls[0][0]).not.toBe(otherInspection)
+    })
+
+    it('errors instead of substituting another site when the selected non-UUID site has no remote match', async () => {
+        const employee = {
+            ...DEMO_USERS.find(u => u.role === 'employee')!,
+            siteId: 'SITE-001',
+            siteIds: undefined,
+        }
+        vi.spyOn(apiClient, 'getStoredAccessToken').mockReturnValue('fake-jwt-token')
+        vi.spyOn(apiClient, 'getSitesApi').mockResolvedValue([] as any)
+        const createSpy = vi.spyOn(apiClient, 'createInspectionApi')
+        const batchSpy = vi.spyOn(apiClient, 'batchUploadMediaApi')
+
+        const { container } = render(
+            <UploadPage
+                currentUser={employee}
+                inspections={INSPECTIONS}
+                evidence={[]}
+                onInspect={vi.fn()}
+                onNavigate={vi.fn()}
+            />,
+        )
+
+        const fileInput = container.querySelector('input[type="file"][multiple]') as HTMLInputElement
+        fireEvent.change(fileInput, {
+            target: { files: [new File(['%PDF-1.4'], 'policy.pdf', { type: 'application/pdf' })] },
+        })
+        fireEvent.click(await screen.findByRole('button', { name: /Upload & Process 1 File\(s\)/i }))
+
+        expect(
+            await screen.findByText(/No registered facility site found to attach this upload to\./i),
+        ).toBeInTheDocument()
+        expect(createSpy).not.toHaveBeenCalled()
+        expect(batchSpy).not.toHaveBeenCalled()
     })
 })

@@ -26,6 +26,13 @@ type LineChartProps = {
     description?: string
     height?: number
     emptyMessage?: string
+    /**
+     * Optional chart selection callback. It receives the original data point
+     * (including its `id` and any extra fields such as a period key) together
+     * with its index so parents can navigate or filter into the related
+     * records. Existing consumers keep working without it.
+     */
+    onPointSelect?: (point: LineChartPoint, index: number) => void
 }
 
 const CHART_WIDTH = 720
@@ -49,9 +56,17 @@ export default function LineChart({
     description,
     height = 280,
     emptyMessage = 'No data available for this period.',
+    onPointSelect,
 }: LineChartProps) {
     const chartId = useId()
     const [activeId, setActiveId] = useState<string | null>(null)
+
+    function selectPoint(index: number, pointId: string) {
+        setActiveId(pointId)
+
+        const source = data[index]
+        if (source) onPointSelect?.(source, index)
+    }
 
     const chartData = useMemo(() => {
         const validSeries = series.filter(
@@ -265,7 +280,6 @@ export default function LineChart({
 
                             {chartData.points.map((point, index) => {
                                 const pointId = getPointId(point, index)
-                                const isActive = activeId === pointId
                                 const pointWidth =
                                     plotWidth /
                                     Math.max(chartData.points.length, 2)
@@ -286,7 +300,7 @@ export default function LineChart({
                                         onFocus={() => setActiveId(pointId)}
                                         onBlur={() => setActiveId(null)}
                                         onClick={() =>
-                                            setActiveId(isActive ? null : pointId)
+                                            selectPoint(index, pointId)
                                         }
                                         onKeyDown={event => {
                                             if (
@@ -294,9 +308,7 @@ export default function LineChart({
                                                 event.key === ' '
                                             ) {
                                                 event.preventDefault()
-                                                setActiveId(
-                                                    isActive ? null : pointId,
-                                                )
+                                                selectPoint(index, pointId)
                                             }
                                         }}
                                     />

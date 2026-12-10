@@ -1,5 +1,7 @@
+
 import uuid
 from datetime import date, datetime, timezone
+
 import pytest
 from sqlalchemy import inspect
 from sqlalchemy.orm import Session
@@ -61,9 +63,10 @@ def test_all_24_tables_registered_and_created():
         # Group D
         "policies", "policy_chunks", "extractions", "rules", "findings",
         # Group E
-        "chat_sessions", "chat_messages", "agent_runs", "agent_tool_calls", "reviews", "ticket",
+        "chat_sessions", "chat_messages", "agent_runs", "agent_tool_calls",
+        "reviews", "ticket",
         # Group F
-        "reports", "notifications", "audit_logs"
+        "reports", "notifications", "audit_logs",
     }
 
     missing = expected_tables - table_names
@@ -72,6 +75,7 @@ def test_all_24_tables_registered_and_created():
 
 def test_group_a_users_and_sites(db_session: Session):
     """Verify Group A: users, sites, site_memberships, refresh_tokens."""
+
     # 1. Create User
     user = User(
         email=f"inspector_{uuid.uuid4().hex[:6]}@sitesense.io",
@@ -91,7 +95,10 @@ def test_group_a_users_and_sites(db_session: Session):
         name="London Central Depot 04",
         type="warehouse",
         location="Zone 4 Industrial Park, London",
-        metadata_json={"gps": {"lat": 51.5074, "lng": -0.1278}, "operating_hours": "24/7"},
+        metadata_json={
+            "gps": {"lat": 51.5074, "lng": -0.1278},
+            "operating_hours": "24/7",
+        },
     )
     db_session.add(site)
     db_session.flush()
@@ -125,6 +132,7 @@ def test_group_a_users_and_sites(db_session: Session):
 
 def test_group_b_inspections_and_media(db_session: Session):
     """Verify Group B: inspections, media, and background jobs."""
+
     # Create required user and site
     user = User(
         email=f"field_{uuid.uuid4().hex[:6]}@sitesense.io",
@@ -132,7 +140,11 @@ def test_group_b_inspections_and_media(db_session: Session):
         full_name="John Field",
         role="field",
     )
-    site = Site(name="Site 7 Distribution Hub", type="warehouse", location="Building 7")
+    site = Site(
+        name="Site 7 Distribution Hub",
+        type="warehouse",
+        location="Building 7",
+    )
     db_session.add_all([user, site])
     db_session.flush()
 
@@ -145,9 +157,10 @@ def test_group_b_inspections_and_media(db_session: Session):
     )
     db_session.add(inspection)
     db_session.flush()
+
     assert isinstance(inspection.id, uuid.UUID)
 
-    # 2. Media (Confirming original and annotated files stored externally)
+    # 2. Media
     media = Media(
         inspection_id=inspection.id,
         type="image",
@@ -155,13 +168,17 @@ def test_group_b_inspections_and_media(db_session: Session):
         storage_path="/data/storage/sites/7/inspections/raw/aisle_4_walkway.jpg",
         mime_type="image/jpeg",
         file_size_bytes=2048500,
-        metadata_json={"camera": "iPhone 15 Pro", "resolution": [4032, 3024]},
+        metadata_json={
+            "camera": "iPhone 15 Pro",
+            "resolution": [4032, 3024],
+        },
         is_annotated=True,
         annotated_path="/data/storage/sites/7/inspections/annotated/aisle_4_walkway_boxed.jpg",
         quality_flag="valid",
     )
     db_session.add(media)
     db_session.flush()
+
     assert media.inspection.id == inspection.id
 
     # 3. Job
@@ -175,18 +192,28 @@ def test_group_b_inspections_and_media(db_session: Session):
     )
     db_session.add(job)
     db_session.flush()
+
     assert job.inspection.id == inspection.id
 
 
 def test_group_c_computer_vision(db_session: Session):
     """Verify Group C: detections, tracking_results, zone_configs.
+
     Confirms bbox stored as [x1, y1, x2, y2] absolute pixel coordinates.
     """
-    site = Site(name="Site 12 Retail Store", type="retail", location="Main Street")
+
+    site = Site(
+        name="Site 12 Retail Store",
+        type="retail",
+        location="Main Street",
+    )
     db_session.add(site)
     db_session.flush()
 
-    inspection = Inspection(site_id=site.id, status="completed")
+    inspection = Inspection(
+        site_id=site.id,
+        status="completed",
+    )
     db_session.add(inspection)
     db_session.flush()
 
@@ -205,7 +232,7 @@ def test_group_c_computer_vision(db_session: Session):
     detection = Detection(
         media_id=media.id,
         class_name="fire_extinguisher",
-        bbox=[120.0, 340.0, 250.0, 680.0],  # [x1, y1, x2, y2]
+        bbox=[120.0, 340.0, 250.0, 680.0],
         confidence=0.94,
         zone="Emergency Access Corridor",
         model_version="yolov8x-sitesense-v1.2",
@@ -213,6 +240,7 @@ def test_group_c_computer_vision(db_session: Session):
     )
     db_session.add(detection)
     db_session.flush()
+
     assert detection.bbox == [120.0, 340.0, 250.0, 680.0]
     assert detection.media.id == media.id
 
@@ -229,6 +257,7 @@ def test_group_c_computer_vision(db_session: Session):
     )
     db_session.add(tracking)
     db_session.flush()
+
     assert tracking.track_id == 104
 
     # 3. ZoneConfig
@@ -237,19 +266,30 @@ def test_group_c_computer_vision(db_session: Session):
         camera_id="cam_retail_01",
         name="Emergency Exit Clear Zone",
         zone_type="polygon",
-        coordinates=[[100, 100], [500, 100], [500, 400], [100, 400]],
+        coordinates=[
+            [100, 100],
+            [500, 100],
+            [500, 400],
+            [100, 400],
+        ],
         applicable_classes=["pallet", "box", "debris"],
-        rules_config={"clear_required": True, "max_dwell_seconds": 0},
+        rules_config={
+            "clear_required": True,
+            "max_dwell_seconds": 0,
+        },
     )
     db_session.add(zone)
     db_session.flush()
+
     assert zone.site.id == site.id
 
 
 def test_group_d_knowledge_and_compliance(db_session: Session):
     """Verify Group D: policies, policy_chunks, extractions, rules, findings.
+
     Confirms finding links to evidence IDs and policy references.
     """
+
     # 1. Policy
     policy = Policy(
         title="Walkway and Exit Clearance Regulations",
@@ -262,26 +302,35 @@ def test_group_d_knowledge_and_compliance(db_session: Session):
     db_session.add(policy)
     db_session.flush()
 
-    # 2. PolicyChunk (Passage only, NOT the whole PDF)
+    # 2. PolicyChunk
     chunk = PolicyChunk(
         policy_id=policy.id,
         chunk_index=0,
-        content="Clause 4.2.1: All pedestrian walkways and emergency fire exit passages must remain free of obstruction at all times.",
+        content=(
+            "Clause 4.2.1: All pedestrian walkways and emergency fire exit "
+            "passages must remain free of obstruction at all times."
+        ),
         page_number=14,
         section_heading="4.2 Walkway and Corridor Maintenance",
         embedding_id="vec_chunk_847192",
     )
     db_session.add(chunk)
     db_session.flush()
+
     assert chunk.policy.id == policy.id
 
     # 3. Rule
     rule = Rule(
         policy_id=policy.id,
         name="Walkway Obstruction Rule",
-        description="Detects pallets, boxes, or equipment blocking designated walkways",
+        description=(
+            "Detects pallets, boxes, or equipment blocking designated walkways"
+        ),
         rule_type="forbidden_object",
-        parameters={"forbidden_classes": ["pallet", "spill", "blocked_exit"], "zone": "walkway"},
+        parameters={
+            "forbidden_classes": ["pallet", "spill", "blocked_exit"],
+            "zone": "walkway",
+        },
         policy_ref="Clause 4.2.1",
         severity="critical",
     )
@@ -289,12 +338,21 @@ def test_group_d_knowledge_and_compliance(db_session: Session):
     db_session.flush()
 
     # Setup Inspection and Media for Extraction & Finding
-    site = Site(name="Site B Depot", type="depot", location="North Yard")
+    site = Site(
+        name="Site B Depot",
+        type="depot",
+        location="North Yard",
+    )
     db_session.add(site)
     db_session.flush()
-    inspection = Inspection(site_id=site.id, status="completed")
+
+    inspection = Inspection(
+        site_id=site.id,
+        status="completed",
+    )
     db_session.add(inspection)
     db_session.flush()
+
     media = Media(
         inspection_id=inspection.id,
         type="doc",
@@ -312,11 +370,12 @@ def test_group_d_knowledge_and_compliance(db_session: Session):
         field_name="delivery_note_no",
         extracted_value="DN-2026-9812",
         value_type="string",
-        confidence=0.72,  # Low confidence -> pending_review
+        confidence=0.72,
         status="pending_review",
     )
     db_session.add(extraction)
     db_session.flush()
+
     assert extraction.status == "pending_review"
 
     # 5. Finding with linked evidence IDs
@@ -325,19 +384,22 @@ def test_group_d_knowledge_and_compliance(db_session: Session):
         rule_id=rule.id,
         status="fail",
         evidence_ids=[str(media.id), str(extraction.id)],
-        reasoning="Pallet detected obstructing fire exit walkway in violation of Clause 4.2.1",
+        reasoning=(
+            "Pallet detected obstructing fire exit walkway in violation "
+            "of Clause 4.2.1"
+        ),
         severity="critical",
     )
     db_session.add(finding)
     db_session.flush()
+
     assert finding.rule.name == "Walkway Obstruction Rule"
     assert finding.inspection.id == inspection.id
 
 
 def test_group_e_agent_and_human_review(db_session: Session):
-    """Verify Group E: chat_sessions, chat_messages, agent_runs, agent_tool_calls, reviews, tickets.
-    Confirms human approval workflow on proposed tickets.
-    """
+    """Verify Group E: chat, agents, reviews, and tickets."""
+
     user = User(
         email=f"manager_{uuid.uuid4().hex[:6]}@sitesense.io",
         hashed_password="pw",
@@ -350,11 +412,18 @@ def test_group_e_agent_and_human_review(db_session: Session):
         full_name="Sam Reviewer",
         role="reviewer",
     )
-    site = Site(name="Site C Retail", type="retail", location="Downtown")
+    site = Site(
+        name="Site C Retail",
+        type="retail",
+        location="Downtown",
+    )
     db_session.add_all([user, reviewer, site])
     db_session.flush()
 
-    inspection = Inspection(site_id=site.id, status="completed")
+    inspection = Inspection(
+        site_id=site.id,
+        status="completed",
+    )
     db_session.add(inspection)
     db_session.flush()
 
@@ -381,23 +450,33 @@ def test_group_e_agent_and_human_review(db_session: Session):
     db_session.flush()
 
     # 1. ChatSession & ChatMessage
-    session = ChatSession(user_id=user.id, site_id=site.id, title="Site C Walkway Inquiry")
-    db_session.add(session)
+    chat_session = ChatSession(
+        user_id=user.id,
+        site_id=site.id,
+        title="Site C Walkway Inquiry",
+    )
+    db_session.add(chat_session)
     db_session.flush()
 
     msg = ChatMessage(
-        session_id=session.id,
+        session_id=chat_session.id,
         role="user",
         content="Did Site C pass the walkway check this week?",
-        citations=[{"source_file": "HSE_Walkway_Policy.pdf", "page": 4}],
+        citations=[
+            {
+                "source_file": "HSE_Walkway_Policy.pdf",
+                "page": 4,
+            }
+        ],
     )
     db_session.add(msg)
     db_session.flush()
-    assert msg.session.id == session.id
+
+    assert msg.session.id == chat_session.id
 
     # 2. AgentRun & AgentToolCall
     agent_run = AgentRun(
-        session_id=session.id,
+        session_id=chat_session.id,
         user_id=user.id,
         question="Did Site C pass the walkway check this week?",
         route="vision",
@@ -412,15 +491,22 @@ def test_group_e_agent_and_human_review(db_session: Session):
     tool_call = AgentToolCall(
         agent_run_id=agent_run.id,
         tool_name="analyse_media",
-        tool_args={"site_id": str(site.id), "time_window": "this_week"},
-        tool_result={"detections_found": 3, "violations": 0},
+        tool_args={
+            "site_id": str(site.id),
+            "time_window": "this_week",
+        },
+        tool_result={
+            "detections_found": 3,
+            "violations": 0,
+        },
         latency_ms=420.0,
     )
     db_session.add(tool_call)
     db_session.flush()
+
     assert tool_call.agent_run.id == agent_run.id
 
-    # 3. Review (Capturing human correction with reviewer attribution)
+    # 3. Review
     review = Review(
         item_type="extraction",
         item_id=uuid.uuid4(),
@@ -429,29 +515,36 @@ def test_group_e_agent_and_human_review(db_session: Session):
         corrected_value={"vendor": "Acme Suppliers Ltd"},
         action="corrected",
         reviewer_id=reviewer.id,
-        reviewer_notes="Corrected optical character recognition typo in vendor name",
+        reviewer_notes=(
+            "Corrected optical character recognition typo in vendor name"
+        ),
     )
     db_session.add(review)
     db_session.flush()
+
     assert review.reviewer.id == reviewer.id
     assert review.action == "corrected"
 
-    # 4. Ticket (Proposed by agent, requiring human approval)
+    # 4. Ticket
     ticket = Ticket(
         finding_id=finding.id,
         inspection_id=inspection.id,
         title="Replace Expired Extinguisher",
-        description="Fire extinguisher in Zone 1 is expired. Agent proposed immediate replacement ticket.",
+        description=(
+            "Fire extinguisher in Zone 1 is expired. Agent proposed "
+            "immediate replacement ticket."
+        ),
         priority="high",
         status="proposed",
         proposed_by_agent=True,
     )
     db_session.add(ticket)
     db_session.flush()
+
     assert ticket.status == "proposed"
     assert ticket.proposed_by_agent is True
 
-    # Human Approval Gate: Manager approves ticket
+    # Human Approval Gate
     ticket.status = "approved"
     ticket.approved_by = user.id
     ticket.approved_at = datetime.now(timezone.utc)
@@ -463,31 +556,43 @@ def test_group_e_agent_and_human_review(db_session: Session):
 
 def test_group_f_system_management(db_session: Session):
     """Verify Group F: reports, notifications, audit_logs."""
+
     user = User(
         email=f"admin_{uuid.uuid4().hex[:6]}@sitesense.io",
         hashed_password="pw",
         full_name="Admin User",
         role="admin",
     )
-    site = Site(name="Site D Construction", type="construction", location="Plot 4")
+    site = Site(
+        name="Site D Construction",
+        type="construction",
+        location="Plot 4",
+    )
     db_session.add_all([user, site])
     db_session.flush()
 
-    inspection = Inspection(site_id=site.id, status="completed")
+    inspection = Inspection(
+        site_id=site.id,
+        status="completed",
+    )
     db_session.add(inspection)
     db_session.flush()
 
-    # 1. Report (File path outside PostgreSQL)
+    # 1. Report
     report = Report(
         inspection_id=inspection.id,
         format="pdf",
         file_path="/storage/reports/inspection_report_site_d.pdf",
         file_size_bytes=1420500,
-        summary="Complete site audit report for Plot 4 with 12 detections and 1 minor finding.",
+        summary=(
+            "Complete site audit report for Plot 4 with 12 detections "
+            "and 1 minor finding."
+        ),
         generated_by=user.id,
     )
     db_session.add(report)
     db_session.flush()
+
     assert report.inspection.id == inspection.id
 
     # 2. Notification
@@ -500,6 +605,7 @@ def test_group_f_system_management(db_session: Session):
     )
     db_session.add(notification)
     db_session.flush()
+
     assert notification.user.id == user.id
 
     # 3. AuditLog
@@ -508,11 +614,127 @@ def test_group_f_system_management(db_session: Session):
         action="approve_ticket",
         entity_type="ticket",
         entity_id=uuid.uuid4(),
-        details={"approved_by": "Admin User", "priority": "high"},
+        details={
+            "approved_by": "Admin User",
+            "priority": "high",
+        },
         ip_address="192.168.1.100",
         user_agent="SiteSense-WebClient/1.0",
     )
     db_session.add(audit)
     db_session.flush()
+
     assert audit.user.id == user.id
     assert audit.action == "approve_ticket"
+
+
+
+
+def test_media_metadata_persists_across_sessions(db_session: Session):
+    """Verify Media primary key mapping and metadata durability."""
+
+    # Release the module-scoped fixture's SQLite write transaction.
+    # This affects only the disposable test database.
+    db_session.commit()
+
+    session = SessionLocal()
+    media_uuid = None
+    media_serial_no = None
+
+    try:
+        user = User(
+            email=f"media_{uuid.uuid4().hex[:10]}@sitesense.io",
+            hashed_password="hashed_pass",
+            full_name="Media Persistence Test",
+            role="field",
+        )
+        site = Site(
+            name=f"Media Test Site {uuid.uuid4().hex[:6]}",
+            type="warehouse",
+            location="Test Location",
+        )
+        session.add_all([user, site])
+        session.flush()
+
+        inspection = Inspection(
+            site_id=site.id,
+            user_id=user.id,
+            status="processing",
+        )
+        session.add(inspection)
+        session.flush()
+
+        original_metadata = {
+            "camera": "iPhone 15 Pro",
+            "resolution": [4032, 3024],
+            "storage_backend": "local",
+        }
+
+        media = Media(
+            inspection_id=inspection.id,
+            type="image",
+            filename="persistence_test.jpg",
+            storage_path="/test/persistence_test.jpg",
+            mime_type="image/jpeg",
+            file_size_bytes=2048,
+            metadata_json=original_metadata,
+        )
+        session.add(media)
+        session.commit()
+
+        media_uuid = media.id
+        media_serial_no = media.serial_no
+
+        assert isinstance(media_uuid, uuid.UUID)
+        assert media.media_id == media_uuid
+        assert media_serial_no is not None
+
+        primary_key_columns = [
+            column.name for column in inspect(Media).primary_key
+        ]
+        assert primary_key_columns == ["serial_no"]
+
+    finally:
+        session.close()
+
+    # Verify persistence in a fresh session.
+    session = SessionLocal()
+    try:
+        reloaded = (
+            session.query(Media)
+            .filter(Media.id == media_uuid)
+            .one()
+        )
+
+        assert reloaded.serial_no == media_serial_no
+        assert reloaded.id == media_uuid
+        assert reloaded.media_id == media_uuid
+        assert reloaded.metadata_json == original_metadata
+        assert reloaded.inspection is not None
+
+        updated_metadata = {
+            **reloaded.metadata_json,
+            "ocr_report_id": "ocr-test-123",
+        }
+        reloaded.metadata_json = updated_metadata
+        session.commit()
+
+    finally:
+        session.close()
+
+    # Verify the update in another fresh session.
+    session = SessionLocal()
+    try:
+        final_record = (
+            session.query(Media)
+            .filter(Media.id == media_uuid)
+            .one()
+        )
+
+        assert final_record.metadata_json == {
+            **original_metadata,
+            "ocr_report_id": "ocr-test-123",
+        }
+
+    finally:
+        session.close()

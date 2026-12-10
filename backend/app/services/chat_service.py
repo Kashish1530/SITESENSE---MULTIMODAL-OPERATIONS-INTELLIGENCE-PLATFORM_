@@ -176,7 +176,7 @@ class ChatService:
                 continue
 
             try:
-                attachment_id = uuid.UUID(str(att.id))
+                attachment_id = uuid.UUID(att.id)
             except (ValueError, TypeError):
                 raise BadRequestError(message="Invalid chat attachment id.")
 
@@ -910,6 +910,7 @@ class ChatService:
         proposed_ticket: Optional[Dict[str, Any]] = None
 
         # Multimodal media analysis workflow (CV + Policy Reasoning)
+        violation_snapshots_meta: List[Dict[str, Any]] = []
         if has_attachment:
             types_found = {a.get("type", "file").lower() for a in attachments_meta}
             if not types_found and payload.attached_media_id:
@@ -921,7 +922,6 @@ class ChatService:
             vqa_classifications: List[Dict[str, Any]] = []
             vqa_ocr_texts: List[str] = []
             chat_inspection_id: Optional[uuid.UUID] = None
-            violation_snapshots_meta: List[Dict[str, Any]] = []
             storage = storage_service
 
             for att in attachments_meta:
@@ -1607,7 +1607,7 @@ class ChatService:
             # Invoke SiteSense ReAct Agent for live grounded reasoning & tool execution (skip in unit test runner)
             if os.getenv("PYTEST_CURRENT_TEST"):
                 assistant_content = (
-                    f"Based on SiteSense operational policies: {payload.content.strip()}.\n\n"
+                    f"Based on SiteSense operational policies: {(payload.content or '').strip()}.\n\n"
                     f"Reference: emergency walkways must be maintained unobstructed at all times per Clause 4.2."
                 )
                 citations = list(cls.DEFAULT_CITATIONS)
@@ -1622,7 +1622,7 @@ class ChatService:
                 from agentic.security import ToolContext
                 agent = SiteSenseAgent()
                 agent_result = agent.run(
-                    question=payload.content,
+                    question=payload.content or "",
                     session_id=str(session_id),
                     user_id=str(user.id),
                     site_id=str(session_obj.site_id) if session_obj.site_id else None,
@@ -1922,6 +1922,7 @@ class ChatService:
                 if isinstance(raw_result, dict)
                 else {"summary": str(raw_result or "Executed")}
             )
+            raw_latency = tc.get("latency_ms")
             db.add(
                 AgentToolCall(
                     agent_run_id=agent_run.id,
@@ -1929,7 +1930,7 @@ class ChatService:
                     tool_args=tc.get("arguments") if isinstance(tc.get("arguments"), dict) else {},
                     tool_result=tool_result_dict,
                     status=str(tc.get("status") or "success")[:50],
-                    latency_ms=float(tc.get("latency_ms") or 0.0),
+                    latency_ms=float(raw_latency) if isinstance(raw_latency, (int, float, str)) else 0.0,
                 )
             )
 

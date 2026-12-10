@@ -38,9 +38,7 @@ import {
     listAgentRunsApi,
     getAgentRunDetailApi,
     getStoredAccessToken,
-    clearStoredSession,
     getPoliciesApi,
-    loginApi,
     approveTicketApi,
     rejectTicketApi,
     type AgentRunAuditRecord,
@@ -1066,20 +1064,11 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
         const timeoutId = setTimeout(() => controller.abort(), 8000)
 
         try {
-            let token = getStoredAccessToken()
-            if (!token && !isTestRuntime) {
-                try {
-                    const emailHint =
-                        currentUser?.email && !currentUser.email.endsWith('.demo')
-                            ? currentUser.email
-                            : 'admin@sitesense.io'
-                    const authRes = await loginApi(emailHint, 'SiteSense@2026')
-                    token = authRes.token
-                } catch {
-                    // Backend may be offline
-                }
+            const token = getStoredAccessToken()
+            if (!token) {
+                if (!isTestRuntime) setHistoryOffline(true)
+                return
             }
-            if (!token) return
 
             try {
                 const res = await listChatSessionsApi(25, 0, controller.signal)
@@ -1103,28 +1092,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                     } catch {}
                 }
             } catch (err: any) {
-                if (!isTestRuntime && err?.status === 401) {
-                    try {
-                        const emailHint =
-                            currentUser?.email && !currentUser.email.endsWith('.demo')
-                                ? currentUser.email
-                                : 'admin@sitesense.io'
-                        await loginApi(emailHint, 'SiteSense@2026')
-                        const retryRes = await listChatSessionsApi(25, 0, controller.signal)
-                        const nonEmpty = (retryRes.items || []).filter(
-                            s =>
-                                !deletedSessionIdsRef.current.has(s.id) &&
-                                (s.message_count === undefined || s.message_count > 0 || s.id === backendSessionId.current),
-                        )
-                        setChatSessions(nonEmpty)
-                        setHistoryOffline(false)
-                        persistSessionsCache(nonEmpty)
-                    } catch {
-                        setHistoryOffline(true)
-                    }
-                } else {
-                    setHistoryOffline(true)
-                }
+                setHistoryOffline(true)
             }
         } finally {
             clearTimeout(timeoutId)
@@ -1243,28 +1211,16 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
         setDeletingSessionId(sessionId)
         setAttachmentError('')
 
-        const getEmailHint = () =>
-            currentUser?.email && !currentUser.email.endsWith('.demo')
-                ? currentUser.email
-                : 'admin@sitesense.io'
-
         try {
             if (!getStoredAccessToken() && !isTestRuntime) {
-                try {
-                    await loginApi(getEmailHint(), 'SiteSense@2026')
-                } catch {
-                    await loginApi('admin@sitesense.io', 'SiteSense@2026')
-                }
+                setAttachmentError('Authentication required. Please sign in again to delete this conversation.')
+                return
             }
 
             try {
                 await deleteChatSessionApi(sessionId)
             } catch (err: any) {
-                const msg = String(err?.message || '')
-                if (!isTestRuntime && (err?.status === 401 || /unauthori|expired|credential|token/i.test(msg))) {
-                    await loginApi(getEmailHint(), 'SiteSense@2026')
-                    await deleteChatSessionApi(sessionId)
-                } else if (err?.status !== 404) {
+                if (err?.status !== 404) {
                     throw err
                 }
             }
@@ -1406,17 +1362,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
 
         try {
             let handledByLiveBackend = false
-            let token = getStoredAccessToken()
-
-            // If no token exists, automatically acquire session token from live backend
-            if (!token) {
-                try {
-                    const authRes = await loginApi('admin@sitesense.io', 'SiteSense@2026')
-                    token = authRes.token
-                } catch {
-                    // Backend might be offline
-                }
-            }
+            const token = getStoredAccessToken()
 
             if (token) {
                 try {
@@ -1434,18 +1380,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                             setActiveSessionId(session.id)
                             persistActiveSessionId(session.id)
                         } catch (initErr: any) {
-                            // If token was expired or rejected, clear credentials and perform auto-reauth
-                            if (initErr?.status === 401 || String(initErr?.message || '').toLowerCase().includes('expired')) {
-                                clearStoredSession()
-                                const authRes = await loginApi('admin@sitesense.io', 'SiteSense@2026')
-                                token = authRes.token
-                                const session = await createChatSessionApi('New Conversation', siteUuid)
-                                backendSessionId.current = session.id
-                                setActiveSessionId(session.id)
-                                persistActiveSessionId(session.id)
-                            } else {
-                                throw initErr
-                            }
+                            throw initErr
                         }
                     }
 
@@ -1635,7 +1570,9 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                         message.id === assistantId
                             ? {
                                 ...message,
-                                content: 'Unable to reach the live SiteSense Intelligence backend. Please ensure the backend server and PostgreSQL database are running.',
+                                content: token
+                                    ? 'Unable to reach the live SiteSense Intelligence backend. Please ensure the backend server and PostgreSQL database are running.'
+                                    : 'Authentication required. Please sign in again to use SiteSense Intelligence.',
                             }
                             : message,
                     ),

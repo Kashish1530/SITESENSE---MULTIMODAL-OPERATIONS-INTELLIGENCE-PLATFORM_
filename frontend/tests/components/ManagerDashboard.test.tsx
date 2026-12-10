@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import ManagerDashboard from '../../src/components/dashboard/ManagerDashboard'
+import * as apiClient from '../../src/api/client'
 import {
     CORRECTIVE_ACTIONS,
     INSPECTIONS,
@@ -82,6 +83,91 @@ describe('ManagerDashboard', () => {
         expect(screen.getByRole('dialog', { name: 'Site Performance Breakdown' })).toBeInTheDocument()
         fireEvent.click(screen.getByRole('button', { name: 'Close site performance modal' }))
         expect(screen.queryByRole('dialog', { name: 'Site Performance Breakdown' })).not.toBeInTheDocument()
+    })
+
+    it('blocks ticket decisions for non-manager/non-admin roles without calling the API', async () => {
+        const employee = DEMO_USERS.find((u) => u.role === 'employee')!
+        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+        vi.spyOn(apiClient, 'getTicketsApi').mockResolvedValue([
+            {
+                id: 'ticket-1',
+                title: 'Fix PPE violation',
+                description: 'Provide helmets',
+                priority: 'high',
+                status: 'proposed',
+                created_at: '2026-12-07T10:00:00Z',
+            },
+        ] as any)
+        const approveSpy = vi.spyOn(apiClient, 'approveTicketApi')
+        const rejectSpy = vi.spyOn(apiClient, 'rejectTicketApi')
+
+        render(
+            <ManagerDashboard
+                currentUser={employee}
+                users={DEMO_USERS}
+                inspections={INSPECTIONS}
+                findings={INSPECTION_FINDINGS}
+                correctiveActions={CORRECTIVE_ACTIONS}
+                onNavigate={vi.fn()}
+            />,
+        )
+
+        fireEvent.click(screen.getByRole('button', { name: /approve tickets/i }))
+        expect(await screen.findByText('Fix PPE violation')).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: /^Approve$/i }))
+        expect(
+            await screen.findByText(/Only managers or administrators can approve or reject tickets\./i),
+        ).toBeInTheDocument()
+        expect(approveSpy).not.toHaveBeenCalled()
+
+        fireEvent.click(screen.getByRole('button', { name: /^Reject$/i }))
+        await waitFor(() =>
+            expect(
+                screen.getByText(/Only managers or administrators can approve or reject tickets\./i),
+            ).toBeInTheDocument(),
+        )
+        expect(rejectSpy).not.toHaveBeenCalled()
+        sessionStorage.removeItem('sitesense_access_token')
+    })
+
+    it('approves a ticket for managers and shows success feedback', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+        vi.spyOn(apiClient, 'getTicketsApi').mockResolvedValue([
+            {
+                id: 'ticket-1',
+                title: 'Fix PPE violation',
+                description: 'Provide helmets',
+                priority: 'high',
+                status: 'proposed',
+                created_at: '2026-12-07T10:00:00Z',
+            },
+        ] as any)
+        const approveSpy = vi
+            .spyOn(apiClient, 'approveTicketApi')
+            .mockResolvedValue({ id: 'ticket-1', status: 'approved' } as any)
+
+        render(
+            <ManagerDashboard
+                currentUser={managerUser}
+                users={DEMO_USERS}
+                inspections={INSPECTIONS}
+                findings={INSPECTION_FINDINGS}
+                correctiveActions={CORRECTIVE_ACTIONS}
+                onNavigate={vi.fn()}
+            />,
+        )
+
+        fireEvent.click(screen.getByRole('button', { name: /approve tickets/i }))
+        expect(await screen.findByText('Fix PPE violation')).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: /^Approve$/i }))
+
+        expect(await screen.findByText(/Ticket approved successfully\./i)).toBeInTheDocument()
+        expect(approveSpy).toHaveBeenCalledWith(
+            'ticket-1',
+            'Approved by Manager via Manager Dashboard',
+        )
+        sessionStorage.removeItem('sitesense_access_token')
     })
 
     it('filters dashboard when site dropdown changes and keeps backwards compatibility when optional props are omitted', () => {

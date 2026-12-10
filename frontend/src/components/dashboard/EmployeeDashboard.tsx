@@ -20,6 +20,7 @@ import {
 import {
     DEMO_SITES,
     getDemoSite,
+    getPermittedSiteIds,
     type DemoSite,
     type DemoUser,
 } from '../../data/users'
@@ -156,8 +157,12 @@ export default function EmployeeDashboard({
     onCreateInspection,
 }: Props) {
     const [liveSites, setLiveSites] = useState<DemoSite[]>([])
+    const permittedSiteIds = useMemo(
+        () => getPermittedSiteIds(currentUser),
+        [currentUser],
+    )
     const [selectedSiteId, setSelectedSiteId] = useState<string>(
-        currentUser.siteId || DEMO_SITES[0].id,
+        () => getPermittedSiteIds(currentUser)[0] ?? '',
     )
     const [remarks, setRemarks] = useState('')
     const [queuedFiles, setQueuedFiles] = useState<QueuedFile[]>([])
@@ -214,8 +219,9 @@ export default function EmployeeDashboard({
     }, [])
 
     const availableSites = useMemo(() => {
-        return liveSites.length > 0 ? liveSites : DEMO_SITES
-    }, [liveSites])
+        const source = liveSites.length > 0 ? liveSites : DEMO_SITES
+        return source.filter(site => permittedSiteIds.includes(site.id))
+    }, [liveSites, permittedSiteIds])
 
     useEffect(() => {
         if (
@@ -223,17 +229,18 @@ export default function EmployeeDashboard({
             !availableSites.some(s => s.id === selectedSiteId)
         ) {
             setSelectedSiteId(availableSites[0].id)
+        } else if (availableSites.length === 0 && selectedSiteId) {
+            setSelectedSiteId('')
         }
     }, [availableSites, selectedSiteId])
 
     const assignedSite = useMemo(() => {
         return (
             availableSites.find(s => s.id === currentUser.siteId) ||
-            getDemoSite(currentUser.siteId) ||
             availableSites[0] || {
-                id: 'SITE-001',
-                name: 'North Warehouse',
-                region: 'North Zone',
+                id: '',
+                name: 'No assigned site',
+                region: 'No assigned site',
             }
         )
     }, [availableSites, currentUser.siteId])
@@ -243,15 +250,14 @@ export default function EmployeeDashboard({
         const mine = inspections.filter(
             item =>
                 item.assignedToUserId === currentUser.id ||
-                (currentUser.siteId && item.siteId === currentUser.siteId),
+                permittedSiteIds.includes(item.siteId),
         )
-        const list = mine.length > 0 ? mine : inspections
-        return [...list].sort(
+        return [...mine].sort(
             (a, b) =>
                 new Date(b.submittedAt || b.createdAt).getTime() -
                 new Date(a.submittedAt || a.createdAt).getTime(),
         )
-    }, [inspections, currentUser.id, currentUser.siteId])
+    }, [inspections, currentUser.id, permittedSiteIds])
 
     const counts = useMemo(() => {
         let processing = 0
@@ -341,8 +347,11 @@ export default function EmployeeDashboard({
         setUploadError('')
         setUploadMessage('')
 
-        const chosenSite =
-            availableSites.find(s => s.id === selectedSiteId) || assignedSite
+        const chosenSite = availableSites.find(s => s.id === selectedSiteId)
+        if (!chosenSite) {
+            setUploadError('No assigned site is available for this inspection.')
+            return
+        }
         const files = queuedFiles.map(q => q.file)
         let createdId = `INS-${Math.floor(1050 + Math.random() * 900)}`
 
@@ -358,12 +367,16 @@ export default function EmployeeDashboard({
                         chosenSite.id,
                         remarks || 'Field supervisor quick media inspection',
                     )
-                    if (created?.id) {
-                        createdId = created.id
-                        await batchUploadMediaApi(created.id, files)
+                    if (!created?.id) {
+                        throw new Error('Failed to create inspection on the server.')
                     }
-                } catch (err) {
-                    console.warn('Backend quick inspection upload fallback:', err)
+                    createdId = created.id
+                    await batchUploadMediaApi(created.id, files)
+                } catch (err: any) {
+                    setUploadError(
+                        err?.message || 'Failed to upload inspection to the server.',
+                    )
+                    return
                 }
             }
 
@@ -591,6 +604,11 @@ export default function EmployeeDashboard({
                             ))}
                         </select>
                     </div>
+                    {availableSites.length === 0 && (
+                        <p className="mt-2 text-xs font-medium text-red-600">
+                            No assigned site available. Contact your supervisor.
+                        </p>
+                    )}
 
                     {/* Hidden File Pickers */}
                     <input
@@ -770,7 +788,7 @@ export default function EmployeeDashboard({
                     {/* Primary CTA Button */}
                     <button
                         type="button"
-                        disabled={isSubmitting}
+                        disabled={isSubmitting || availableSites.length === 0}
                         onClick={() => void handleQuickNewInspection()}
                         className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 px-5 py-3 text-sm font-semibold text-white shadow-md shadow-indigo-500/20 transition hover:from-indigo-700 hover:to-blue-700 active:scale-[0.99] disabled:opacity-60"
                     >

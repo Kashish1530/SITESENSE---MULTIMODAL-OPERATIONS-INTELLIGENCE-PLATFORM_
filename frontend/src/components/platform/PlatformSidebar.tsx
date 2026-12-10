@@ -29,15 +29,6 @@ const pageIcons = {
   'Platform Settings': Settings2,
 }
 
-function getInitials(name: string) {
-  return name
-    .split(' ')
-    .map(part => part[0])
-    .join('')
-    .slice(0, 2)
-    .toUpperCase()
-}
-
 function PlatformSkylineIllustration() {
   return (
     <svg
@@ -61,7 +52,6 @@ function PlatformSkylineIllustration() {
 }
 
 export default function PlatformSidebar({
-  admin,
   platformName,
   activePage,
   mobileOpen,
@@ -139,17 +129,6 @@ export default function PlatformSidebar({
           <PlatformSkylineIllustration />
         </div>
 
-        <div className="border-t border-white/10 p-4">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-indigo-500 text-sm font-bold text-white shadow">
-              {getInitials(admin.name)}
-            </div>
-            <div className="min-w-0">
-              <p className="truncate text-sm font-semibold text-white">{admin.name}</p>
-              <p className="text-xs text-indigo-200/75">Super Admin</p>
-            </div>
-          </div>
-        </div>
       </aside>
     </>
   )

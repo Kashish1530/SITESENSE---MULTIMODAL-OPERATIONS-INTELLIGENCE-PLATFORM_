@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
-import { Eye, EyeOff, HardHat } from 'lucide-react'
+import { Activity, Eye, EyeOff, HardHat, ShieldCheck } from 'lucide-react'
+import ThreeBackground from './ThreeBackground'
 import {
   authenticatePlatformAdmin,
   type PlatformAdminAccount,
@@ -44,8 +45,57 @@ export default function PlatformLogin({ platformName, administrators, isSynced =
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-gradient-to-br from-[#0c1329] via-[#121a36] to-[#172245] px-4">
-      <form onSubmit={submit} className="w-full max-w-md space-y-5 rounded-2xl border border-slate-200/80 bg-white p-8 shadow-2xl">
+    <main className="relative flex min-h-screen items-center justify-center overflow-hidden bg-slate-950 px-4 py-10">
+      {/* Interactive 3D Objects Roaming Canvas (same background as company login) */}
+      <ThreeBackground />
+
+      <div className="relative z-10 grid w-full max-w-5xl overflow-hidden rounded-3xl border border-white/10 bg-white/95 shadow-2xl backdrop-blur-xl lg:grid-cols-2">
+        {/* Brand panel (same as company login) */}
+        <section className="relative hidden flex-col justify-between overflow-hidden bg-slate-950 p-10 text-white lg:flex">
+          <div className="absolute -right-24 -top-24 h-80 w-80 rounded-full bg-blue-600/20 blur-3xl" />
+          <div className="absolute -bottom-24 -left-24 h-80 w-80 rounded-full bg-cyan-500/10 blur-3xl" />
+
+          <div className="relative flex items-center gap-3">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-600">
+              <Activity size={25} />
+            </div>
+            <div>
+              <h1 className="text-xl font-bold tracking-tight">SiteSense</h1>
+              <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-400">
+                Operations Intelligence
+              </p>
+            </div>
+          </div>
+
+          <div className="relative my-12">
+            <div className="mb-5 inline-flex items-center gap-2 rounded-full border border-blue-400/20 bg-blue-400/10 px-3 py-1.5 text-xs font-medium text-blue-200">
+              <ShieldCheck size={14} />
+              Intelligent operations platform
+            </div>
+
+            <h2 className="max-w-md text-4xl font-semibold leading-tight tracking-tight">
+              See more.
+              <br />
+              Understand better.
+              <br />
+              <span className="text-blue-400">Act smarter.</span>
+            </h2>
+
+            <p className="mt-5 max-w-sm text-sm leading-7 text-slate-400">
+              Bring inspections, evidence, operational insights
+              and team workflows together in one workspace.
+            </p>
+          </div>
+
+          <div className="relative border-t border-white/10 pt-5">
+            <p className="text-xs text-slate-500">
+              SiteSense · Multimodal Operations Intelligence
+            </p>
+          </div>
+        </section>
+
+        <form onSubmit={submit} className="flex flex-col justify-center px-6 py-10 sm:px-12 lg:px-14">
+          <div className="mx-auto w-full max-w-md space-y-5">
         <div>
           <div className="mb-3 flex items-center gap-2.5">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-400/15 text-amber-500 ring-1 ring-amber-400/30">
@@ -59,7 +109,7 @@ export default function PlatformLogin({ platformName, administrators, isSynced =
           <h1 className="mt-2 text-2xl font-bold text-slate-900">Platform Super Admin</h1>
           <p className="mt-1.5 text-sm text-slate-600">
             {isSynced
-              ? 'Sign in with your Super Admin credentials to manage companies, onboarding requests, and platform settings in PostgreSQL.'
+              ? 'Sign in to manage the platform.'
               : 'Frontend demo authentication only. Administrator records and credentials are held in memory and reset on reload. Not for production use.'}
           </p>
         </div>
@@ -111,7 +161,9 @@ export default function PlatformLogin({ platformName, administrators, isSynced =
             New demo administrators can sign in during this app session. Their account and session may not survive a reload.
           </p>
         )}
-      </form>
+          </div>
+        </form>
+      </div>
     </main>
   )
 }

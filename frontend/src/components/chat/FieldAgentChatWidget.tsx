@@ -14,7 +14,6 @@ import {
 import {
     createChatSessionApi,
     getStoredAccessToken,
-    loginApi,
     sendChatMessageApi,
     sendChatMessageStreamApi,
     uploadChatAttachmentApi,
@@ -147,18 +146,7 @@ export default function FieldAgentChatWidget({
         setIsStreaming(true)
 
         try {
-            let token = getStoredAccessToken()
-            if (!token) {
-                try {
-                    const loginEmail = currentUser.email.endsWith('.demo')
-                        ? 'admin@sitesense.io'
-                        : currentUser.email
-                    const authRes = await loginApi(loginEmail, 'SiteSense@2026')
-                    token = authRes.token
-                } catch {
-                    // Fallback to offline message below
-                }
-            }
+            const token = getStoredAccessToken()
 
             let handled = false
             if (token) {
@@ -289,8 +277,9 @@ export default function FieldAgentChatWidget({
                         m.id === assistantId
                             ? {
                                   ...m,
-                                  content:
-                                      'Live AI Agent backend is currently unreachable. Please make sure the FastAPI backend is running, or open Intelligence Chat for full session diagnostics.',
+                                  content: token
+                                      ? 'Live AI Agent backend is currently unreachable. Please make sure the FastAPI backend is running, or open Intelligence Chat for full session diagnostics.'
+                                      : 'Authentication required. Please sign in again to use the AI agent.',
                               }
                             : m,
                     ),

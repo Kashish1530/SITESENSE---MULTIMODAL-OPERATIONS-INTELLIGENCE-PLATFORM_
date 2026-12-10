@@ -25,7 +25,11 @@ import cv2
 from pathlib import Path
 
 import sys
-sys.path.append(os.path.abspath("src"))
+# Repo-root src/ holds pipeline/annotator/zone_validator/violation_db.
+# Resolve from this file's location (backend/app/api/) so it works from any CWD.
+_SRC_DIR = str(Path(__file__).resolve().parents[3] / "src")
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
 from pipeline import run_site_analytics
 from annotator import VisualAnnotator
 from zone_validator import ZoneConfigValidator, get_zone_config_json_schema

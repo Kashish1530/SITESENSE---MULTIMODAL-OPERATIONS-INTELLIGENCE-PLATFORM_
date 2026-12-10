@@ -22,8 +22,6 @@ import HelpSupportPage from './components/common/HelpSupportPage'
 import { UiStateProvider } from './contexts/UiStateContext'
 import PlatformLogin from './components/auth/PlatformLogin'
 import PlatformLayout from './components/platform/PlatformLayout'
-import AdminModelManagement from './components/admin/AdminModelManagement'
-import AdminSystemConfig from './components/admin/AdminSystemConfig'
 import AdminAuditLogs from './components/admin/AdminAuditLogs'
 import AdminSettings from './components/admin/AdminSettings'
 import {
@@ -1257,20 +1255,6 @@ function AppContent() {
       )
     }
     if (
-      activePage === 'Model Management' &&
-      currentUser?.role === 'admin' &&
-      !previewUser
-    ) {
-      return <AdminModelManagement onNavigate={handleNavigate} />
-    }
-    if (
-      activePage === 'System Configuration' &&
-      currentUser?.role === 'admin' &&
-      !previewUser
-    ) {
-      return <AdminSystemConfig onNavigate={handleNavigate} />
-    }
-    if (
       activePage === 'Audit Logs' &&
       currentUser?.role === 'admin' &&
       !previewUser
@@ -1282,7 +1266,7 @@ function AppContent() {
       currentUser?.role === 'admin' &&
       !previewUser
     ) {
-      return <AdminSettings />
+      return <AdminSettings onNavigate={handleNavigate} />
     }
     if (activePage === 'Help & Support') {
       return (
@@ -1447,21 +1431,12 @@ function AppContent() {
 
   if (platformLoginMode) {
     return (
-      <>
-        <PlatformLogin
-          platformName={platformSettings.platformName}
-          administrators={platformAdministrators}
-          isSynced={isPlatformSynced}
-          onLogin={handlePlatformLogin}
-        />
-        <button
-          type="button"
-          className="fixed bottom-4 left-1/2 -translate-x-1/2 text-sm text-white underline"
-          onClick={() => setPlatformLoginMode(false)}
-        >
-          Return to company sign in
-        </button>
-      </>
+      <PlatformLogin
+        platformName={platformSettings.platformName}
+        administrators={platformAdministrators}
+        isSynced={isPlatformSynced}
+        onLogin={handlePlatformLogin}
+      />
     )
   }
 

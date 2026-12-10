@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Bell, CheckCircle2, Globe, Lock, RefreshCw, Shield } from 'lucide-react'
+import { Bell, CheckCircle2, Cpu, Globe, Lock, RefreshCw, Shield, Sliders } from 'lucide-react'
+import AdminModelManagement from './AdminModelManagement'
+import AdminSystemConfig from './AdminSystemConfig'
 import {
   getAdminSettingsSyncApi,
   getStoredAccessToken,
@@ -25,7 +27,20 @@ const DEFAULT_SETTINGS: AdminSettingsState = {
 
 const STORAGE_KEY = 'sitesense_org_admin_settings'
 
-export default function AdminSettings() {
+type SettingsTab = 'general' | 'models' | 'system'
+
+type AdminSettingsProps = {
+  onNavigate?: (page: string) => void
+}
+
+const SETTINGS_TABS: { id: SettingsTab; label: string; icon: typeof Shield }[] = [
+  { id: 'general', label: 'General Settings', icon: Shield },
+  { id: 'models', label: 'Model Management', icon: Cpu },
+  { id: 'system', label: 'System Configuration', icon: Sliders },
+]
+
+export default function AdminSettings({ onNavigate }: AdminSettingsProps) {
+  const [activeTab, setActiveTab] = useState<SettingsTab>('general')
   const [form, setForm] = useState<AdminSettingsState>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_KEY)
@@ -113,6 +128,36 @@ export default function AdminSettings() {
 
   return (
     <div className="space-y-6 pb-8">
+      <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3" role="tablist" aria-label="Settings sections">
+        {SETTINGS_TABS.map((tab) => {
+          const Icon = tab.icon
+          const isActive = activeTab === tab.id
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              onClick={() => setActiveTab(tab.id)}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-semibold transition-colors ${
+                isActive
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-indigo-50 hover:text-indigo-700'
+              }`}
+            >
+              <Icon className="h-4 w-4" />
+              {tab.label}
+            </button>
+          )
+        })}
+      </div>
+
+      {activeTab === 'models' ? (
+        <AdminModelManagement onNavigate={onNavigate} />
+      ) : activeTab === 'system' ? (
+        <AdminSystemConfig onNavigate={onNavigate} />
+      ) : (
+        <>
       {savedMessage && (
         <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-800">
           <CheckCircle2 className="h-4 w-4" />
@@ -282,6 +327,8 @@ export default function AdminSettings() {
           </div>
         </div>
       </form>
+        </>
+      )}
     </div>
   )
 }

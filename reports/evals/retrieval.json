@@ -1,0 +1,28 @@
+{
+  "name": "retrieval",
+  "started_at": "2026-12-08T14:22:59.836529+00:00",
+  "duration_ms": 0.0,
+  "total": 0,
+  "passed": 0,
+  "failed": 0,
+  "skipped": 0,
+  "invalid": 0,
+  "evaluated": 0,
+  "accuracy": null,
+  "accuracy_denominator": 0,
+  "accuracy_denominator_definition": "passed + failed (valid, non-skipped cases)",
+  "threshold": null,
+  "threshold_metric": "recall_at_k",
+  "threshold_value": null,
+  "threshold_passed": null,
+  "metrics": {
+    "recall_at_k": null,
+    "top1_accuracy": null,
+    "mrr": null,
+    "metric_availability": "unavailable"
+  },
+  "notes": [
+    "Retrieval engine unavailable; no metrics were computed (ModuleNotFoundError: No module named 'rank_bm25')."
+  ],
+  "cases": []
+}

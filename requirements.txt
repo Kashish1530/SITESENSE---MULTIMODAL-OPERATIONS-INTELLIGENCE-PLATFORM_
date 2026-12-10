@@ -1,5 +1,7 @@
 # ==============================================================================
 # SiteSense — Unified Python Dependencies (Member 1 + Member 2 Integrated)
+# NOTE: The running backend app uses backend/requirements.txt (canonical — see backend\.venv).
+# This root file is retained only for training/legacy ML scripts (resnet/, training/).
 # ==============================================================================
 
 # ── Member 1 (Gargi): YOLO Detection, Training & Dataset Tools ────────────────

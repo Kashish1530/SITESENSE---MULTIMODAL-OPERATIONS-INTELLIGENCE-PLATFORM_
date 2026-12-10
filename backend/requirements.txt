@@ -1,4 +1,6 @@
 # SiteSense Backend Dependencies
+# CANONICAL requirements for the running backend app (backend\.venv is built from this file).
+# The repo-root requirements.txt is only for training/legacy ML scripts — do not install the app from it.
 fastapi>=0.110.0,<1.0.0
 uvicorn[standard]>=0.28.0,<1.0.0
 pydantic>=2.6.0,<3.0.0
@@ -23,3 +25,6 @@ minio>=7.0.0
 pgvector
 celery>=5.4.0
 redis>=5.0.0
+jsonschema>=4.20.0
+rank-bm25>=0.2.0
+sentence-transformers>=3.0.0

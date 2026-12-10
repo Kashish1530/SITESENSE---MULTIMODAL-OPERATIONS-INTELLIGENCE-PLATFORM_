@@ -10,6 +10,7 @@ from app.core.security import hash_password
 from app.db.session import SessionLocal
 from app.models.computer_vision import Detection, ZoneConfig
 from app.models.inspections_media import Inspection, Media
+from app.models.knowledge_compliance import Finding, Rule
 from app.models.users_sites import Site, SiteMembership, User
 from app.services.detection_service import DetectionService, MODEL_CLASSES, point_in_polygon
 
@@ -142,3 +143,211 @@ def test_api_media_detect_and_annotated_endpoints(client: TestClient):
     assert insp_data["inspection_id"] == insp_id
     assert insp_data["media_processed"] >= 1
     assert "status" in insp_data
+
+def test_findings_reference_persisted_detection_ids_and_media():
+    """Compliance findings must link to real detection ids, not empty strings.
+
+    The write path used to evaluate findings before detections had persisted
+    ids, so PPE findings stored ``['']`` and hazard findings stored nothing.
+    This test drives the evaluator with ids attached and asserts the link.
+    """
+    session: Session = SessionLocal()
+    try:
+        suffix = uuid.uuid4().hex[:8]
+        manager = User(
+            name="Linkage Manager",
+            email=f"linkage_{suffix}@sitesense.test",
+            role="manager",
+            password_hash=hash_password("SiteSense@2026"),
+        )
+        session.add(manager)
+        session.flush()
+        site = Site(
+            name=f"Linkage Site {suffix}",
+            type="warehouse",
+            active=True,
+        )
+        session.add(site)
+        session.flush()
+        inspection = Inspection(
+            site_id=site.id,
+            user_id=manager.id,
+            status="pending",
+        )
+        session.add(inspection)
+        session.flush()
+
+        media_id = uuid.uuid4()
+        person_id = uuid.uuid4()
+        fire_id = uuid.uuid4()
+        spill_id = uuid.uuid4()
+        forklift_id = uuid.uuid4()
+
+        detections = [
+            {
+                "id": str(person_id),
+                "class_name": "person",
+                "bbox": [100, 100, 300, 400],
+                "confidence": 0.9,
+                "zone": "General Site Area",
+            },
+            {
+                "id": str(fire_id),
+                "class_name": "fire",
+                "bbox": [10, 10, 40, 40],
+                "confidence": 0.8,
+                "zone": "General Site Area",
+            },
+            {
+                "id": str(spill_id),
+                "class_name": "spill",
+                "bbox": [50, 50, 90, 90],
+                "confidence": 0.7,
+                "zone": "General Site Area",
+            },
+            {
+                "id": str(forklift_id),
+                "class_name": "forklift",
+                "bbox": [200, 200, 350, 350],
+                "confidence": 0.85,
+                "zone": "Pedestrian Walkway",
+            },
+        ]
+
+        findings = DetectionService.evaluate_ppe_and_safety_rules(
+            session, inspection, detections, media_id=media_id
+        )
+
+        assert findings
+        evidence_ids = {
+            evidence
+            for finding in findings
+            for evidence in (finding.evidence_ids or [])
+        }
+        assert str(person_id) in evidence_ids
+        assert str(fire_id) in evidence_ids
+        assert str(spill_id) in evidence_ids
+        assert str(forklift_id) in evidence_ids
+        assert "" not in evidence_ids
+        assert all(finding.media_id == media_id for finding in findings)
+    finally:
+        session.rollback()
+        session.close()
+
+
+def _seed_eval_inspection(session: Session, prefix: str) -> Inspection:
+    suffix = uuid.uuid4().hex[:8]
+    manager = User(
+        name=f"{prefix} Manager",
+        email=f"{prefix}_{suffix}@sitesense.test",
+        role="manager",
+        password_hash=hash_password("SiteSense@2026"),
+    )
+    session.add(manager)
+    session.flush()
+    site = Site(
+        name=f"{prefix} Site {suffix}",
+        type="warehouse",
+        active=True,
+    )
+    session.add(site)
+    session.flush()
+    inspection = Inspection(
+        site_id=site.id,
+        user_id=manager.id,
+        status="pending",
+    )
+    session.add(inspection)
+    session.flush()
+    return inspection
+
+
+def test_ppe_failure_links_only_unhelmeted_workers():
+    """A PPE failure must not implicate compliant workers as evidence."""
+    session: Session = SessionLocal()
+    try:
+        inspection = _seed_eval_inspection(session, "ppe_fail")
+        media_id = uuid.uuid4()
+        unhelmeted_id = uuid.uuid4()
+        compliant_id = uuid.uuid4()
+
+        detections = [
+            {
+                "id": str(unhelmeted_id),
+                "class_name": "person",
+                "bbox": [100, 100, 300, 400],
+                "confidence": 0.9,
+                "zone": "General Site Area",
+            },
+            {
+                "id": str(compliant_id),
+                "class_name": "person",
+                "bbox": [500, 100, 700, 400],
+                "confidence": 0.9,
+                "zone": "General Site Area",
+            },
+            {
+                "class_name": "safety_helmet",
+                "bbox": [520, 100, 580, 160],
+                "confidence": 0.88,
+                "zone": "General Site Area",
+            },
+        ]
+
+        findings = DetectionService.evaluate_ppe_and_safety_rules(
+            session, inspection, detections, media_id=media_id
+        )
+
+        ppe_findings = [
+            finding for finding in findings if "without mandatory" in (finding.reasoning or "")
+        ]
+        assert len(ppe_findings) == 1
+        ppe_finding = ppe_findings[0]
+        assert ppe_finding.status == "fail"
+        assert ppe_finding.evidence_ids == [str(unhelmeted_id)]
+        assert str(compliant_id) not in ppe_finding.evidence_ids
+        assert ppe_finding.media_id == media_id
+    finally:
+        session.rollback()
+        session.close()
+
+
+def test_ppe_pass_finding_links_compliant_workers():
+    """A passing PPE evaluation still links the workers it cleared."""
+    session: Session = SessionLocal()
+    try:
+        inspection = _seed_eval_inspection(session, "ppe_pass")
+        media_id = uuid.uuid4()
+        person_id = uuid.uuid4()
+
+        detections = [
+            {
+                "id": str(person_id),
+                "class_name": "person",
+                "bbox": [100, 100, 300, 400],
+                "confidence": 0.9,
+                "zone": "General Site Area",
+            },
+            {
+                "class_name": "safety_helmet",
+                "bbox": [120, 100, 180, 160],
+                "confidence": 0.88,
+                "zone": "General Site Area",
+            },
+        ]
+
+        findings = DetectionService.evaluate_ppe_and_safety_rules(
+            session, inspection, detections, media_id=media_id
+        )
+
+        ppe_findings = [
+            finding for finding in findings if "compliant with safety helmets" in (finding.reasoning or "")
+        ]
+        assert len(ppe_findings) == 1
+        ppe_finding = ppe_findings[0]
+        assert ppe_finding.status == "pass"
+        assert ppe_finding.evidence_ids == [str(person_id)]
+        assert ppe_finding.media_id == media_id
+    finally:
+        session.rollback()
+        session.close()

@@ -574,6 +574,109 @@ export async function getInspectionDetailApi(id: string): Promise<any> {
   return await apiFetch<any>(`/inspections/${id}`)
 }
 
+export interface BackendDetectionItem {
+  id: string
+  media_id: string
+  site_id?: string | null
+  class_name: string
+  bbox: number[]
+  confidence: number
+  zone?: string | null
+  frame_no?: number | null
+}
+
+export interface BackendMediaItem {
+  id: string
+  inspection_id: string
+  type: string
+  path: string
+  filename?: string | null
+  is_annotated?: boolean
+  annotated_path?: string | null
+  created_at?: string
+}
+
+export interface BackendExtractionItem {
+  id: string
+  media_id: string
+  field_name: string
+  value: string
+  confidence: number
+  status?: string | null
+  reviewed_by?: string | null
+}
+
+export interface BackendFindingItem {
+  id: string
+  inspection_id: string
+  rule_id: string
+  rule_name?: string | null
+  status: string
+  evidence_ids: string[]
+  reasoning?: string | null
+  severity?: string | null
+}
+
+export interface BackendInspectionDetail {
+  inspection: BackendInspectionItem
+  media: BackendMediaItem[]
+  detections: BackendDetectionItem[]
+  extractions: BackendExtractionItem[]
+  findings: BackendFindingItem[]
+}
+
+export interface DetectionReportCompliance {
+  finding_id?: string | null
+  status?: string | null
+  severity?: string | null
+  rule_id?: string | null
+  rule_name?: string | null
+  interpretation?: string | null
+  policy_reference?: string | null
+}
+
+export interface DetectionReportEvidence {
+  media_id: string
+  media_type: string
+  filename?: string | null
+  mime_type?: string | null
+  is_annotated: boolean
+  annotated_available: boolean
+  original_available: boolean
+  frame_no?: number | null
+  bbox: number[]
+}
+
+export interface DetectionReport {
+  detection_id: string
+  inspection_id: string
+  media_id: string
+  class_name: string
+  confidence: number
+  zone?: string | null
+  frame_no?: number | null
+  bbox: number[]
+  model_version?: string | null
+  created_at: string
+  observation: string
+  compliance?: DetectionReportCompliance | null
+  recommendation: string
+  recommendation_source: string
+  report_status: string
+  message?: string | null
+  evidence?: DetectionReportEvidence | null
+  generated_at: string
+}
+
+export async function getDetectionReportApi(
+  inspectionId: string,
+  detectionId: string,
+): Promise<DetectionReport> {
+  return await apiFetch<DetectionReport>(
+    `/inspections/${encodeURIComponent(inspectionId)}/detections/${encodeURIComponent(detectionId)}/report`,
+  )
+}
+
 export async function createInspectionApi(
   siteId: string,
   summary?: string,
@@ -2208,4 +2311,26 @@ export async function savePlatformSettingsApi(payload: {
 export async function getPlatformAuditLogsApi(limit: number = 100): Promise<any[]> {
   const data = await apiFetch<any[]>(`/platform/audit-logs?limit=${limit}`)
   return Array.isArray(data) ? data : []
+}
+
+export async function fetchMediaBlobApi(mediaId: string): Promise<Blob> {
+  const token = getStoredAccessToken()
+  const res = await fetch(`${API_BASE_URL}/media/${encodeURIComponent(mediaId)}/file`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  })
+  if (!res.ok) {
+    throw new Error(`Failed to load media (${res.status})`)
+  }
+  return res.blob()
+}
+
+export async function fetchAnnotatedMediaBlobApi(mediaId: string): Promise<Blob> {
+  const token = getStoredAccessToken()
+  const res = await fetch(`${API_BASE_URL}/media/${encodeURIComponent(mediaId)}/annotated`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  })
+  if (!res.ok) {
+    throw new Error(`Failed to load media (${res.status})`)
+  }
+  return res.blob()
 }

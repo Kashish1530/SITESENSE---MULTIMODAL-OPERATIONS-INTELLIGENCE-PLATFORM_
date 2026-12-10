@@ -29,14 +29,17 @@ describe('ReportViewer', () => {
     const manager = DEMO_USERS.find(user => user.id === 'USER-005')!
     const employee = DEMO_USERS.find(user => user.role === 'employee')!
 
-    const renderViewer = (currentUser = admin) =>
+    const renderViewer = (
+        currentUser = admin,
+        evidence = INSPECTION_EVIDENCE,
+    ) =>
         render(
             <ReportViewer
                 currentUser={currentUser}
                 users={DEMO_USERS}
                 inspections={INSPECTIONS}
                 findings={INSPECTION_FINDINGS}
-                evidence={INSPECTION_EVIDENCE}
+                evidence={evidence}
                 correctiveActions={CORRECTIVE_ACTIONS}
             />,
         )
@@ -177,7 +180,7 @@ describe('ReportViewer', () => {
         ).toBeInTheDocument()
 
         expect(
-            screen.getByText(/Are walkways and emergency exits unobstructed\?/)
+            screen.getByText(/Are walkways and emergency exits unobstructed\?/),
         ).toBeInTheDocument()
 
         expect(
@@ -201,8 +204,101 @@ describe('ReportViewer', () => {
         ).toBeInTheDocument()
 
         expect(
-            screen.getByText('blocked-emergency-walkway.jpg'),
+            screen.getAllByText('blocked-emergency-walkway.jpg'),
+        ).toHaveLength(2)
+    })
+
+    it('renders evidence under the finding it belongs to', () => {
+        renderViewer(admin)
+
+        const finding = screen
+            .getByText('Emergency walkway partially obstructed')
+            .closest('div.rounded-lg')
+
+        expect(finding).not.toBeNull()
+
+        expect(
+            within(finding as HTMLElement).getByText(
+                'Finding evidence (1)',
+            ),
         ).toBeInTheDocument()
+
+        expect(
+            within(finding as HTMLElement).getByText(
+                'blocked-emergency-walkway.jpg',
+            ),
+        ).toBeInTheDocument()
+    })
+
+    it('renders an Open preview link for finding evidence with a preview URL', () => {
+        const evidence = INSPECTION_EVIDENCE.map(item =>
+            item.id === 'EVD-001'
+                ? { ...item, previewUrl: 'blob:test-evidence-preview' }
+                : item,
+        )
+
+        renderViewer(admin, evidence)
+
+        const finding = screen
+            .getByText('Emergency walkway partially obstructed')
+            .closest('div.rounded-lg')
+
+        expect(finding).not.toBeNull()
+
+        const previewLink = within(finding as HTMLElement).getByRole('link', {
+            name: 'Open preview',
+        })
+
+        expect(previewLink).toHaveAttribute(
+            'href',
+            'blob:test-evidence-preview',
+        )
+        expect(previewLink).toHaveAttribute('target', '_blank')
+        expect(previewLink).toHaveAttribute('rel', 'noreferrer')
+    })
+
+    it('shows metadata-only fallback when finding evidence has no preview URL', () => {
+        const evidence = INSPECTION_EVIDENCE.map(item =>
+            item.id === 'EVD-001'
+                ? { ...item, previewUrl: undefined }
+                : item,
+        )
+
+        renderViewer(admin, evidence)
+
+        const finding = screen
+            .getByText('Emergency walkway partially obstructed')
+            .closest('div.rounded-lg')
+
+        expect(finding).not.toBeNull()
+
+        expect(
+            within(finding as HTMLElement).getByText(
+                'Metadata only · preview unavailable',
+            ),
+        ).toBeInTheDocument()
+
+        expect(
+            within(finding as HTMLElement).queryByRole('link', {
+                name: 'Open preview',
+            }),
+        ).not.toBeInTheDocument()
+    })
+
+    it('does not attach evidence from another finding', () => {
+        renderViewer(admin)
+
+        const finding = screen
+            .getByText('Emergency walkway partially obstructed')
+            .closest('div.rounded-lg')
+
+        expect(finding).not.toBeNull()
+
+        expect(
+            within(finding as HTMLElement).queryByText(
+                'fire-extinguisher-tag.jpg',
+            ),
+        ).not.toBeInTheDocument()
     })
 
     it('calls window.print when Print / Save as PDF is clicked', () => {

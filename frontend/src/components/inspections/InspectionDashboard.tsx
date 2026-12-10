@@ -6,11 +6,10 @@ import {
     INSPECTION_TEMPLATES,
 } from '../../data/inspectionData'
 
-import { DEMO_SITES, type DemoUser, type DemoSite } from '../../data/users'
+import { DEMO_SITES, getPermittedSiteIds, type DemoUser, type DemoSite } from '../../data/users'
 import { formatStandardDateTime } from '../../data/platformSettings'
 import {
     getStoredAccessToken,
-    loginApi,
     createInspectionApi,
     deleteInspectionApi,
     batchUploadMediaApi,
@@ -28,6 +27,7 @@ import type {
 import {
     calculateInspectionMetrics,
     calculateWeeklyInspectionTrend,
+    weeklyBucketKey,
 } from '../../analytics/calculations'
 
 import { formatFileSize } from '../../inspections/uploadAdapter'
@@ -58,6 +58,8 @@ type Props = {
 
     correctiveActions: CorrectiveAction[]
     setCorrectiveActions: Dispatch<SetStateAction<CorrectiveAction[]>>
+
+    onOpenReport?: (inspectionId: string) => void
 }
 
 const tabs: InspectionTab[] = [
@@ -119,10 +121,12 @@ function InspectionDashboard({
     evidence,
     setEvidence,
     correctiveActions,
+    onOpenReport,
 }: Props) {
     const [activeTab, setActiveTab] = useState<InspectionTab>('Overview')
     const [search, setSearch] = useState('')
     const [statusFilter, setStatusFilter] = useState('All')
+    const [selectedPeriod, setSelectedPeriod] = useState<{ weekKey: string; label: string } | null>(null)
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false)
     const [uploadNotice, setUploadNotice] = useState<string | null>(null)
     const [selectedInspectionId, setSelectedInspectionId] = useState<string | null>(null)
@@ -140,6 +144,10 @@ function InspectionDashboard({
 
     const handleConfirmDeleteInspection = async () => {
         if (inspectionsToDelete.length === 0) return
+        if (currentUser.role !== 'admin') {
+            setDeleteInspectionError('Only administrators can delete inspections.')
+            return
+        }
         setIsDeletingInspection(true)
         setDeleteInspectionError(null)
 
@@ -171,15 +179,13 @@ function InspectionDashboard({
             return
         }
 
-        try {
-            if (!getStoredAccessToken() && !isTestRuntime) {
-                try {
-                    await loginApi(currentUser?.email || 'admin@sitesense.io', 'SiteSense@2026')
-                } catch {
-                    await loginApi('admin@sitesense.io', 'SiteSense@2026')
-                }
-            }
+        if (!getStoredAccessToken() && !isTestRuntime) {
+            setDeleteInspectionError('Authentication required. Please sign in again to delete inspections.')
+            setIsDeletingInspection(false)
+            return
+        }
 
+        try {
             const succeeded: InspectionRecord[] = targets.filter(item => !uuidRe.test(item.id))
             const failedErrors: string[] = []
 
@@ -189,19 +195,7 @@ function InspectionDashboard({
                 const chunk = backendTargets.slice(i, i + batchSize)
                 const results = await Promise.allSettled(
                     chunk.map(async item => {
-                        try {
-                            await deleteInspectionApi(item.id)
-                        } catch (err: any) {
-                            if (
-                                !isTestRuntime &&
-                                (err?.status === 401 || /unauthori|expired|credential|token/i.test(String(err?.message || '')))
-                            ) {
-                                await loginApi('admin@sitesense.io', 'SiteSense@2026')
-                                await deleteInspectionApi(item.id)
-                            } else {
-                                throw err
-                            }
-                        }
+                        await deleteInspectionApi(item.id)
                         return item
                     }),
                 )
@@ -239,11 +233,10 @@ function InspectionDashboard({
         }
 
         if (currentUser.role === 'supervisor' || currentUser.role === 'reviewer') {
-            return currentUser.siteId
-                ? inspections.filter(
-                    inspection => inspection.siteId === currentUser.siteId,
-                )
-                : inspections
+            const permittedSiteIds = getPermittedSiteIds(currentUser)
+            return inspections.filter(inspection =>
+                permittedSiteIds.includes(inspection.siteId),
+            )
         }
 
         if (currentUser.role === 'manager') {
@@ -359,7 +352,10 @@ function InspectionDashboard({
         const matchesStatus =
             statusFilter === 'All' || inspection.status === statusFilter
 
-        return matchesSearch && matchesStatus
+        const matchesPeriod =
+            !selectedPeriod || weeklyBucketKey(inspection.createdAt) === selectedPeriod.weekKey
+
+        return matchesSearch && matchesStatus && matchesPeriod
     })
 
     const statusCounts = Object.keys(statusColors).map(status => ({
@@ -559,11 +555,7 @@ function InspectionDashboard({
             ;(async () => {
                 try {
                     if (!getStoredAccessToken() && !isTestRuntime) {
-                        try {
-                            await loginApi(currentUser?.email || 'admin@sitesense.io', 'SiteSense@2026')
-                        } catch {
-                            await loginApi('admin@sitesense.io', 'SiteSense@2026')
-                        }
+                        throw new Error('Authentication required. Please sign in again to save inspections.')
                     }
 
                     let targetSiteId = inspection.siteId
@@ -592,17 +584,7 @@ function InspectionDashboard({
                         ? `${inspection.title}${inspection.zone ? ` (${inspection.zone})` : ''}: ${inspection.description || 'Inspection session'}`
                         : inspection.description || 'Inspection session'
 
-                    let created
-                    try {
-                        created = await createInspectionApi(targetSiteId, summaryText)
-                    } catch (createErr: any) {
-                        if (!isTestRuntime && (createErr?.status === 401 || /unauthori|expired|credential|token/i.test(String(createErr?.message || '')))) {
-                            await loginApi('admin@sitesense.io', 'SiteSense@2026')
-                            created = await createInspectionApi(targetSiteId, summaryText)
-                        } else {
-                            throw createErr
-                        }
-                    }
+                    const created = await createInspectionApi(targetSiteId, summaryText)
                     const backendInspectionId = created.id
 
                     let uploadedCount = 0
@@ -805,6 +787,16 @@ function InspectionDashboard({
                                             >
                                                 View
                                             </button>
+                                            {selectedPeriod && onOpenReport && currentUser.role !== 'employee' && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => onOpenReport(inspection.id)}
+                                                    aria-label={`Open report for ${inspection.title}`}
+                                                    className="rounded-lg border border-blue-600 bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-blue-700"
+                                                >
+                                                    Open report
+                                                </button>
+                                            )}
                                             {isAdmin && (
                                                 <button
                                                     type="button"
@@ -1027,6 +1019,11 @@ function InspectionDashboard({
                                     { key: 'created', label: 'Created', color: '#3b82f6' },
                                     { key: 'completed', label: 'Completed', color: '#22c55e' },
                                 ]}
+                                onPointSelect={point => {
+                                    if (!point.id) return
+                                    setSelectedPeriod({ weekKey: point.id, label: point.label })
+                                    setActiveTab('All Inspections')
+                                }}
                             />
                         </div>
 
@@ -1052,6 +1049,20 @@ function InspectionDashboard({
 
             {activeTab === 'All Inspections' && (
                 <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                    {selectedPeriod && (
+                        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-blue-100 bg-blue-50/70 px-5 py-2.5 text-xs">
+                            <p className="text-slate-700">
+                                Chart selection: {selectedPeriod.label}
+                            </p>
+                            <button
+                                type="button"
+                                onClick={() => setSelectedPeriod(null)}
+                                className="font-medium text-blue-700 hover:underline"
+                            >
+                                Clear period filter
+                            </button>
+                        </div>
+                    )}
                     <div className="flex flex-col gap-3 border-b border-slate-200 p-5 sm:flex-row">
                         <input
                             value={search}
@@ -1218,7 +1229,13 @@ function InspectionDashboard({
                     users={users}
                     onClose={() => setIsCreateModalOpen(false)}
                     onCreate={handleCreateInspection}
-                    sites={remoteSites.length > 0 ? remoteSites : DEMO_SITES}
+                    sites={(remoteSites.length > 0 ? remoteSites : DEMO_SITES).filter(
+                        site =>
+                            currentUser.role !== 'supervisor' &&
+                            currentUser.role !== 'reviewer'
+                                ? true
+                                : getPermittedSiteIds(currentUser).includes(site.id),
+                    )}
                 />
             )}
 

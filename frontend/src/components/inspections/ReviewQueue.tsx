@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import {
     AlertTriangle,
     CheckCircle2,
@@ -159,6 +159,13 @@ function ReviewQueue({
         type: 'success' | 'error'
         message: string
     } | null>(null)
+    const [isInspectionSubmitting, setIsInspectionSubmitting] = useState(false)
+    const inspectionSubmittingRef = useRef(false)
+    // Matches backend review authorization (admin/manager/reviewer).
+    // Live supervisor accounts map to the backend reviewer role.
+    const canSubmitReviewDecisions = ['admin', 'manager', 'reviewer'].includes(
+        currentUser.role,
+    )
 
     const loadReviewData = useCallback(async () => {
         setIsLoadingQueue(true)
@@ -258,6 +265,13 @@ function ReviewQueue({
         action: 'accepted' | 'corrected' | 'rejected',
     ) => {
         if (!selectedAiItem) return
+        if (!canSubmitReviewDecisions) {
+            setAiFeedback({
+                type: 'error',
+                message: 'Your role does not have permission to submit review decisions.',
+            })
+            return
+        }
         setAiFeedback(null)
 
         let correctedValue: Record<string, any> | undefined
@@ -394,26 +408,67 @@ function ReviewQueue({
         }
     }
 
-    const handleApproveInspection = (inspectionId: string) => {
+    const handleApproveInspection = async (inspectionId: string) => {
+        if (!canSubmitReviewDecisions) {
+            setInspectionFeedback({
+                type: 'error',
+                message: 'Your role does not have permission to review inspections.',
+            })
+            return
+        }
+        if (inspectionSubmittingRef.current) return
+        inspectionSubmittingRef.current = true
+        setIsInspectionSubmitting(true)
         const notes = inspectionReviewNotes
-        setInspections(prev =>
-            prev.map(item =>
-                item.id === inspectionId
-                    ? approveInspection(item, currentUser.id, notes)
-                    : item,
-            ),
-        )
-        submitReviewDecisionApi(inspectionId, 'accepted', notes, undefined, 'finding').catch(() => {})
-        setInspectionReviewNotes('')
-        setInspectionFeedback({
-            type: 'success',
-            message: 'Inspection approved and recorded.',
-        })
+        try {
+            await submitReviewDecisionApi(inspectionId, 'accepted', notes, undefined, 'finding')
+            setInspections(prev =>
+                prev.map(item =>
+                    item.id === inspectionId
+                        ? approveInspection(item, currentUser.id, notes)
+                        : item,
+                ),
+            )
+            setInspectionReviewNotes('')
+            setInspectionFeedback({
+                type: 'success',
+                message: 'Inspection approved and recorded.',
+            })
+        } catch (error) {
+            setInspectionFeedback({
+                type: 'error',
+                message:
+                    error instanceof Error
+                        ? error.message
+                        : 'Failed to record inspection approval.',
+            })
+        } finally {
+            inspectionSubmittingRef.current = false
+            setIsInspectionSubmitting(false)
+        }
     }
 
-    const handleRequestInspectionChanges = (inspectionId: string) => {
+    const handleRequestInspectionChanges = async (inspectionId: string) => {
+        if (!canSubmitReviewDecisions) {
+            setInspectionFeedback({
+                type: 'error',
+                message: 'Your role does not have permission to review inspections.',
+            })
+            return
+        }
+        if (inspectionSubmittingRef.current) return
+        const notes = inspectionReviewNotes
+        if (!notes.trim()) {
+            setInspectionFeedback({
+                type: 'error',
+                message: 'Review notes are required when requesting changes.',
+            })
+            return
+        }
+        inspectionSubmittingRef.current = true
+        setIsInspectionSubmitting(true)
         try {
-            const notes = inspectionReviewNotes
+            await submitReviewDecisionApi(inspectionId, 'rejected', notes, undefined, 'finding')
             setInspections(prev =>
                 prev.map(item =>
                     item.id === inspectionId
@@ -421,7 +476,6 @@ function ReviewQueue({
                         : item,
                 ),
             )
-            submitReviewDecisionApi(inspectionId, 'rejected', notes, undefined, 'finding').catch(() => {})
             setInspectionReviewNotes('')
             setInspectionFeedback({
                 type: 'success',
@@ -435,6 +489,9 @@ function ReviewQueue({
                         ? error.message
                         : 'Unable to request changes.',
             })
+        } finally {
+            inspectionSubmittingRef.current = false
+            setIsInspectionSubmitting(false)
         }
     }
 
@@ -1183,24 +1240,26 @@ function ReviewQueue({
                                                 <div className="flex flex-wrap gap-3">
                                                     <button
                                                         type="button"
+                                                        disabled={isInspectionSubmitting}
                                                         onClick={() =>
-                                                            handleApproveInspection(
+                                                            void handleApproveInspection(
                                                                 activeInspection.id,
                                                             )
                                                         }
-                                                        className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700"
+                                                        className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
                                                     >
                                                         Approve inspection
                                                     </button>
 
                                                     <button
                                                         type="button"
+                                                        disabled={isInspectionSubmitting}
                                                         onClick={() =>
-                                                            handleRequestInspectionChanges(
+                                                            void handleRequestInspectionChanges(
                                                                 activeInspection.id,
                                                             )
                                                         }
-                                                        className="rounded-lg border border-rose-300 bg-white px-4 py-2 text-sm font-semibold text-rose-700 hover:bg-rose-50"
+                                                        className="rounded-lg border border-rose-300 bg-white px-4 py-2 text-sm font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-60"
                                                     >
                                                         Request changes
                                                     </button>

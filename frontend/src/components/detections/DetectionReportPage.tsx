@@ -1,0 +1,579 @@
+import { useEffect, useMemo, useState } from 'react'
+
+import {
+  ApiException,
+  getDetectionReportApi,
+  getInspectionDetailApi,
+  getInspectionsApi,
+  type BackendDetectionItem,
+  type BackendInspectionDetail,
+  type BackendInspectionItem,
+  type DetectionReport,
+} from '../../api/client'
+import {
+  formatConfidence,
+  getComplianceTone,
+  getRecommendationSourceLabel,
+  getReportStatusMeta,
+  humanizeClass,
+} from '../../detections/detectionReport'
+import DetectionEvidence from './DetectionEvidence'
+
+function formatDate(value?: string | null) {
+  if (!value) return 'Not recorded'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return 'Not recorded'
+  return date.toLocaleString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  })
+}
+
+function describeError(error: unknown, fallback: string): string {
+  if (error instanceof ApiException) {
+    if (error.status === 403) {
+      return 'Site access denied. You are not assigned to this site.'
+    }
+    if (error.status === 404) {
+      return 'Report not found. The detection may have been removed or belongs to another inspection.'
+    }
+    if (error.status === 401) {
+      return 'Authentication required. Sign in again to view this report.'
+    }
+    return error.message || fallback
+  }
+  if (error instanceof Error && error.message) return error.message
+  return fallback
+}
+
+const STATUS_TONES: Record<string, string> = {
+  complete: 'bg-emerald-100 text-emerald-800',
+  missing: 'bg-amber-100 text-amber-800',
+  error: 'bg-rose-100 text-rose-800',
+}
+
+const COMPLIANCE_TONES: Record<string, string> = {
+  pass: 'bg-emerald-100 text-emerald-800',
+  fail: 'bg-rose-100 text-rose-800',
+  review: 'bg-amber-100 text-amber-800',
+  none: 'bg-slate-100 text-slate-700',
+}
+
+function Section({
+  title,
+  children,
+}: {
+  title: string
+  children: React.ReactNode
+}) {
+  return (
+    <section className="rounded-xl border border-slate-200 bg-white">
+      <div className="border-b border-slate-100 px-5 py-3">
+        <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
+      </div>
+      <div className="p-5 text-sm text-slate-700">{children}</div>
+    </section>
+  )
+}
+
+function DetectionList({
+  detections,
+  mediaNames,
+  selectedId,
+  onSelect,
+}: {
+  detections: BackendDetectionItem[]
+  mediaNames: Map<string, string>
+  selectedId: string | null
+  onSelect: (detection: BackendDetectionItem) => void
+}) {
+  if (detections.length === 0) {
+    return (
+      <div className="rounded-xl border border-dashed border-slate-300 bg-white px-4 py-8 text-center text-sm text-slate-500">
+        No detections were produced for this inspection.
+      </div>
+    )
+  }
+
+  return (
+    <ul className="space-y-2">
+      {detections.map(detection => {
+        const selected = detection.id === selectedId
+        return (
+          <li key={detection.id}>
+            <button
+              type="button"
+              onClick={() => onSelect(detection)}
+              aria-pressed={selected}
+              className={`w-full rounded-lg border px-3 py-2 text-left transition ${
+                selected
+                  ? 'border-blue-500 bg-blue-50 ring-1 ring-blue-400'
+                  : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-slate-800">
+                  {humanizeClass(detection.class_name)}
+                </span>
+                <span className="text-xs font-semibold text-slate-600">
+                  {formatConfidence(detection.confidence)}
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-slate-500">
+                {detection.zone || 'Zone unavailable'}
+                {detection.frame_no !== null &&
+                detection.frame_no !== undefined
+                  ? ` · Frame ${detection.frame_no}`
+                  : ''}
+              </p>
+              <p className="mt-1 truncate text-xs text-slate-400">
+                {mediaNames.get(detection.media_id) || 'Media unavailable'}
+              </p>
+            </button>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+function ReportPanel({
+  report,
+  loading,
+  error,
+  onRetry,
+}: {
+  report: DetectionReport | null
+  loading: boolean
+  error: string
+  onRetry: () => void
+}) {
+  if (loading) {
+    return (
+      <div
+        role="status"
+        className="flex min-h-60 items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white px-4 py-8 text-sm text-slate-500"
+      >
+        Loading detection report…
+      </div>
+    )
+  }
+
+  if (error) {
+    return (
+      <div
+        role="alert"
+        className="flex flex-col items-start gap-3 rounded-xl border border-rose-300 bg-rose-50 px-5 py-6 text-sm text-rose-900"
+      >
+        <p className="font-semibold">Report failed to load</p>
+        <p>{error}</p>
+        <button
+          type="button"
+          onClick={onRetry}
+          className="rounded-md border border-rose-400 bg-white px-3 py-1 text-xs font-semibold text-rose-900 hover:bg-rose-100"
+        >
+          Retry report
+        </button>
+      </div>
+    )
+  }
+
+  if (!report) {
+    return (
+      <div className="flex min-h-60 items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white px-4 py-8 text-center text-sm text-slate-500">
+        Select a detection to open its generated report.
+      </div>
+    )
+  }
+
+  const status = getReportStatusMeta(report.report_status)
+  const complianceTone = getComplianceTone(report.compliance)
+  const evidence = report.evidence
+
+  return (
+    <div className="space-y-4" data-testid="detection-report">
+      <div className="rounded-xl border border-slate-200 bg-white px-5 py-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-semibold text-slate-900">
+              {humanizeClass(report.class_name)} detection report
+            </h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Detection {report.detection_id.slice(0, 8)} · Generated{' '}
+              {formatDate(report.generated_at)}
+            </p>
+          </div>
+          <span
+            className={`rounded-full px-3 py-1 text-xs font-semibold ${
+              STATUS_TONES[status.tone]
+            }`}
+          >
+            {status.label}
+          </span>
+        </div>
+        <p className="mt-3 text-sm text-slate-600">{status.description}</p>
+        {report.message && (
+          <p className="mt-2 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700">
+            {report.message}
+          </p>
+        )}
+      </div>
+
+      <Section title="Observation">
+        <p>{report.observation}</p>
+        <dl className="mt-3 grid gap-2 text-xs text-slate-500 sm:grid-cols-3">
+          <div>
+            <dt className="font-semibold text-slate-600">Confidence</dt>
+            <dd>{formatConfidence(report.confidence)}</dd>
+          </div>
+          <div>
+            <dt className="font-semibold text-slate-600">Zone</dt>
+            <dd>{report.zone || 'Not recorded'}</dd>
+          </div>
+          <div>
+            <dt className="font-semibold text-slate-600">Frame</dt>
+            <dd>
+              {report.frame_no !== null && report.frame_no !== undefined
+                ? report.frame_no
+                : 'Still image / not recorded'}
+            </dd>
+          </div>
+        </dl>
+      </Section>
+
+      <Section title="Compliance interpretation">
+        {report.compliance ? (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
+                  COMPLIANCE_TONES[complianceTone]
+                }`}
+              >
+                {(report.compliance.status || 'unknown').toUpperCase()}
+              </span>
+              {report.compliance.severity && (
+                <span className="text-xs text-slate-500">
+                  Severity: {report.compliance.severity}
+                </span>
+              )}
+            </div>
+            <p>
+              {report.compliance.interpretation ||
+                'No interpretation text was recorded for the linked finding.'}
+            </p>
+            <p className="text-xs text-slate-500">
+              Rule: {report.compliance.rule_name || 'Unnamed rule'}
+            </p>
+          </div>
+        ) : (
+          <p className="rounded-lg border border-dashed border-amber-300 bg-amber-50 px-3 py-2 text-amber-900">
+            No compliance finding is linked to this detection. This is an
+            explicit missing-report state, not a pass result.
+          </p>
+        )}
+      </Section>
+
+      <Section title="Policy reference">
+        <p>
+          {report.compliance?.policy_reference ||
+            'No policy reference is available without a linked finding.'}
+        </p>
+      </Section>
+
+      <Section title="Recommendation">
+        <p>{report.recommendation}</p>
+        <p className="mt-2 text-xs text-slate-500">
+          Source: {getRecommendationSourceLabel(report.recommendation_source)}
+        </p>
+      </Section>
+
+      <Section title="Evidence">
+        {evidence ? (
+          <DetectionEvidence
+            mediaId={evidence.media_id}
+            mediaType={evidence.media_type}
+            annotatedAvailable={evidence.annotated_available}
+            bbox={evidence.bbox}
+            frameNo={evidence.frame_no}
+            filename={evidence.filename}
+          />
+        ) : (
+          <p className="rounded-lg border border-dashed border-amber-300 bg-amber-50 px-3 py-2 text-amber-900">
+            No evidence media is linked to this detection.
+          </p>
+        )}
+      </Section>
+
+      <Section title="Report metadata">
+        <dl className="grid gap-2 text-xs text-slate-500 sm:grid-cols-2">
+          <div>
+            <dt className="font-semibold text-slate-600">Model version</dt>
+            <dd>{report.model_version || 'Not recorded'}</dd>
+          </div>
+          <div>
+            <dt className="font-semibold text-slate-600">Media ID</dt>
+            <dd className="break-all">{report.media_id}</dd>
+          </div>
+          <div>
+            <dt className="font-semibold text-slate-600">Detection created</dt>
+            <dd>{formatDate(report.created_at)}</dd>
+          </div>
+          <div>
+            <dt className="font-semibold text-slate-600">Bounding box</dt>
+            <dd>
+              {report.bbox.length === 4
+                ? `[${report.bbox.join(', ')}]`
+                : 'Not recorded'}
+            </dd>
+          </div>
+        </dl>
+      </Section>
+    </div>
+  )
+}
+
+export default function DetectionReportPage() {
+  const [inspections, setInspections] = useState<BackendInspectionItem[]>([])
+  const [inspectionsLoading, setInspectionsLoading] = useState(true)
+  const [inspectionsError, setInspectionsError] = useState('')
+  const [inspectionRetry, setInspectionRetry] = useState(0)
+  const [selectedInspectionId, setSelectedInspectionId] = useState('')
+
+  const [detail, setDetail] = useState<BackendInspectionDetail | null>(null)
+  const [detailLoading, setDetailLoading] = useState(false)
+  const [detailError, setDetailError] = useState('')
+  const [detailRetry, setDetailRetry] = useState(0)
+
+  const [selectedDetectionId, setSelectedDetectionId] = useState<string | null>(
+    null,
+  )
+  const [report, setReport] = useState<DetectionReport | null>(null)
+  const [reportLoading, setReportLoading] = useState(false)
+  const [reportError, setReportError] = useState('')
+  const [reportRetry, setReportRetry] = useState(0)
+
+  useEffect(() => {
+    let active = true
+    setInspectionsLoading(true)
+    setInspectionsError('')
+
+    getInspectionsApi()
+      .then(items => {
+        if (!active) return
+        setInspections(items)
+        if (items.length > 0) {
+          setSelectedInspectionId(current => current || items[0].id)
+        }
+      })
+      .catch(error => {
+        if (!active) return
+        setInspectionsError(
+          describeError(error, 'Inspections could not be loaded.'),
+        )
+      })
+      .finally(() => {
+        if (active) setInspectionsLoading(false)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [inspectionRetry])
+
+  useEffect(() => {
+    if (!selectedInspectionId) {
+      setDetail(null)
+      return
+    }
+
+    let active = true
+    setDetailLoading(true)
+    setDetailError('')
+    setDetail(null)
+    setSelectedDetectionId(null)
+    setReport(null)
+    setReportError('')
+
+    getInspectionDetailApi(selectedInspectionId)
+      .then(result => {
+        if (!active) return
+        setDetail(result)
+      })
+      .catch(error => {
+        if (!active) return
+        setDetailError(
+          describeError(error, 'Inspection detail could not be loaded.'),
+        )
+      })
+      .finally(() => {
+        if (active) setDetailLoading(false)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [selectedInspectionId, detailRetry])
+
+  useEffect(() => {
+    if (!selectedInspectionId || !selectedDetectionId) return
+
+    let active = true
+    setReportLoading(true)
+    setReportError('')
+    setReport(null)
+
+    getDetectionReportApi(selectedInspectionId, selectedDetectionId)
+      .then(result => {
+        if (!active) return
+        setReport(result)
+      })
+      .catch(error => {
+        if (!active) return
+        setReportError(
+          describeError(error, 'Detection report could not be loaded.'),
+        )
+      })
+      .finally(() => {
+        if (active) setReportLoading(false)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [selectedInspectionId, selectedDetectionId, reportRetry])
+
+  const mediaNames = useMemo(() => {
+    const map = new Map<string, string>()
+    detail?.media?.forEach(item => {
+      map.set(item.id, item.filename || item.path || 'Media')
+    })
+    return map
+  }, [detail])
+
+  const detections = detail?.detections ?? []
+
+  return (
+    <div className="space-y-5">
+      <header>
+        <h1 className="text-2xl font-semibold text-slate-900">
+          Detection Reports
+        </h1>
+        <p className="mt-1 text-sm text-slate-500">
+          Open the generated report for each detection, including its
+          observation, compliance interpretation, policy reference, and linked
+          evidence.
+        </p>
+      </header>
+
+      <div className="rounded-xl border border-slate-200 bg-white p-4">
+        <label
+          className="block text-xs font-semibold uppercase tracking-wide text-slate-500"
+          htmlFor="detection-report-inspection"
+        >
+          Inspection
+        </label>
+        <select
+          id="detection-report-inspection"
+          value={selectedInspectionId}
+          onChange={event => setSelectedInspectionId(event.target.value)}
+          disabled={inspectionsLoading || inspections.length === 0}
+          className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 disabled:bg-slate-100"
+        >
+          {inspections.length === 0 && (
+            <option value="">
+              {inspectionsLoading ? 'Loading inspections…' : 'No inspections'}
+            </option>
+          )}
+          {inspections.map(item => (
+            <option key={item.id} value={item.id}>
+              {item.site_name || 'Site'} · {item.id.slice(0, 8)} ·{' '}
+              {item.status}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {inspectionsError && (
+        <div
+          role="alert"
+          className="flex flex-col items-start gap-3 rounded-xl border border-rose-300 bg-rose-50 px-5 py-4 text-sm text-rose-900"
+        >
+          <p>{inspectionsError}</p>
+          <button
+            type="button"
+            onClick={() => setInspectionRetry(value => value + 1)}
+            className="rounded-md border border-rose-400 bg-white px-3 py-1 text-xs font-semibold text-rose-900 hover:bg-rose-100"
+          >
+            Retry inspections
+          </button>
+        </div>
+      )}
+
+      {!inspectionsLoading && !inspectionsError && inspections.length === 0 && (
+        <div className="rounded-xl border border-dashed border-slate-300 bg-white px-4 py-8 text-center text-sm text-slate-500">
+          No inspections are available for your sites yet.
+        </div>
+      )}
+
+      <div className="grid gap-5 lg:grid-cols-[320px_minmax(0,1fr)]">
+        <aside className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-slate-900">Detections</h2>
+            <span className="text-xs text-slate-500">
+              {detections.length} found
+            </span>
+          </div>
+
+          {detailLoading && (
+            <div
+              role="status"
+              className="rounded-xl border border-dashed border-slate-300 bg-white px-4 py-6 text-center text-sm text-slate-500"
+            >
+              Loading detections…
+            </div>
+          )}
+
+          {detailError && (
+            <div
+              role="alert"
+              className="flex flex-col items-start gap-3 rounded-xl border border-rose-300 bg-rose-50 px-4 py-4 text-sm text-rose-900"
+            >
+              <p>{detailError}</p>
+              <button
+                type="button"
+                onClick={() => setDetailRetry(value => value + 1)}
+                className="rounded-md border border-rose-400 bg-white px-3 py-1 text-xs font-semibold text-rose-900 hover:bg-rose-100"
+              >
+                Retry detections
+              </button>
+            </div>
+          )}
+
+          {!detailLoading && !detailError && detail && (
+            <DetectionList
+              detections={detections}
+              mediaNames={mediaNames}
+              selectedId={selectedDetectionId}
+              onSelect={detection => {
+                setSelectedDetectionId(detection.id)
+              }}
+            />
+          )}
+        </aside>
+
+        <div>
+          <ReportPanel
+            report={report}
+            loading={reportLoading}
+            error={reportError}
+            onRetry={() => setReportRetry(value => value + 1)}
+          />
+        </div>
+      </div>
+    </div>
+  )
+}

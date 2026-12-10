@@ -781,6 +781,7 @@ class AdminService:
 
         from app.models.agent_review import AgentRun, ChatMessage, ChatSession, Review
         from app.models.inspections_media import Media
+        from app.models.password_reset import PasswordResetToken
         from app.models.system import Notification
         from app.models.users_sites import AccountSetupToken
 
@@ -794,6 +795,9 @@ class AdminService:
             synchronize_session=False
         )
         db.query(AccountSetupToken).filter(AccountSetupToken.user_id == user_id).delete(
+            synchronize_session=False
+        )
+        db.query(PasswordResetToken).filter(PasswordResetToken.user_id == user_id).delete(
             synchronize_session=False
         )
         db.query(Notification).filter(Notification.user_id == user_id).delete(

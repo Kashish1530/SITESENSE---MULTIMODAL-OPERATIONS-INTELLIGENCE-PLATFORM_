@@ -3,12 +3,13 @@
 from typing import List, Optional
 import uuid
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Request, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_super_admin
 from app.models.users_sites import User
+from app.schemas.auth import ForgotPasswordResponse, PlatformForgotPasswordRequest
 from app.schemas.platform import (
     PlatformAdminCandidate,
     PlatformAdminSummary,
@@ -29,6 +30,7 @@ from app.schemas.platform import (
     PlatformSuperAdminStatusUpdate,
     PlatformSuperAdminUpdate,
 )
+from app.services.auth_service import AuthService
 from app.services.platform_service import PlatformService
 
 router = APIRouter()
@@ -59,6 +61,26 @@ def platform_login(
 ) -> PlatformLoginResponse:
     """Authenticate a persisted Super Admin account and return JWT credentials."""
     return PlatformService.login(db, str(payload.email), payload.password)
+
+
+@router.post(
+    "/auth/forgot-password",
+    response_model=ForgotPasswordResponse,
+    summary="Request Platform Super Admin Password Reset Link",
+)
+def platform_forgot_password(
+    payload: PlatformForgotPasswordRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> ForgotPasswordResponse:
+    """Send a single-use password reset email when the address matches a Super Admin account."""
+    result = AuthService.request_password_reset(
+        db,
+        str(payload.email),
+        portal="super_admin",
+        origin_base_url=request.headers.get("origin"),
+    )
+    return ForgotPasswordResponse(**result)
 
 
 @router.post(

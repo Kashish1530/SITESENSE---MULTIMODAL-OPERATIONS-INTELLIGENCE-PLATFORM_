@@ -1,10 +1,19 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import hashlib
 import re
-from typing import List, Optional
+import secrets
+from typing import Any, Dict, List, Optional
 import uuid
+from sqlalchemy import Table
 from sqlalchemy.orm import Session
 from app.config.settings import get_settings
-from app.core.exceptions import BadRequestError, ForbiddenError, NotFoundError, UnauthorizedError
+from app.core.exceptions import (
+    BadRequestError,
+    ConflictError,
+    ForbiddenError,
+    NotFoundError,
+    UnauthorizedError,
+)
 from app.core.logging import get_logger
 from app.core.security import (
     create_access_token,
@@ -13,6 +22,7 @@ from app.core.security import (
     hash_password,
     verify_password,
 )
+from app.models.password_reset import PasswordResetToken
 from app.models.users_sites import RefreshToken, SiteMembership, User
 from app.schemas.auth import (
     TokenRefreshResponse,
@@ -70,9 +80,11 @@ class AuthService:
         )
 
     @classmethod
-    def authenticate_user(cls, db: Session, email: str, password: str) -> User:
-        """Authenticate user credentials (email or serial employee ID) and return the active valid User."""
-        normalized = cls.normalize_login_identifier(email)
+    def _lookup_user_by_identifier(cls, db: Session, identifier: str) -> Optional[User]:
+        """Find user by normalized email or employee serial identifier."""
+        normalized = cls.normalize_login_identifier(identifier)
+        if not normalized:
+            return None
         user = db.query(User).filter(User.email == normalized).first()
         if not user and "@" not in normalized:
             match = re.match(r"^(?:emp|adm|mgr|sup|rev|usr)-?0*(\d+)$", normalized)
@@ -80,6 +92,12 @@ class AuthService:
                 match = re.match(r"^0*(\d+)$", normalized)
             if match:
                 user = db.query(User).filter(User.serial_no == int(match.group(1))).first()
+        return user
+
+    @classmethod
+    def authenticate_user(cls, db: Session, email: str, password: str) -> User:
+        """Authenticate user credentials (email or serial employee ID) and return the active valid User."""
+        user = cls._lookup_user_by_identifier(db, email)
 
         if not user:
             logger.warning(f"Failed login attempt: email '{email}' not found")
@@ -317,3 +335,192 @@ class AuthService:
 
         db.commit()
         logger.info(f"Password changed and sessions revoked for user: {user.email}")
+
+    @staticmethod
+    def _hash_reset_token(token: str) -> str:
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _resolve_reset_base_url(origin_base_url: Optional[str]) -> str:
+        fallback = (settings.FRONTEND_BASE_URL or "http://localhost:5173").rstrip("/")
+        candidate = (origin_base_url or "").strip().rstrip("/")
+        if not candidate:
+            return fallback
+        if candidate in {str(o).rstrip("/") for o in (settings.CORS_ORIGINS or [])}:
+            return candidate
+        if re.match(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$", candidate):
+            return candidate
+        return fallback
+
+    @staticmethod
+    def _ensure_password_reset_table(db: Session) -> None:
+        table = PasswordResetToken.__table__
+        if isinstance(table, Table):
+            table.create(bind=db.get_bind(), checkfirst=True)
+
+    @classmethod
+    def request_password_reset(
+        cls,
+        db: Session,
+        identifier: str,
+        *,
+        portal: str = "app",
+        origin_base_url: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Issue a single-use password reset token and email it to matching accounts."""
+        cls._ensure_password_reset_table(db)
+        normalized_portal = "super_admin" if portal == "super_admin" else "app"
+        generic_message = (
+            "If an account matches those details, password reset instructions have been sent."
+        )
+
+        clean_identifier = (identifier or "").strip()
+        if not clean_identifier:
+            raise BadRequestError(message="Please enter your email or Employee ID.")
+
+        if normalized_portal == "super_admin":
+            normalized_email = cls.normalize_login_identifier(clean_identifier)
+            user = db.query(User).filter(User.email == normalized_email).first()
+            if not user or (user.role or "").strip().lower() != "super_admin":
+                return {"success": True, "message": generic_message}
+        else:
+            user = cls._lookup_user_by_identifier(db, clean_identifier)
+            if not user or (user.role or "").strip().lower() == "super_admin":
+                return {"success": True, "message": generic_message}
+
+        # Supersede outstanding unused reset tokens for the same account & portal
+        db.query(PasswordResetToken).filter(
+            PasswordResetToken.user_id == user.id,
+            PasswordResetToken.portal == normalized_portal,
+            PasswordResetToken.used_at.is_(None),
+        ).delete(synchronize_session=False)
+
+        raw_token = secrets.token_urlsafe(32)
+        token_hash = cls._hash_reset_token(raw_token)
+        now_utc = datetime.now(timezone.utc)
+        expires_at = now_utc + timedelta(minutes=60)
+
+        db.add(
+            PasswordResetToken(
+                user_id=user.id,
+                token_hash=token_hash,
+                portal=normalized_portal,
+                expires_at=expires_at,
+                used_at=None,
+            )
+        )
+
+        base_url = cls._resolve_reset_base_url(origin_base_url)
+        portal_suffix = "&portal=super_admin" if normalized_portal == "super_admin" else ""
+        reset_url = f"{base_url}/auth/reset-password?token={raw_token}{portal_suffix}"
+
+        from app.services.audit_service import AuditService
+        from app.services.email_service import send_password_reset_email
+
+        delivery = send_password_reset_email(
+            to_email=user.email,
+            user_name=user.name,
+            reset_url=reset_url,
+            expires_at_iso=expires_at.isoformat(),
+            portal_label="Platform Super Admin" if normalized_portal == "super_admin" else "SiteSense Workspace",
+        )
+        AuditService.record_event(
+            db,
+            action="password_reset_requested",
+            entity_type="authentication",
+            entity_id=user.id,
+            user_id=user.id,
+            details={
+                "portal": normalized_portal,
+                "delivery": "Sent" if delivery.success else "Failed",
+                "deliveryError": delivery.error,
+            },
+            commit=False,
+        )
+        db.commit()
+        logger.info(
+            f"Password reset requested for '{user.email}' (portal={normalized_portal}): email_sent={delivery.success}"
+        )
+        return {"success": True, "message": generic_message}
+
+    @classmethod
+    def get_password_reset_status(cls, db: Session, token_value: str) -> Dict[str, str]:
+        """Return non-sensitive lifecycle status of a password reset token."""
+        cls._ensure_password_reset_table(db)
+        token_hash = cls._hash_reset_token((token_value or "").strip())
+        token_row = (
+            db.query(PasswordResetToken)
+            .filter(PasswordResetToken.token_hash == token_hash)
+            .first()
+        )
+        if not token_row:
+            return {"status": "invalid", "portal": "app"}
+        portal = token_row.portal or "app"
+        if token_row.used_at is not None:
+            return {"status": "used", "portal": portal}
+        expires_at = token_row.expires_at
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if expires_at < datetime.now(timezone.utc):
+            return {"status": "expired", "portal": portal}
+        return {"status": "pending", "portal": portal}
+
+    @classmethod
+    def confirm_password_reset(
+        cls, db: Session, token_value: str, new_password: str
+    ) -> Dict[str, Any]:
+        """Validate a single-use reset token, update password hash, and revoke active sessions."""
+        cls._ensure_password_reset_table(db)
+        token_hash = cls._hash_reset_token((token_value or "").strip())
+        token_row = (
+            db.query(PasswordResetToken)
+            .filter(PasswordResetToken.token_hash == token_hash)
+            .first()
+        )
+        if not token_row:
+            raise NotFoundError(message="Password reset link is invalid or has expired.")
+
+        if token_row.used_at is not None:
+            raise ConflictError(message="This password reset link has already been used.")
+
+        expires_at = token_row.expires_at
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        now_utc = datetime.now(timezone.utc)
+        if expires_at < now_utc:
+            raise BadRequestError(message="Password reset link has expired. Please request a new one.")
+
+        password = new_password or ""
+        if len(password) < 6 or len(password) > 128:
+            raise BadRequestError(message="Password must be between 6 and 128 characters long.")
+
+        user = db.query(User).filter(User.id == token_row.user_id).first()
+        if not user:
+            raise NotFoundError(message="User account could not be found.")
+
+        user.password_hash = hash_password(password)
+        token_row.used_at = now_utc
+
+        db.query(RefreshToken).filter(
+            RefreshToken.user_id == user.id,
+            RefreshToken.revoked.is_(False),
+        ).update({"revoked": True})
+
+        from app.services.audit_service import AuditService
+
+        AuditService.record_event(
+            db,
+            action="password_reset_completed",
+            entity_type="authentication",
+            entity_id=user.id,
+            user_id=user.id,
+            details={"portal": token_row.portal or "app"},
+            commit=False,
+        )
+        db.commit()
+        logger.info(f"Password reset completed for '{user.email}' (portal={token_row.portal})")
+        return {
+            "success": True,
+            "portal": token_row.portal or "app",
+            "message": "Your password has been reset. You can now sign in with your new password.",
+        }

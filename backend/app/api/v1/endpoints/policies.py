@@ -40,6 +40,7 @@ class PolicySummaryResponse(BaseModel):
     status: str
     chunks_count: int = 0
     site_id: Optional[uuid.UUID] = None
+    company_id: Optional[uuid.UUID] = None
     file_path: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
@@ -90,6 +91,7 @@ def list_policies(
                 status=p.status,
                 chunks_count=chunk_counts.get(p.id, 0),
                 site_id=p.site_id,
+                company_id=p.company_id,
                 file_path=p.file_path,
             ).model_dump(mode="json")
         )
@@ -261,6 +263,7 @@ def get_policy(
         status=policy.status,
         chunks_count=chunks_count,
         site_id=policy.site_id,
+        company_id=policy.company_id,
         file_path=policy.file_path,
     ).model_dump(mode="json")
 
@@ -306,6 +309,7 @@ def get_policy_document_content(
         "description": policy.description,
         "status": policy.status,
         "site_id": str(policy.site_id) if policy.site_id else None,
+        "company_id": str(policy.company_id) if policy.company_id else None,
         "sections": sections,
         "full_text": full_text,
     }

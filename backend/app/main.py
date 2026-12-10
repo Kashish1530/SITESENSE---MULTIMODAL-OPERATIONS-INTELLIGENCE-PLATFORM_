@@ -15,7 +15,7 @@ from app.core.openapi import configure_openapi
 from app.db.session import SessionLocal, check_database_connection, engine
 from app.models.users_sites import User
 from app.services.login_rate_limiter import LoginRateLimiter
-from sqlalchemy import inspect as sa_inspect, text
+from sqlalchemy import Table, inspect as sa_inspect, text
 
 settings = get_settings()
 logger = get_logger("app.main")
@@ -97,7 +97,9 @@ def _ensure_classification_table() -> None:
     try:
         from app.models.computer_vision import ObstacleClassification
 
-        ObstacleClassification.__table__.create(bind=engine, checkfirst=True)
+        table = ObstacleClassification.__table__
+        if isinstance(table, Table):
+            table.create(bind=engine, checkfirst=True)
     except Exception as exc:
         logger.warning(f"Classification table check skipped: {exc}")
 
@@ -105,8 +107,12 @@ def _ensure_classification_table() -> None:
 def _ensure_platform_sync_schema() -> None:
     """Idempotently ensure Super Admin platform tables, columns, and initial records exist."""
     try:
+        from app.models.password_reset import PasswordResetToken
         from app.services.platform_service import PlatformService
 
+        reset_table = PasswordResetToken.__table__
+        if isinstance(reset_table, Table):
+            reset_table.create(bind=engine, checkfirst=True)
         PlatformService.ensure_schema_and_seed(engine)
     except Exception as exc:
         logger.warning(f"Platform sync schema check skipped: {exc}")

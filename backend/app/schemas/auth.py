@@ -88,3 +88,31 @@ class LogoutResponse(BaseModel):
     """Confirmation of successful logout and session revocation."""
     success: bool = True
     message: str = "Successfully logged out and revoked refresh token."
+
+
+class ForgotPasswordRequest(BaseModel):
+    """Payload to request a self-service password reset link."""
+    identifier: str = Field(..., min_length=1, max_length=255, description="Registered email or Employee ID")
+
+
+class PlatformForgotPasswordRequest(BaseModel):
+    """Payload to request a Platform Super Admin password reset link."""
+    email: EmailStr = Field(..., description="Registered Super Admin email")
+
+
+class ForgotPasswordResponse(BaseModel):
+    """Non-enumerating response for forgot-password requests."""
+    success: bool = True
+    message: str
+
+
+class ResetPasswordStatusResponse(BaseModel):
+    """Lifecycle status of a single-use password reset token."""
+    status: str
+    portal: str = "app"
+
+
+class ResetPasswordRequest(BaseModel):
+    """Payload to confirm a password reset using a single-use token."""
+    token: str = Field(..., min_length=10, max_length=256)
+    new_password: str = Field(..., min_length=6, max_length=128)

@@ -438,9 +438,43 @@ export async function firstLoginSetupApi(payload: {
   return { user: mappedUser, token: data.access_token || data.token }
 }
 
+export async function forgotPasswordApi(
+  identifier: string,
+): Promise<{ success: boolean; message: string }> {
+  return await apiFetch<{ success: boolean; message: string }>('/auth/forgot-password', {
+    method: 'POST',
+    body: JSON.stringify({ identifier: identifier.trim() }),
+  })
+}
+
+export async function getResetPasswordStatusApi(
+  token: string,
+): Promise<{ status: string; portal: string }> {
+  return await apiFetch<{ status: string; portal: string }>(
+    `/auth/reset-password/status?token=${encodeURIComponent(token)}`,
+  )
+}
+
+export async function confirmResetPasswordApi(
+  token: string,
+  newPassword: string,
+): Promise<{ success: boolean; portal: string; message: string }> {
+  return await apiFetch<{ success: boolean; portal: string; message: string }>(
+    '/auth/reset-password',
+    {
+      method: 'POST',
+      body: JSON.stringify({ token, new_password: newPassword }),
+    },
+  )
+}
+
 export async function logoutApi(): Promise<void> {
+  const refresh = getStoredRefreshToken()
   try {
-    await apiFetch('/auth/logout', { method: 'POST' })
+    await apiFetch('/auth/logout', {
+      method: 'POST',
+      body: JSON.stringify(refresh ? { refresh_token: refresh } : {}),
+    })
   } catch {
     // Ignore backend failure on logout
   } finally {
@@ -2162,6 +2196,15 @@ export async function platformLoginApi(email: string, password: string): Promise
     refresh_token: data.refresh_token,
     admin: data.admin,
   }
+}
+
+export async function platformForgotPasswordApi(
+  email: string,
+): Promise<{ success: boolean; message: string }> {
+  return await apiFetch<{ success: boolean; message: string }>('/platform/auth/forgot-password', {
+    method: 'POST',
+    body: JSON.stringify({ email: email.trim() }),
+  })
 }
 
 export async function platformLogoutApi(): Promise<void> {

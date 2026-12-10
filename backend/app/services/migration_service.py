@@ -173,6 +173,52 @@ class MultiSiteMigrationService:
                     text(f"CREATE INDEX IF NOT EXISTS {idx_name} ON {tbl} (site_id)")
                 )
 
+            if "policies" in existing_tables:
+                pol_cols = {c["name"] for c in inspector.get_columns("policies")}
+                if "company_id" not in pol_cols:
+                    if is_pg:
+                        conn.execute(
+                            text(
+                                "ALTER TABLE policies ADD COLUMN IF NOT EXISTS company_id UUID REFERENCES companies(company_id) ON DELETE SET NULL"
+                            )
+                        )
+                    else:
+                        conn.execute(
+                            text("ALTER TABLE policies ADD COLUMN company_id CHAR(36)")
+                        )
+                    added_columns.append("policies.company_id")
+                conn.execute(
+                    text("CREATE INDEX IF NOT EXISTS ix_policies_company_id ON policies (company_id)")
+                )
+                if "sites" in existing_tables:
+                    if is_pg:
+                        conn.execute(
+                            text(
+                                """
+                                UPDATE policies p
+                                SET company_id = s.company_id
+                                FROM sites s
+                                WHERE p.site_id = s.site_id
+                                  AND p.company_id IS NULL
+                                  AND s.company_id IS NOT NULL
+                                """
+                            )
+                        )
+                    else:
+                        conn.execute(
+                            text(
+                                """
+                                UPDATE policies
+                                SET company_id = (
+                                    SELECT s.company_id FROM sites s
+                                    WHERE s.site_id = policies.site_id
+                                )
+                                WHERE company_id IS NULL
+                                  AND site_id IS NOT NULL
+                                """
+                            )
+                        )
+
             counts = cls.backfill_site_ids_in_connection(
                 conn, existing_tables=existing_tables, is_pg=is_pg
             )

@@ -189,7 +189,7 @@ def test_policy_file_rejects_inactive_and_stale_tokens(
     else:
         token = _token(policy_file_env.member_id, policy_file_env.member_email)
         session: Session = SessionLocal()
-        session.query(User).filter(User.id == policy_file_env.member_id).update({"is_active": False})
+        session.query(User).filter(User.id == policy_file_env.member_id).update({"password_hash": None})
         session.commit()
         session.close()
 

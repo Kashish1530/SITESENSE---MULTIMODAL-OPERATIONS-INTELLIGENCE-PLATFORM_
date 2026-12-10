@@ -33,7 +33,7 @@ class AuthService:
         return identifier.strip().lower()
 
     @classmethod
-    def _build_user_summary(cls, user: User) -> UserSummary:
+    def _build_user_summary(cls, user: User, requires_onboarding: bool = False) -> UserSummary:
         ordered_sites: list[uuid.UUID] = []
         for mem in getattr(user, "site_memberships", None) or []:
             if mem.site_id not in ordered_sites:
@@ -66,6 +66,7 @@ class AuthService:
             is_active=bool(user.is_active),
             address=user.address if isinstance(user.address, dict) else None,
             last_login_at=user.last_login_at,
+            requires_onboarding=requires_onboarding,
         )
 
     @classmethod
@@ -100,18 +101,12 @@ class AuthService:
                 detail={"field": "credentials"},
             )
 
-        if not user.is_active:
-            logger.warning(f"Failed login attempt for inactive account '{email}'")
-            raise UnauthorizedError(
-                message="Invalid email or password",
-                detail={"field": "credentials"},
-            )
-
         return user
 
     @classmethod
     def create_token_pair(cls, db: Session, user: User) -> TokenResponse:
         """Issue access and refresh tokens, recording the refresh token and stamping last_login_at."""
+        is_first_login = user.last_login_at is None
         now_utc = datetime.now(timezone.utc)
         user.last_login_at = now_utc
 
@@ -143,7 +138,77 @@ class AuthService:
             refresh_token=refresh_token_str,
             token_type="bearer",
             expires_in_minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES,
-            user=cls._build_user_summary(user),
+            requires_onboarding=is_first_login,
+            user=cls._build_user_summary(user, requires_onboarding=is_first_login),
+        )
+
+    @classmethod
+    def complete_first_login_setup(
+        cls,
+        db: Session,
+        user: User,
+        *,
+        new_password: str,
+        gender: str,
+        country: str,
+        state: str,
+        city: str,
+        pincode: str,
+        address: Optional[str] = None,
+        first_name: Optional[str] = None,
+        last_name: Optional[str] = None,
+    ) -> TokenResponse:
+        """Reset initial password and save required profile/location columns on first login."""
+        if first_name is not None and first_name.strip():
+            user.first_name = first_name.strip()
+        if last_name is not None:
+            user.last_name = last_name.strip() or None
+        user.password_hash = hash_password(new_password)
+        user.gender = gender.strip()
+        user.country = country.strip()
+        user.state = state.strip()
+        clean_city = city.strip()
+        clean_addr = (address or "").strip()
+        user.city = (
+            f"{clean_addr}, {clean_city}"
+            if clean_addr and clean_addr.lower() not in clean_city.lower()
+            else clean_city
+        )
+        user.pincode = pincode.strip()
+        user.last_login_at = datetime.now(timezone.utc)
+
+        db.query(RefreshToken).filter(
+            RefreshToken.user_id == user.id,
+            RefreshToken.revoked.is_(False),
+        ).update({"revoked": True})
+
+        access_token = create_access_token(
+            subject=user.id,
+            email=user.email,
+            role=user.role,
+        )
+        refresh_token_str = create_refresh_token(subject=user.id)
+        payload = decode_token(refresh_token_str)
+        expires_at = datetime.fromtimestamp(payload["exp"], tz=timezone.utc)
+        db.add(
+            RefreshToken(
+                user_id=user.id,
+                token=refresh_token_str,
+                expires_at=expires_at,
+                revoked=False,
+            )
+        )
+        db.commit()
+        db.refresh(user)
+
+        return TokenResponse(
+            token=access_token,
+            access_token=access_token,
+            refresh_token=refresh_token_str,
+            token_type="bearer",
+            expires_in_minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES,
+            requires_onboarding=False,
+            user=cls._build_user_summary(user, requires_onboarding=False),
         )
 
     @classmethod
@@ -187,7 +252,7 @@ class AuthService:
         user = db.query(User).filter(User.id == uuid.UUID(user_id)).first()
         if not user:
             raise UnauthorizedError(message="User associated with token no longer exists.")
-        if not user.is_active:
+        if not user.password_hash:
             raise UnauthorizedError(message="User account is inactive.")
 
         # Revoke the used refresh token (Token Rotation Security)

@@ -1,11 +1,14 @@
 """Service managing Platform Super Admin authentication, DB persistence, and Admin portal sync."""
 
+import html
+import secrets
+import string
 import threading
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import func, inspect as sa_inspect, text
+from sqlalchemy import and_, func, inspect as sa_inspect, or_, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, joinedload
 
@@ -19,13 +22,24 @@ from app.core.exceptions import (
 from app.core.logging import get_logger
 from app.core.security import hash_password, verify_password
 from app.models.account_setup import AccountSetupToken
+from app.models.agent_review import AgentRun, AgentToolCall, ChatMessage, ChatSession, Review, Ticket
+from app.models.computer_vision import Detection, ObstacleClassification, TrackingResult, ZoneConfig
+from app.models.inspections_media import Inspection, Job, Media
+from app.models.knowledge_compliance import Extraction, Finding, Policy, PolicyChunk, Rule
 from app.models.platform import (
     PlatformCompanyRequest,
     PlatformSetting,
     default_platform_notifications,
 )
-from app.models.system import AuditLog
-from app.models.users_sites import Company, RefreshToken, Site, User
+from app.models.site_text_intelligence import (
+    SiteTextComplianceCheck,
+    SiteTextEntity,
+    SiteTextGenAIContext,
+    SiteTextReport,
+    SiteTextReviewQueue,
+)
+from app.models.system import AuditLog, Notification, Report
+from app.models.users_sites import Company, RefreshToken, Site, SiteMembership, User
 from app.schemas.admin import (
     AdminCompanyResponse,
     AdminPlatformGovernanceSummary,
@@ -33,6 +47,7 @@ from app.schemas.admin import (
     OrganizationSettingsPayload,
 )
 from app.schemas.platform import (
+    PlatformAdminCandidate,
     PlatformAdminSummary,
     PlatformAuditActorSchema,
     PlatformAuditEventResponse,
@@ -50,191 +65,21 @@ from app.schemas.platform import (
     PlatformSuperAdminCreate,
     PlatformSuperAdminUpdate,
 )
+from app.config.settings import get_settings
 from app.services.audit_service import AuditService
 from app.services.auth_service import AuthService
+from app.services.email_service import EmailDeliveryResult, send_email
 
 logger = get_logger("app.services.platform")
 
 _INIT_LOCK = threading.Lock()
 _INITIALIZED_BINDS: set[str] = set()
 
-SEED_SUPER_ADMIN_EMAIL = "platform-admin@sitesense.demo"
-SEED_SUPER_ADMIN_NAME = "Morgan Ellis"
+SEED_SUPER_ADMIN_EMAIL = "owner@sitesense.io"
+SEED_SUPER_ADMIN_NAME = "Platform Owner"
 SEED_SUPER_ADMIN_PASSWORD = "PlatformDemo@2026"
 
-INITIAL_COMPANY_REQUESTS: List[Dict[str, Any]] = [
-    {
-        "id": "PLATFORM-REQUEST-001",
-        "company_name": "Atlas Freight Cooperative",
-        "requester_name": "Drew Patel",
-        "contact_email": "drew.patel@atlasfreight.demo",
-        "phone_number": "+1 555 020 1001",
-        "message": "We would like to onboard our regional logistics operations.",
-        "submitted_at": "2026-01-12",
-        "status": "pending",
-        "last_information_request_date": None,
-        "reminder_history": [],
-        "history": [
-            {
-                "id": "PLATFORM-REQUEST-001-H1",
-                "date": "2026-01-12",
-                "type": "submitted",
-                "message": "Company access request submitted.",
-            }
-        ],
-        "internal_review_notes": None,
-    },
-    {
-        "id": "PLATFORM-REQUEST-002",
-        "company_name": "Juniper Home Markets",
-        "requester_name": "Samira Khan",
-        "contact_email": "samira.khan@juniper.demo",
-        "phone_number": None,
-        "message": "Requesting a platform workspace for our retail locations.",
-        "submitted_at": "2026-02-04",
-        "status": "under_review",
-        "last_information_request_date": None,
-        "reminder_history": [],
-        "history": [
-            {
-                "id": "PLATFORM-REQUEST-002-H1",
-                "date": "2026-02-04",
-                "type": "submitted",
-                "message": "Company access request submitted.",
-            },
-            {
-                "id": "PLATFORM-REQUEST-002-H2",
-                "date": "2026-02-06",
-                "type": "status_change",
-                "fromStatus": "pending",
-                "toStatus": "under_review",
-                "message": "Review started.",
-            },
-        ],
-        "internal_review_notes": "Confirm requested site count during review.",
-    },
-    {
-        "id": "PLATFORM-REQUEST-003",
-        "company_name": "Kestrel Biotech Labs",
-        "requester_name": "Emerson Clark",
-        "contact_email": "emerson.clark@kestrel.demo",
-        "phone_number": "+1 555 020 1003",
-        "message": "We need an account for our laboratory inspection teams.",
-        "submitted_at": "2026-03-10",
-        "status": "more_information_required",
-        "last_information_request_date": "2026-03-12",
-        "reminder_history": [{"milestoneDays": 7, "recordedAt": "2026-03-19"}],
-        "history": [
-            {
-                "id": "PLATFORM-REQUEST-003-H1",
-                "date": "2026-03-10",
-                "type": "submitted",
-                "message": "Company access request submitted.",
-            },
-            {
-                "id": "PLATFORM-REQUEST-003-H2",
-                "date": "2026-03-12",
-                "type": "information_requested",
-                "message": "Please provide the primary operating address.",
-            },
-            {
-                "id": "PLATFORM-REQUEST-003-H3",
-                "date": "2026-03-19",
-                "type": "reminder_recorded",
-                "reminderDays": 7,
-                "message": "Follow-up 7-day reminder recorded.",
-            },
-        ],
-        "internal_review_notes": None,
-    },
-    {
-        "id": "PLATFORM-REQUEST-004",
-        "company_name": "Redwood Civic Services",
-        "requester_name": "Morgan Diaz",
-        "contact_email": "morgan.diaz@redwood.demo",
-        "phone_number": None,
-        "message": "Please review our application for a public works workspace.",
-        "submitted_at": "2026-04-07",
-        "status": "approved",
-        "last_information_request_date": None,
-        "reminder_history": [],
-        "history": [
-            {
-                "id": "PLATFORM-REQUEST-004-H1",
-                "date": "2026-04-07",
-                "type": "submitted",
-                "message": "Company access request submitted.",
-            },
-            {
-                "id": "PLATFORM-REQUEST-004-H2",
-                "date": "2026-04-11",
-                "type": "status_change",
-                "fromStatus": "under_review",
-                "toStatus": "approved",
-                "message": "Request approved.",
-            },
-        ],
-        "internal_review_notes": None,
-    },
-    {
-        "id": "PLATFORM-REQUEST-005",
-        "company_name": "Pinecrest Design Studio",
-        "requester_name": "Jordan Blake",
-        "contact_email": "jordan.blake@pinecrest.demo",
-        "phone_number": None,
-        "message": "Interested in visual site inspection monitoring.",
-        "submitted_at": "2026-03-20",
-        "status": "rejected",
-        "last_information_request_date": None,
-        "reminder_history": [],
-        "history": [
-            {
-                "id": "PLATFORM-REQUEST-005-H1",
-                "date": "2026-03-20",
-                "type": "submitted",
-                "message": "Company access request submitted.",
-            },
-            {
-                "id": "PLATFORM-REQUEST-005-H2",
-                "date": "2026-03-24",
-                "type": "rejection",
-                "fromStatus": "under_review",
-                "toStatus": "rejected",
-                "message": "Not an industrial site inspection organization.",
-            },
-        ],
-        "internal_review_notes": None,
-    },
-    {
-        "id": "PLATFORM-REQUEST-006",
-        "company_name": "Harborview Maintenance Group",
-        "requester_name": "Alex Rivera",
-        "contact_email": "alex.rivera@harborview.demo",
-        "phone_number": None,
-        "message": "Exploring access options for contracted maintenance crews.",
-        "submitted_at": "2026-02-18",
-        "status": "closed",
-        "last_information_request_date": None,
-        "reminder_history": [],
-        "history": [
-            {
-                "id": "PLATFORM-REQUEST-006-H1",
-                "date": "2026-02-18",
-                "type": "submitted",
-                "message": "Company access request submitted.",
-            },
-            {
-                "id": "PLATFORM-REQUEST-006-H2",
-                "date": "2026-03-01",
-                "type": "status_change",
-                "fromStatus": "more_information_required",
-                "toStatus": "closed",
-                "message": "Closed without follow-up response.",
-            },
-        ],
-        "internal_review_notes": None,
-    },
-]
+INITIAL_COMPANY_REQUESTS: List[Dict[str, Any]] = []
 
 _PLATFORM_AUDIT_ENTITY_TYPES = {
     "authentication",
@@ -313,25 +158,218 @@ def _to_admin_summary(
         name=user.name,
         email=user.email,
         role="super_admin",
-        isActive=bool(user.is_active),
+        isActive=bool(user.password_hash),
         isOwner=_is_owner_user(user, db=db, owner_id=owner_id),
     )
 
 
-def _to_company_response(company: Company, site_count: int = 0) -> PlatformCompanyResponse:
+def _to_admin_candidate(user: User) -> PlatformAdminCandidate:
+    resolved_comp = getattr(user, "company_name", None) or (
+        user.company.name if getattr(user, "company", None) else None
+    )
+    return PlatformAdminCandidate(
+        id=str(user.id),
+        serialNo=user.serial_no,
+        firstName=user.first_name,
+        lastName=user.last_name,
+        name=user.name,
+        email=user.email,
+        country=user.country,
+        state=user.state,
+        city=user.city,
+        pincode=user.pincode,
+        companyId=str(user.company_id) if user.company_id else None,
+        companyName=resolved_comp,
+    )
+
+
+def sync_company_and_admin_user(
+    db: Session,
+    company: Company,
+    admin_user: User,
+) -> None:
+    """Link companies.user_id to the assigned admin user and match details across both tables."""
+    company.user_id = admin_user.id
+    admin_full_name = (
+        f"{(admin_user.first_name or '').strip()} {(admin_user.last_name or '').strip()}".strip()
+        or admin_user.name
+    )
+    if admin_full_name:
+        company.contact_person = admin_full_name
+    elif company.contact_person:
+        parts = company.contact_person.strip().split(None, 1)
+        admin_user.first_name = parts[0] if parts else admin_user.first_name
+        admin_user.last_name = parts[1] if len(parts) > 1 else ""
+
+    if admin_user.email:
+        company.contact_email = admin_user.email
+
+    for field in ("country", "state", "city", "pincode"):
+        admin_val = (getattr(admin_user, field, None) or "").strip() or None
+        comp_val = (getattr(company, field, None) or "").strip() or None
+        if admin_val is not None:
+            setattr(company, field, admin_val)
+        elif comp_val is not None:
+            setattr(admin_user, field, comp_val)
+
+    admin_user.company_id = company.id
+    admin_user.company_name = company.name
+    db.flush()
+
+    for c_site in db.query(Site).filter(Site.company_id == company.id).all():
+        has_mem = (
+            db.query(SiteMembership)
+            .filter(SiteMembership.user_id == admin_user.id, SiteMembership.site_id == c_site.id)
+            .first()
+        )
+        if not has_mem:
+            db.add(SiteMembership(user_id=admin_user.id, site_id=c_site.id))
+
+
+def _generate_temporary_password(length: int = 14) -> str:
+    """Generate a cryptographically random temporary password meeting complexity rules."""
+    rng = secrets.SystemRandom()
+    upper = string.ascii_uppercase
+    lower = string.ascii_lowercase
+    digits = string.digits
+    symbols = "@#$%!*-_"
+    chars = [
+        rng.choice(upper),
+        rng.choice(lower),
+        rng.choice(digits),
+        rng.choice(symbols),
+    ]
+    pool = upper + lower + digits + symbols
+    chars.extend(rng.choice(pool) for _ in range(max(length - len(chars), 4)))
+    rng.shuffle(chars)
+    return "".join(chars)
+
+
+def _format_admin_employee_id(user: User) -> Optional[str]:
+    if user.serial_no is not None:
+        return f"ADM-{int(user.serial_no):03d}"
+    return None
+
+
+def _send_company_admin_credentials_email(
+    *,
+    company: Company,
+    admin_user: User,
+    raw_password: Optional[str],
+) -> EmailDeliveryResult:
+    """Send Company Admin User ID and password via SMTP to the company contact email."""
+    settings = get_settings()
+    recipient = (company.contact_email or admin_user.email or "").strip().lower()
+    login_url = (settings.FRONTEND_BASE_URL or "http://localhost:5173").rstrip("/")
+    employee_id = _format_admin_employee_id(admin_user)
+    greeting_name = (company.contact_person or admin_user.name or "Company Administrator").strip()
+    app_name = settings.PROJECT_NAME or "SiteSense"
+
+    if raw_password:
+        subject = f"[{app_name}] Your Company Admin Credentials for {company.name}"
+        password_line_text = f"Password: {raw_password}"
+        password_row_html = (
+            f"<tr><td style='padding:6px 12px;font-weight:600;color:#334155;'>Password</td>"
+            f"<td style='padding:6px 12px;font-family:monospace;color:#0f172a;'>{html.escape(raw_password)}</td></tr>"
+        )
+        note_text = "Please sign in and update your password after your first login."
+    else:
+        subject = f"[{app_name}] Company Admin Access Linked for {company.name}"
+        password_line_text = "Password: Use your existing account password"
+        password_row_html = (
+            "<tr><td style='padding:6px 12px;font-weight:600;color:#334155;'>Password</td>"
+            "<td style='padding:6px 12px;color:#0f172a;'>Use your existing account password</td></tr>"
+        )
+        note_text = "Your existing SiteSense account password remains active."
+
+    employee_line_text = f"Employee ID: {employee_id}\n" if employee_id else ""
+    employee_row_html = (
+        f"<tr><td style='padding:6px 12px;font-weight:600;color:#334155;'>Employee ID</td>"
+        f"<td style='padding:6px 12px;font-family:monospace;color:#0f172a;'>{html.escape(employee_id)}</td></tr>"
+        if employee_id
+        else ""
+    )
+
+    text_body = (
+        f"Hello {greeting_name},\n\n"
+        f"Your company has been registered on {app_name}.\n\n"
+        f"Company Name: {company.name}\n"
+        f"Company Code: {company.code}\n"
+        f"User ID (Email): {admin_user.email}\n"
+        f"{employee_line_text}"
+        f"Account UUID: {admin_user.id}\n"
+        f"{password_line_text}\n"
+        f"Sign In URL: {login_url}\n\n"
+        f"{note_text}\n"
+    )
+
+    html_body = (
+        "<div style='font-family:Arial,sans-serif;max-width:560px;margin:0 auto;color:#0f172a;'>"
+        f"<h2 style='margin-bottom:8px;'>Welcome to {html.escape(app_name)}</h2>"
+        f"<p>Hello {html.escape(greeting_name)},</p>"
+        f"<p>Your company <strong>{html.escape(company.name)}</strong> "
+        f"(<code>{html.escape(company.code)}</code>) has been added. "
+        "Use the credentials below to access the portal:</p>"
+        "<table style='border-collapse:collapse;width:100%;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;'>"
+        f"<tr><td style='padding:6px 12px;font-weight:600;color:#334155;'>User ID (Email)</td>"
+        f"<td style='padding:6px 12px;color:#0f172a;'>{html.escape(admin_user.email)}</td></tr>"
+        f"{employee_row_html}"
+        f"{password_row_html}"
+        f"<tr><td style='padding:6px 12px;font-weight:600;color:#334155;'>Account UUID</td>"
+        f"<td style='padding:6px 12px;font-family:monospace;font-size:12px;color:#475569;'>{html.escape(str(admin_user.id))}</td></tr>"
+        "</table>"
+        f"<p style='margin-top:16px;'><a href='{html.escape(login_url)}' "
+        "style='display:inline-block;background:#2563eb;color:#ffffff;padding:10px 18px;"
+        "border-radius:8px;text-decoration:none;font-weight:600;'>Sign In to SiteSense</a></p>"
+        f"<p style='font-size:13px;color:#475569;'>{html.escape(note_text)}</p>"
+        "</div>"
+    )
+
+    return send_email(
+        to_email=recipient,
+        subject=subject,
+        body=text_body,
+        html_body=html_body,
+        from_email=settings.SMTP_FROM_EMAIL,
+        from_name=settings.SMTP_FROM_NAME,
+    )
+
+
+def _to_company_response(
+    company: Company,
+    site_count: int = 0,
+    delivery: Optional[EmailDeliveryResult] = None,
+) -> PlatformCompanyResponse:
     contact_person, contact_email = _default_company_contact(company)
+    delivery_status: Optional[str] = None
+    delivery_recipient: Optional[str] = None
+    delivery_message: Optional[str] = None
+    delivery_error: Optional[str] = None
+    if delivery is not None:
+        delivery_status = "sent" if delivery.success else "failed"
+        delivery_recipient = delivery.recipient
+        delivery_message = delivery.message
+        delivery_error = delivery.error
     return PlatformCompanyResponse(
         id=str(company.id),
+        companyId=str(company.id),
+        serialNo=company.serial_no,
         name=company.name,
         code=company.code,
         contactPerson=contact_person,
         contactEmail=contact_email,
-        contactPhone=company.contact_phone,
-        address=company.address,
+        country=company.country,
+        state=company.state,
+        city=company.city,
+        pincode=company.pincode,
+        userId=str(company.user_id) if getattr(company, "user_id", None) else None,
         industry=company.industry or "warehouse",
-        status="Active" if company.is_active else "Inactive",
         createdDate=_date_only(company.created_at),
         siteCount=site_count,
+        emailDeliveryStatus=delivery_status,
+        emailDeliveryRecipient=delivery_recipient,
+        emailDeliveryMessage=delivery_message,
+        emailDeliveryError=delivery_error,
     )
 
 
@@ -401,8 +439,11 @@ class PlatformService:
                     for col_name, col_type in (
                         ("contact_person", "VARCHAR(255)"),
                         ("contact_email", "VARCHAR(255)"),
-                        ("contact_phone", "VARCHAR(100)"),
-                        ("address", "VARCHAR(500)"),
+                        ("country", "VARCHAR(100)"),
+                        ("state", "VARCHAR(100)"),
+                        ("city", "VARCHAR(100)"),
+                        ("pincode", "VARCHAR(20)"),
+                        ("user_id", "UUID" if is_pg else "CHAR(36)"),
                     ):
                         if col_name not in company_cols:
                             stmt = (
@@ -480,7 +521,6 @@ class PlatformService:
                         role="super_admin",
                         supervision=None,
                         password_hash=hash_password(SEED_SUPER_ADMIN_PASSWORD),
-                        is_active=True,
                     )
                 )
             else:
@@ -563,7 +603,7 @@ class PlatformService:
         user = db.query(User).filter(User.email == normalized, User.role == "super_admin").first()
         if (
             not user
-            or not user.is_active
+            or not user.password_hash
             or not verify_password(password, user.password_hash)
         ):
             raise UnauthorizedError(message="Invalid platform admin email or password.")
@@ -624,9 +664,25 @@ class PlatformService:
         return counts
 
     @classmethod
+    def list_company_admin_candidates(cls, db: Session) -> List[PlatformAdminCandidate]:
+        cls._ensure_ready(db)
+        admins = (
+            db.query(User)
+            .options(joinedload(User.company))
+            .filter(func.lower(User.role) == "admin")
+            .order_by(User.serial_no.asc().nulls_last(), User.created_at.asc())
+            .all()
+        )
+        return [_to_admin_candidate(u) for u in admins]
+
+    @classmethod
     def list_companies(cls, db: Session) -> List[PlatformCompanyResponse]:
         cls._ensure_ready(db)
-        companies = db.query(Company).order_by(Company.created_at.desc(), Company.name.asc()).all()
+        companies = (
+            db.query(Company)
+            .order_by(Company.serial_no.asc().nulls_last(), Company.created_at.desc(), Company.name.asc())
+            .all()
+        )
         site_counts = cls._site_counts_by_company(db)
         return [
             _to_company_response(c, site_counts.get(c.id, (0, 0))[0])
@@ -634,9 +690,24 @@ class PlatformService:
         ]
 
     @classmethod
-    def list_admin_companies(cls, db: Session) -> List[AdminCompanyResponse]:
+    def list_admin_companies(
+        cls, db: Session, current_user: Optional[User] = None
+    ) -> List[AdminCompanyResponse]:
         cls._ensure_ready(db)
-        companies = db.query(Company).order_by(Company.name.asc()).all()
+        query = db.query(Company)
+        if current_user is not None and (current_user.role or "").strip().lower() != "super_admin":
+            company_id = getattr(current_user, "company_id", None)
+            if company_id is not None:
+                query = query.filter(Company.id == company_id)
+            elif getattr(current_user, "company_name", None):
+                query = query.filter(
+                    func.lower(Company.name) == current_user.company_name.strip().lower()
+                )
+            else:
+                query = query.filter(Company.user_id == current_user.id)
+        companies = query.order_by(
+            Company.serial_no.asc().nulls_last(), Company.name.asc()
+        ).all()
         site_counts = cls._site_counts_by_company(db)
         result: List[AdminCompanyResponse] = []
         for c in companies:
@@ -645,14 +716,18 @@ class PlatformService:
             result.append(
                 AdminCompanyResponse(
                     id=c.id,
+                    company_id=c.id,
+                    serial_no=c.serial_no,
                     name=c.name,
                     code=c.code,
                     industry=c.industry or "warehouse",
                     contact_person=person,
                     contact_email=email,
-                    contact_phone=c.contact_phone,
-                    address=c.address,
-                    is_active=bool(c.is_active),
+                    country=c.country,
+                    state=c.state,
+                    city=c.city,
+                    pincode=c.pincode,
+                    user_id=getattr(c, "user_id", None),
                     site_count=tot,
                     active_site_count=act,
                     created_at=c.created_at,
@@ -662,14 +737,60 @@ class PlatformService:
         return result
 
     @classmethod
+    def _resolve_assigned_admin(
+        cls,
+        db: Session,
+        *,
+        user_id: Optional[uuid.UUID],
+        contact_email: Optional[str],
+    ) -> Optional[User]:
+        if user_id is not None:
+            admin_user = db.query(User).filter(User.id == user_id).first()
+            if admin_user is None:
+                raise NotFoundError(message="Assigned company administrator not found in users.")
+            if (admin_user.role or "").strip().lower() != "admin":
+                raise BadRequestError(
+                    message="Assigned user must have the 'admin' role to manage a company."
+                )
+            return admin_user
+        if contact_email:
+            return (
+                db.query(User)
+                .filter(
+                    func.lower(User.email) == contact_email.strip().lower(),
+                    func.lower(User.role) == "admin",
+                )
+                .first()
+            )
+        return None
+
+    @classmethod
     def create_company(
         cls, db: Session, payload: PlatformCompanyCreate, actor: User
     ) -> PlatformCompanyResponse:
         cls._ensure_ready(db)
         name = payload.name.strip()
         code = payload.code.strip().upper()
-        contact_person = payload.contactPerson.strip()
-        contact_email = str(payload.contactEmail).strip().lower()
+        assigned_admin = cls._resolve_assigned_admin(
+            db,
+            user_id=payload.userId,
+            contact_email=str(payload.contactEmail) if payload.contactEmail else None,
+        )
+
+        if assigned_admin is not None:
+            contact_person = assigned_admin.name
+            contact_email = assigned_admin.email.strip().lower()
+            country = assigned_admin.country or ((payload.country or "").strip() or None)
+            state = assigned_admin.state or ((payload.state or "").strip() or None)
+            city = assigned_admin.city or ((payload.city or "").strip() or None)
+            pincode = assigned_admin.pincode or ((payload.pincode or "").strip() or None)
+        else:
+            contact_person = (payload.contactPerson or "").strip()
+            contact_email = str(payload.contactEmail).strip().lower()
+            country = (payload.country or "").strip() or None
+            state = (payload.state or "").strip() or None
+            city = (payload.city or "").strip() or None
+            pincode = (payload.pincode or "").strip() or None
 
         if db.query(Company).filter(func.lower(Company.code) == code.lower()).first():
             raise ConflictError(message="A company with this code already exists.")
@@ -682,18 +803,63 @@ class PlatformService:
         ):
             raise ConflictError(message="A company with this contact email already exists.")
 
+        if assigned_admin is None:
+            existing_non_admin = (
+                db.query(User)
+                .filter(func.lower(User.email) == contact_email)
+                .first()
+            )
+            if existing_non_admin is not None:
+                raise ConflictError(
+                    message="A user with this contact email already exists with a non-admin role."
+                )
+
         company = Company(
             name=name,
             code=code,
             industry=(payload.industry or "warehouse").strip().lower(),
             contact_person=contact_person,
             contact_email=contact_email,
-            contact_phone=(payload.contactPhone or "").strip() or None,
-            address=(payload.address or "").strip() or None,
-            is_active=True,
+            country=country,
+            state=state,
+            city=city,
+            pincode=pincode,
+            user_id=assigned_admin.id if assigned_admin is not None else None,
         )
         db.add(company)
         db.flush()
+
+        raw_password_to_send: Optional[str] = None
+        if assigned_admin is None:
+            raw_password_to_send = payload.password or _generate_temporary_password()
+            assigned_admin = User(
+                name=contact_person or f"{name} Admin",
+                email=contact_email,
+                role="admin",
+                password_hash=hash_password(raw_password_to_send),
+                supervision=actor.name,
+                country=country,
+                state=state,
+                city=city,
+                pincode=pincode,
+                company_id=company.id,
+                company_name=company.name,
+            )
+            db.add(assigned_admin)
+            db.flush()
+        elif payload.password:
+            raw_password_to_send = payload.password
+            assigned_admin.password_hash = hash_password(raw_password_to_send)
+            if not assigned_admin.supervision:
+                assigned_admin.supervision = actor.name
+            db.flush()
+        elif not assigned_admin.password_hash:
+            raw_password_to_send = _generate_temporary_password()
+            assigned_admin.password_hash = hash_password(raw_password_to_send)
+            db.flush()
+
+        sync_company_and_admin_user(db, company, assigned_admin)
+
         cls._record_audit(
             db,
             category="companies",
@@ -704,11 +870,31 @@ class PlatformService:
             target_name=company.name,
             entity_type="company",
             entity_uuid=company.id,
-            details={"code": company.code, "contactEmail": contact_email},
+            details={
+                "code": company.code,
+                "contactEmail": company.contact_email,
+                "userId": str(company.user_id) if company.user_id else None,
+                "credentialsProvisioned": raw_password_to_send is not None,
+            },
         )
         db.commit()
         db.refresh(company)
-        return _to_company_response(company, 0)
+        db.refresh(assigned_admin)
+
+        delivery = _send_company_admin_credentials_email(
+            company=company,
+            admin_user=assigned_admin,
+            raw_password=raw_password_to_send,
+        )
+        if delivery.success:
+            logger.info(
+                f"Company admin credentials email sent for company '{company.code}' to '{delivery.recipient}'."
+            )
+        else:
+            logger.warning(
+                f"Company admin credentials email failed for company '{company.code}' to '{delivery.recipient}': {delivery.error}"
+            )
+        return _to_company_response(company, 0, delivery=delivery)
 
     @classmethod
     def update_company(
@@ -723,6 +909,7 @@ class PlatformService:
         if not company:
             raise NotFoundError(message="Company not found.")
 
+        fields_set = getattr(payload, "model_fields_set", set())
         changed_fields: List[str] = []
         if payload.name is not None:
             new_name = payload.name.strip()
@@ -752,41 +939,108 @@ class PlatformService:
                 changed_fields.append("code")
                 company.code = new_code
 
-        if payload.contactPerson is not None:
-            new_cp = payload.contactPerson.strip()
-            if new_cp != (company.contact_person or ""):
-                changed_fields.append("contactPerson")
-                company.contact_person = new_cp
-
-        if payload.contactEmail is not None:
-            new_ce = str(payload.contactEmail).strip().lower()
-            if (
-                db.query(Company)
-                .filter(Company.id != company_id, func.lower(Company.contact_email) == new_ce)
-                .first()
-            ):
-                raise ConflictError(message="A company with this contact email already exists.")
-            if new_ce != (company.contact_email or ""):
-                changed_fields.append("contactEmail")
-                company.contact_email = new_ce
-
-        if payload.contactPhone is not None:
-            new_cpn = payload.contactPhone.strip() or None
-            if new_cpn != company.contact_phone:
-                changed_fields.append("contactPhone")
-                company.contact_phone = new_cpn
-
-        if payload.address is not None:
-            new_addr = payload.address.strip() or None
-            if new_addr != company.address:
-                changed_fields.append("address")
-                company.address = new_addr
-
         if payload.industry is not None:
             new_ind = payload.industry.strip().lower()
             if new_ind and new_ind != company.industry:
                 changed_fields.append("industry")
                 company.industry = new_ind
+
+        explicit_user_change = "userId" in fields_set
+        if explicit_user_change and payload.userId is None:
+            if company.user_id is not None:
+                changed_fields.append("userId")
+                company.user_id = None
+
+        if payload.userId is not None:
+            assigned_admin = cls._resolve_assigned_admin(
+                db, user_id=payload.userId, contact_email=None
+            )
+            if assigned_admin is not None:
+                if (
+                    db.query(Company)
+                    .filter(
+                        Company.id != company_id,
+                        func.lower(Company.contact_email) == assigned_admin.email.strip().lower(),
+                    )
+                    .first()
+                ):
+                    raise ConflictError(message="A company with this contact email already exists.")
+                if company.user_id != assigned_admin.id:
+                    changed_fields.append("userId")
+                for key, val in (
+                    ("country", payload.country),
+                    ("state", payload.state),
+                    ("city", payload.city),
+                    ("pincode", payload.pincode),
+                ):
+                    if val is not None and not getattr(assigned_admin, key, None):
+                        setattr(company, key, val.strip() or None)
+                sync_company_and_admin_user(db, company, assigned_admin)
+        else:
+            if payload.contactPerson is not None:
+                new_cp = payload.contactPerson.strip()
+                if new_cp != (company.contact_person or ""):
+                    changed_fields.append("contactPerson")
+                    company.contact_person = new_cp
+
+            if payload.contactEmail is not None:
+                new_ce = str(payload.contactEmail).strip().lower()
+                if (
+                    db.query(Company)
+                    .filter(Company.id != company_id, func.lower(Company.contact_email) == new_ce)
+                    .first()
+                ):
+                    raise ConflictError(message="A company with this contact email already exists.")
+                if new_ce != (company.contact_email or ""):
+                    changed_fields.append("contactEmail")
+                    company.contact_email = new_ce
+                    if not explicit_user_change:
+                        matched = cls._resolve_assigned_admin(db, user_id=None, contact_email=new_ce)
+                        if matched is not None:
+                            sync_company_and_admin_user(db, company, matched)
+
+            for field in ("country", "state", "city", "pincode"):
+                val = getattr(payload, field, None)
+                if val is not None:
+                    cleaned = val.strip() or None
+                    if cleaned != getattr(company, field, None):
+                        changed_fields.append(field)
+                        setattr(company, field, cleaned)
+
+            if company.user_id is not None:
+                linked_admin = db.query(User).filter(User.id == company.user_id).first()
+                if linked_admin is not None:
+                    linked_admin.company_id = company.id
+                    linked_admin.company_name = company.name
+                    if company.contact_person:
+                        parts = company.contact_person.strip().split(None, 1)
+                        linked_admin.first_name = parts[0] if parts else linked_admin.first_name
+                        linked_admin.last_name = parts[1] if len(parts) > 1 else ""
+                    for field in ("country", "state", "city", "pincode"):
+                        cval = getattr(company, field, None)
+                        if cval is not None:
+                            setattr(linked_admin, field, cval)
+
+        if payload.password:
+            target_admin = None
+            if company.user_id is not None:
+                target_admin = (
+                    db.query(User)
+                    .filter(User.id == company.user_id, func.lower(User.role) != "super_admin")
+                    .first()
+                )
+            if target_admin is None and company.contact_email:
+                target_admin = (
+                    db.query(User)
+                    .filter(
+                        func.lower(User.email) == company.contact_email.lower(),
+                        func.lower(User.role) != "super_admin",
+                    )
+                    .first()
+                )
+            if target_admin is not None:
+                target_admin.password_hash = hash_password(payload.password)
+                changed_fields.append("password")
 
         cls._record_audit(
             db,
@@ -806,34 +1060,351 @@ class PlatformService:
         return _to_company_response(company, site_count)
 
     @classmethod
-    def set_company_status(
-        cls, db: Session, company_id: uuid.UUID, status_str: str, actor: User
-    ) -> PlatformCompanyResponse:
+    def delete_company(
+        cls, db: Session, company_id: uuid.UUID, actor: User
+    ) -> Dict[str, Any]:
         cls._ensure_ready(db)
         company = db.query(Company).filter(Company.id == company_id).first()
         if not company:
             raise NotFoundError(message="Company not found.")
 
-        prev_status = "Active" if company.is_active else "Inactive"
-        next_active = status_str == "Active"
-        company.is_active = next_active
+        company_name = (company.name or "").strip()
+        company_code = company.code
+        contact_email = (company.contact_email or "").strip().lower()
+
+        initial_site_ids = {
+            r[0] for r in db.query(Site.id).filter(Site.company_id == company.id).all()
+        }
+
+        user_filters = [User.company_id == company.id]
+        if company.user_id is not None:
+            user_filters.append(User.id == company.user_id)
+        if company_name:
+            user_filters.append(
+                func.lower(func.coalesce(User.company_name, "")) == company_name.lower()
+            )
+        if initial_site_ids:
+            member_user_ids = [
+                r[0]
+                for r in db.query(SiteMembership.user_id)
+                .filter(SiteMembership.site_id.in_(initial_site_ids))
+                .distinct()
+                .all()
+            ]
+            if member_user_ids:
+                user_filters.append(User.id.in_(member_user_ids))
+
+        user_ids = [
+            r[0]
+            for r in db.query(User.id)
+            .filter(or_(*user_filters), func.lower(User.role) != "super_admin")
+            .all()
+        ]
+        if user_ids:
+            supervisor_names = [
+                f"{(fn or '').strip()} {(ln or '').strip()}".strip().lower()
+                for fn, ln in db.query(User.first_name, User.last_name)
+                .filter(User.id.in_(user_ids))
+                .all()
+            ]
+            supervisor_names = [n for n in supervisor_names if n]
+            if supervisor_names:
+                sub_user_ids = [
+                    r[0]
+                    for r in db.query(User.id)
+                    .filter(
+                        func.lower(func.coalesce(User.supervision, "")).in_(supervisor_names),
+                        func.lower(User.role) != "super_admin",
+                    )
+                    .all()
+                ]
+                user_ids = list(set(user_ids) | set(sub_user_ids))
+
+        site_id_set = set(initial_site_ids)
+        if user_ids:
+            site_id_set.update(
+                r[0] for r in db.query(Site.id).filter(Site.user_id.in_(user_ids)).all()
+            )
+            site_id_set.update(
+                r[0]
+                for r in db.query(SiteMembership.site_id)
+                .filter(SiteMembership.user_id.in_(user_ids))
+                .distinct()
+                .all()
+            )
+        site_ids = list(site_id_set)
+
+        insp_filters = []
+        if site_ids:
+            insp_filters.append(Inspection.site_id.in_(site_ids))
+        if user_ids:
+            insp_filters.append(Inspection.user_id.in_(user_ids))
+        inspection_ids = (
+            [r[0] for r in db.query(Inspection.id).filter(or_(*insp_filters)).all()]
+            if insp_filters
+            else []
+        )
+
+        media_filters = []
+        if site_ids:
+            media_filters.append(Media.site_id.in_(site_ids))
+        if inspection_ids:
+            media_filters.append(Media.inspection_id.in_(inspection_ids))
+        if user_ids:
+            media_filters.append(Media.uploaded_by.in_(user_ids))
+        media_ids = (
+            [r[0] for r in db.query(Media.id).filter(or_(*media_filters)).all()]
+            if media_filters
+            else []
+        )
+
+        policy_ids = (
+            [r[0] for r in db.query(Policy.id).filter(Policy.site_id.in_(site_ids)).all()]
+            if site_ids
+            else []
+        )
+        rule_ids = (
+            [r[0] for r in db.query(Rule.id).filter(Rule.policy_id.in_(policy_ids)).all()]
+            if policy_ids
+            else []
+        )
+
+        finding_filters = []
+        if site_ids:
+            finding_filters.append(Finding.site_id.in_(site_ids))
+        if inspection_ids:
+            finding_filters.append(Finding.inspection_id.in_(inspection_ids))
+        if media_ids:
+            finding_filters.append(Finding.media_id.in_(media_ids))
+        if rule_ids:
+            finding_filters.append(Finding.rule_id.in_(rule_ids))
+        finding_ids = (
+            [r[0] for r in db.query(Finding.id).filter(or_(*finding_filters)).all()]
+            if finding_filters
+            else []
+        )
+
+        chat_filters = []
+        if site_ids:
+            chat_filters.append(ChatSession.site_id.in_(site_ids))
+        if user_ids:
+            chat_filters.append(ChatSession.user_id.in_(user_ids))
+        chat_session_ids = (
+            [r[0] for r in db.query(ChatSession.id).filter(or_(*chat_filters)).all()]
+            if chat_filters
+            else []
+        )
+
+        run_filters = []
+        if user_ids:
+            run_filters.append(AgentRun.user_id.in_(user_ids))
+        if chat_session_ids:
+            run_filters.append(AgentRun.session_id.in_(chat_session_ids))
+        agent_run_ids = (
+            [r[0] for r in db.query(AgentRun.id).filter(or_(*run_filters)).all()]
+            if run_filters
+            else []
+        )
+
+        ocr_filters = []
+        if site_ids:
+            ocr_filters.append(SiteTextReport.site_id.in_([str(s) for s in site_ids]))
+        if inspection_ids:
+            ocr_filters.append(SiteTextReport.inspection_id.in_([str(i) for i in inspection_ids]))
+        if ocr_filters:
+            ocr_report_ids = [
+                r[0] for r in db.query(SiteTextReport.report_id).filter(or_(*ocr_filters)).all()
+            ]
+            if ocr_report_ids:
+                db.query(SiteTextReviewQueue).filter(
+                    SiteTextReviewQueue.report_id.in_(ocr_report_ids)
+                ).delete(synchronize_session=False)
+                db.query(SiteTextComplianceCheck).filter(
+                    SiteTextComplianceCheck.report_id.in_(ocr_report_ids)
+                ).delete(synchronize_session=False)
+                db.query(SiteTextGenAIContext).filter(
+                    SiteTextGenAIContext.report_id.in_(ocr_report_ids)
+                ).delete(synchronize_session=False)
+                db.query(SiteTextEntity).filter(
+                    SiteTextEntity.report_id.in_(ocr_report_ids)
+                ).delete(synchronize_session=False)
+                db.query(SiteTextReport).filter(
+                    SiteTextReport.report_id.in_(ocr_report_ids)
+                ).delete(synchronize_session=False)
+
+        ticket_filters = []
+        if site_ids:
+            ticket_filters.append(Ticket.site_id.in_(site_ids))
+        if inspection_ids:
+            ticket_filters.append(Ticket.inspection_id.in_(inspection_ids))
+        if finding_ids:
+            ticket_filters.append(Ticket.finding_id.in_(finding_ids))
+        if user_ids:
+            ticket_filters.extend([
+                Ticket.created_by.in_(user_ids),
+                Ticket.assigned_to.in_(user_ids),
+                Ticket.approved_by.in_(user_ids),
+            ])
+        if ticket_filters:
+            db.query(Ticket).filter(or_(*ticket_filters)).delete(synchronize_session=False)
+
+        review_filters = []
+        if site_ids:
+            review_filters.append(Review.site_id.in_(site_ids))
+        if inspection_ids:
+            review_filters.append(Review.inspection_id.in_(inspection_ids))
+        if user_ids:
+            review_filters.append(Review.reviewer_id.in_(user_ids))
+        if review_filters:
+            db.query(Review).filter(or_(*review_filters)).delete(synchronize_session=False)
+
+        if agent_run_ids:
+            db.query(AgentToolCall).filter(
+                AgentToolCall.agent_run_id.in_(agent_run_ids)
+            ).delete(synchronize_session=False)
+            db.query(AgentRun).filter(AgentRun.id.in_(agent_run_ids)).delete(
+                synchronize_session=False
+            )
+
+        msg_filters = []
+        if chat_session_ids:
+            msg_filters.append(ChatMessage.session_id.in_(chat_session_ids))
+        if site_ids:
+            msg_filters.append(ChatMessage.site_id.in_(site_ids))
+        if user_ids:
+            msg_filters.append(ChatMessage.user_id.in_(user_ids))
+        if media_ids:
+            msg_filters.append(ChatMessage.attached_media_id.in_(media_ids))
+        if msg_filters:
+            db.query(ChatMessage).filter(or_(*msg_filters)).delete(synchronize_session=False)
+        if chat_session_ids:
+            db.query(ChatSession).filter(ChatSession.id.in_(chat_session_ids)).delete(
+                synchronize_session=False
+            )
+
+        if finding_ids:
+            db.query(Finding).filter(Finding.id.in_(finding_ids)).delete(synchronize_session=False)
+
+        for cv_model in (ObstacleClassification, Detection, TrackingResult):
+            f = ([cv_model.media_id.in_(media_ids)] if media_ids else []) + (
+                [cv_model.site_id.in_(site_ids)] if site_ids else []
+            )
+            if cv_model is ObstacleClassification and inspection_ids:
+                f.append(ObstacleClassification.inspection_id.in_(inspection_ids))
+            if f:
+                db.query(cv_model).filter(or_(*f)).delete(synchronize_session=False)
+
+        ext_filters = []
+        if media_ids:
+            ext_filters.append(Extraction.media_id.in_(media_ids))
+        if user_ids:
+            ext_filters.append(Extraction.reviewed_by.in_(user_ids))
+        if ext_filters:
+            db.query(Extraction).filter(or_(*ext_filters)).delete(synchronize_session=False)
+
+        if site_ids:
+            db.query(ZoneConfig).filter(ZoneConfig.site_id.in_(site_ids)).delete(
+                synchronize_session=False
+            )
+        if rule_ids:
+            db.query(Rule).filter(Rule.id.in_(rule_ids)).delete(synchronize_session=False)
+        if policy_ids:
+            db.query(PolicyChunk).filter(PolicyChunk.policy_id.in_(policy_ids)).delete(
+                synchronize_session=False
+            )
+            db.query(Policy).filter(Policy.id.in_(policy_ids)).delete(synchronize_session=False)
+
+        if inspection_ids:
+            db.query(Job).filter(Job.inspection_id.in_(inspection_ids)).delete(
+                synchronize_session=False
+            )
+        if media_ids:
+            db.query(Media).filter(Media.id.in_(media_ids)).delete(synchronize_session=False)
+        if inspection_ids:
+            db.query(Inspection).filter(Inspection.id.in_(inspection_ids)).delete(
+                synchronize_session=False
+            )
+
+        report_filters = []
+        if site_ids:
+            report_filters.append(Report.site_id.in_(site_ids))
+        if inspection_ids:
+            report_filters.append(Report.inspection_id.in_(inspection_ids))
+        if user_ids:
+            report_filters.append(Report.generated_by.in_(user_ids))
+        if report_filters:
+            db.query(Report).filter(or_(*report_filters)).delete(synchronize_session=False)
+
+        if user_ids:
+            db.query(Notification).filter(Notification.user_id.in_(user_ids)).delete(
+                synchronize_session=False
+            )
+            db.query(AccountSetupToken).filter(AccountSetupToken.user_id.in_(user_ids)).delete(
+                synchronize_session=False
+            )
+            db.query(RefreshToken).filter(RefreshToken.user_id.in_(user_ids)).delete(
+                synchronize_session=False
+            )
+
+        audit_filters = [and_(AuditLog.entity_type == "company", AuditLog.entity_id == company.id)]
+        if user_ids:
+            audit_filters.append(AuditLog.user_id.in_(user_ids))
+        if site_ids:
+            audit_filters.append(AuditLog.entity_id.in_(site_ids))
+        db.query(AuditLog).filter(or_(*audit_filters)).delete(synchronize_session=False)
+
+        mem_filters = []
+        if site_ids:
+            mem_filters.append(SiteMembership.site_id.in_(site_ids))
+        if user_ids:
+            mem_filters.append(SiteMembership.user_id.in_(user_ids))
+        if mem_filters:
+            db.query(SiteMembership).filter(or_(*mem_filters)).delete(synchronize_session=False)
+
+        req_filters = []
+        if company_name:
+            req_filters.append(
+                func.lower(PlatformCompanyRequest.company_name) == company_name.lower()
+            )
+        if contact_email:
+            req_filters.append(
+                func.lower(PlatformCompanyRequest.contact_email) == contact_email
+            )
+        if req_filters:
+            db.query(PlatformCompanyRequest).filter(or_(*req_filters)).delete(
+                synchronize_session=False
+            )
+
+        if site_ids:
+            db.query(Site).filter(Site.id.in_(site_ids)).delete(synchronize_session=False)
+        if user_ids:
+            db.query(User).filter(User.id.in_(user_ids)).delete(synchronize_session=False)
+
+        db.delete(company)
 
         cls._record_audit(
             db,
             category="companies",
-            action="company_reactivated" if next_active else "company_deactivated",
+            action="company_deleted",
             actor=actor,
             target_type="Company",
-            target_id=str(company.id),
-            target_name=company.name,
+            target_id=str(company_id),
+            target_name=company_name,
             entity_type="company",
-            entity_uuid=company.id,
-            details={"previousStatus": prev_status, "status": status_str},
+            entity_uuid=company_id,
+            details={
+                "code": company_code,
+                "sitesDeleted": len(site_ids),
+                "usersDeleted": len(user_ids),
+            },
         )
         db.commit()
-        db.refresh(company)
-        site_count = cls._site_counts_by_company(db).get(company.id, (0, 0))[0]
-        return _to_company_response(company, site_count)
+        return {
+            "deleted": True,
+            "id": str(company_id),
+            "sitesDeleted": len(site_ids),
+            "usersDeleted": len(user_ids),
+        }
 
     # ------------------------------------------------------------------
     # Invitations (persisted via AccountSetupToken)
@@ -1061,7 +1632,6 @@ class PlatformService:
             role="super_admin",
             supervision=None,
             password_hash=hash_password(payload.password),
-            is_active=True,
         )
         db.add(new_admin)
         db.flush()
@@ -1152,19 +1722,23 @@ class PlatformService:
                 raise ForbiddenError(message="The platform owner cannot be deactivated.")
             active_others = (
                 db.query(User)
-                .filter(User.role == "super_admin", User.is_active.is_(True), User.id != admin_id)
+                .filter(User.role == "super_admin", User.password_hash.isnot(None), User.id != admin_id)
                 .count()
             )
             if active_others == 0:
                 raise BadRequestError(
                     message="The last active platform administrator cannot be deactivated."
                 )
+            target.password_hash = None
             db.query(RefreshToken).filter(
                 RefreshToken.user_id == target.id,
                 RefreshToken.revoked.is_(False),
             ).update({"revoked": True})
+        elif not target.password_hash:
+            raise BadRequestError(
+                message="Assign a replacement password in Edit Administrator before reactivating this account."
+            )
 
-        target.is_active = is_active
         cls._record_audit(
             db,
             category="super_admins",
@@ -1180,6 +1754,59 @@ class PlatformService:
         db.commit()
         db.refresh(target)
         return _to_admin_summary(target, db=db)
+
+    @classmethod
+    def delete_super_admin(
+        cls, db: Session, admin_id: uuid.UUID, actor: User
+    ) -> Dict[str, Any]:
+        cls._ensure_ready(db)
+        target = db.query(User).filter(User.id == admin_id, User.role == "super_admin").first()
+        if not target:
+            raise NotFoundError(message="Platform administrator not found.")
+
+        owner_id = _resolve_owner_user_id(db)
+        if owner_id is not None and target.id == owner_id:
+            raise ForbiddenError(message="The platform owner cannot be deleted.")
+        if target.id == actor.id:
+            raise ForbiddenError(message="You cannot delete your own active Super Admin account.")
+
+        if target.is_valid:
+            active_count = (
+                db.query(User)
+                .filter(User.role == "super_admin", User.is_valid.is_(True))
+                .count()
+            )
+            if active_count <= 1:
+                raise ForbiddenError(
+                    message="At least one active platform administrator is required."
+                )
+
+        target_name = target.name
+        target_email = target.email
+        db.query(RefreshToken).filter(RefreshToken.user_id == target.id).delete(
+            synchronize_session=False
+        )
+        db.query(AccountSetupToken).filter(AccountSetupToken.user_id == target.id).delete(
+            synchronize_session=False
+        )
+        db.query(AuditLog).filter(AuditLog.user_id == target.id).update(
+            {AuditLog.user_id: None}, synchronize_session=False
+        )
+        cls._record_audit(
+            db,
+            category="super_admins",
+            action="administrator_deleted",
+            actor=actor,
+            target_type="Platform Administrator",
+            target_id=str(target.id),
+            target_name=target_name,
+            entity_type="super_admin",
+            entity_uuid=target.id,
+            details={"email": target_email},
+        )
+        db.delete(target)
+        db.commit()
+        return {"deleted": True, "id": str(admin_id)}
 
     # ------------------------------------------------------------------
     # Platform Settings & Admin Organization Settings Sync
@@ -1411,6 +2038,7 @@ class PlatformService:
             admin=_to_admin_summary(actor, db=db),
             settings=cls.get_platform_settings(db),
             companies=cls.list_companies(db),
+            adminUsers=cls.list_company_admin_candidates(db),
             requests=cls.list_requests(db),
             invitations=cls.list_invitations(db),
             administrators=cls.list_super_admins(db),

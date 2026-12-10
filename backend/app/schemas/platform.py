@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 import uuid
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
 
 class PlatformAdminSummary(BaseModel):
@@ -50,42 +50,80 @@ class PlatformPublicConfigResponse(BaseModel):
     dashboardDensity: Literal["Comfortable", "Compact"] = "Comfortable"
 
 
+class PlatformAdminCandidate(BaseModel):
+    id: str
+    serialNo: Optional[int] = None
+    firstName: Optional[str] = None
+    lastName: Optional[str] = None
+    name: str
+    email: str
+    country: Optional[str] = None
+    state: Optional[str] = None
+    city: Optional[str] = None
+    pincode: Optional[str] = None
+    companyId: Optional[str] = None
+    companyName: Optional[str] = None
+
+
 class PlatformCompanyCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=255)
     code: str = Field(..., min_length=1, max_length=50)
-    contactPerson: str = Field(..., min_length=1, max_length=255)
-    contactEmail: EmailStr
-    contactPhone: Optional[str] = Field(default=None, max_length=100)
-    address: Optional[str] = Field(default=None, max_length=500)
+    userId: Optional[uuid.UUID] = Field(
+        default=None, description="Existing company admin user_id to link and mirror"
+    )
+    contactPerson: Optional[str] = Field(default=None, max_length=255)
+    contactEmail: Optional[EmailStr] = None
+    country: Optional[str] = Field(default=None, max_length=100)
+    state: Optional[str] = Field(default=None, max_length=100)
+    city: Optional[str] = Field(default=None, max_length=100)
+    pincode: Optional[str] = Field(default=None, max_length=20)
     industry: str = Field(default="warehouse", max_length=100)
+    password: Optional[str] = Field(default=None, min_length=6, max_length=128)
+
+    @model_validator(mode="after")
+    def _validate_contact_or_admin(self) -> "PlatformCompanyCreate":
+        if self.userId is None:
+            if not (self.contactPerson or "").strip():
+                raise ValueError("Either select an existing Admin (userId) or provide contactPerson.")
+            if not self.contactEmail:
+                raise ValueError("Either select an existing Admin (userId) or provide contactEmail.")
+        return self
 
 
 class PlatformCompanyUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=255)
     code: Optional[str] = Field(default=None, min_length=1, max_length=50)
+    userId: Optional[uuid.UUID] = None
     contactPerson: Optional[str] = Field(default=None, min_length=1, max_length=255)
     contactEmail: Optional[EmailStr] = None
-    contactPhone: Optional[str] = Field(default=None, max_length=100)
-    address: Optional[str] = Field(default=None, max_length=500)
+    country: Optional[str] = Field(default=None, max_length=100)
+    state: Optional[str] = Field(default=None, max_length=100)
+    city: Optional[str] = Field(default=None, max_length=100)
+    pincode: Optional[str] = Field(default=None, max_length=20)
     industry: Optional[str] = Field(default=None, max_length=100)
-
-
-class PlatformCompanyStatusUpdate(BaseModel):
-    status: Literal["Active", "Inactive"]
+    password: Optional[str] = Field(default=None, min_length=6, max_length=128)
 
 
 class PlatformCompanyResponse(BaseModel):
     id: str
+    companyId: Optional[str] = None
+    serialNo: Optional[int] = None
     name: str
     code: str
     contactPerson: str
     contactEmail: str
-    contactPhone: Optional[str] = None
-    address: Optional[str] = None
+    country: Optional[str] = None
+    state: Optional[str] = None
+    city: Optional[str] = None
+    pincode: Optional[str] = None
+    userId: Optional[str] = None
     industry: str = "warehouse"
-    status: Literal["Active", "Inactive"]
     createdDate: str
     siteCount: int = 0
+    emailDeliveryStatus: Optional[Literal["sent", "failed", "skipped"]] = None
+    emailDeliveryRecipient: Optional[str] = None
+    emailDeliveryMessage: Optional[str] = None
+    emailDeliveryError: Optional[str] = None
 
 
 class PlatformInvitationItemResponse(BaseModel):
@@ -172,6 +210,7 @@ class PlatformBootstrapResponse(BaseModel):
     admin: PlatformAdminSummary
     settings: PlatformSettingsPayload
     companies: List[PlatformCompanyResponse]
+    adminUsers: List[PlatformAdminCandidate] = Field(default_factory=list)
     requests: List[PlatformCompanyRequestResponse]
     invitations: List[PlatformInvitationItemResponse]
     administrators: List[PlatformAdminSummary]

@@ -359,10 +359,26 @@ export function mapBackendUserToRecord(
   }
 }
 
+const AUTH_ONBOARDING_KEY = 'sitesense_auth_onboarding'
+
+export function isOnboardingPending(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.sessionStorage.getItem(AUTH_ONBOARDING_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function clearOnboardingPending(): void {
+  try {
+    if (typeof window !== 'undefined') window.sessionStorage.removeItem(AUTH_ONBOARDING_KEY)
+  } catch {}
+}
+
 export async function loginApi(
   identifier: string,
   password: string,
-): Promise<{ user: DemoUser; token: string }> {
+): Promise<{ user: DemoUser; token: string; requiresOnboarding: boolean }> {
   const payload = {
     email: identifier.trim(),
     password: password.trim(),
@@ -372,15 +388,51 @@ export async function loginApi(
     token: string
     access_token: string
     refresh_token: string
-    user: BackendUserRecord
+    requires_onboarding?: boolean
+    user: BackendUserRecord & { requires_onboarding?: boolean }
   }>('/auth/login', {
     method: 'POST',
     body: JSON.stringify(payload),
   })
 
   const mappedUser = mapBackendUserToRecord(data.user)
+  const requiresOnboarding = Boolean(data.requires_onboarding ?? data.user?.requires_onboarding)
 
   setStoredSession(data.access_token || data.token, data.refresh_token, mappedUser)
+  try {
+    if (typeof window !== 'undefined') {
+      if (requiresOnboarding) window.sessionStorage.setItem(AUTH_ONBOARDING_KEY, '1')
+      else window.sessionStorage.removeItem(AUTH_ONBOARDING_KEY)
+    }
+  } catch {}
+
+  return { user: mappedUser, token: data.access_token || data.token, requiresOnboarding }
+}
+
+export async function firstLoginSetupApi(payload: {
+  new_password: string
+  first_name?: string
+  last_name?: string
+  gender: string
+  country: string
+  state: string
+  city: string
+  pincode: string
+  address?: string
+}): Promise<{ user: DemoUser; token: string }> {
+  const data = await apiFetch<{
+    token: string
+    access_token: string
+    refresh_token: string
+    user: BackendUserRecord
+  }>('/auth/first-login-setup', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+
+  const mappedUser = mapBackendUserToRecord(data.user)
+  setStoredSession(data.access_token || data.token, data.refresh_token, mappedUser)
+  clearOnboardingPending()
   return { user: mappedUser, token: data.access_token || data.token }
 }
 
@@ -390,6 +442,7 @@ export async function logoutApi(): Promise<void> {
   } catch {
     // Ignore backend failure on logout
   } finally {
+    clearOnboardingPending()
     clearStoredSession()
   }
 }
@@ -412,12 +465,29 @@ export interface ApiSite {
   id: string
   name: string
   type: string
-  location: string
+  location?: string
+  city?: string | null
+  state?: string | null
+  country?: string | null
+  pincode?: string | null
   active: boolean
   company_id?: string | null
   company_name?: string | null
   user_id?: string | null
   total_inspections?: number
+}
+
+export interface ApiCompany {
+  id: string
+  serial_no?: number | null
+  name: string
+  code: string
+  industry: string
+}
+
+export async function getCompaniesApi(): Promise<ApiCompany[]> {
+  const data = await apiFetch<any>('/sites/companies')
+  return Array.isArray(data) ? data : (data?.items || [])
 }
 
 export async function getSitesApi(): Promise<DemoSite[]> {
@@ -426,9 +496,9 @@ export async function getSitesApi(): Promise<DemoSite[]> {
   return list.map(s => ({
     id: s.id,
     name: s.name,
-    region: s.location || '',
+    region: s.location || [s.city, s.state, s.country].filter(Boolean).join(', '),
     type: s.type,
-    location: s.location,
+    location: s.location || [s.city, s.state, s.country].filter(Boolean).join(', ') || 'Operational Zone',
     active: s.active,
     companyId: s.company_id ?? null,
     companyName: s.company_name ?? null,
@@ -439,20 +509,37 @@ export async function getSitesApi(): Promise<DemoSite[]> {
 export async function createSiteApi(payload: {
   name: string
   type: string
-  location: string
+  location?: string
+  city?: string | null
+  state?: string | null
+  country?: string | null
+  pincode?: string | null
+  company_id?: string | null
+  user_id?: string | null
   active?: boolean
+  is_active?: boolean
 }): Promise<DemoSite> {
+  const computedLocation =
+    payload.location?.trim() ||
+    [payload.city, payload.state, payload.country].filter(Boolean).join(', ') ||
+    'Operational Zone'
   const s = await apiFetch<ApiSite>('/sites', {
     method: 'POST',
-    body: JSON.stringify(payload),
+    body: JSON.stringify({
+      ...payload,
+      location: computedLocation,
+    }),
   })
   return {
     id: s.id,
     name: s.name,
-    region: s.location || '',
+    region: s.location || [s.city, s.state, s.country].filter(Boolean).join(', '),
     type: s.type,
-    location: s.location,
+    location: s.location || computedLocation,
     active: s.active,
+    companyId: s.company_id ?? null,
+    companyName: s.company_name ?? null,
+    userId: s.user_id ?? null,
   }
 }
 
@@ -1247,14 +1334,18 @@ export async function createAdminUserApi(input: CreateAdminUserInput): Promise<B
   if (input.country !== undefined) bodyPayload.country = input.country
   if (input.pincode !== undefined) bodyPayload.pincode = input.pincode
 
-  return await apiFetch<BackendUserRecord>('/admin/users', {
+  const actorRole = getStoredAuthUser()?.role
+  const endpoint = actorRole === 'manager' ? '/admin/team' : '/admin/users'
+  return await apiFetch<BackendUserRecord>(endpoint, {
     method: 'POST',
     body: JSON.stringify(bodyPayload),
   })
 }
 
 export async function getAdminUsersApi(limit = 100): Promise<BackendUserRecord[]> {
-  const data = await apiFetch<any>(`/admin/users?limit=${limit}`)
+  const actorRole = getStoredAuthUser()?.role
+  const endpoint = actorRole === 'manager' ? `/admin/team?limit=${limit}` : `/admin/users?limit=${limit}`
+  const data = await apiFetch<any>(endpoint)
   return Array.isArray(data) ? data : (data?.items || [])
 }
 
@@ -1517,7 +1608,9 @@ export async function updateAdminUserApi(
     normalizedPayload.role = toBackendRole(payload.role as any)
   }
 
-  return await apiFetch<BackendUserRecord>(`/admin/users/${userId}`, {
+  const actorRole = getStoredAuthUser()?.role
+  const endpoint = actorRole === 'manager' ? `/admin/team/${userId}` : `/admin/users/${userId}`
+  return await apiFetch<BackendUserRecord>(endpoint, {
     method: 'PATCH',
     body: JSON.stringify(normalizedPayload),
   })
@@ -1837,14 +1930,18 @@ export async function getAdminAuditLogsApi(params?: {
 
 export interface BackendAdminCompany {
   id: string
+  company_id?: string | null
+  serial_no?: number | null
   name: string
   code: string
   industry: string
   contact_person?: string | null
   contact_email?: string | null
-  contact_phone?: string | null
-  address?: string | null
-  is_active: boolean
+  country?: string | null
+  state?: string | null
+  city?: string | null
+  pincode?: string | null
+  user_id?: string | null
   site_count: number
   active_site_count: number
   created_at?: string | null
@@ -1969,13 +2066,22 @@ export async function getPlatformBootstrapApi(): Promise<any> {
   return await apiFetch<any>('/platform/bootstrap')
 }
 
+export async function listPlatformAdminCandidatesApi(): Promise<any[]> {
+  const data = await apiFetch<any[]>('/platform/admin-users')
+  return Array.isArray(data) ? data : []
+}
+
 export async function createPlatformCompanyApi(payload: {
   name: string
   code: string
-  contactPerson: string
-  contactEmail: string
-  contactPhone?: string
-  address?: string
+  userId?: string | null
+  contactPerson?: string
+  contactEmail?: string
+  country?: string
+  state?: string
+  city?: string
+  pincode?: string
+  password?: string
 }): Promise<any> {
   return await apiFetch<any>('/platform/companies', {
     method: 'POST',
@@ -1988,10 +2094,14 @@ export async function updatePlatformCompanyApi(
   payload: {
     name?: string
     code?: string
+    userId?: string | null
     contactPerson?: string
     contactEmail?: string
-    contactPhone?: string
-    address?: string
+    country?: string
+    state?: string
+    city?: string
+    pincode?: string
+    password?: string
   },
 ): Promise<any> {
   return await apiFetch<any>(`/platform/companies/${encodeURIComponent(companyId)}`, {
@@ -2000,13 +2110,9 @@ export async function updatePlatformCompanyApi(
   })
 }
 
-export async function updatePlatformCompanyStatusApi(
-  companyId: string,
-  status: 'Active' | 'Inactive',
-): Promise<any> {
-  return await apiFetch<any>(`/platform/companies/${encodeURIComponent(companyId)}/status`, {
-    method: 'POST',
-    body: JSON.stringify({ status }),
+export async function deletePlatformCompanyApi(companyId: string): Promise<void> {
+  await apiFetch<void>(`/platform/companies/${encodeURIComponent(companyId)}`, {
+    method: 'DELETE',
   })
 }
 
@@ -2067,6 +2173,12 @@ export async function updatePlatformSuperAdminStatusApi(
   return await apiFetch<any>(`/platform/super-admins/${encodeURIComponent(adminId)}/status`, {
     method: 'POST',
     body: JSON.stringify({ isActive }),
+  })
+}
+
+export async function deletePlatformSuperAdminApi(adminId: string): Promise<void> {
+  await apiFetch<void>(`/platform/super-admins/${encodeURIComponent(adminId)}`, {
+    method: 'DELETE',
   })
 }
 

@@ -41,6 +41,7 @@ export const ROLE_CONFIGS: RoleConfig[] = [
         description: 'Oversee assigned sites, managers and teams.',
         navigation: [
             'Overview',
+            'Team',
             'Inspections',
             'Upload',
             'Policies & Knowledge',
@@ -59,6 +60,7 @@ export const ROLE_CONFIGS: RoleConfig[] = [
         description: 'Manage assigned employees and operations.',
         navigation: [
             'Overview',
+            'Team',
             'Inspections',
             'Upload',
             'Policies & Knowledge',

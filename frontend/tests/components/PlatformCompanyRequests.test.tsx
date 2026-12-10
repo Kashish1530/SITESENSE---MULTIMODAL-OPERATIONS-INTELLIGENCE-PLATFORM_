@@ -13,7 +13,7 @@ import type { NewPlatformAuditEvent } from '../../src/data/platformAuditLogs'
 
 const FIXED_NOW = new Date('2026-04-10T12:00:00.000Z')
 const fixedNow = () => new Date(FIXED_NOW)
-const actor = { id: 'PLATFORM-ADMIN-001', name: 'Morgan Ellis', email: 'platform-admin@sitesense.demo', role: 'super_admin' as const, isActive: true, isOwner: true }
+const actor = { id: 'PLATFORM-ADMIN-001', name: 'Owner Admin', email: 'owner@platform.demo', role: 'super_admin' as const, isActive: true, isOwner: true }
 const recordedEvents: NewPlatformAuditEvent[] = []
 
 function Harness() {

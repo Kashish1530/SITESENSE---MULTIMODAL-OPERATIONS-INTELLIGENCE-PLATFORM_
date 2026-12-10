@@ -1,17 +1,34 @@
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import uuid
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, joinedload
 from app.api.deps import verify_site_access
 from app.core.exceptions import ConflictError, NotFoundError
 from app.models.inspections_media import Inspection
 from app.models.computer_vision import ZoneConfig
-from app.models.users_sites import Site, SiteMembership, User
+from app.models.users_sites import Company, Site, SiteMembership, User
 from app.schemas.sites import SiteCreate, SiteDetailResponse, SiteResponse, SiteUpdate
 
 
 class SiteService:
     """Service encapsulating database queries for Sites."""
+
+    @staticmethod
+    def _resolve_user_company_id(db: Session, user: Optional[User]) -> Optional[uuid.UUID]:
+        if user is None or (user.role or "").strip().lower() == "super_admin":
+            return None
+        if getattr(user, "company_id", None) is not None:
+            return user.company_id
+        comp_name = (getattr(user, "company_name", None) or "").strip()
+        if comp_name:
+            row = (
+                db.query(Company.id)
+                .filter(func.lower(Company.name) == comp_name.lower())
+                .first()
+            )
+            if row:
+                return row[0]
+        return None
 
     @classmethod
     def list_sites(
@@ -23,18 +40,31 @@ class SiteService:
         offset: int = 0,
         active_only: bool = True,
     ) -> Tuple[List[SiteResponse], int]:
-        """List sites available to the user based on RBAC clearance."""
+        """List sites available to the user based on company ownership and RBAC clearance."""
         query = db.query(Site).options(joinedload(Site.company))
         if active_only:
             query = query.filter(Site.active.is_(True))
 
         user_role = (current_user.role or "").lower()
-        # Field and Reviewer users are filtered to sites via SiteMembership
-        if user_role not in ("admin", "manager"):
+        company_id = cls._resolve_user_company_id(db, current_user)
+
+        if user_role in ("admin", "manager"):
+            if company_id is not None:
+                query = query.filter(Site.company_id == company_id)
+            else:
+                member_site_subquery = db.query(SiteMembership.site_id).filter(
+                    SiteMembership.user_id == current_user.id
+                )
+                query = query.filter(
+                    or_(Site.user_id == current_user.id, Site.id.in_(member_site_subquery))
+                )
+        else:
             member_site_subquery = db.query(SiteMembership.site_id).filter(
                 SiteMembership.user_id == current_user.id
             )
             query = query.filter(Site.id.in_(member_site_subquery))
+            if company_id is not None:
+                query = query.filter(Site.company_id == company_id)
 
         total = query.count()
         sites = query.order_by(Site.name).offset(offset).limit(limit).all()
@@ -68,30 +98,91 @@ class SiteService:
         )
 
     @classmethod
+    def list_companies(
+        cls, db: Session, current_user: Optional[User] = None
+    ) -> List[Dict[str, Any]]:
+        """List parent companies visible to the authenticated user."""
+        query = db.query(Company)
+        company_id = cls._resolve_user_company_id(db, current_user)
+        if company_id is not None:
+            query = query.filter(Company.id == company_id)
+        rows = query.order_by(
+            Company.serial_no.asc().nulls_last(), Company.name.asc()
+        ).all()
+        return [
+            {
+                "id": str(c.id),
+                "serial_no": c.serial_no,
+                "name": c.name,
+                "code": c.code,
+                "industry": c.industry,
+            }
+            for c in rows
+        ]
+
+    @classmethod
     def create_site(
         cls,
         db: Session,
         payload: SiteCreate,
         actor_user_id: Optional[uuid.UUID] = None,
+        actor_user: Optional[User] = None,
     ) -> SiteResponse:
-        """Create a new physical site (Admin only)."""
+        """Create a new physical site (Admin only), scoped to the admin's company."""
         existing = db.query(Site).filter(Site.name == payload.name.strip()).first()
         if existing:
             raise ConflictError(message=f"Site with name '{payload.name}' already exists.")
 
+        resolved_actor = actor_user
+        if resolved_actor is None and actor_user_id is not None:
+            resolved_actor = db.query(User).filter(User.id == actor_user_id).first()
+
+        actor_company_id = cls._resolve_user_company_id(db, resolved_actor)
+        effective_company_id = actor_company_id if actor_company_id is not None else payload.company_id
+        effective_user_id = (
+            resolved_actor.id
+            if resolved_actor is not None
+            and (payload.user_id is None or (resolved_actor.role or "").lower() == "admin")
+            else payload.user_id
+        )
+
+        if effective_company_id is not None:
+            company = db.query(Company).filter(Company.id == effective_company_id).first()
+            if not company:
+                raise NotFoundError(message=f"Company '{effective_company_id}' not found.")
+
+        if effective_user_id is not None:
+            assigned_user = db.query(User).filter(User.id == effective_user_id).first()
+            if not assigned_user:
+                raise NotFoundError(message=f"User '{effective_user_id}' not found.")
+
+        city_val = (payload.city or "").strip() or (
+            (payload.location or "").strip()
+            if payload.location and payload.location != "Operational Zone"
+            else ""
+        )
+        state_val = (payload.state or "").strip() or None
+        country_val = (payload.country or "").strip() or None
+        pincode_val = (payload.pincode or "").strip() or None
+        active_val = bool(payload.active and payload.is_active)
+
         site = Site(
             name=payload.name.strip(),
             type=payload.type.strip(),
-            location=(payload.location or "Operational Zone").strip(),
-            company_id=payload.company_id,
-            user_id=payload.user_id,
-            active=payload.active,
+            city=city_val[:100] if city_val else None,
+            state=state_val[:100] if state_val else None,
+            country=country_val[:100] if country_val else None,
+            pincode=pincode_val[:20] if pincode_val else None,
+            company_id=effective_company_id,
+            user_id=effective_user_id,
+            active=active_val,
             metadata_json=payload.metadata_json,
         )
         db.add(site)
         db.flush()
 
-        # Link company-level admins automatically via SiteMembership
+        # Link company-level admins and assigned lead without duplicate SiteMembership rows
+        added_member_ids: set[uuid.UUID] = set()
         if site.company_id is not None:
             company_admins = (
                 db.query(User)
@@ -99,8 +190,10 @@ class SiteService:
                 .all()
             )
             for adm in company_admins:
-                db.add(SiteMembership(user_id=adm.id, site_id=site.id))
-        if site.user_id is not None:
+                if adm.id not in added_member_ids:
+                    db.add(SiteMembership(user_id=adm.id, site_id=site.id))
+                    added_member_ids.add(adm.id)
+        if site.user_id is not None and site.user_id not in added_member_ids:
             has_lead = (
                 db.query(SiteMembership)
                 .filter(SiteMembership.user_id == site.user_id, SiteMembership.site_id == site.id)
@@ -108,6 +201,7 @@ class SiteService:
             )
             if not has_lead:
                 db.add(SiteMembership(user_id=site.user_id, site_id=site.id))
+                added_member_ids.add(site.user_id)
         from app.services.audit_service import AuditService
 
         AuditService.record_event(
@@ -119,7 +213,12 @@ class SiteService:
             details={
                 "name": site.name,
                 "type": site.type,
-                "location": site.location,
+                "city": site.city,
+                "state": site.state,
+                "country": site.country,
+                "pincode": site.pincode,
+                "company_id": str(site.company_id) if site.company_id else None,
+                "user_id": str(site.user_id) if site.user_id else None,
                 "active": site.active,
             },
         )
@@ -144,12 +243,24 @@ class SiteService:
             site.name = payload.name.strip()
         if payload.type is not None:
             site.type = payload.type.strip()
-        if payload.location is not None:
+        if payload.city is not None:
+            site.city = payload.city.strip()[:100] or None
+        elif payload.location is not None:
             site.location = payload.location.strip()
+        if payload.state is not None:
+            site.state = payload.state.strip()[:100] or None
+        if payload.country is not None:
+            site.country = payload.country.strip()[:100] or None
+        if payload.pincode is not None:
+            site.pincode = payload.pincode.strip()[:20] or None
         if payload.company_id is not None:
             site.company_id = payload.company_id
+        if payload.user_id is not None:
+            site.user_id = payload.user_id
         if payload.active is not None:
             site.active = payload.active
+        elif payload.is_active is not None:
+            site.active = payload.is_active
         if payload.metadata_json is not None:
             site.metadata_json = payload.metadata_json
 

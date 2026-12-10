@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { PlatformCompanyInput, PlatformCompanyStatus } from '../../data/platformCompanies'
+import type { PlatformAdminCandidate, PlatformCompanyInput } from '../../data/platformCompanies'
 import type { PlatformCompanyRequestStatus, ReminderMilestoneDays } from '../../data/platformCompanyRequests'
 import type { PlatformAdminInput } from '../../data/platformAdmin'
 import type { PlatformAdmin } from '../../data/platformAdmin'
@@ -35,12 +35,13 @@ type PlatformLayoutProps = {
   onLogout: () => void
   isSynced?: boolean
   companies?: PlatformCompany[]
+  adminUsers?: PlatformAdminCandidate[]
   onCompaniesChange?: (companies: PlatformCompany[]) => void
   requests?: PlatformCompanyRequest[]
   onRequestsChange?: (requests: PlatformCompanyRequest[]) => void
   onCreateCompany?: (input: PlatformCompanyInput) => Promise<PlatformCompany>
   onUpdateCompany?: (companyId: string, input: PlatformCompanyInput) => Promise<PlatformCompany>
-  onChangeCompanyStatus?: (company: PlatformCompany, nextStatus: PlatformCompanyStatus) => Promise<PlatformCompany>
+  onDeleteCompany?: (company: PlatformCompany) => Promise<void>
   onRefreshInvitations?: () => Promise<void>
   onTransitionRequest?: (
     request: PlatformCompanyRequest,
@@ -55,6 +56,7 @@ type PlatformLayoutProps = {
   onCreateAdministrator?: (input: PlatformAdminInput) => Promise<PlatformAdminAccount>
   onUpdateAdministrator?: (adminId: string, input: PlatformAdminInput) => Promise<PlatformAdminAccount>
   onChangeAdministratorStatus?: (targetAdmin: PlatformAdminAccount, nextActive: boolean) => Promise<PlatformAdminAccount>
+  onDeleteAdministrator?: (adminId: string) => Promise<void>
 }
 
 function PlatformPlaceholder({ page, platformName }: { page: Exclude<PlatformPage, 'Dashboard'>; platformName: string }) {
@@ -82,18 +84,20 @@ export default function PlatformLayout({
   onLogout,
   isSynced = false,
   companies: controlledCompanies,
+  adminUsers = [],
   onCompaniesChange,
   requests: controlledRequests,
   onRequestsChange,
   onCreateCompany,
   onUpdateCompany,
-  onChangeCompanyStatus,
+  onDeleteCompany,
   onRefreshInvitations,
   onTransitionRequest,
   onRecordReminderRequest,
   onCreateAdministrator,
   onUpdateAdministrator,
   onChangeAdministratorStatus,
+  onDeleteAdministrator,
 }: PlatformLayoutProps) {
   const [activePage, setActivePage] = useState<PlatformPage>('Dashboard')
   const [mobileOpen, setMobileOpen] = useState(false)
@@ -153,6 +157,7 @@ export default function PlatformLayout({
               <PlatformCompanies
                 admin={admin}
                 companies={companies}
+                adminUsers={adminUsers}
                 invitations={invitations}
                 onInvitationsChange={onInvitationsChange}
                 invitationValidityDays={settings.companyAdminInvitationValidityDays}
@@ -163,7 +168,7 @@ export default function PlatformLayout({
                 isSynced={isSynced}
                 onCreateCompany={onCreateCompany}
                 onUpdateCompany={onUpdateCompany}
-                onChangeCompanyStatus={onChangeCompanyStatus}
+                onDeleteCompany={onDeleteCompany}
                 onRefreshInvitations={onRefreshInvitations}
               />
             ) : activePage === 'Company Requests' ? (
@@ -187,6 +192,7 @@ export default function PlatformLayout({
                 onCreateAdministrator={onCreateAdministrator}
                 onUpdateAdministrator={onUpdateAdministrator}
                 onChangeAdministratorStatus={onChangeAdministratorStatus}
+                onDeleteAdministrator={onDeleteAdministrator}
               />
             ) : activePage === 'Audit Logs' ? (
               <PlatformAuditLogs events={auditEvents} dateFormat={settings.dateFormat} isSynced={isSynced} />

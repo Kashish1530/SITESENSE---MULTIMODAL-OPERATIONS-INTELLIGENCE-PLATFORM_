@@ -79,38 +79,54 @@ def test_platform_superadmin_syncs_to_db_and_admin_endpoints(client: TestClient)
         forbidden = client.get("/api/v1/platform/companies", headers=admin_headers)
         assert forbidden.status_code == 403
 
-        # 1. Super Admin creates & updates a company -> persisted in DB + visible on Admin /admin/companies
+        # 1. Super Admin creates & assigns a company to an existing Admin -> user_id & admin details mirrored
+        tenant_admin = session.query(User).filter(User.email == tenant_admin_email).first()
+        assert tenant_admin is not None
+        tenant_admin.first_name = "Tenant"
+        tenant_admin.last_name = "Admin"
+        tenant_admin.country = "United Kingdom"
+        tenant_admin.state = "Greater London"
+        tenant_admin.city = "London"
+        tenant_admin.pincode = "EC2A 4NE"
+        session.commit()
+        session.refresh(tenant_admin)
+
         create_res = client.post(
             "/api/v1/platform/companies",
             headers=sa_headers,
             json={
                 "name": comp_name,
                 "code": comp_code,
-                "contactPerson": "Priya Nair",
+                "userId": str(tenant_admin.id),
+                "contactPerson": "Fallback Ignored Name",
                 "contactEmail": comp_email,
-                "contactPhone": "+1 555 0199",
-                "address": "100 Harbor Rd",
+                "country": "United States",
+                "state": "Washington",
+                "city": "Seattle",
+                "pincode": "98101",
             },
         )
         assert create_res.status_code == 201, create_res.text
         created_company = create_res.json()
+        assert created_company["userId"] == str(tenant_admin.id)
+        assert created_company["contactPerson"] == "Tenant Admin"
+        assert created_company["contactEmail"] == tenant_admin_email
+        assert created_company["country"] == "United Kingdom"
+        assert created_company["state"] == "Greater London"
+        assert created_company["city"] == "London"
+        assert created_company["pincode"] == "EC2A 4NE"
+        assert "contactPhone" not in created_company
+        assert "address" not in created_company
+        assert "status" not in created_company
         company_id = uuid.UUID(created_company["id"])
 
         edit_res = client.patch(
             f"/api/v1/platform/companies/{company_id}",
             headers=sa_headers,
-            json={"contactPerson": "Priya Nair Updated", "address": "200 Harbor Rd"},
+            json={"name": f"{comp_name} Updated", "city": "Bristol"},
         )
-        assert edit_res.status_code == 200
-        assert edit_res.json()["contactPerson"] == "Priya Nair Updated"
-
-        status_res = client.post(
-            f"/api/v1/platform/companies/{company_id}/status",
-            headers=sa_headers,
-            json={"status": "Inactive"},
-        )
-        assert status_res.status_code == 200
-        assert status_res.json()["status"] == "Inactive"
+        assert edit_res.status_code == 200, edit_res.text
+        assert edit_res.json()["name"] == f"{comp_name} Updated"
 
         admin_companies = client.get("/api/v1/admin/companies", headers=admin_headers)
         assert admin_companies.status_code == 200
@@ -118,9 +134,26 @@ def test_platform_superadmin_syncs_to_db_and_admin_endpoints(client: TestClient)
             (c for c in admin_companies.json() if c["id"] == str(company_id)), None
         )
         assert matched_company is not None
-        assert matched_company["name"] == comp_name
-        assert matched_company["contact_person"] == "Priya Nair Updated"
-        assert matched_company["is_active"] is False
+        assert matched_company["name"] == f"{comp_name} Updated"
+        assert matched_company["user_id"] == str(tenant_admin.id)
+        assert matched_company["contact_person"] == "Tenant Admin"
+        assert matched_company["contact_email"] == tenant_admin_email
+        assert "contact_phone" not in matched_company
+        assert "address" not in matched_company
+        assert "is_active" not in matched_company
+
+        # Verify Admin updating their own users record propagates back to linked company
+        patch_admin_res = client.patch(
+            f"/api/v1/admin/users/{tenant_admin.id}",
+            headers=admin_headers,
+            json={"first_name": "Updated", "last_name": "Director", "city": "Manchester"},
+        )
+        assert patch_admin_res.status_code == 200, patch_admin_res.text
+        refreshed_companies = client.get("/api/v1/admin/companies", headers=admin_headers).json()
+        synced_comp = next((c for c in refreshed_companies if c["id"] == str(company_id)), None)
+        assert synced_comp is not None
+        assert synced_comp["contact_person"] == "Updated Director"
+        assert synced_comp["city"] == "Manchester"
 
         # 2. Super Admin issues invitation linked to company -> persisted + visible in invitations & admin audit logs
         inv_res = client.post(
@@ -232,7 +265,6 @@ def test_platform_superadmin_syncs_to_db_and_admin_endpoints(client: TestClient)
         actions = {entry["action"] for entry in admin_logs.json()["items"]}
         assert "company_created" in actions
         assert "company_edited" in actions
-        assert "company_deactivated" in actions
         assert "platform_settings_updated" in actions
         assert "administrator_added" in actions
 

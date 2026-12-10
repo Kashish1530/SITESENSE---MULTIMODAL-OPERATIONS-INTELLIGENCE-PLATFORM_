@@ -92,15 +92,23 @@ def test_every_users_column_crud_auth_site_and_security_link(client: TestClient)
     assert "phone_number" not in user_col_set
     assert "is_valid" not in user_col_set
     assert "token_version" not in user_col_set
+    assert "is_active" not in user_col_set
     assert "address" not in user_col_set
     assert "address_id" not in user_col_set
     assert "site_id" not in user_col_set
     assert {"company_id", "company_name", "country", "state", "city", "pincode"}.issubset(user_col_set)
     assert user_cols[-1] == "company_id"
 
-    comp_cols = {c["name"] for c in insp.get_columns("companies")}
-    assert "company_id" in comp_cols
-    assert "id" not in comp_cols
+    comp_cols = [c["name"] for c in insp.get_columns("companies")]
+    comp_col_set = set(comp_cols)
+    assert "company_id" in comp_col_set
+    assert "id" not in comp_col_set
+    assert "serial_no" in comp_col_set
+    assert "contact_phone" not in comp_col_set
+    assert "address" not in comp_col_set
+    assert "is_active" not in comp_col_set
+    assert {"country", "state", "city", "pincode", "user_id"}.issubset(comp_col_set)
+    assert comp_cols[-1] == "user_id"
 
     db = SessionLocal()
     try:
@@ -321,18 +329,16 @@ def test_every_users_column_crud_auth_site_and_security_link(client: TestClient)
     assert ok_new_pw.status_code == 200
     user_token_2 = ok_new_pw.json()["token"]
 
-    # 7. Test is_active=False revokes token & blocks login, and clearing site_id=None clears SiteMembership
-    deact_res = client.patch(
+    # 7. Verify clearing site_id=None removes SiteMembership cleanly
+    clear_res = client.patch(
         f"/api/v1/admin/users/{uid}",
         headers=admin_hdr,
-        json={"is_active": False, "site_id": None},
+        json={"site_id": None},
     )
-    assert deact_res.status_code == 200
-    assert deact_res.json()["is_active"] is False
-    assert deact_res.json()["site_id"] is None
-    assert deact_res.json()["site_ids"] == []
-    assert client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {user_token_2}"}).status_code == 401
-    assert client.post("/api/v1/auth/login", json={"email": updated_email, "password": "NewStrongPassword!9"}).status_code == 401
+    assert clear_res.status_code == 200
+    assert clear_res.json()["site_id"] is None
+    assert clear_res.json()["site_ids"] == []
+    assert client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {user_token_2}"}).status_code == 200
 
     # 8. Role escalation to super_admin must be rejected
     bad_role_res = client.patch(

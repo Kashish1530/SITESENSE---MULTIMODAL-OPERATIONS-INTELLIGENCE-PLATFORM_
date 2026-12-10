@@ -32,33 +32,80 @@ def list_user_directory(
     role: Optional[str] = Query(None, description="Filter by role (admin, manager, field, reviewer)"),
     limit: int = Query(100, ge=1, le=200),
     offset: int = Query(0, ge=0),
-    _user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[AdminUserResponse]:
-    """Authenticated read-only user directory backed by PostgreSQL."""
+    """Authenticated read-only user directory backed by PostgreSQL, scoped to caller's company."""
     items, total = AdminService.list_users(
-        db, role=role, is_active=True, limit=limit, offset=offset
+        db, role=role, limit=limit, offset=offset, current_user=current_user
     )
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
+
+
+@router.get(
+    "/team",
+    response_model=PaginatedResponse[AdminUserResponse],
+    summary="List Organization Team Users (Manager & Admin)",
+    description="Returns company-scoped users for Manager and Admin team management.",
+)
+def list_team_users(
+    role: Optional[str] = Query(None, description="Filter by role (manager, field, reviewer)"),
+    limit: int = Query(100, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    manager_user: User = Depends(require_manager),
+    db: Session = Depends(get_db),
+) -> PaginatedResponse[AdminUserResponse]:
+    items, total = AdminService.list_users(
+        db, role=role, limit=limit, offset=offset, current_user=manager_user
+    )
+    return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
+
+
+@router.post(
+    "/team",
+    response_model=AdminUserResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create Reviewer or Field Inspector (Manager & Admin)",
+    description="Allows Managers to provision Reviewer or Field Inspector accounts within their company.",
+)
+def create_team_user(
+    payload: AdminUserCreate,
+    manager_user: User = Depends(require_manager),
+    db: Session = Depends(get_db),
+) -> AdminUserResponse:
+    return AdminService.create_user(db, payload, manager_user, enforce_manager_roles=True)
+
+
+@router.patch(
+    "/team/{user_id}",
+    response_model=AdminUserResponse,
+    summary="Update Reviewer or Field Inspector (Manager & Admin)",
+)
+def update_team_user(
+    user_id: uuid.UUID,
+    payload: AdminUserUpdate,
+    manager_user: User = Depends(require_manager),
+    db: Session = Depends(get_db),
+) -> AdminUserResponse:
+    return AdminService.update_user(db, user_id, payload, manager_user)
 
 
 @router.get(
     "/users",
     response_model=PaginatedResponse[AdminUserResponse],
     summary="List All Platform Users (Admin Only)",
-    description="Returns all registered users with their assigned roles, active status, and site memberships.",
+    description="Returns all registered users with their assigned roles, location columns, and site memberships.",
 )
 def list_users(
     role: Optional[str] = Query(None, description="Filter by role (admin, manager, field, reviewer)"),
-    is_active: Optional[bool] = Query(None, description="Filter by active status"),
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
-    _admin: User = Depends(require_admin),
+    admin_user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[AdminUserResponse]:
-    """Admin endpoint to list system users."""
+    """Admin endpoint to list organization users scoped to the admin's company."""
     items, total = AdminService.list_users(
-        db, role=role, is_active=is_active, limit=limit, offset=offset
+        db, role=role, limit=limit, offset=offset, current_user=admin_user
     )
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
 
@@ -87,18 +134,18 @@ def create_user(
 )
 def get_user(
     user_id: uuid.UUID,
-    _admin: User = Depends(require_admin),
+    admin_user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> AdminUserResponse:
     """Admin endpoint to inspect a single system user."""
-    return AdminService.get_user(db, user_id)
+    return AdminService.get_user(db, user_id, current_user=admin_user)
 
 
 @router.patch(
     "/users/{user_id}",
     response_model=AdminUserResponse,
-    summary="Update User Profile, Role, Site, or Status (Admin Only)",
-    description="Updates user attributes (name, email, password, role, supervision, company_id, site_id, site_ids, gender, address, is_active). Automatically syncs site_memberships, normalized addresses, token_version, and audit trail.",
+    summary="Update User Profile, Role, or Sites (Admin Only)",
+    description="Updates user attributes (first_name, last_name, email, password, role, supervision, company_id, site_id, site_ids, gender, country, state, city, pincode). Automatically syncs site_memberships, linked companies, and audit trail.",
 )
 def update_user(
     user_id: uuid.UUID,
@@ -170,11 +217,11 @@ def reconstruct_entity_audit_history(
     description="Aggregates platform metrics (total users, sites, inspections, findings, tickets, and overall pass rate).",
 )
 def get_system_stats(
-    _manager: User = Depends(require_manager),
+    manager_user: User = Depends(require_manager),
     db: Session = Depends(get_db),
 ) -> AdminStatsResponse:
-    """Retrieve platform-wide operational statistics."""
-    return AdminService.get_system_stats(db)
+    """Retrieve platform-wide operational statistics scoped to caller's company."""
+    return AdminService.get_system_stats(db, current_user=manager_user)
 
 
 @router.get(
@@ -191,7 +238,7 @@ def get_management_dashboard(
     site_id: Optional[uuid.UUID] = Query(None, description="Filter dashboard metrics by site UUID"),
     from_date: Optional[str] = Query(None, description="Inclusive start date (YYYY-MM-DD or ISO-8601)"),
     to_date: Optional[str] = Query(None, description="Inclusive end date (YYYY-MM-DD or ISO-8601)"),
-    _manager: User = Depends(require_manager),
+    manager_user: User = Depends(require_manager),
     db: Session = Depends(get_db),
 ) -> ManagementDashboardResponse:
     """Return DB-grounded Management Dashboard metrics for Managers and Admins."""
@@ -200,6 +247,7 @@ def get_management_dashboard(
         site_id=site_id,
         from_date=from_date,
         to_date=to_date,
+        current_user=manager_user,
     )
 
 
@@ -240,13 +288,13 @@ def clear_cache_entries(
     summary="List Registered Companies (Synced from Platform Super Admin)",
 )
 def list_admin_companies(
-    _admin: User = Depends(require_admin),
+    admin_user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> List[AdminCompanyResponse]:
-    """Return all registered organizations managed by Super Admins with site counts."""
+    """Return the authenticated admin's registered organization with site counts."""
     from app.services.platform_service import PlatformService
 
-    return PlatformService.list_admin_companies(db)
+    return PlatformService.list_admin_companies(db, current_user=admin_user)
 
 
 @router.get(

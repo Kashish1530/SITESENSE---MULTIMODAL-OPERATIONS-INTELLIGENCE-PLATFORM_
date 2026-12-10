@@ -33,6 +33,7 @@ class UserSummary(BaseModel):
     is_active: bool = True
     address: Optional[Dict[str, Any]] = None
     last_login_at: Optional[datetime] = None
+    requires_onboarding: bool = False
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -46,6 +47,7 @@ class TokenResponse(BaseModel):
     refresh_token: str = Field(..., description="Long-lived refresh token")
     token_type: str = Field(default="bearer", description="Token type")
     expires_in_minutes: int = Field(..., description="Token lifespan in minutes")
+    requires_onboarding: bool = False
     user: UserSummary = Field(..., description="Authenticated user summary")
 
 
@@ -67,6 +69,19 @@ class ChangePasswordRequest(BaseModel):
     """Payload to change user password."""
     current_password: str = Field(..., description="Current plain password")
     new_password: str = Field(..., min_length=8, description="New password (minimum 8 characters)")
+
+
+class FirstLoginSetupRequest(BaseModel):
+    """Payload for first-time login password reset and user profile completion."""
+    new_password: str = Field(..., min_length=6, max_length=128)
+    first_name: Optional[str] = Field(default=None, max_length=100)
+    last_name: Optional[str] = Field(default=None, max_length=100)
+    gender: str = Field(..., min_length=1, max_length=20)
+    country: str = Field(..., min_length=1, max_length=100)
+    state: str = Field(..., min_length=1, max_length=100)
+    city: str = Field(..., min_length=1, max_length=100)
+    pincode: str = Field(..., min_length=1, max_length=20)
+    address: Optional[str] = Field(default=None, max_length=255)
 
 
 class LogoutResponse(BaseModel):

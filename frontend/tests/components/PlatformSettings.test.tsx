@@ -8,7 +8,7 @@ import {
   getDefaultPlatformSettings,
 } from '../../src/data/platformSettings'
 
-const actor = { id: 'PLATFORM-ADMIN-001', name: 'Morgan Ellis', email: 'platform-admin@sitesense.demo' }
+const actor = { id: 'PLATFORM-ADMIN-001', name: 'Owner Admin', email: 'owner@platform.demo' }
 
 function Harness() {
   const [settings, setSettings] = useState(getDefaultPlatformSettings)

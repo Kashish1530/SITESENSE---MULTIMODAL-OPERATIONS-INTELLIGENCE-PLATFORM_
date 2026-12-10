@@ -36,11 +36,13 @@ import {
 } from '../../api/client'
 import type { DemoUser } from '../../data/users'
 import type { InspectionRecord } from '../../inspections/types'
+import AddSiteModal from './AddSiteModal'
 
 type AdminDashboardProps = {
   inspections: InspectionRecord[]
   users?: DemoUser[]
   onNavigate?: (page: string) => void
+  onQuickAddUser?: () => void
 }
 
 type TrendPoint = {
@@ -240,6 +242,7 @@ export default function AdminDashboard({
   inspections,
   users = [],
   onNavigate,
+  onQuickAddUser,
 }: AdminDashboardProps) {
   const [stats, setStats] = useState<{
     total_users: number
@@ -257,39 +260,40 @@ export default function AdminDashboard({
   const [companies, setCompanies] = useState<BackendAdminCompany[]>([])
   const [platformGovernance, setPlatformGovernance] =
     useState<BackendPlatformGovernanceSummary | null>(null)
+  const [showAddSiteModal, setShowAddSiteModal] = useState(false)
+  const [siteCreatedBanner, setSiteCreatedBanner] = useState('')
+
+  const loadDashboardData = (isCancelled?: () => boolean) => {
+    const token = getStoredAccessToken()
+    if (!token) return
+    Promise.all([
+      getAdminStatsApi().catch(() => null),
+      getSitesApi().catch(() => []),
+      getPoliciesApi().catch(() => []),
+      getRulesApi().catch(() => []),
+      getHealthApi().catch(() => null),
+      getAdminAuditLogsApi({ limit: 5 }).catch(() => ({ items: [], total: 0 })),
+      getAdminCompaniesApi().catch(() => []),
+      getAdminSettingsSyncApi().catch(() => null),
+    ]).then(([st, sites, policies, rules, hlth, logs, companyList, settingsSync]) => {
+      if (isCancelled?.()) return
+      if (st) setStats(st)
+      if (Array.isArray(sites)) setSitesCount(sites.length)
+      if (Array.isArray(policies)) setPoliciesCount(policies.length)
+      if (Array.isArray(rules)) setRulesCount(rules.length)
+      if (hlth) setHealth(hlth)
+      if (logs?.items) setAuditLogs(logs.items)
+      if (Array.isArray(companyList)) setCompanies(companyList)
+      if (settingsSync?.platform_settings) {
+        setPlatformGovernance(settingsSync.platform_settings)
+      }
+    })
+  }
 
   useEffect(() => {
     let cancelled = false
-
-    const loadDashboardData = () => {
-      const token = getStoredAccessToken()
-      if (!token) return
-      Promise.all([
-        getAdminStatsApi().catch(() => null),
-        getSitesApi().catch(() => []),
-        getPoliciesApi().catch(() => []),
-        getRulesApi().catch(() => []),
-        getHealthApi().catch(() => null),
-        getAdminAuditLogsApi({ limit: 5 }).catch(() => ({ items: [], total: 0 })),
-        getAdminCompaniesApi().catch(() => []),
-        getAdminSettingsSyncApi().catch(() => null),
-      ]).then(([st, sites, policies, rules, hlth, logs, companyList, settingsSync]) => {
-        if (cancelled) return
-        if (st) setStats(st)
-        if (Array.isArray(sites)) setSitesCount(sites.length)
-        if (Array.isArray(policies)) setPoliciesCount(policies.length)
-        if (Array.isArray(rules)) setRulesCount(rules.length)
-        if (hlth) setHealth(hlth)
-        if (logs?.items) setAuditLogs(logs.items)
-        if (Array.isArray(companyList)) setCompanies(companyList)
-        if (settingsSync?.platform_settings) {
-          setPlatformGovernance(settingsSync.platform_settings)
-        }
-      })
-    }
-
-    loadDashboardData()
-    const onAuthSynced = () => loadDashboardData()
+    loadDashboardData(() => cancelled)
+    const onAuthSynced = () => loadDashboardData(() => cancelled)
     window.addEventListener('sitesense-auth-synced', onAuthSynced)
 
     return () => {
@@ -632,7 +636,19 @@ export default function AdminDashboard({
                 <button
                   key={action.label}
                   type="button"
-                  onClick={() => onNavigate?.(action.target)}
+                  onClick={() => {
+                    if (action.label === 'Add User') {
+                      onQuickAddUser?.()
+                      onNavigate?.(action.target)
+                      return
+                    }
+                    if (action.label === 'Add Site') {
+                      setSiteCreatedBanner('')
+                      setShowAddSiteModal(true)
+                      return
+                    }
+                    onNavigate?.(action.target)
+                  }}
                   className="flex items-center gap-3 rounded-xl border border-indigo-100 bg-indigo-50/40 px-4 py-3 text-left text-sm font-semibold text-slate-800 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-900"
                 >
                   <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white text-indigo-600 shadow-2xs ring-1 ring-indigo-100">
@@ -643,8 +659,31 @@ export default function AdminDashboard({
               )
             })}
           </div>
+
+          {siteCreatedBanner && (
+            <div
+              role="status"
+              className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-800"
+            >
+              {siteCreatedBanner}
+            </div>
+          )}
         </div>
       </section>
+
+      <AddSiteModal
+        isOpen={showAddSiteModal}
+        onClose={() => setShowAddSiteModal(false)}
+        users={users}
+        onCreated={(created) => {
+          setSiteCreatedBanner(`Site "${created.name}" created and saved to PostgreSQL.`)
+          setSitesCount((prev) => (prev !== null ? prev + 1 : null))
+          setStats((prev) =>
+            prev ? { ...prev, total_sites: prev.total_sites + 1 } : prev,
+          )
+          loadDashboardData()
+        }}
+      />
 
       {/* Synced Super Admin Platform Governance & Registered Companies */}
       {(platformGovernance || companies.length > 0) && (
@@ -698,14 +737,15 @@ export default function AdminDashboard({
               {companies.map((company) => (
                 <span
                   key={company.id}
-                  className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold ${
-                    company.is_active
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                      : 'border-slate-200 bg-slate-100 text-slate-600'
-                  }`}
+                  className="inline-flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800"
                 >
-                  <span>{company.name} ({company.code})</span>
-                  <span>{company.is_active ? 'Active' : 'Inactive'}</span>
+                  <span>
+                    {company.serial_no != null ? `#${String(company.serial_no).padStart(3, '0')} · ` : ''}
+                    {company.name} ({company.code})
+                  </span>
+                  {company.contact_person && (
+                    <span className="font-normal text-indigo-600">· {company.contact_person}</span>
+                  )}
                 </span>
               ))}
             </div>

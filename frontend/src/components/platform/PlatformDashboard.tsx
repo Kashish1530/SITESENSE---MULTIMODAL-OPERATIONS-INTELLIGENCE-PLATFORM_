@@ -1,4 +1,4 @@
-import { Activity, Building2, CircleOff, Clock3 } from 'lucide-react'
+import { Activity, Building2, Clock3, ShieldCheck } from 'lucide-react'
 import type { PlatformAdmin } from '../../data/platformAdmin'
 import type { PlatformCompany } from '../../data/platformCompanies'
 import { countOutstandingCompanyRequests, type PlatformCompanyRequest } from '../../data/platformCompanyRequests'
@@ -24,14 +24,14 @@ const iconTones = {
 
 export default function PlatformDashboard({ admin, companies, requests, auditEvents, dateFormat, density, isSynced = false }: PlatformDashboardProps) {
   const compact = density === 'Compact'
-  const activeCompanies = companies.filter(company => company.status === 'Active').length
-  const inactiveCompanies = companies.filter(company => company.status === 'Inactive').length
+  const linkedAdminsCount = companies.filter(company => Boolean(company.userId)).length
+  const totalSitesCount = companies.reduce((sum, company) => sum + (company.siteCount || 0), 0)
   const outstandingRequests = countOutstandingCompanyRequests(requests)
   const recentEvents = sortPlatformAuditEventsNewestFirst(auditEvents).slice(0, 5)
   const summaries = [
     { label: 'Total Companies', value: companies.length, Icon: Building2, tone: 'blue' },
-    { label: 'Active Companies', value: activeCompanies, Icon: Activity, tone: 'emerald' },
-    { label: 'Inactive Companies', value: inactiveCompanies, Icon: CircleOff, tone: 'slate' },
+    { label: 'Assigned Admins', value: linkedAdminsCount, Icon: ShieldCheck, tone: 'emerald' },
+    { label: 'Total Sites', value: totalSitesCount, Icon: Activity, tone: 'slate' },
     { label: 'Pending Requests', value: outstandingRequests, Icon: Clock3, tone: 'amber' },
   ] as const
 

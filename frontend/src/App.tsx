@@ -15,6 +15,7 @@ import ReviewQueue from './components/inspections/ReviewQueue'
 import ChatPage from './components/chat/ChatPage'
 import SitesZonesPage from './components/zones/SitesZonesPage'
 import Login from './components/auth/Login'
+import FirstLoginOnboarding from './components/auth/FirstLoginOnboarding'
 import AppLoadingScreen from './components/common/AppLoadingScreen'
 import ScreenState from './components/common/ScreenState'
 import HelpSupportPage from './components/common/HelpSupportPage'
@@ -39,9 +40,9 @@ import {
 } from './data/platformAdmin'
 import {
   INITIAL_PLATFORM_COMPANIES,
+  type PlatformAdminCandidate,
   type PlatformCompany,
   type PlatformCompanyInput,
-  type PlatformCompanyStatus,
 } from './data/platformCompanies'
 import {
   INITIAL_PLATFORM_COMPANY_REQUESTS,
@@ -113,18 +114,28 @@ import {
   getPlatformBootstrapApi,
   createPlatformCompanyApi,
   updatePlatformCompanyApi,
-  updatePlatformCompanyStatusApi,
+  deletePlatformCompanyApi,
   transitionPlatformCompanyRequestApi,
   recordPlatformCompanyRequestReminderApi,
   createPlatformSuperAdminApi,
   updatePlatformSuperAdminApi,
   updatePlatformSuperAdminStatusApi,
+  deletePlatformSuperAdminApi,
   savePlatformSettingsApi,
   getPlatformAuditLogsApi,
+  isOnboardingPending,
+  clearOnboardingPending,
 } from './api/client'
 
 const SESSION_KEY = 'sitesense_demo_session'
 const ACTIVE_TASK_STATUSES = ['Draft', 'Scheduled', 'In Progress']
+
+function isSuperAdminEntry(): boolean {
+  if ((import.meta as any).env?.VITE_APP_PORTAL === 'super_admin') return true
+  if (typeof window === 'undefined') return false
+  const normalized = window.location.pathname.replace(/\/+$/, '').toLowerCase()
+  return normalized === '/super-admin' || normalized === '/platform-admin'
+}
 
 function isVitestRuntime(): boolean {
   return (
@@ -196,10 +207,11 @@ function AppContent() {
       ? restorePersistedPlatformSession()
       : getPlatformSession(platformAdministrators),
   )
-  const [platformLoginMode, setPlatformLoginMode] = useState(false)
+  const [platformLoginMode, setPlatformLoginMode] = useState<boolean>(isSuperAdminEntry)
   const [platformCompanies, setPlatformCompanies] = useState<PlatformCompany[]>(() =>
     INITIAL_PLATFORM_COMPANIES.map(company => ({ ...company })),
   )
+  const [platformAdminUsers, setPlatformAdminUsers] = useState<PlatformAdminCandidate[]>([])
   const [platformRequests, setPlatformRequests] = useState<PlatformCompanyRequest[]>(() =>
     INITIAL_PLATFORM_COMPANY_REQUESTS.map(request => ({
       ...request,
@@ -245,9 +257,11 @@ function AppContent() {
   const [currentUserId, setCurrentUserId] =
     useState<string | null>(getInitialUserId)
   const [isLoggingIn, setIsLoggingIn] = useState(false)
+  const [needsOnboarding, setNeedsOnboarding] = useState<boolean>(() => isOnboardingPending())
   const [previewUserId, setPreviewUserId] = useState<string | null>(null)
   const [loginError, setLoginError] = useState('')
   const [selectedPage, setSelectedPage] = useState('Overview')
+  const [openTeamAddUserForm, setOpenTeamAddUserForm] = useState(false)
   const [chatMounted, setChatMounted] = useState(false)
   const [uploadMounted, setUploadMounted] = useState(false)
 
@@ -300,6 +314,9 @@ function AppContent() {
     }
     if (Array.isArray(data?.companies)) {
       setPlatformCompanies(data.companies)
+    }
+    if (Array.isArray(data?.adminUsers)) {
+      setPlatformAdminUsers(data.adminUsers)
     }
     if (Array.isArray(data?.requests)) {
       setPlatformRequests(data.requests)
@@ -360,22 +377,21 @@ function AppContent() {
   async function handleCreatePlatformCompany(input: PlatformCompanyInput): Promise<PlatformCompany> {
     const created = await createPlatformCompanyApi(input)
     await refreshPlatformAuditLogs()
+    void loadPlatformBootstrap().catch(() => {})
     return created
   }
 
   async function handleUpdatePlatformCompany(companyId: string, input: PlatformCompanyInput): Promise<PlatformCompany> {
     const updated = await updatePlatformCompanyApi(companyId, input)
     await refreshPlatformAuditLogs()
+    void loadPlatformBootstrap().catch(() => {})
     return updated
   }
 
-  async function handleChangePlatformCompanyStatus(
-    company: PlatformCompany,
-    nextStatus: PlatformCompanyStatus,
-  ): Promise<PlatformCompany> {
-    const updated = await updatePlatformCompanyStatusApi(company.id, nextStatus)
+  async function handleDeletePlatformCompany(company: PlatformCompany): Promise<void> {
+    await deletePlatformCompanyApi(company.id)
     await refreshPlatformAuditLogs()
-    return updated
+    void loadPlatformBootstrap().catch(() => {})
   }
 
   async function handleTransitionPlatformRequest(
@@ -432,6 +448,11 @@ function AppContent() {
     const updated = await updatePlatformSuperAdminStatusApi(targetAdmin.id, nextActive)
     await refreshPlatformAuditLogs()
     return updated
+  }
+
+  async function handleDeletePlatformAdministrator(adminId: string): Promise<void> {
+    await deletePlatformSuperAdminApi(adminId)
+    await refreshPlatformAuditLogs()
   }
 
   async function handlePlatformLogin(email: string, password: string): Promise<boolean | string | void> {
@@ -632,7 +653,10 @@ function AppContent() {
     if (platformAdmin || platformLoginMode || !effectiveUser || !getStoredAccessToken()) {
       return []
     }
-    const fetchUsers = effectiveUser.role === 'admin' ? getAdminUsersApi : getUsersDirectoryApi
+    const fetchUsers =
+      effectiveUser.role === 'admin' || effectiveUser.role === 'manager'
+        ? getAdminUsersApi
+        : getUsersDirectoryApi
     const remoteUsers: BackendUserRecord[] = await fetchUsers()
     if (!remoteUsers || remoteUsers.length === 0) {
       setUsers([])
@@ -764,10 +788,11 @@ function AppContent() {
     setIsLoggingIn(true)
     setLoginError('')
     loginApi(identifier, password)
-      .then(({ user }) => {
+      .then(({ user, requiresOnboarding }) => {
         try {
           sessionStorage.setItem(SESSION_KEY, user.id)
         } catch {}
+        setNeedsOnboarding(requiresOnboarding)
         setApiUser(user)
         setCurrentUserId(user.id)
         setPreviewUserId(null)
@@ -800,7 +825,9 @@ function AppContent() {
       sessionStorage.removeItem('sitesense_chat_sessions_cache')
       sessionStorage.removeItem('sitesense_active_chat_session')
     } catch {}
+    clearOnboardingPending()
     clearStoredSession()
+    setNeedsOnboarding(false)
     setApiUser(null)
     setCurrentUserId(null)
     setPreviewUserId(null)
@@ -956,16 +983,6 @@ function AppContent() {
   ): Promise<DemoUser | null> {
     const updated = await updateAdminUserApi(userId, payload)
     if (!updated) return null
-    if (payload.is_active === false) {
-      if (previewUserId === userId) {
-        setPreviewUserId(null)
-        setSelectedPage('Overview')
-      }
-      if (currentUserId === userId) {
-        handleLogout()
-        return mapBackendUserToRecord(updated)
-      }
-    }
     const mapped = mapBackendUserToRecord(updated)
     await syncUsersFromBackend()
     return mapped
@@ -1119,13 +1136,14 @@ function AppContent() {
     }
     if (
       activePage === 'Team' &&
-      currentUser?.role === 'admin' &&
+      (currentUser?.role === 'admin' || currentUser?.role === 'manager') &&
       !previewUser
     ) {
       return (
         <TeamManagement
           users={users}
           currentUser={currentUser}
+          initialShowAddForm={openTeamAddUserForm}
           onAddEmployee={handleAddEmployee}
           onReassignEmployee={handleReassignEmployee}
           onDeactivateEmployee={handleDeactivateEmployee}
@@ -1289,7 +1307,11 @@ function AppContent() {
               inspections={inspections}
               currentUser={user}
               users={users}
-              onNavigate={handleNavigate}
+              onNavigate={page => {
+                if (page !== 'Team') setOpenTeamAddUserForm(false)
+                handleNavigate(page)
+              }}
+              onQuickAddUser={() => setOpenTeamAddUserForm(true)}
             />
           )
 
@@ -1387,18 +1409,20 @@ function AppContent() {
         onSendInvitation={handleSendPlatformCompanyInvitation}
         isSynced={isPlatformSynced}
         companies={isPlatformSynced ? platformCompanies : undefined}
+        adminUsers={isPlatformSynced ? platformAdminUsers : undefined}
         onCompaniesChange={isPlatformSynced ? setPlatformCompanies : undefined}
         requests={isPlatformSynced ? platformRequests : undefined}
         onRequestsChange={isPlatformSynced ? setPlatformRequests : undefined}
         onCreateCompany={isPlatformSynced ? handleCreatePlatformCompany : undefined}
         onUpdateCompany={isPlatformSynced ? handleUpdatePlatformCompany : undefined}
-        onChangeCompanyStatus={isPlatformSynced ? handleChangePlatformCompanyStatus : undefined}
+        onDeleteCompany={isPlatformSynced ? handleDeletePlatformCompany : undefined}
         onRefreshInvitations={isPlatformSynced ? handleRefreshPlatformInvitations : undefined}
         onTransitionRequest={isPlatformSynced ? handleTransitionPlatformRequest : undefined}
         onRecordReminderRequest={isPlatformSynced ? handleRecordPlatformRequestReminder : undefined}
         onCreateAdministrator={isPlatformSynced ? handleCreatePlatformAdministrator : undefined}
         onUpdateAdministrator={isPlatformSynced ? handleUpdatePlatformAdministrator : undefined}
         onChangeAdministratorStatus={isPlatformSynced ? handleChangePlatformAdministratorStatus : undefined}
+        onDeleteAdministrator={isPlatformSynced ? handleDeletePlatformAdministrator : undefined}
         onLogout={() => {
           if (isPlatformSynced) {
             void platformLogoutApi()
@@ -1443,20 +1467,39 @@ function AppContent() {
 
   if (!currentUser || !effectiveUser) {
     return (
-      <>
-        <Login
-          onLogin={handleLogin}
-          error={loginError}
-          isLoading={isLoggingIn}
-        />
-        <button
-          type="button"
-          className="fixed bottom-4 right-4 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 shadow"
-          onClick={() => setPlatformLoginMode(true)}
-        >
-          Platform Admin Login
-        </button>
-      </>
+      <Login
+        onLogin={handleLogin}
+        error={loginError}
+        isLoading={isLoggingIn}
+      />
+    )
+  }
+
+  if (needsOnboarding) {
+    return (
+      <FirstLoginOnboarding
+        user={currentUser}
+        onComplete={updatedUser => {
+          setNeedsOnboarding(false)
+          setApiUser(updatedUser)
+          setCurrentUserId(updatedUser.id)
+          setSelectedPage(getDefaultPage(updatedUser))
+          setUsers(prev => {
+            const idx = prev.findIndex(
+              u => u.email.toLowerCase() === updatedUser.email.toLowerCase() || u.id === updatedUser.id,
+            )
+            if (idx >= 0) {
+              const clone = [...prev]
+              clone[idx] = { ...clone[idx], ...updatedUser }
+              return clone
+            }
+            return [updatedUser, ...prev]
+          })
+          setBackendAuthTick(prev => prev + 1)
+          window.dispatchEvent(new Event('sitesense-auth-synced'))
+        }}
+        onLogout={handleLogout}
+      />
     )
   }
 

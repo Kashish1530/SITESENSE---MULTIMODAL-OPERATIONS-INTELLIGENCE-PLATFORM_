@@ -1,7 +1,8 @@
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session, joinedload
-from app.core.exceptions import BadRequestError, ConflictError, NotFoundError
+from app.core.exceptions import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 from app.core.security import hash_password
 from app.models.agent_review import Ticket
 from app.models.inspections_media import Inspection
@@ -290,7 +291,7 @@ def _to_admin_user_response(user: User) -> AdminUserResponse:
         city=user.city,
         pincode=user.pincode,
         address=addr,
-        is_active=bool(user.is_active),
+        is_active=bool(user.password_hash),
         last_login_at=user.last_login_at,
         created_at=user.created_at,
         updated_at=user.updated_at,
@@ -300,17 +301,60 @@ def _to_admin_user_response(user: User) -> AdminUserResponse:
 class AdminService:
     """Service managing administration, user provisioning, system audits, and metrics."""
 
+    @staticmethod
+    def _resolve_user_company_id(db: Session, user: Optional[User]) -> Optional[uuid.UUID]:
+        if user is None or (user.role or "").strip().lower() == "super_admin":
+            return None
+        if getattr(user, "company_id", None) is not None:
+            return user.company_id
+        comp_name = (getattr(user, "company_name", None) or "").strip()
+        if comp_name:
+            row = (
+                db.query(Company.id)
+                .filter(func.lower(Company.name) == comp_name.lower())
+                .first()
+            )
+            if row:
+                return row[0]
+        return None
+
+    @classmethod
+    def _company_user_filter(cls, db: Session, current_user: Optional[User]):
+        if current_user is None or (current_user.role or "").strip().lower() == "super_admin":
+            return None
+        company_id = cls._resolve_user_company_id(db, current_user)
+        comp_name = (getattr(current_user, "company_name", None) or "").strip()
+        if company_id is not None:
+            if comp_name:
+                return or_(
+                    User.company_id == company_id,
+                    and_(
+                        User.company_id.is_(None),
+                        func.lower(func.coalesce(User.company_name, "")) == comp_name.lower(),
+                    ),
+                )
+            return User.company_id == company_id
+        if comp_name:
+            return func.lower(func.coalesce(User.company_name, "")) == comp_name.lower()
+        actor_name = (current_user.name or "").strip().lower()
+        if actor_name:
+            return or_(
+                User.id == current_user.id,
+                func.lower(func.coalesce(User.supervision, "")) == actor_name,
+            )
+        return User.id == current_user.id
+
     @classmethod
     def list_users(
         cls,
         db: Session,
         *,
         role: Optional[str] = None,
-        is_active: Optional[bool] = None,
         limit: int = 50,
         offset: int = 0,
+        current_user: Optional[User] = None,
     ) -> Tuple[List[AdminUserResponse], int]:
-        """List system users with full column projection, company, address columns, and site memberships."""
+        """List organization users scoped to the caller's company."""
         query = db.query(User).options(
             joinedload(User.company),
             joinedload(User.site_memberships).joinedload(SiteMembership.site),
@@ -320,8 +364,17 @@ class AdminService:
             query = query.filter(User.role == normalized_role)
         else:
             query = query.filter(User.role != "super_admin")
-        if is_active is not None:
-            query = query.filter(User.is_active == is_active)
+
+        company_filter = cls._company_user_filter(db, current_user)
+        if company_filter is not None:
+            query = query.filter(company_filter)
+
+        if current_user is not None and (current_user.role or "").strip().lower() == "manager":
+            manager_name = (current_user.name or "").strip().lower()
+            query = query.filter(
+                User.role.in_(("reviewer", "field")),
+                func.lower(func.coalesce(User.supervision, "")) == manager_name,
+            )
 
         total = query.count()
         users = (
@@ -334,23 +387,45 @@ class AdminService:
         return [_to_admin_user_response(u) for u in users], total
 
     @classmethod
-    def get_user(cls, db: Session, user_id: uuid.UUID) -> AdminUserResponse:
-        """Fetch a single organization user record with full column details."""
-        user = (
+    def get_user(
+        cls,
+        db: Session,
+        user_id: uuid.UUID,
+        current_user: Optional[User] = None,
+    ) -> AdminUserResponse:
+        """Fetch a single organization user record scoped to the caller's company."""
+        query = (
             db.query(User)
             .options(
                 joinedload(User.company),
                 joinedload(User.site_memberships).joinedload(SiteMembership.site),
             )
             .filter(User.id == user_id, User.role != "super_admin")
-            .first()
         )
+        company_filter = cls._company_user_filter(db, current_user)
+        if company_filter is not None:
+            query = query.filter(company_filter)
+
+        if current_user is not None and (current_user.role or "").strip().lower() == "manager":
+            manager_name = (current_user.name or "").strip().lower()
+            query = query.filter(
+                User.role.in_(("reviewer", "field")),
+                func.lower(func.coalesce(User.supervision, "")) == manager_name,
+            )
+        user = query.first()
         if not user:
             raise NotFoundError(message=f"User '{user_id}' not found.")
         return _to_admin_user_response(user)
 
     @classmethod
-    def create_user(cls, db: Session, payload: AdminUserCreate, admin_user: User) -> AdminUserResponse:
+    def create_user(
+        cls,
+        db: Session,
+        payload: AdminUserCreate,
+        admin_user: User,
+        *,
+        enforce_manager_roles: bool = False,
+    ) -> AdminUserResponse:
         """Provision a new user with all columns synchronized and assign site membership."""
         normalized_email = payload.email.strip().lower()
         existing = db.query(User).filter(User.email == normalized_email).first()
@@ -358,6 +433,11 @@ class AdminService:
             raise ConflictError(message=f"User with email '{payload.email}' already exists.")
 
         normalized_role = _normalize_managed_role(payload.role)
+        actor_role = (admin_user.role or "").strip().lower()
+        if enforce_manager_roles and actor_role == "manager" and normalized_role not in ("reviewer", "field"):
+            raise ForbiddenError(
+                message="Managers can only add Reviewer or Field Inspector accounts."
+            )
         hashed_pw = hash_password(payload.password)
 
         first_name = (payload.first_name or "").strip()
@@ -381,21 +461,23 @@ class AdminService:
             pincode_provided=payload.pincode is not None,
         )
 
-        resolved_supervision = _resolve_supervision_value(
-            db, payload.supervision, default_actor=admin_user
-        )
+        if actor_role == "manager":
+            resolved_supervision = admin_user.name
+        else:
+            resolved_supervision = _resolve_supervision_value(
+                db, payload.supervision, default_actor=admin_user
+            )
 
-        resolved_company_id = payload.company_id
+        actor_company_id = cls._resolve_user_company_id(db, admin_user)
+        resolved_company_id = actor_company_id if actor_company_id is not None else payload.company_id
         resolved_company_name: Optional[str] = None
         if resolved_company_id is not None:
             comp_obj = db.query(Company).filter(Company.id == resolved_company_id).first()
             if comp_obj is None:
                 raise NotFoundError(message=f"Company '{resolved_company_id}' not found.")
             resolved_company_name = comp_obj.name
-        elif getattr(admin_user, "company_id", None) is not None and payload.site_id is None and not payload.site_ids:
-            resolved_company_id = admin_user.company_id
-            comp_obj = db.query(Company).filter(Company.id == resolved_company_id).first()
-            resolved_company_name = comp_obj.name if comp_obj is not None else getattr(admin_user, "company_name", None)
+        elif getattr(admin_user, "company_name", None):
+            resolved_company_name = admin_user.company_name
 
         new_user = User(
             first_name=first_name or None,
@@ -406,12 +488,18 @@ class AdminService:
             company_name=resolved_company_name,
             supervision=resolved_supervision,
             gender=(payload.gender or "").strip() or None,
-            is_active=bool(payload.is_active),
             password_hash=hashed_pw,
         )
         _apply_user_address_columns(new_user, address_dict)
         db.add(new_user)
         db.flush()
+
+        if normalized_role == "admin" and resolved_company_id is not None:
+            comp_obj = db.query(Company).filter(Company.id == resolved_company_id).first()
+            if comp_obj is not None and comp_obj.user_id is None:
+                from app.services.platform_service import sync_company_and_admin_user
+
+                sync_company_and_admin_user(db, comp_obj, new_user)
 
         _sync_site_membership(
             db,
@@ -464,6 +552,17 @@ class AdminService:
         )
         if not user:
             raise NotFoundError(message=f"User '{user_id}' not found.")
+
+        actor_company_id = cls._resolve_user_company_id(db, admin_user)
+        if actor_company_id is not None and (user.role or "").lower() != "super_admin":
+            target_company_id = cls._resolve_user_company_id(db, user)
+            if target_company_id is not None and target_company_id != actor_company_id:
+                raise ForbiddenError(message="Cannot modify a user belonging to another company.")
+        if (admin_user.role or "").strip().lower() == "manager":
+            if (user.role or "").lower() not in ("reviewer", "field"):
+                raise ForbiddenError(message="Managers can only update Reviewer or Field Inspector accounts.")
+            if (user.supervision or "").strip().lower() != (admin_user.name or "").strip().lower():
+                raise ForbiddenError(message="Managers can only update users they added.")
 
         fields_set = payload.model_fields_set
         changes: Dict[str, Any] = {}
@@ -525,12 +624,6 @@ class AdminService:
                 }
                 user.company_id = payload.company_id
                 user.company_name = new_comp_name
-
-        if payload.is_active is not None and payload.is_active != user.is_active:
-            changes["is_active"] = {"old": user.is_active, "new": payload.is_active}
-            user.is_active = payload.is_active
-            if not payload.is_active:
-                invalidate_sessions = True
 
         if "supervision" in fields_set:
             new_sup = _resolve_supervision_value(db, payload.supervision, default_actor=None)
@@ -600,6 +693,12 @@ class AdminService:
             ).update({"revoked": True})
 
         if changes:
+            if (user.role or "").strip().lower() == "admin":
+                from app.services.platform_service import sync_company_and_admin_user
+
+                linked_companies = db.query(Company).filter(Company.user_id == user.id).all()
+                for linked_comp in linked_companies:
+                    sync_company_and_admin_user(db, linked_comp, user)
             audit = AuditLog(
                 user_id=admin_user.id,
                 action="update_user",
@@ -642,16 +741,43 @@ class AdminService:
         )
 
     @classmethod
-    def get_system_stats(cls, db: Session) -> AdminStatsResponse:
-        """Calculate system-wide platform statistics."""
-        total_users = db.query(User).filter(User.role != "super_admin").count()
-        total_sites = db.query(Site).count()
-        total_inspections = db.query(Inspection).count()
-        total_findings = db.query(Finding).count()
-        total_tickets = db.query(Ticket).count()
+    def get_system_stats(
+        cls, db: Session, current_user: Optional[User] = None
+    ) -> AdminStatsResponse:
+        """Calculate platform statistics scoped to the caller's company."""
+        company_id = cls._resolve_user_company_id(db, current_user)
+        company_filter = cls._company_user_filter(db, current_user)
+
+        users_q = db.query(User).filter(User.role != "super_admin")
+        if company_filter is not None:
+            users_q = users_q.filter(company_filter)
+        total_users = users_q.count()
+
+        if company_id is not None:
+            site_ids = [r[0] for r in db.query(Site.id).filter(Site.company_id == company_id).all()]
+            total_sites = len(site_ids)
+            if site_ids:
+                total_inspections = db.query(Inspection).filter(Inspection.site_id.in_(site_ids)).count()
+                total_findings = db.query(Finding).filter(Finding.site_id.in_(site_ids)).count()
+                total_tickets = db.query(Ticket).filter(Ticket.site_id.in_(site_ids)).count()
+                inspections = (
+                    db.query(Inspection.pass_rate)
+                    .filter(Inspection.site_id.in_(site_ids), Inspection.pass_rate != None)  # noqa: E711
+                    .all()
+                )
+            else:
+                total_inspections = 0
+                total_findings = 0
+                total_tickets = 0
+                inspections = []
+        else:
+            total_sites = db.query(Site).count()
+            total_inspections = db.query(Inspection).count()
+            total_findings = db.query(Finding).count()
+            total_tickets = db.query(Ticket).count()
+            inspections = db.query(Inspection.pass_rate).filter(Inspection.pass_rate != None).all()  # noqa: E711
 
         # Compute average pass rate
-        inspections = db.query(Inspection.pass_rate).filter(Inspection.pass_rate != None).all()  # noqa: E711
         if inspections:
             rates = [r[0] for r in inspections if r[0] is not None]
             pass_rate = round(sum(rates) / len(rates), 2) if rates else 100.0
@@ -693,8 +819,9 @@ class AdminService:
         site_id: Optional[uuid.UUID] = None,
         from_date: Optional[str] = None,
         to_date: Optional[str] = None,
+        current_user: Optional[User] = None,
     ):
-        """Compute cross-site Management Dashboard metrics directly from DB tables."""
+        """Compute cross-site Management Dashboard metrics scoped to the caller's company."""
         from collections import defaultdict
         from datetime import datetime, timedelta
         from app.models.knowledge_compliance import Rule
@@ -709,11 +836,14 @@ class AdminService:
 
         start_dt = cls._parse_date_filter(from_date, is_end=False)
         end_dt = cls._parse_date_filter(to_date, is_end=True)
+        company_id = cls._resolve_user_company_id(db, current_user)
 
         # 1. Filtered inspections from DB
         insp_q = db.query(Inspection, Site.name.label("site_name")).join(
             Site, Site.id == Inspection.site_id
         )
+        if company_id is not None:
+            insp_q = insp_q.filter(Site.company_id == company_id)
         if site_id:
             insp_q = insp_q.filter(Inspection.site_id == site_id)
         if start_dt:
@@ -728,11 +858,17 @@ class AdminService:
 
         # Ensure filtered site(s) also have names resolved even if zero inspections
         if site_id and site_id not in site_names:
-            s_obj = db.query(Site).filter(Site.id == site_id).first()
+            s_q = db.query(Site).filter(Site.id == site_id)
+            if company_id is not None:
+                s_q = s_q.filter(Site.company_id == company_id)
+            s_obj = s_q.first()
             if s_obj:
                 site_names[s_obj.id] = s_obj.name
         elif not site_id:
-            for s_obj in db.query(Site).all():
+            s_q = db.query(Site)
+            if company_id is not None:
+                s_q = s_q.filter(Site.company_id == company_id)
+            for s_obj in s_q.all():
                 site_names.setdefault(s_obj.id, s_obj.name)
 
         # 2. Filtered findings joined with rules & tickets

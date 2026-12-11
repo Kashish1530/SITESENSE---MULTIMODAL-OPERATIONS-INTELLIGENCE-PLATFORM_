@@ -132,7 +132,6 @@ class ChatMessage(Base):
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     route: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
-    agent_run_id: Mapped[Optional[uuid.UUID]] = mapped_column(Uuid(as_uuid=True), nullable=True, unique=True)
     tool_name: Mapped[Optional[List[str]]] = mapped_column(JSON, nullable=True)
     argument: Mapped[Optional[List[Dict[str, Any]]]] = mapped_column(JSON, nullable=True)
     result: Mapped[Optional[List[Any]]] = mapped_column(JSON, nullable=True)

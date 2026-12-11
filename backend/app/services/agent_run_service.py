@@ -82,7 +82,6 @@ class AgentRunService:
     @classmethod
     def _query(cls, db: Session, user: User):
         query = db.query(ChatMessage).outerjoin(ChatSession, ChatMessage.session_id == ChatSession.id)
-        query = query.filter(ChatMessage.agent_run_id.is_not(None))
         role = (user.role or "").lower()
         if role in {"admin", "super_admin"} | _ALL_SITES_ROLES:
             return query
@@ -97,7 +96,7 @@ class AgentRunService:
 
     @classmethod
     def _get(cls, db: Session, run_id: uuid.UUID, user: User) -> ChatMessage:
-        row = cls._query(db, user).filter(ChatMessage.agent_run_id == run_id).first()
+        row = cls._query(db, user).filter(ChatMessage.id == run_id).first()
         if row is None:
             raise NotFoundError(message=f"Agent run '{run_id}' not found.")
         return row
@@ -111,7 +110,7 @@ class AgentRunService:
             site_id = session_site or site_id
         site = db.query(Site).filter(Site.id == site_id).first() if site_id else None
         return AgentRunSummary(
-            id=row.agent_run_id,
+            id=row.id,
             status=row.status,
             route=row.route,
             user_id=row.user_id,

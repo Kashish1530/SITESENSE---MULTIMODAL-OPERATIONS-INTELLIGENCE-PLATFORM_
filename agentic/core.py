@@ -99,7 +99,7 @@ def log_agent_run_to_neon(
 
     user_uuid = _valid_uuid(user_id)
     session_uuid = _valid_uuid(session_id)
-    run_id = str(uuid.uuid4())
+    chat_message_id = str(uuid.uuid4())
     completed_at = datetime.now(timezone.utc)
     latency_ms = round(float(latency or 0.0) * 1000.0, 2)
     started_at = completed_at - timedelta(seconds=max(0.0, float(latency or 0.0)))
@@ -130,7 +130,7 @@ def log_agent_run_to_neon(
             with conn.cursor() as cur:
                 cur.execute("""
                     INSERT INTO public.chat_messages (
-                        chat_message_id, agent_run_id, user_message, assistant_response,
+                        chat_message_id, user_message, assistant_response,
                         started_at, completed_at, error, route,
                         total_tokens, estimated_cost_usd, agent_run_latency_ms,
                         agent_tool_calls_latency_ms, total_latency_ms,
@@ -138,11 +138,11 @@ def log_agent_run_to_neon(
                         result, tool_calls, user_id, session_id
                     ) VALUES (
                         %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                        %s, %s, %s, %s, %s, %s, %s, %s,
+                        %s, %s, %s, %s, %s, %s,
                         %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s
-                    ) RETURNING agent_run_id
+                    ) RETURNING chat_message_id
                 """, (
-                    str(uuid.uuid4()), run_id, question, final_output,
+                    chat_message_id, question, final_output,
                     started_at, completed_at, error, (route or "multimodal")[:50],
                     int(tokens or 0), float(cost or 0.0), latency_ms, tool_latency_ms, latency_ms,
                     "estimated" if tokens else None, float(cost) if cost else None,

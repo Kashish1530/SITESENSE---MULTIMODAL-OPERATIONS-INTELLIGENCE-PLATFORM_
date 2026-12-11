@@ -455,7 +455,7 @@ class ChatService:
                         attachment_metadata=None,
                         citations=m.citations,
                         created_at=m.started_at,
-                        audit_run_id=m.agent_run_id,
+                        audit_run_id=m.id,
                         route=m.route,
                         total_tokens=m.total_tokens,
                         estimated_cost_usd=m.estimated_cost_usd,
@@ -1864,7 +1864,7 @@ class ChatService:
         completed_dt = datetime.now(timezone.utc)
         # A fresh audit identifier is required for this persisted turn, including
         # cache hits whose cached result may refer to an earlier turn.
-        agent_run_id = uuid.uuid4()
+        chat_message_id = turn_msg.id
         detailed_tool_calls = []
         for index, call in enumerate(tools_called_audit, start=1):
             raw_result = call.get("result")
@@ -1881,7 +1881,6 @@ class ChatService:
                 "created_at": completed_dt.isoformat(),
             })
         tool_latency_ms = round(sum(call["latency_ms"] for call in detailed_tool_calls), 2)
-        turn_msg.agent_run_id = agent_run_id
         turn_msg.started_at = turn_started_dt
         turn_msg.completed_at = completed_dt
         turn_msg.route = route
@@ -1900,18 +1899,18 @@ class ChatService:
         turn_msg.token_source = (agent_result or {}).get("token_source") or ("estimated" if tokens_val else None)
         turn_msg.cost_usd = cost_val if cost_val else None
         turn_msg.cost_source = (agent_result or {}).get("cost_source") or ("estimated" if cost_val else None)
-        link_agent_run(str(agent_run_id))
+        link_agent_run(str(chat_message_id))
 
         from app.services.audit_service import AuditService
 
         AuditService.record_event(
             db,
             action="agent_run",
-            entity_type="agent_run",
-            entity_id=agent_run_id,
+            entity_type="chat_message",
+            entity_id=chat_message_id,
             user_id=user.id,
             details={
-                "agent_run_id": str(agent_run_id),
+                "chat_message_id": str(chat_message_id),
                 "trace_id": get_current_trace_id(),
                 "session_id": str(session_id),
                 "question": user_prompt_text,
@@ -1996,7 +1995,7 @@ class ChatService:
             attachment_metadata=assistant_attachments if assistant_attachments else None,
             citations=citations,
             created_at=turn_msg.started_at,
-            audit_run_id=agent_run_id,
+            audit_run_id=chat_message_id,
             route=route,
             total_tokens=tokens_val,
             estimated_cost_usd=cost_val,
@@ -2039,7 +2038,7 @@ class ChatService:
             assistant_message=assistant_msg_resp,
             route=route,
             citations=citations,
-            audit_run_id=agent_run_id,
+            audit_run_id=chat_message_id,
             total_tokens=tokens_val,
             estimated_cost_usd=cost_val,
             latency_ms=latency_ms_val,
@@ -2058,7 +2057,7 @@ class ChatService:
             try:
                 call_id = uuid.UUID(str(call.get("id")))
             except (ValueError, TypeError, AttributeError):
-                call_id = uuid.uuid5(run.agent_run_id, str(index))
+                call_id = uuid.uuid5(run.id, str(index))
             created = call.get("created_at")
             if isinstance(created, str):
                 try:
@@ -2076,7 +2075,7 @@ class ChatService:
             ))
         resolved_route = run.route or "multimodal"
         return AgentRunAuditResponse(
-            id=run.agent_run_id,
+            id=run.id,
             user_id=run.user_id,
             session_id=run.session_id,
             question=run.user_message or "",
@@ -2105,7 +2104,7 @@ class ChatService:
         offset: int = 0,
     ) -> Tuple[List[AgentRunAuditResponse], int]:
         """List recorded agent audit runs with full tool traces (privileged roles see all runs)."""
-        query = db.query(ChatMessage).filter(ChatMessage.agent_run_id.is_not(None))
+        query = db.query(ChatMessage)
         role_low = (current_user.role or "").lower()
         if role_low not in ("admin", "super_admin", "supervisor", "manager"):
             query = query.filter(ChatMessage.user_id == current_user.id)
@@ -2140,7 +2139,7 @@ class ChatService:
         """Retrieve a single agent run and its ordered tool calls + distributed trace spans."""
         run = (
             db.query(ChatMessage)
-            .filter(ChatMessage.agent_run_id == run_id)
+            .filter(ChatMessage.id == run_id)
             .first()
         )
         if not run:
@@ -2160,7 +2159,7 @@ class ChatService:
         try:
             from app.services.trace_service import TraceService
 
-            linked_trace = TraceService.get_trace_by_agent_run(db, run.agent_run_id, current_user)
+            linked_trace = TraceService.get_trace_by_agent_run(db, run.id, current_user)
             if linked_trace is not None:
                 serialized.trace_id = linked_trace.trace_id
                 serialized.trace_spans = [s.model_dump() for s in linked_trace.spans]

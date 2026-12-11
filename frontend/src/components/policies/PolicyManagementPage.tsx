@@ -53,6 +53,7 @@ export type PolicyItem = {
   chunks_count?: number
   site_id?: string
   company_id?: string
+  admin_name?: string | null
   sections_count?: number
   pages_count?: number
   file_size?: string
@@ -66,10 +67,20 @@ export type DocumentSection = {
   text: string
 }
 
+type PolicyPageCacheEntry = {
+  policies: PolicyItem[]
+  sites: DemoSite[]
+}
+
+const _policyPageCache = new Map<string, PolicyPageCacheEntry>()
+const _isTestMode = typeof import.meta !== 'undefined' && import.meta.env?.MODE === 'test'
+
 export default function PolicyManagementPage({ currentUser }: Props) {
-  const [policies, setPolicies] = useState<PolicyItem[]>([])
-  const [sites, setSites] = useState<DemoSite[]>([])
-  const [isLoading, setIsLoading] = useState(true)
+  const cacheKey = currentUser?.id || 'anon'
+  const cachedEntry = !_isTestMode ? _policyPageCache.get(cacheKey) : undefined
+  const [policies, setPolicies] = useState<PolicyItem[]>(() => cachedEntry?.policies ?? [])
+  const [sites, setSites] = useState<DemoSite[]>(() => cachedEntry?.sites ?? [])
+  const [isLoading, setIsLoading] = useState(() => !cachedEntry)
   const [fetchErrorState, setFetchErrorState] = useState<ClassifiedApiError | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedSiteFilter, setSelectedSiteFilter] = useState('all')
@@ -109,15 +120,17 @@ export default function PolicyManagementPage({ currentUser }: Props) {
 
   const roleLow = (currentUser?.role || '').toLowerCase()
   const isAdmin = roleLow === 'admin'
-  const canViewPdf = ['admin', 'super_admin', 'supervisor'].includes(roleLow)
-  const canUploadPolicies = ['admin', 'manager', 'reviewer', 'supervisor', 'super_admin'].includes(roleLow)
-  // null = unrestricted (admin/manager/super_admin); otherwise only the
-  // user's permitted sites plus enterprise (site_id null) policies.
+  const isAdminRole = isAdmin || roleLow === 'super_admin'
+  const canViewPdf = isAdminRole
+  const canUploadPolicies = isAdminRole
   const permittedSiteIds = useMemo(() => {
-    if (['admin', 'manager', 'super_admin'].includes(roleLow)) return null
+    if (isAdminRole) return null
     return getPermittedSiteIds(currentUser)
-  }, [currentUser, roleLow])
+  }, [currentUser, isAdminRole])
   const isPolicyVisible = (p: PolicyItem) => {
+    if (!isAdminRole || (p.admin_name && p.admin_name !== currentUser?.name)) {
+      return false
+    }
     if (
       currentUser?.companyId &&
       p.company_id &&
@@ -135,21 +148,9 @@ export default function PolicyManagementPage({ currentUser }: Props) {
     return true
   }
   const visiblePolicies = useMemo(
-    () => policies.filter((p) => {
-      if (
-        currentUser?.companyId &&
-        p.company_id &&
-        p.company_id !== currentUser.companyId
-      ) {
-        return false
-      }
-      return (
-        permittedSiteIds === null ||
-        !p.site_id ||
-        permittedSiteIds.includes(p.site_id)
-      )
-    }),
-    [policies, permittedSiteIds, currentUser?.companyId],
+    () => policies.filter((p) => isPolicyVisible(p)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [policies, permittedSiteIds, currentUser?.companyId, isAdminRole, currentUser?.name],
   )
 
   // Close the reader if the effective user's permissions no longer cover it
@@ -163,16 +164,30 @@ export default function PolicyManagementPage({ currentUser }: Props) {
       })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [permittedSiteIds, selectedDocForView])
+  }, [isAdminRole, currentUser?.name, selectedDocForView])
 
   const loadData = async () => {
     setIsLoading(true)
     setFetchErrorState(null)
+
+    const sitesPromise = getSitesApi()
+      .then((siteData) => {
+        if (Array.isArray(siteData) && siteData.length > 0) {
+          setSites(siteData)
+          if (!uploadSiteId) setUploadSiteId(siteData[0].id)
+          if (!_isTestMode) {
+            const prev = _policyPageCache.get(cacheKey)
+            _policyPageCache.set(cacheKey, {
+              policies: prev?.policies ?? policies,
+              sites: siteData,
+            })
+          }
+        }
+      })
+      .catch(() => {})
+
     try {
-      const [polData, siteData] = await Promise.all([
-        getPoliciesApi(),
-        getSitesApi().catch(() => []),
-      ])
+      const polData = isAdminRole ? await getPoliciesApi() : []
 
       if (Array.isArray(polData)) {
         const mapped: PolicyItem[] = polData.map((p: any) => ({
@@ -188,18 +203,19 @@ export default function PolicyManagementPage({ currentUser }: Props) {
           file_size: p.file_path ? 'PDF Document' : '—',
           site_id: p.site_id || undefined,
           company_id: p.company_id || undefined,
+          admin_name: p.admin_name ?? null,
           status: p.status || undefined,
         }))
         setPolicies(mapped)
+        if (!_isTestMode) {
+          const prev = _policyPageCache.get(cacheKey)
+          _policyPageCache.set(cacheKey, {
+            policies: mapped,
+            sites: prev?.sites ?? sites,
+          })
+        }
       } else {
         setPolicies([])
-      }
-
-      if (Array.isArray(siteData)) {
-        setSites(siteData)
-        if (siteData.length > 0 && !uploadSiteId) {
-          setUploadSiteId(siteData[0].id)
-        }
       }
     } catch (err) {
       console.warn('Backend policy fetch failed:', err)
@@ -212,6 +228,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
       )
     } finally {
       setIsLoading(false)
+      void sitesPromise
     }
   }
 
@@ -451,7 +468,6 @@ export default function PolicyManagementPage({ currentUser }: Props) {
         const single = selectedFiles[0]
         const resolvedTitle = title.trim() || single.title
         const res = await uploadPolicyApi({
-          siteId: uploadSiteId,
           title: resolvedTitle,
           version: effVersion,
           effectiveDate,
@@ -474,7 +490,6 @@ export default function PolicyManagementPage({ currentUser }: Props) {
         setUploadSuccess(`Successfully indexed "${resolvedTitle}" into authoritative knowledge base.`)
       } else {
         const batchRes = await uploadPoliciesBatchApi({
-          siteId: uploadSiteId,
           version: effVersion,
           effectiveDate,
           description: effDesc,
@@ -579,7 +594,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
   )
 
   return (
-    <div className="space-y-6 p-6">
+    <div className="flex h-[calc(100vh-5rem)] flex-col gap-6 overflow-hidden p-6">
       {/* Toast Notification */}
       {toastMessage && (
         <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/90 px-4 py-3 text-xs font-medium text-emerald-800 shadow-sm">
@@ -596,33 +611,8 @@ export default function PolicyManagementPage({ currentUser }: Props) {
         </div>
       )}
 
-      {/* Action bar */}
-      <div className="flex flex-wrap items-center justify-end gap-3">
-        {/* Single Primary Upload Action */}
-        <div className="flex items-center gap-3">
-          <button
-            onClick={loadData}
-            disabled={isLoading}
-            className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 shadow-sm transition hover:bg-slate-50"
-            title="Refresh policies from database"
-          >
-            <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
-            Refresh
-          </button>
-          {canUploadPolicies && (
-          <button
-            onClick={() => setIsUploadOpen(true)}
-            className="flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-md shadow-blue-500/20 transition hover:from-blue-700 hover:to-indigo-700"
-          >
-            <UploadCloud className="h-4 w-4" />
-            Upload New Policy
-          </button>
-          )}
-        </div>
-      </div>
-
       {/* KPI Stats Cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="shrink-0 grid grid-cols-1 gap-4 sm:grid-cols-3">
         <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
           <div className="flex items-center justify-between">
             <span className="text-sm font-medium text-slate-500">
@@ -688,76 +678,70 @@ export default function PolicyManagementPage({ currentUser }: Props) {
             Site-scoped & enterprise standards
           </p>
         </div>
-
-        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-slate-500">
-              Compliance Standard
-            </span>
-            <span className="rounded-lg bg-purple-500/10 p-2 text-purple-600">
-              <ShieldCheck className="h-4 w-4" />
-            </span>
-          </div>
-          <div className="mt-3 flex items-baseline gap-2">
-            <span className="text-2xl font-bold text-slate-900">
-              ISO / OSHA
-            </span>
-          </div>
-          <p className="mt-1 text-xs text-slate-400">
-            Authoritative corporate operations
-          </p>
-        </div>
-      </div>
-
-      {/* Filter & Search Bar */}
-      <div className="flex flex-col gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
-        <div className="relative flex-1">
-          <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            placeholder="Search uploaded documents by title, filename, or topic..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full rounded-xl border border-slate-200 bg-slate-50/50 py-2 pl-10 pr-4 text-sm text-slate-800 outline-none transition focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-500/20"
-          />
-        </div>
-
-        <div className="flex items-center gap-3">
-          <select
-            value={selectedSiteFilter}
-            onChange={(e) => setSelectedSiteFilter(e.target.value)}
-            className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 outline-none transition hover:bg-slate-50"
-          >
-            <option value="all">All Facilities ({sites.length})</option>
-            {sites.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
-        </div>
       </div>
 
       {/* Uploaded Documents Table - Cleaned without Status Column */}
-      <div className="rounded-2xl border border-slate-200/80 bg-white shadow-sm">
-        <div className="border-b border-slate-100 p-5">
-          <div className="flex items-center justify-between">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
+        <div className="shrink-0 border-b border-slate-100 p-5">
+          <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
             <div>
               <h2 className="text-base font-semibold text-slate-900">
                 Authoritative Operational Documents ({filteredPolicies.length})
               </h2>
               <p className="mt-0.5 text-xs text-slate-500">
                 All uploaded compliance manuals indexed & accessible to supervisors and admins
+                {searchQuery && (
+                  <button
+                    onClick={() => setSearchQuery('')}
+                    className="ml-2 font-medium text-blue-600 hover:underline"
+                  >
+                    Clear Search Filter
+                  </button>
+                )}
               </p>
             </div>
-            {searchQuery && (
-              <button
-                onClick={() => setSearchQuery('')}
-                className="text-xs font-medium text-blue-600 hover:underline"
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="relative">
+                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder="Search uploaded documents by title, filename, or topic..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 py-2 pl-9 pr-3 text-sm text-slate-800 outline-none transition focus:border-blue-500 sm:w-64"
+                />
+              </div>
+              <select
+                value={selectedSiteFilter}
+                onChange={(e) => setSelectedSiteFilter(e.target.value)}
+                className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 outline-none transition hover:bg-slate-50"
               >
-                Clear Search Filter
+                <option value="all">All Facilities ({sites.length})</option>
+                {sites.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                onClick={loadData}
+                disabled={isLoading}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-60"
+                title="Refresh policies from database"
+              >
+                <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
+                Refresh
               </button>
-            )}
+              {canUploadPolicies && (
+                <button
+                  onClick={() => setIsUploadOpen(true)}
+                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700"
+                >
+                  <UploadCloud className="h-4 w-4" />
+                  Upload New Policy
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -809,7 +793,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
               }
             />
           </div>
-        ) : isLoading ? (
+        ) : isLoading && policies.length === 0 ? (
           <div className="p-6">
             <ScreenState
               kind="loading"
@@ -845,9 +829,9 @@ export default function PolicyManagementPage({ currentUser }: Props) {
             />
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="min-h-0 flex-1 overflow-x-auto overflow-y-auto">
             <table className="w-full text-left text-sm text-slate-600">
-              <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
+              <thead className="sticky top-0 z-10 bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500 shadow-[0_1px_0_0_rgb(241,245,249)]">
                 <tr>
                   <th className="px-6 py-3.5">Policy Document</th>
                   <th className="px-6 py-3.5">Facility</th>
@@ -1230,24 +1214,6 @@ export default function PolicyManagementPage({ currentUser }: Props) {
             </div>
 
             <form onSubmit={handleUploadSubmit} className="mt-5 space-y-4">
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  Target Facility / Site Scope *
-                </label>
-                <select
-                  value={uploadSiteId}
-                  onChange={(e) => setUploadSiteId(e.target.value)}
-                  disabled={isIngesting}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2 text-sm text-slate-800 outline-none focus:border-blue-500 focus:bg-white"
-                >
-                  {sites.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} ({s.id})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
               {selectedFiles.length <= 1 && (
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700">

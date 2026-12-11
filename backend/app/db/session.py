@@ -18,6 +18,7 @@ else:
         "pool_size": settings.DB_POOL_SIZE,
         "max_overflow": settings.DB_MAX_OVERFLOW,
         "pool_pre_ping": settings.DB_POOL_PRE_PING,
+        "pool_recycle": 180,
     })
 
 engine: Engine = create_engine(settings.DATABASE_URL, **engine_kwargs)

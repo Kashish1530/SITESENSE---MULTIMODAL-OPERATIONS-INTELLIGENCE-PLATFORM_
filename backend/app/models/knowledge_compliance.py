@@ -89,6 +89,12 @@ class Policy(Base):
         index=True,
         doc="Owning tenant company UUID; NULL means unassigned/global policy",
     )
+    admin_name: Mapped[Optional[str]] = mapped_column(
+        String(255),
+        nullable=True,
+        index=True,
+        doc="Name of the admin who uploaded this policy document",
+    )
 
     def __init__(self, **kwargs: Any) -> None:
         if "policy_id" in kwargs and "id" not in kwargs:

@@ -104,6 +104,51 @@ def _ensure_classification_table() -> None:
         logger.warning(f"Classification table check skipped: {exc}")
 
 
+def _ensure_policy_admin_name_column() -> None:
+    """Idempotently ensure `policies.admin_name` exists and replace legacy `uploaded_by`."""
+    try:
+        from sqlalchemy import inspect, text
+
+        inspector = inspect(engine)
+        if not inspector.has_table("policies"):
+            return
+        cols = {c["name"] for c in inspector.get_columns("policies")}
+        is_pg = engine.dialect.name == "postgresql"
+        with engine.begin() as conn:
+            if "site_id" not in cols:
+                conn.execute(text(
+                    "ALTER TABLE policies ADD COLUMN IF NOT EXISTS site_id UUID REFERENCES sites(site_id) ON DELETE SET NULL"
+                    if is_pg
+                    else "ALTER TABLE policies ADD COLUMN site_id CHAR(36)"
+                ))
+                logger.info("Added `policies.site_id` column.")
+            if "admin_name" not in cols:
+                conn.execute(text(
+                    "ALTER TABLE policies ADD COLUMN IF NOT EXISTS admin_name VARCHAR(255)"
+                    if is_pg
+                    else "ALTER TABLE policies ADD COLUMN admin_name VARCHAR(255)"
+                ))
+                if is_pg:
+                    conn.execute(text(
+                        "CREATE INDEX IF NOT EXISTS ix_policies_admin_name ON policies (admin_name)"
+                    ))
+                logger.info("Added `policies.admin_name` column.")
+            if "uploaded_by" in cols:
+                if is_pg:
+                    conn.execute(text("""
+                        UPDATE policies p
+                        SET admin_name = NULLIF(TRIM(CONCAT(COALESCE(u.first_name, ''), ' ', COALESCE(u.last_name, ''))), '')
+                        FROM users u
+                        WHERE p.uploaded_by = u.user_id AND p.admin_name IS NULL
+                    """))
+                    conn.execute(text("ALTER TABLE policies DROP COLUMN IF EXISTS uploaded_by"))
+                else:
+                    conn.execute(text("ALTER TABLE policies DROP COLUMN uploaded_by"))
+                logger.info("Migrated `policies.uploaded_by` -> `policies.admin_name`.")
+    except Exception as exc:
+        logger.warning(f"Policy admin_name schema check skipped: {exc}")
+
+
 def _ensure_platform_sync_schema() -> None:
     """Idempotently ensure Super Admin platform tables, columns, and initial records exist."""
     try:
@@ -133,6 +178,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         )
         _ensure_media_columns()
         _ensure_classification_table()
+        _ensure_policy_admin_name_column()
         _ensure_platform_sync_schema()
     else:
         logger.error(f"Database connection failed on startup: {db_status.get('error')}")
@@ -252,15 +298,18 @@ The backend serves as the **central integration and orchestration layer** connec
         ],
     )
 
+    _is_local_dev = settings.ENVIRONMENT.strip().lower() in {"development", "dev", "local"}
+    _using_default_local_redis = (
+        "REDIS_URL" not in settings.model_fields_set
+        or not settings.REDIS_URL
+        or settings.REDIS_URL in {"redis://localhost:6379/0", "redis://127.0.0.1:6379/0"}
+    )
     app.state.login_rate_limiter = LoginRateLimiter(
         settings.REDIS_URL,
         max_ip_attempts=settings.LOGIN_RATE_LIMIT_IP_MAX_ATTEMPTS,
         max_account_attempts=settings.LOGIN_RATE_LIMIT_ACCOUNT_MAX_ATTEMPTS,
         window_seconds=settings.LOGIN_RATE_LIMIT_WINDOW_SECONDS,
-        allow_dev_fallback=(
-            settings.ENVIRONMENT.strip().lower() in {"development", "dev", "local"}
-            and "REDIS_URL" not in settings.model_fields_set
-        ),
+        allow_dev_fallback=_is_local_dev and _using_default_local_redis,
     )
 
     # Configure CORS

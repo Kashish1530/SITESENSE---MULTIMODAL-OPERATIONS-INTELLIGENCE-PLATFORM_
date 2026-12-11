@@ -339,30 +339,34 @@ export default function Header({
                     <Menu size={21} />
                 </button>
 
-                <div
-                    className={`hidden h-10 w-10 shrink-0 items-center justify-center rounded-xl border sm:flex ${
-                        isFieldSupervisor
-                            ? 'border-amber-200/70 bg-amber-50 text-amber-500'
-                            : isAdmin
-                              ? 'border-indigo-200/80 bg-indigo-50 text-indigo-600'
-                              : isReviewer
-                                ? 'border-amber-200/80 bg-amber-50 text-orange-600'
-                                : isManager
-                                  ? 'border-blue-200/80 bg-blue-50 text-blue-600'
-                                  : 'border-emerald-200/80 bg-emerald-50 text-emerald-600'
-                    }`}
-                >
-                    {isAdmin ? <Crown size={21} /> : isReviewer ? <Search size={20} /> : <HardHat size={22} />}
-                </div>
+                {!(isAdmin && activePage === 'Overview') && (
+                    <>
+                        <div
+                            className={`hidden h-10 w-10 shrink-0 items-center justify-center rounded-xl border sm:flex ${
+                                isFieldSupervisor
+                                    ? 'border-amber-200/70 bg-amber-50 text-amber-500'
+                                    : isAdmin
+                                      ? 'border-indigo-200/80 bg-indigo-50 text-indigo-600'
+                                      : isReviewer
+                                        ? 'border-amber-200/80 bg-amber-50 text-orange-600'
+                                        : isManager
+                                          ? 'border-blue-200/80 bg-blue-50 text-blue-600'
+                                          : 'border-emerald-200/80 bg-emerald-50 text-emerald-600'
+                            }`}
+                        >
+                            {isAdmin ? <Crown size={21} /> : isReviewer ? <Search size={20} /> : <HardHat size={22} />}
+                        </div>
 
-                <div className="min-w-0">
-                    <h2 className="truncate text-lg font-bold tracking-tight text-slate-900 sm:text-xl">
-                        {headerTitle}
-                    </h2>
-                    <p className="hidden text-xs text-slate-500 sm:block">
-                        {headerSubtitle}
-                    </p>
-                </div>
+                        <div className="min-w-0">
+                            <h2 className="truncate text-lg font-bold tracking-tight text-slate-900 sm:text-xl">
+                                {headerTitle}
+                            </h2>
+                            <p className="hidden text-xs text-slate-500 sm:block">
+                                {headerSubtitle}
+                            </p>
+                        </div>
+                    </>
+                )}
             </div>
 
             <div className="flex items-center gap-2 sm:gap-3">
@@ -384,101 +388,6 @@ export default function Header({
                         AI Agent Chat
                     </button>
                 )}
-
-                {/* Working Upper Global Search Bar & Command Palette */}
-                <div ref={searchBoxRef} className="relative">
-                    {!searchOpen ? (
-                        <button
-                            type="button"
-                            onClick={handleOpenSearch}
-                            className="hidden items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-500 transition hover:border-emerald-300 hover:bg-slate-50 md:flex"
-                            aria-label="Search"
-                        >
-                            <Search size={16} />
-                            <span>Search</span>
-                            <span className="ml-3 flex items-center gap-1 rounded border border-slate-200 px-1.5 py-0.5 text-[10px] text-slate-400">
-                                <Command size={10} /> K
-                            </span>
-                        </button>
-                    ) : (
-                        <div className="flex items-center gap-2 rounded-lg border border-emerald-500 bg-white px-3 py-1.5 shadow-sm ring-2 ring-emerald-500/20 w-64 sm:w-80">
-                            <Search size={15} className="shrink-0 text-emerald-600" />
-                            <input
-                                ref={searchInputRef}
-                                type="text"
-                                value={searchQuery}
-                                onChange={e => setSearchQuery(e.target.value)}
-                                onKeyDown={e => {
-                                    if (e.key === 'Enter' && searchResults.length > 0) {
-                                        e.preventDefault()
-                                        handleSelectSearchItem(searchResults[0])
-                                    }
-                                }}
-                                placeholder="Search pages, policies, inspections, sites..."
-                                aria-label="Search input"
-                                className="w-full bg-transparent text-sm text-slate-800 outline-none placeholder:text-slate-400"
-                            />
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    setSearchOpen(false)
-                                    setSearchQuery('')
-                                }}
-                                aria-label="Close search"
-                                className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-                            >
-                                <X size={14} />
-                            </button>
-                        </div>
-                    )}
-
-                    {searchOpen && (
-                        <div
-                            aria-label="Search results"
-                            className="absolute right-0 top-full z-50 mt-2 w-80 sm:w-96 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl"
-                        >
-                            <div className="border-b border-slate-100 bg-slate-50/70 px-3 py-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400 flex items-center justify-between">
-                                <span>
-                                    {searchQuery.trim()
-                                        ? `Results (${searchResults.length})`
-                                        : 'Quick Navigation & Live Records'}
-                                </span>
-                                {isLoadingSearch && <span className="text-[10px] text-emerald-600">Syncing...</span>}
-                            </div>
-                            <div className="max-h-72 overflow-y-auto p-1.5">
-                                {searchResults.length === 0 ? (
-                                    <p className="px-3 py-5 text-center text-xs text-slate-500">
-                                        No matching pages, sites, policies, or inspections found for "{searchQuery}".
-                                    </p>
-                                ) : (
-                                    searchResults.map(item => (
-                                        <button
-                                            key={item.id}
-                                            type="button"
-                                            onClick={() => handleSelectSearchItem(item)}
-                                            className="flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left transition hover:bg-emerald-50"
-                                        >
-                                            <div className="flex min-w-0 items-center gap-2.5">
-                                                {renderCategoryIcon(item.category)}
-                                                <div className="min-w-0">
-                                                    <p className="truncate text-xs font-semibold text-slate-800">
-                                                        {item.title}
-                                                    </p>
-                                                    <p className="truncate text-[11px] text-slate-500">
-                                                        {item.subtitle}
-                                                    </p>
-                                                </div>
-                                            </div>
-                                            <span className="shrink-0 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">
-                                                {item.category}
-                                            </span>
-                                        </button>
-                                    ))
-                                )}
-                            </div>
-                        </div>
-                    )}
-                </div>
 
                 {/* Notifications Dropdown Showing Title & Message */}
                 <div ref={notifBoxRef} className="relative">

@@ -4,6 +4,7 @@ from pathlib import Path
 from datetime import date
 from uuid import uuid4
 import re
+import uuid
 
 from sqlalchemy.orm import Session
 
@@ -38,10 +39,10 @@ class PolicyIngestionService:
     @staticmethod
     def ingest(
         db: Session,
-        site_id,
-        current_user,
-        upload,
-        title: str,
+        site_id: uuid.UUID | None = None,
+        current_user=None,
+        upload=None,
+        title: str = "",
         version: str = "1.0",
         effective_date: date | None = None,
         description: str | None = None,
@@ -49,23 +50,30 @@ class PolicyIngestionService:
         saved_path = None
 
         try:
-            # Verify that the target site exists and the user can access it.
-            site = db.query(Site).filter(Site.id == site_id).first()
-            if not site:
-                raise ValueError("Selected site does not exist.")
+            company_id = getattr(current_user, "company_id", None)
+            if site_id is not None:
+                # Verify that the target site exists and the user can access it.
+                site = db.query(Site).filter(Site.id == site_id).first()
+                if not site:
+                    raise ValueError("Selected site does not exist.")
 
-            verify_site_access(site_id, current_user, db)
+                verify_site_access(site_id, current_user, db)
+                if getattr(site, "company_id", None):
+                    company_id = site.company_id
+                scope_dir = str(site_id)
+            else:
+                scope_dir = f"company_{company_id}" if company_id else "global"
 
             original_name = Path(upload.filename or "policy.pdf").name
             if Path(original_name).suffix.lower() != ".pdf":
                 raise ValueError("Only PDF policy documents are supported.")
 
-            # Save under a site-specific directory. Never trust the supplied filename.
+            # Save under a scoped directory. Never trust the supplied filename.
             safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", original_name)
             storage_root = (
                 Path(settings.MEDIA_STORAGE_PATH).resolve()
                 / "policies"
-                / str(site_id)
+                / scope_dir
             )
             storage_root.mkdir(parents=True, exist_ok=True)
 
@@ -147,7 +155,7 @@ class PolicyIngestionService:
                 records = build_embedding_records(chunks, vectors)
 
             relative_path = str(
-                Path("policies") / str(site_id) / stored_name
+                Path("policies") / scope_dir / stored_name
             ).replace("\\", "/")
 
             try:
@@ -162,11 +170,16 @@ class PolicyIngestionService:
                 pass
 
             policy_company_id = site.company_id or getattr(current_user, "company_id", None)
-
+            admin_name = (
+                getattr(current_user, "full_name", None)
+                or getattr(current_user, "name", None)
+                or getattr(current_user, "email", None)
+            )
             policy = Policy(
                 id=policy_id,
                 site_id=site_id,
                 company_id=policy_company_id,
+                admin_name=admin_name,
                 title=title.strip(),
                 version=version.strip(),
                 source_file=original_name,
@@ -199,7 +212,7 @@ class PolicyIngestionService:
                             "section_heading": heading,
                             "character_count": chunk["character_count"],
                             "site_id": str(site_id) if site_id else None,
-                            "company_id": str(site.company_id) if getattr(site, "company_id", None) else None,
+                            "company_id": str(company_id) if company_id else None,
                         },
                     )
                 )

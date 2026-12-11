@@ -7,7 +7,6 @@ import {
     MessageSquare,
     Paperclip,
     Send,
-    Sparkles,
     User,
     X,
 } from 'lucide-react'
@@ -326,10 +325,6 @@ export default function FieldAgentChatWidget({
                                 <h3 className="text-sm font-bold leading-tight">
                                     SiteSense AI Agent
                                 </h3>
-                                <p className="flex items-center gap-1.5 text-[11px] text-emerald-100/90">
-                                    <Sparkles size={11} />
-                                    Live ReAct & Policy RAG
-                                </p>
                             </div>
                         </div>
 

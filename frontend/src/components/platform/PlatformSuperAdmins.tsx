@@ -290,15 +290,6 @@ export default function PlatformSuperAdmins({
         <button type="button" onClick={startAdd} className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-blue-700"><Plus size={17} /> Add Super Admin</button>
       </section>
 
-      <aside className={`rounded-xl border px-4 py-3 text-sm ${isSynced ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-amber-200 bg-amber-50 text-amber-900'}`}>
-        <p className="font-semibold">{isSynced ? 'Synced with PostgreSQL' : 'Frontend demo only'}</p>
-        <p className="mt-1">
-          {isSynced
-            ? 'Super Admin accounts and status changes persist in PostgreSQL users and are logged to the System Audit Trail.'
-            : 'Administrator records and demo credentials are held in memory and reset on reload. New administrators can log in during this app session; their sessions may not survive a reload because the registry resets. This is not production authentication or password security.'}
-        </p>
-      </aside>
-
       <section aria-label="Administrator counts" className="grid gap-3 sm:grid-cols-3">
         <Count label="Total Administrators" value={counts.total} />
         <Count label="Active Administrators" value={counts.active} />

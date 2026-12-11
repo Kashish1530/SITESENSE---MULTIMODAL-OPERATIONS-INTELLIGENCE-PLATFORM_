@@ -8,7 +8,7 @@ from app.core.exceptions import ForbiddenError, UnauthorizedError
 from app.core.security import decode_token
 from app.core.tracing import set_trace_user
 from app.db.session import get_db
-from app.models.users_sites import SiteMembership, User
+from app.models.users_sites import Site, SiteMembership, User
 
 settings = get_settings()
 
@@ -112,10 +112,26 @@ require_field = RoleChecker(["admin", "manager", "field", "reviewer", "superviso
 
 def verify_site_access(site_id: uuid.UUID, user: User, db: Session) -> bool:
     """Verify that user is authorized to view or modify resources for a given site.
-    Admins, Managers, and Supervisors have authorized access; other users are verified via site_memberships.
+    Super admins (`super_admin` role) have global access. Admins, managers, and
+    supervisors have access only within their own company (when both the user
+    and the site carry a company_id); other users are verified via
+    site_memberships.
     """
     user_role = (user.role or "").lower()
+    if user_role == "super_admin":
+        return True
+
     if user_role in ("admin", "manager", "supervisor"):
+        user_company_id = getattr(user, "company_id", None)
+        if user_company_id is not None:
+            site_company_id = (
+                db.query(Site.company_id).filter(Site.id == site_id).scalar()
+            )
+            if site_company_id is not None and site_company_id != user_company_id:
+                raise ForbiddenError(
+                    message="Access denied: site belongs to another company.",
+                    detail={"site_id": str(site_id), "user_id": str(user.id)},
+                )
         return True
 
     # Check site membership

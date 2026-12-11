@@ -394,6 +394,8 @@ class StorageService:
         }
         if capture_info.get("site_id"):
             metadata["site_id"] = str(capture_info["site_id"])
+        if capture_info.get("company_id"):
+            metadata["company_id"] = str(capture_info["company_id"])
         if capture_info.get("uploaded_by"):
             metadata["uploaded_by"] = str(capture_info["uploaded_by"])
 
@@ -440,8 +442,16 @@ class StorageService:
             except (TypeError, ValueError):
                 pass
 
-        # Stream binary object into MinIO
-        minio_object_key = f"inspections/{inspection_id}/{unique_filename}"
+        # Stream binary object into MinIO.
+        # New uploads are company-prefixed when the caller supplies a
+        # company_id in capture metadata; legacy objects keep their
+        # unprefixed keys (still referenced via stored metadata).
+        _company_prefix = (
+            f"companies/{capture_info['company_id']}/"
+            if capture_info.get("company_id")
+            else ""
+        )
+        minio_object_key = f"{_company_prefix}inspections/{inspection_id}/{unique_filename}"
         if getattr(settings, "STORAGE_BACKEND", "local").lower() == "minio":
             try:
                 def _put(client: Any) -> None:

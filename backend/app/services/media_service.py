@@ -13,7 +13,7 @@ from app.api.deps import verify_site_access
 from app.config.settings import get_settings
 from app.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
 from app.models.inspections_media import Inspection, Job, Media
-from app.models.users_sites import SiteMembership, User
+from app.models.users_sites import Site, SiteMembership, User
 from app.schemas.media import MediaBatchUploadResponse, MediaResponse
 from app.services.quality_gate_service import FLAGGED_QUALITY_STATES, QualityGateService
 from app.services.storage_service import storage_service
@@ -23,6 +23,16 @@ settings = get_settings()
 
 class MediaService:
     """Business service orchestrating media uploads, metadata storage in PostgreSQL, file serving, and deletions."""
+
+    @staticmethod
+    def _resolve_company_id(db: Session, site_id, current_user) -> Optional[uuid.UUID]:
+        """Company owning the upload: the caller's company, else the site's company."""
+        company_id = getattr(current_user, "company_id", None)
+        if company_id is not None:
+            return company_id
+        if site_id is not None:
+            return db.query(Site.company_id).filter(Site.id == site_id).scalar()
+        return None
 
     @staticmethod
     def _build_media_response(
@@ -168,6 +178,9 @@ class MediaService:
         merged_capture = dict(capture_metadata or {})
         merged_capture["site_id"] = str(inspection.site_id)
         merged_capture["uploaded_by"] = str(current_user.id)
+        _company_id = cls._resolve_company_id(db, inspection.site_id, current_user)
+        if _company_id is not None:
+            merged_capture["company_id"] = str(_company_id)
 
         # 3. Stream file to storage (local + MinIO) with EXIF/capture metadata
         saved_file = storage_service.save_file_stream(
@@ -398,6 +411,9 @@ class MediaService:
         merged_capture = dict(capture_metadata or {})
         merged_capture["site_id"] = str(site_id)
         merged_capture["uploaded_by"] = str(current_user.id)
+        _company_id = cls._resolve_company_id(db, site_id, current_user)
+        if _company_id is not None:
+            merged_capture["company_id"] = str(_company_id)
 
         uploaded: List[MediaResponse] = []
         image_media_ids: List[str] = []

@@ -66,14 +66,38 @@ def chunk_site_ids(result: Dict[str, Any]) -> Set[str]:
     return site_ids
 
 
+def chunk_company_id(result: Dict[str, Any]) -> Optional[str]:
+    """Extract the declared company identifier from a retrieval result, if any."""
+    if not isinstance(result, dict):
+        return None
+    headers = [result]
+    metadata = result.get("metadata")
+    if isinstance(metadata, dict):
+        headers.append(metadata)
+    for header in headers:
+        value = header.get("company_id")
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    return None
+
+
 def is_chunk_authorized(
     result: Dict[str, Any],
     *,
     all_sites: bool,
     allowed_site_ids: Optional[Iterable[Any]] = None,
     require_explicit_site: bool = False,
+    company_id: Optional[Any] = None,
 ) -> bool:
     """Return whether a policy chunk may be shown to the current caller."""
+    # Company isolation applies even to all-sites callers: a chunk declared
+    # for another company never passes for a company-scoped caller. Callers
+    # without a company (super admins / public) are unrestricted here.
+    if company_id is not None and str(company_id).strip():
+        declared_company = chunk_company_id(result)
+        if declared_company is not None and declared_company != str(company_id).strip():
+            return False
+
     if all_sites:
         return True
 
@@ -96,6 +120,7 @@ def filter_authorized_chunks(
     all_sites: bool,
     allowed_site_ids: Optional[Iterable[Any]] = None,
     require_explicit_site: bool = False,
+    company_id: Optional[Any] = None,
 ) -> list:
     """Filter retrieval results before they can reach ranking or the caller."""
     return [
@@ -106,6 +131,7 @@ def filter_authorized_chunks(
             all_sites=all_sites,
             allowed_site_ids=allowed_site_ids,
             require_explicit_site=require_explicit_site,
+            company_id=company_id,
         )
     ]
 
@@ -116,11 +142,14 @@ def scope_for_context(context: Any) -> Dict[str, Any]:
     ``context=None`` means an intentionally public policy search. The index
     only exposes untagged global chunks to that caller.
     """
+    company_id = getattr(context, "company_id", None) if context is not None else None
+
     if context is None:
         return {
             "all_sites": False,
             "allowed_site_ids": None,
             "require_explicit_site": False,
+            "company_id": None,
         }
 
     if getattr(context, "all_sites", False):
@@ -128,10 +157,12 @@ def scope_for_context(context: Any) -> Dict[str, Any]:
             "all_sites": True,
             "allowed_site_ids": None,
             "require_explicit_site": False,
+            "company_id": company_id,
         }
 
     return {
         "all_sites": False,
         "allowed_site_ids": frozenset(getattr(context, "site_ids", ()) or ()),
         "require_explicit_site": True,
+        "company_id": company_id,
     }

@@ -3,12 +3,12 @@ import os
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
 from sqlalchemy.orm import Session
-from app.core.exceptions import BadRequestError
+from app.core.exceptions import BadRequestError, ConflictError, NotFoundError
 from app.models.agent_review import Review
 from app.models.computer_vision import Detection
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Extraction, Finding
-from app.models.users_sites import Site, User
+from app.models.users_sites import Site, SiteMembership, User
 from app.schemas.reviews import ReviewCreate, ReviewQueueItem, ReviewResponse
 
 VALID_REVIEW_ACTIONS = {"accepted", "corrected", "rejected"}
@@ -108,6 +108,37 @@ class ReviewService:
         return res
 
     @classmethod
+    def _permitted_site_ids(
+        cls, db: Session, current_user: Optional[User]
+    ) -> Optional[set]:
+        """Site IDs the caller may see in review data.
+
+        `None` means unrestricted: super admins, anonymous internal callers
+        (legacy), and admin/manager/supervisor users with no company linkage
+        (pre-provisioning accounts). Company-linked privileged users are
+        scoped to their company's sites; everyone else to their memberships.
+        """
+        if current_user is None:
+            return None
+        role = (current_user.role or "").lower()
+        if role == "super_admin":
+            return None
+        if role in ("admin", "manager", "supervisor"):
+            company_id = getattr(current_user, "company_id", None)
+            if company_id is None:
+                return None
+            return {
+                row[0]
+                for row in db.query(Site.id).filter(Site.company_id == company_id).all()
+            }
+        return {
+            row[0]
+            for row in db.query(SiteMembership.site_id)
+            .filter(SiteMembership.user_id == current_user.id)
+            .all()
+        }
+
+    @classmethod
     def get_queue(
         cls,
         db: Session,
@@ -115,6 +146,7 @@ class ReviewService:
         offset: int = 0,
         site_id: Optional[uuid.UUID] = None,
         item_type: Optional[str] = None,
+        current_user: Optional[User] = None,
     ) -> Tuple[List[ReviewQueueItem], int]:
         """Fetch all items awaiting human review across extractions, detections, and findings."""
         normalized_type = item_type.strip().lower() if item_type else None
@@ -122,6 +154,8 @@ class ReviewService:
             raise BadRequestError(
                 message=f"Unsupported item_type '{item_type}'. Expected one of: extraction, detection, finding."
             )
+
+        permitted_site_ids = cls._permitted_site_ids(db, current_user)
 
         items: List[ReviewQueueItem] = []
         site_cache: Dict[uuid.UUID, str] = {}
@@ -137,6 +171,8 @@ class ReviewService:
             for ext in extractions:
                 media_ctx = cls._build_media_context(db, ext.media, site_cache)
                 if site_id and media_ctx.get("site_id") != site_id:
+                    continue
+                if permitted_site_ids is not None and media_ctx.get("site_id") not in permitted_site_ids:
                     continue
                 items.append(
                     ReviewQueueItem(
@@ -185,6 +221,8 @@ class ReviewService:
                 media_ctx = cls._build_media_context(db, det.media, site_cache)
                 if site_id and media_ctx.get("site_id") != site_id:
                     continue
+                if permitted_site_ids is not None and media_ctx.get("site_id") not in permitted_site_ids:
+                    continue
                 items.append(
                     ReviewQueueItem(
                         id=det.id,
@@ -228,6 +266,8 @@ class ReviewService:
                 )
                 if site_id and media_ctx.get("site_id") != site_id:
                     continue
+                if permitted_site_ids is not None and media_ctx.get("site_id") not in permitted_site_ids:
+                    continue
                 items.append(
                     ReviewQueueItem(
                         id=f.id,
@@ -260,6 +300,140 @@ class ReviewService:
         return paginated_items, total
 
     @classmethod
+    def _load_review_target(cls, db: Session, payload: ReviewCreate, item_type: str):
+        """Load the review target and derive its inspection/site linkage."""
+        if item_type == "finding":
+            finding = db.query(Finding).filter(Finding.id == payload.item_id).first()
+            if finding is None:
+                return None, None, None
+            site_id = finding.site_id
+            if site_id is None and finding.inspection_id is not None:
+                insp = db.query(Inspection).filter(Inspection.id == finding.inspection_id).first()
+                site_id = insp.site_id if insp else None
+            return finding, finding.inspection_id, site_id
+        if item_type == "extraction":
+            ext = db.query(Extraction).filter(Extraction.id == payload.item_id).first()
+            if ext is None:
+                return None, None, None
+            inspection_id = ext.media.inspection_id if ext.media else None
+            site_id = ext.media.site_id if ext.media else None
+            if site_id is None and inspection_id is not None:
+                insp = db.query(Inspection).filter(Inspection.id == inspection_id).first()
+                site_id = insp.site_id if insp else None
+            return ext, inspection_id, site_id
+        det = db.query(Detection).filter(Detection.id == payload.item_id).first()
+        if det is None:
+            return None, None, None
+        inspection_id = det.media.inspection_id if det.media else None
+        site_id = det.site_id or (det.media.site_id if det.media else None)
+        if site_id is None and inspection_id is not None:
+            insp = db.query(Inspection).filter(Inspection.id == inspection_id).first()
+            site_id = insp.site_id if insp else None
+        return det, inspection_id, site_id
+
+    @classmethod
+    def _apply_decision(cls, db: Session, current_user: User, payload: ReviewCreate, item_type: str, action: str, target):
+        """Apply the reviewer's decision to the underlying entity.
+
+        Returns `(original_value, inspection_id, resolved_site_id)`.
+        Runs inside the caller's transaction: raising here must not leave
+        partial updates behind (see `submit_review`).
+        """
+        original_value = dict(payload.original_value or {})
+        inspection_id = payload.inspection_id
+        resolved_site_id: Optional[uuid.UUID] = None
+
+        if item_type == "finding":
+            finding = target
+            if not original_value:
+                original_value = {
+                    "status": finding.status,
+                    "severity": finding.severity,
+                }
+            if inspection_id is None:
+                inspection_id = finding.inspection_id
+            resolved_site_id = finding.site_id
+            if action == "accepted":
+                finding.status = "pass"
+            elif action in ("corrected", "rejected"):
+                requested_status = (
+                    str((payload.corrected_value or {}).get("status") or "")
+                    .strip()
+                    .lower()
+                )
+                finding.status = (
+                    requested_status
+                    if requested_status in ("pass", "fail")
+                    else "fail"
+                )
+                corrected = payload.corrected_value or {}
+                severity = str(corrected.get("severity") or "").strip().lower()
+                if severity in ("critical", "high", "medium", "low"):
+                    finding.severity = severity
+                if corrected.get("reasoning") is not None:
+                    finding.reasoning = str(corrected["reasoning"])
+        elif item_type == "extraction":
+            ext = target
+            if not original_value:
+                original_value = {
+                    "field_name": ext.field_name,
+                    "value": ext.value,
+                    "confidence": ext.confidence,
+                    "media_id": str(ext.media_id),
+                }
+            if ext.media:
+                if inspection_id is None:
+                    inspection_id = ext.media.inspection_id
+                resolved_site_id = ext.media.site_id
+            ext.reviewed_by = current_user.id
+            if action == "accepted":
+                ext.status = "approved"
+            elif action == "rejected":
+                ext.status = "rejected"
+            else:
+                ext.status = "corrected"
+                if payload.corrected_value:
+                    corrected_text = payload.corrected_value.get("value")
+                    if corrected_text is not None:
+                        ext.value = str(corrected_text)
+        elif item_type == "detection":
+            det = target
+            if not original_value:
+                original_value = {
+                    "class_name": det.class_name,
+                    "confidence": det.confidence,
+                    "bbox": det.bbox,
+                    "zone": det.zone,
+                    "media_id": str(det.media_id),
+                }
+            if det.media:
+                if inspection_id is None:
+                    inspection_id = det.media.inspection_id
+                resolved_site_id = det.site_id or det.media.site_id
+            else:
+                resolved_site_id = det.site_id
+            meta = dict(det.metadata_json or {})
+            meta["review_status"] = action
+            meta["reviewed_by"] = str(current_user.id)
+            meta["reviewer_name"] = current_user.full_name
+            meta["reviewed_at"] = datetime.now(timezone.utc).isoformat()
+            if payload.reviewer_notes:
+                meta["reviewer_notes"] = payload.reviewer_notes
+            if action == "corrected" and payload.corrected_value:
+                new_class = (
+                    payload.corrected_value.get("class_name")
+                    or payload.corrected_value.get("value")
+                )
+                if new_class is not None and str(new_class).strip():
+                    meta.setdefault("original_class_name", det.class_name)
+                    det.class_name = str(new_class).strip()
+                if "zone" in payload.corrected_value and payload.corrected_value["zone"] is not None:
+                    det.zone = str(payload.corrected_value["zone"]).strip() or None
+            det.metadata_json = meta
+
+        return original_value, inspection_id, resolved_site_id
+
+    @classmethod
     def submit_review(
         cls, db: Session, current_user: User, payload: ReviewCreate
     ) -> ReviewResponse:
@@ -276,135 +450,90 @@ class ReviewService:
                 message=f"Unsupported item_type '{payload.item_type}'. Expected one of: extraction, detection, finding."
             )
 
-        original_value = dict(payload.original_value or {})
-        inspection_id = payload.inspection_id
-        resolved_site_id: Optional[uuid.UUID] = None
-
-        # Apply state changes to underlying item
-        if item_type == "finding":
-            finding = db.query(Finding).filter(Finding.id == payload.item_id).first()
-            if finding:
-                if not original_value:
-                    original_value = {
-                        "status": finding.status,
-                        "severity": finding.severity,
-                    }
-                if inspection_id is None:
-                    inspection_id = finding.inspection_id
-                resolved_site_id = finding.site_id
-                if action == "accepted":
-                    finding.status = "pass"
-                elif action in ("corrected", "rejected"):
-                    requested_status = (
-                        str((payload.corrected_value or {}).get("status") or "")
-                        .strip()
-                        .lower()
-                    )
-                    finding.status = (
-                        requested_status
-                        if requested_status in ("pass", "fail")
-                        else "fail"
-                    )
-        elif item_type == "extraction":
-            ext = db.query(Extraction).filter(Extraction.id == payload.item_id).first()
-            if ext:
-                if not original_value:
-                    original_value = {
-                        "field_name": ext.field_name,
-                        "value": ext.value,
-                        "confidence": ext.confidence,
-                        "media_id": str(ext.media_id),
-                    }
-                if ext.media:
-                    if inspection_id is None:
-                        inspection_id = ext.media.inspection_id
-                    resolved_site_id = ext.media.site_id
-                ext.reviewed_by = current_user.id
-                if action == "accepted":
-                    ext.status = "approved"
-                elif action == "rejected":
-                    ext.status = "rejected"
-                else:
-                    ext.status = "corrected"
-                    if payload.corrected_value:
-                        corrected_text = payload.corrected_value.get("value")
-                        if corrected_text is not None:
-                            ext.value = str(corrected_text)
-        elif item_type == "detection":
-            det = db.query(Detection).filter(Detection.id == payload.item_id).first()
-            if det:
-                if not original_value:
-                    original_value = {
-                        "class_name": det.class_name,
-                        "confidence": det.confidence,
-                        "zone": det.zone,
-                        "media_id": str(det.media_id),
-                    }
-                if det.media:
-                    if inspection_id is None:
-                        inspection_id = det.media.inspection_id
-                    resolved_site_id = det.site_id or det.media.site_id
-                else:
-                    resolved_site_id = det.site_id
-                meta = dict(det.metadata_json or {})
-                meta["review_status"] = action
-                meta["reviewed_by"] = str(current_user.id)
-                meta["reviewer_name"] = current_user.full_name
-                meta["reviewed_at"] = datetime.now(timezone.utc).isoformat()
-                if payload.reviewer_notes:
-                    meta["reviewer_notes"] = payload.reviewer_notes
-                if action == "corrected" and payload.corrected_value:
-                    new_class = (
-                        payload.corrected_value.get("class_name")
-                        or payload.corrected_value.get("value")
-                    )
-                    if new_class is not None and str(new_class).strip():
-                        meta.setdefault("original_class_name", det.class_name)
-                        det.class_name = str(new_class).strip()
-                    if "zone" in payload.corrected_value and payload.corrected_value["zone"] is not None:
-                        det.zone = str(payload.corrected_value["zone"]).strip() or None
-                det.metadata_json = meta
-
-        if resolved_site_id is None and inspection_id is not None:
-            insp_row = db.query(Inspection).filter(Inspection.id == inspection_id).first()
-            if insp_row is not None:
-                resolved_site_id = insp_row.site_id
-
-        review = Review(
-            item_type=item_type,
-            item_id=payload.item_id,
-            inspection_id=inspection_id,
-            site_id=resolved_site_id,
-            original_value=original_value,
-            corrected_value=payload.corrected_value,
-            action=action,
-            reviewer_id=current_user.id,
-            reviewer_notes=payload.reviewer_notes,
+        target, target_inspection_id, resolved_site_id = cls._load_review_target(
+            db, payload, item_type
         )
-        db.add(review)
-        db.flush()
+        if target is None:
+            raise NotFoundError(
+                message=f"Review target '{payload.item_id}' ({item_type}) was not found."
+            )
 
-        from app.services.audit_service import AuditService
+        if (
+            payload.inspection_id is not None
+            and target_inspection_id is not None
+            and payload.inspection_id != target_inspection_id
+        ):
+            raise BadRequestError(
+                message="inspection_id does not match the review target's inspection."
+            )
 
-        AuditService.record_event(
-            db,
-            action=f"review_{action}",
-            entity_type=item_type,
-            entity_id=payload.item_id,
-            user_id=current_user.id,
-            details={
-                "review_id": str(review.id),
-                "inspection_id": str(inspection_id) if inspection_id else None,
-                "action": action,
-                "original_value": original_value,
-                "corrected_value": payload.corrected_value,
-                "reviewer_notes": payload.reviewer_notes,
-                "reviewer_name": current_user.full_name,
-            },
+        if resolved_site_id is not None:
+            from app.api.deps import verify_site_access
+
+            verify_site_access(resolved_site_id, current_user, db)
+
+        existing = (
+            db.query(Review)
+            .filter(
+                Review.item_type == item_type,
+                Review.item_id == payload.item_id,
+                Review.reviewer_id == current_user.id,
+            )
+            .first()
         )
-        db.commit()
-        db.refresh(review)
-        return cls._serialize_review(review, reviewer=current_user)
+        if existing is not None:
+            raise ConflictError(
+                message="You have already submitted a decision for this item."
+            )
+
+        try:
+            original_value, inspection_id, resolved_site_id = cls._apply_decision(
+                db, current_user, payload, item_type, action, target
+            )
+
+            if resolved_site_id is None and inspection_id is not None:
+                insp_row = db.query(Inspection).filter(Inspection.id == inspection_id).first()
+                if insp_row is not None:
+                    resolved_site_id = insp_row.site_id
+
+            review = Review(
+                item_type=item_type,
+                item_id=payload.item_id,
+                inspection_id=inspection_id,
+                site_id=resolved_site_id,
+                original_value=original_value,
+                corrected_value=payload.corrected_value,
+                action=action,
+                reviewer_id=current_user.id,
+                reviewer_notes=payload.reviewer_notes,
+            )
+            db.add(review)
+            db.flush()
+
+            from app.services.audit_service import AuditService
+
+            AuditService.record_event(
+                db,
+                action=f"review_{action}",
+                entity_type=item_type,
+                entity_id=payload.item_id,
+                user_id=current_user.id,
+                details={
+                    "review_id": str(review.id),
+                    "inspection_id": str(inspection_id) if inspection_id else None,
+                    "action": action,
+                    "original_value": original_value,
+                    "corrected_value": payload.corrected_value,
+                    "reviewer_notes": payload.reviewer_notes,
+                    "reviewer_name": current_user.full_name,
+                },
+            )
+            db.commit()
+            db.refresh(review)
+            return cls._serialize_review(review, reviewer=current_user)
+        except Exception:
+            db.rollback()
+            raise
 
     @classmethod
     def list_history(
@@ -413,15 +542,27 @@ class ReviewService:
         limit: int = 50,
         offset: int = 0,
         site_id: Optional[uuid.UUID] = None,
+        current_user: Optional[User] = None,
     ) -> Tuple[List[ReviewResponse], int]:
-        """List review audit history, optionally filtered by site_id."""
-        query = db.query(Review)
-        if site_id is not None:
-            from sqlalchemy import func
+        """List review audit history, optionally filtered by site_id and scoped to the caller."""
+        from sqlalchemy import false as sql_false, func
 
-            query = query.outerjoin(Inspection, Review.inspection_id == Inspection.id).filter(
+        query = db.query(Review)
+        permitted_site_ids = cls._permitted_site_ids(db, current_user)
+        needs_join = site_id is not None or permitted_site_ids is not None
+        if needs_join:
+            query = query.outerjoin(Inspection, Review.inspection_id == Inspection.id)
+        if site_id is not None:
+            query = query.filter(
                 func.coalesce(Review.site_id, Inspection.site_id) == site_id
             )
+        if permitted_site_ids is not None:
+            if not permitted_site_ids:
+                query = query.filter(sql_false())
+            else:
+                query = query.filter(
+                    func.coalesce(Review.site_id, Inspection.site_id).in_(permitted_site_ids)
+                )
         total = query.count()
         reviews = query.order_by(Review.created_at.desc()).offset(offset).limit(limit).all()
         reviewer_ids = {r.reviewer_id for r in reviews if r.reviewer_id}

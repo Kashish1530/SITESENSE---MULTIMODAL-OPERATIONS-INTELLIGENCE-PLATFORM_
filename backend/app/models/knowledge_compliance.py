@@ -74,13 +74,26 @@ class Policy(Base):
         nullable=False,
         doc="Record last update timestamp in UTC",
     )
-    # Foreign key at end of table
+    # Foreign keys at end of table
+    company_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("companies.company_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        doc="Owning company",
+    )
     site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("sites.site_id", ondelete="SET NULL"),
         nullable=True,
         index=True,
         doc="Owning site; NULL means unassigned/global policy",
+    )
+    admin_name: Mapped[Optional[str]] = mapped_column(
+        String(255),
+        nullable=True,
+        index=True,
+        doc="Name of the admin who uploaded this policy document",
     )
 
     def __init__(self, **kwargs: Any) -> None:

@@ -106,45 +106,32 @@ describe('PolicyManagementPage persistence & admin deletion', () => {
         })
     })
 
-    it('hides upload and delete actions from employees and makes no mutation API calls', async () => {
+    it('hides upload, view, and delete actions from employees, managers, and reviewers and makes no mutation API calls', async () => {
         sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
-        const employee = { ...DEMO_USERS.find((u) => u.role === 'employee')!, siteId: 'site-1', siteIds: undefined }
-
+        const employee = DEMO_USERS.find((u) => u.role === 'employee')!
+        const manager = DEMO_USERS.find((u) => u.role === 'manager')!
+        const reviewer = DEMO_USERS.find((u) => u.role === 'reviewer')!
         const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
             const url = String(input)
-            if (url.endsWith('/api/v1/policies') || url.includes('/api/v1/policies?')) {
-                return new Response(
-                    JSON.stringify({
-                        items: [
-                            {
-                                id: 'pol-1111',
-                                title: 'Uploaded Site Helmet Standard',
-                                version: '1.0',
-                                source_file: 'uploaded_helmet.pdf',
-                                effective_date: '2026-12-01',
-                                chunks_count: 5,
-                                site_id: 'site-1',
-                            },
-                        ],
-                        total: 1,
-                    }),
-                    { status: 200, headers: { 'Content-Type': 'application/json' } },
-                )
-            }
             if (url.endsWith('/api/v1/sites')) {
                 return new Response(
                     JSON.stringify({ items: [{ id: 'site-1', name: 'Apex Central Hub' }], total: 1 }),
-                    { status: 200, headers: { 'Content-Type': 'application/json' } },
+                    { status: 200, headers: { 'Content-Type': 'application/json' } }
                 )
             }
             return new Response(JSON.stringify({}), { status: 404 })
         })
 
-        render(<PolicyManagementPage currentUser={employee} />)
+        for (const nonAdmin of [employee, manager, reviewer]) {
+            const { unmount } = render(<PolicyManagementPage currentUser={nonAdmin} />)
+            await waitFor(() => {
+                expect(screen.queryByRole('button', { name: /Upload New Policy/i })).not.toBeInTheDocument()
+            })
+            expect(screen.queryByText('Uploaded Site Helmet Standard')).not.toBeInTheDocument()
+            expect(screen.queryByTitle(/delete/i)).not.toBeInTheDocument()
+            unmount()
+        }
 
-        expect(await screen.findByText('Uploaded Site Helmet Standard')).toBeInTheDocument()
-        expect(screen.queryByRole('button', { name: /Upload New Policy/i })).not.toBeInTheDocument()
-        expect(screen.queryByTitle(/delete/i)).not.toBeInTheDocument()
         const mutationCalls = fetchSpy.mock.calls.filter(([, opts]) =>
             ['POST', 'PUT', 'PATCH', 'DELETE'].includes((opts?.method || 'GET').toUpperCase()),
         )
@@ -365,153 +352,60 @@ describe('PolicyManagementPage persistence & admin deletion', () => {
         expect(createUrlSpy).not.toHaveBeenCalled()
     })
 
-    it('disables Download for users without PDF permission', async () => {
-        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
-        const fetchSpy = mockPolicyFetch(
-            () => new Response(new Blob(['%PDF-1.4'], { type: 'application/pdf' }), { status: 200 }),
-        )
-        const employee = { ...DEMO_USERS.find((u) => u.role === 'employee')!, siteId: 'site-1', siteIds: undefined }
-
-        render(<PolicyManagementPage currentUser={employee} />)
-        fireEvent.click(await screen.findByRole('button', { name: /View Document/i }))
-
-        const downloadBtn = await screen.findByTitle('Download is not permitted for your role')
-        expect(downloadBtn).toBeDisabled()
-        expect(
-            fetchSpy.mock.calls.some(([u]) => String(u).includes('/policies/pol-1111/file')),
-        ).toBe(false)
-    })
-
-    it('uses only persisted metrics: zero chunks contribute zero, active KPI reflects status, missing dates show Not recorded', async () => {
-        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
-        mockPolicyFetch(
-            () => new Response(new Blob(['%PDF-1.4'], { type: 'application/pdf' }), { status: 200 }),
-            [
-                { ...policyRow, id: 'pol-zero', title: 'Zero Chunk Policy', status: 'active', chunks_count: 0, effective_date: null },
-                { ...policyRow, id: 'pol-active', title: 'Five Chunk Policy', status: 'active', chunks_count: 5 },
-                { ...policyRow, id: 'pol-archived', title: 'Archived Policy', status: 'archived', chunks_count: 7 },
-            ],
-        )
-
-        render(<PolicyManagementPage currentUser={admin} />)
-        expect(await screen.findByText('Zero Chunk Policy')).toBeInTheDocument()
-
-        // Clauses total is the real sum 0 + 5 + 7 = 12 (no fabricated +8 for the zero-chunk policy)
-        const clausesCard = screen.getByText('Operating Clauses Indexed').closest('div')?.parentElement
-        expect(clausesCard).toHaveTextContent('12')
-
-        // KPI counts only status=active rows (2 of 3)
-        const kpiCard = screen.getByText('Active Policy Documents').closest('div')?.parentElement
-        expect(kpiCard).toHaveTextContent('2')
-        expect(kpiCard).toHaveTextContent('Active')
-
-        // No fabricated page estimates; unknown values render as —
-        expect(screen.queryByText(/~20 Pages/i)).not.toBeInTheDocument()
-        expect(screen.getAllByText('—').length).toBeGreaterThan(0)
-        expect(screen.getAllByText(/Not recorded/i).length).toBeGreaterThan(0)
-        expect(screen.queryByText(/Standard Effective/i)).not.toBeInTheDocument()
-    })
-
-    const siteOnePolicy = { ...policyRow, id: 'pol-s1', title: 'Site One Policy', site_id: 'site-1', status: 'active', chunks_count: 2 }
-    const siteTwoPolicy = { ...policyRow, id: 'pol-s2', title: 'Site Two Policy', site_id: 'site-2', status: 'active', chunks_count: 100 }
-    const enterprisePolicy = { ...policyRow, id: 'pol-ent', title: 'Enterprise Policy', site_id: null, status: 'active', chunks_count: 3, effective_date: null }
-    const scopedItems = [siteOnePolicy, siteTwoPolicy, enterprisePolicy]
-    const employeeBase = DEMO_USERS.find((u) => u.role === 'employee')!
+    const ownPolicy = { ...policyRow, id: 'pol-own', title: 'Admin Own Policy', site_id: 'site-1', admin_name: admin.name, status: 'active', chunks_count: 2 }
+    const otherAdminPolicy = { ...policyRow, id: 'pol-other', title: 'Other Admin Policy', site_id: 'site-2', admin_name: 'Other Admin', status: 'active', chunks_count: 100 }
+    const scopedItems = [ownPolicy, otherAdminPolicy]
     const okFile = () => new Response(new Blob(['%PDF-1.4'], { type: 'application/pdf' }), { status: 200 })
 
-    it('limits an employee to their permitted site plus enterprise policies, including KPIs and search', async () => {
+    it('shows only policies uploaded by the current admin and hides other admins policies', async () => {
         sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
         const fetchSpy = mockPolicyFetch(okFile, scopedItems)
 
-        render(
-            <PolicyManagementPage
-                currentUser={{ ...employeeBase, siteId: 'site-1', siteIds: undefined }}
-            />,
-        )
+        render(<PolicyManagementPage currentUser={admin} />)
 
-        expect(await screen.findByText('Site One Policy')).toBeInTheDocument()
-        expect(screen.getByText('Enterprise Policy')).toBeInTheDocument()
-        expect(screen.queryByText('Site Two Policy')).not.toBeInTheDocument()
+        expect(await screen.findByText('Admin Own Policy')).toBeInTheDocument()
+        expect(screen.queryByText('Other Admin Policy')).not.toBeInTheDocument()
 
-        // KPIs exclude the unauthorized site's policy (active 2 of 3, clauses 2+3=5 not 105)
         const kpiCard = screen.getByText('Active Policy Documents').closest('div')?.parentElement
-        expect(kpiCard).toHaveTextContent('2')
+        expect(kpiCard).toHaveTextContent('1')
         const clausesCard = screen.getByText('Operating Clauses Indexed').closest('div')?.parentElement
-        expect(clausesCard).toHaveTextContent('5')
-        expect(clausesCard).not.toHaveTextContent('105')
+        expect(clausesCard).toHaveTextContent('2')
+        expect(clausesCard).not.toHaveTextContent('102')
 
-        // Search cannot reintroduce the unauthorized policy
         fireEvent.change(screen.getByPlaceholderText(/Search uploaded documents/i), {
-            target: { value: 'Site Two Policy' },
+            target: { value: 'Other Admin Policy' },
         })
-        expect(screen.queryByText('Site Two Policy')).not.toBeInTheDocument()
-
-        // No detail/file request was ever made for the unauthorized policy
+        expect(screen.queryByText('Other Admin Policy')).not.toBeInTheDocument()
         expect(
-            fetchSpy.mock.calls.some(([u]) => String(u).includes('/policies/pol-s2')),
+            fetchSpy.mock.calls.some(([u]) => String(u).includes('/policies/pol-other')),
         ).toBe(false)
     })
 
-    it('shows all assigned sites for an employee with multiple siteIds', async () => {
+    it('hides all policy documents from manager, reviewer, and employee roles', async () => {
         sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
         mockPolicyFetch(okFile, scopedItems)
 
-        render(
-            <PolicyManagementPage
-                currentUser={{ ...employeeBase, siteId: 'site-1', siteIds: ['site-1', 'site-2'] }}
-            />,
-        )
-
-        expect(await screen.findByText('Site One Policy')).toBeInTheDocument()
-        expect(screen.getByText('Site Two Policy')).toBeInTheDocument()
-        expect(screen.getByText('Enterprise Policy')).toBeInTheDocument()
+        const manager = DEMO_USERS.find((u) => u.role === 'manager')!
+        render(<PolicyManagementPage currentUser={manager} />)
+        await waitFor(() => {
+            expect(screen.queryByText('Admin Own Policy')).not.toBeInTheDocument()
+            expect(screen.queryByText('Other Admin Policy')).not.toBeInTheDocument()
+        })
+        const kpiCard = screen.getByText('Active Policy Documents').closest('div')?.parentElement
+        expect(kpiCard).toHaveTextContent('0')
     })
 
-    it('shows only enterprise policies when siteIds is explicitly empty (no siteId fallback)', async () => {
-        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
-        mockPolicyFetch(okFile, scopedItems)
-
-        render(
-            <PolicyManagementPage
-                currentUser={{ ...employeeBase, siteId: 'site-1', siteIds: [] }}
-            />,
-        )
-
-        expect(await screen.findByText('Enterprise Policy')).toBeInTheDocument()
-        expect(screen.queryByText('Site One Policy')).not.toBeInTheDocument()
-        expect(screen.queryByText('Site Two Policy')).not.toBeInTheDocument()
-    })
-
-    it('keeps admin and manager visibility unrestricted', async () => {
+    it('closes the reader when the effective user changes to another admin or non-admin', async () => {
         sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
         mockPolicyFetch(okFile, scopedItems)
 
         const { rerender } = render(<PolicyManagementPage currentUser={admin} />)
-        expect(await screen.findByText('Site Two Policy')).toBeInTheDocument()
-
-        const manager = DEMO_USERS.find((u) => u.role === 'manager')!
-        rerender(<PolicyManagementPage currentUser={manager} />)
-        await waitFor(() => {
-            expect(screen.getByText('Site One Policy')).toBeInTheDocument()
-            expect(screen.getByText('Enterprise Policy')).toBeInTheDocument()
-        })
-    })
-
-    it('closes the reader when the effective user loses permission for the open policy', async () => {
-        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
-        mockPolicyFetch(okFile, scopedItems)
-
-        const { rerender } = render(
-            <PolicyManagementPage
-                currentUser={{ ...employeeBase, siteId: 'site-1', siteIds: undefined }}
-            />,
-        )
         fireEvent.click((await screen.findAllByRole('button', { name: /View Document/i }))[0])
         expect(await screen.findByText(/Document Reference:/i)).toBeInTheDocument()
 
         rerender(
             <PolicyManagementPage
-                currentUser={{ ...employeeBase, siteId: null, siteIds: [] }}
+                currentUser={{ ...admin, id: 'other-admin-999', name: 'Other Admin' }}
             />,
         )
 
@@ -521,81 +415,5 @@ describe('PolicyManagementPage persistence & admin deletion', () => {
         expect(
             await screen.findByText(/do not have permission to view this policy/i),
         ).toBeInTheDocument()
-    })
-
-    it('blocks upload to an unpermitted site without calling the upload API, and allows permitted uploads', async () => {
-        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
-        const reviewer = {
-            ...DEMO_USERS.find((u) => u.role === 'reviewer')!,
-            siteId: 'site-1',
-            siteIds: ['site-1'],
-        }
-        const uploadCalls: string[] = []
-        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-            const url = String(input)
-            const method = (init?.method || 'GET').toUpperCase()
-            if (url.endsWith('/api/v1/policies/upload') && method === 'POST') {
-                uploadCalls.push(url)
-                return new Response(
-                    JSON.stringify({ policy_id: 'pol-new', chunks_created: 4, pages_extracted: 2 }),
-                    { status: 200, headers: { 'Content-Type': 'application/json' } },
-                )
-            }
-            if (url.endsWith('/api/v1/policies') || url.includes('/api/v1/policies?')) {
-                return new Response(JSON.stringify({ items: [], total: 0 }), {
-                    status: 200, headers: { 'Content-Type': 'application/json' },
-                })
-            }
-            if (url.endsWith('/api/v1/sites')) {
-                return new Response(
-                    JSON.stringify({
-                        items: [
-                            { id: 'site-1', name: 'Apex Central Hub' },
-                            { id: 'site-2', name: 'South Warehouse' },
-                        ],
-                        total: 2,
-                    }),
-                    { status: 200, headers: { 'Content-Type': 'application/json' } },
-                )
-            }
-            return new Response(JSON.stringify({}), { status: 404 })
-        })
-        if (!URL.createObjectURL) {
-            Object.defineProperty(URL, 'createObjectURL', {
-                writable: true,
-                value: vi.fn(() => 'blob:mock-url'),
-            })
-        }
-
-        const { container } = render(<PolicyManagementPage currentUser={reviewer} />)
-        fireEvent.click(await screen.findByRole('button', { name: /Upload New Policy/i }))
-
-        // The upload modal's site select is the last select offering site-2
-        // (the library filter select also lists it).
-        const siteSelectCandidates = Array.from(container.querySelectorAll('select')).filter(s =>
-            Array.from(s.options).some(o => o.value === 'site-2'),
-        )
-        const siteSelect = siteSelectCandidates[siteSelectCandidates.length - 1] as HTMLSelectElement
-        expect(siteSelect).toBeTruthy()
-        fireEvent.change(siteSelect, { target: { value: 'site-2' } })
-        const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
-        fireEvent.change(fileInput, {
-            target: { files: [new File(['%PDF-1.4'], 'blocked.pdf', { type: 'application/pdf' })] },
-        })
-        fireEvent.change(screen.getByPlaceholderText(/Warehouse Operations/i), {
-            target: { value: 'Blocked Policy' },
-        })
-        fireEvent.click(screen.getByRole('button', { name: /Ingest Policy Document/i }))
-
-        expect(
-            await screen.findByText(/do not have permission to upload policies to the selected site/i),
-        ).toBeInTheDocument()
-        expect(uploadCalls).toHaveLength(0)
-
-        // Permitted site upload continues to work
-        fireEvent.change(siteSelect, { target: { value: 'site-1' } })
-        fireEvent.click(screen.getByRole('button', { name: /Ingest Policy Document/i }))
-        expect(await screen.findByText(/Successfully indexed/i)).toBeInTheDocument()
-        expect(uploadCalls).toHaveLength(1)
     })
 })

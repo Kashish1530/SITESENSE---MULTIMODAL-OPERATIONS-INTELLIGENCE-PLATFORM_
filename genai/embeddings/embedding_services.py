@@ -39,12 +39,19 @@ EXPECTED_DIMENSION = _SETTINGS.EMBEDDING_DIMENSION
 
 def get_device():
     """
-    Select GPU when CUDA is available.
+    Select GPU when CUDA is available and has compatible kernels.
     Otherwise use CPU.
     """
 
     if torch.cuda.is_available():
-        return "cuda"
+        try:
+            # Verify actual kernel execution (e.g., older GPUs like sm_61 lack kernels in newer torch builds).
+            probe_w = torch.zeros((1, 1), device="cuda")
+            probe_idx = torch.tensor([0], device="cuda")
+            _ = torch.nn.functional.embedding(probe_idx, probe_w)
+            return "cuda"
+        except Exception as exc:
+            print(f"CUDA unavailable/incompatible ({exc}); falling back to CPU.")
 
     return "cpu"
 
@@ -115,13 +122,27 @@ def generate_embeddings(model, chunks):
 
     print("\nGenerating embeddings...")
 
-    vectors = model.encode(
-        texts,
-        batch_size=BATCH_SIZE,
-        show_progress_bar=True,
-        convert_to_numpy=True,
-        normalize_embeddings=True
-    )
+    try:
+        vectors = model.encode(
+            texts,
+            batch_size=BATCH_SIZE,
+            show_progress_bar=True,
+            convert_to_numpy=True,
+            normalize_embeddings=True
+        )
+    except Exception as exc:
+        if "cuda" in str(exc).lower() or "kernel image" in str(exc).lower() or "accelerator" in type(exc).__name__.lower():
+            print(f"CUDA embedding failed ({exc}); retrying on CPU.")
+            model = model.to("cpu")
+            vectors = model.encode(
+                texts,
+                batch_size=BATCH_SIZE,
+                show_progress_bar=True,
+                convert_to_numpy=True,
+                normalize_embeddings=True
+            )
+        else:
+            raise
 
     if vectors.shape[1] != EXPECTED_DIMENSION:
         raise ValueError(

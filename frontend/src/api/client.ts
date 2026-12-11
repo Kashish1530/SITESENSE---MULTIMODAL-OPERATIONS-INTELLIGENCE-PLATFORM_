@@ -1521,7 +1521,7 @@ export function getPolicyFileUrl(policyId: string): string {
 }
 
 export async function uploadPolicyApi(payload: {
-  siteId: string
+  siteId?: string
   title: string
   version?: string
   effectiveDate?: string
@@ -1529,7 +1529,9 @@ export async function uploadPolicyApi(payload: {
   file: File
 }): Promise<any> {
   const formData = new FormData()
-  formData.append('site_id', payload.siteId)
+  if (payload.siteId) {
+    formData.append('site_id', payload.siteId)
+  }
   formData.append('title', payload.title)
   formData.append('version', payload.version || '1.0')
   if (payload.effectiveDate) {
@@ -1548,13 +1550,15 @@ export async function uploadPolicyApi(payload: {
   })
   if (!res.ok) {
     const err = await res.json().catch(() => ({}))
-    throw new Error(err.detail || 'Policy document ingestion failed.')
+    throw new Error(
+      err.detail || err.error?.message || err.message || 'Policy document ingestion failed.'
+    )
   }
   return await res.json()
 }
 
 export async function uploadPoliciesBatchApi(payload: {
-  siteId: string
+  siteId?: string
   version?: string
   effectiveDate?: string
   description?: string
@@ -1567,7 +1571,9 @@ export async function uploadPoliciesBatchApi(payload: {
   message?: string
 }> {
   const formData = new FormData()
-  formData.append('site_id', payload.siteId)
+  if (payload.siteId) {
+    formData.append('site_id', payload.siteId)
+  }
   formData.append('version', payload.version || '1.0')
   if (payload.effectiveDate) {
     formData.append('effective_date', payload.effectiveDate)
@@ -1589,7 +1595,9 @@ export async function uploadPoliciesBatchApi(payload: {
   })
   if (!res.ok) {
     const err = await res.json().catch(() => ({}))
-    throw new Error(err.detail || 'Policy documents ingestion failed.')
+    throw new Error(
+      err.detail || err.error?.message || err.message || 'Policy documents ingestion failed.'
+    )
   }
   const data = await res.json()
   if (Array.isArray(data?.uploaded)) {

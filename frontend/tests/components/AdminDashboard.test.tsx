@@ -30,11 +30,9 @@ describe('AdminDashboard & Overview integration', () => {
     expect(screen.getByText('System Uptime')).toBeInTheDocument()
 
     expect(screen.getByText('Inspection Trend')).toBeInTheDocument()
-    expect(screen.getByText('System Overview')).toBeInTheDocument()
-    expect(screen.getByText(/Vision Service/i)).toBeInTheDocument()
-    expect(screen.getByText('PostgreSQL DB')).toBeInTheDocument()
-
-    expect(screen.getByText('Recent Admin Activities')).toBeInTheDocument()
+    expect(screen.queryByText('System Overview')).not.toBeInTheDocument()
+    expect(screen.queryByText('Recent Admin Activities')).not.toBeInTheDocument()
+    expect(screen.queryByText('Platform Sync Summary')).not.toBeInTheDocument()
     expect(screen.getByText('Quick Actions')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: /add user/i }))

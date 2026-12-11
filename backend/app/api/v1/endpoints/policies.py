@@ -39,60 +39,115 @@ class PolicySummaryResponse(BaseModel):
     description: Optional[str] = None
     status: str
     chunks_count: int = 0
+    company_id: Optional[uuid.UUID] = None
     site_id: Optional[uuid.UUID] = None
+    admin_name: Optional[str] = None
     file_path: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+def _is_admin_user(user: User) -> bool:
+    return (getattr(user, "role", "") or "").strip().lower() in {"admin", "super_admin"}
+
+
+def _admin_display_name(user: User) -> str:
+    return (
+        getattr(user, "full_name", None)
+        or getattr(user, "name", None)
+        or getattr(user, "email", "")
+        or ""
+    ).strip()
+
+
+def _require_policy_owner(policy: Policy, current_user: User) -> None:
+    if not _is_admin_user(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Only the administrator who uploaded this policy document can access it.",
+        )
+    if (policy.admin_name or "").strip() != _admin_display_name(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Only the administrator who uploaded this policy document can access it.",
+        )
+    user_company_id = getattr(current_user, "company_id", None)
+    if user_company_id is not None and policy.company_id is not None and policy.company_id != user_company_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Only the administrator who uploaded this policy document can access it.",
+        )
 
 
 @router.get(
     "",
     response_model=Dict[str, Any],
     summary="List Operational Policies",
-    description="Returns authoritative operational and compliance policy documents stored in the database.",
+    description="Returns operational policy documents uploaded by the current administrator.",
 )
 def list_policies(
     q: Optional[str] = Query(None, description="Optional search query across title, source file, or description"),
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
-    _user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    """List operational policy documents from the database."""
-    query = db.query(Policy)
+    """List operational policy documents uploaded by the current admin (single-query)."""
+    if not _is_admin_user(current_user):
+        return {"items": [], "total": 0, "limit": limit, "offset": offset}
+
+    owner_name = _admin_display_name(current_user)
+    base_filter = [Policy.admin_name == owner_name]
+    user_company_id = getattr(current_user, "company_id", None)
+    if user_company_id is not None:
+        base_filter.append(Policy.company_id == user_company_id)
     if q and q.strip():
         term = f"%{q.strip()}%"
-        query = query.filter(
+        base_filter.append(
             (Policy.title.ilike(term))
             | (Policy.source_file.ilike(term))
             | (Policy.description.ilike(term))
         )
 
-    total = query.count()
-    policies = query.order_by(Policy.created_at.desc()).offset(offset).limit(limit).all()
+    chunks_count_subq = (
+        db.query(func.count(PolicyChunk.id))
+        .filter(PolicyChunk.policy_id == Policy.id)
+        .correlate(Policy)
+        .scalar_subquery()
+        .label("chunks_count")
+    )
 
-    chunk_counts = dict(
-        db.query(PolicyChunk.policy_id, func.count(PolicyChunk.id))
-        .group_by(PolicyChunk.policy_id)
+    rows = (
+        db.query(Policy, chunks_count_subq)
+        .filter(*base_filter)
+        .order_by(Policy.created_at.desc())
+        .offset(offset)
+        .limit(limit)
         .all()
     )
 
-    items: List[Dict[str, Any]] = []
-    for p in policies:
-        items.append(
-            PolicySummaryResponse(
-                id=p.id,
-                title=p.title,
-                version=p.version,
-                source_file=p.source_file,
-                effective_date=p.effective_date.isoformat() if p.effective_date else None,
-                description=p.description,
-                status=p.status,
-                chunks_count=chunk_counts.get(p.id, 0),
-                site_id=p.site_id,
-                file_path=p.file_path,
-            ).model_dump(mode="json")
-        )
+    if offset == 0 and len(rows) < limit:
+        total = len(rows)
+    else:
+        total = db.query(func.count(Policy.id)).filter(*base_filter).scalar() or 0
+
+    items: List[Dict[str, Any]] = [
+        PolicySummaryResponse(
+            id=p.id,
+            title=p.title,
+            version=p.version,
+            source_file=p.source_file,
+            effective_date=p.effective_date.isoformat() if p.effective_date else None,
+            description=p.description,
+            status=p.status,
+            chunks_count=int(chunks_count or 0),
+            company_id=p.company_id,
+            site_id=p.site_id,
+            admin_name=p.admin_name,
+            file_path=p.file_path,
+        ).model_dump(mode="json")
+        for p, chunks_count in rows
+    ]
 
     return {"items": items, "total": total, "limit": limit, "offset": offset}
 
@@ -242,12 +297,13 @@ def delete_uploaded_document(
 )
 def get_policy(
     policy_id: uuid.UUID,
-    _user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     policy = db.query(Policy).filter(Policy.id == policy_id).first()
     if not policy:
         raise HTTPException(status_code=404, detail="Policy document not found.")
+    _require_policy_owner(policy, current_user)
 
     chunks_count = db.query(func.count(PolicyChunk.id)).filter(PolicyChunk.policy_id == policy_id).scalar() or 0
 
@@ -260,7 +316,9 @@ def get_policy(
         description=policy.description,
         status=policy.status,
         chunks_count=chunks_count,
+        company_id=policy.company_id,
         site_id=policy.site_id,
+        admin_name=policy.admin_name,
         file_path=policy.file_path,
     ).model_dump(mode="json")
 
@@ -272,12 +330,13 @@ def get_policy(
 )
 def get_policy_document_content(
     policy_id: uuid.UUID,
-    _viewer: User = Depends(require_pdf_viewer),
+    current_user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     policy = db.query(Policy).filter(Policy.id == policy_id).first()
     if not policy:
         raise HTTPException(status_code=404, detail="Policy document not found.")
+    _require_policy_owner(policy, current_user)
 
     chunks = (
         db.query(PolicyChunk)
@@ -318,9 +377,13 @@ def get_policy_document_content(
 )
 def get_policy_chunks(
     policy_id: uuid.UUID,
-    _user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> List[Dict[str, Any]]:
+    policy = db.query(Policy).filter(Policy.id == policy_id).first()
+    if not policy:
+        raise HTTPException(status_code=404, detail="Policy document not found.")
+    _require_policy_owner(policy, current_user)
     chunks = (
         db.query(PolicyChunk)
         .filter(PolicyChunk.policy_id == policy_id)
@@ -347,7 +410,7 @@ def get_policy_chunks(
     description="Uploads and processes one or multiple operational policy PDFs for RAG chunking and vector storage.",
 )
 def upload_policy(
-    site_id: uuid.UUID = Form(...),
+    site_id: Optional[uuid.UUID] = Form(None),
     title: Optional[str] = Form(None),
     titles_json: Optional[str] = Form(None),
     version: str = Form("1.0"),
@@ -355,7 +418,7 @@ def upload_policy(
     description: Optional[str] = Form(None),
     file: Optional[UploadFile] = File(None),
     files: Optional[List[UploadFile]] = File(None),
-    current_user=Depends(require_policy_uploader),
+    current_user=Depends(require_admin),
     _rate_limit=Depends(limit_upload_requests),
     db: Session = Depends(get_db),
 ):
@@ -406,10 +469,12 @@ def upload_policy(
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
-        except Exception:
+        except Exception as exc:
+            import logging
+            logging.getLogger("app.policies").exception("Policy ingestion failed")
             raise HTTPException(
                 status_code=500,
-                detail="Policy ingestion failed. Check backend logs.",
+                detail=f"Policy ingestion failed: {exc}",
             )
 
     uploaded_results: List[Dict[str, Any]] = []
@@ -466,7 +531,9 @@ def get_policy_file(
     if not policy or not policy.file_path:
         raise HTTPException(status_code=404, detail="Policy file not found.")
 
-    if policy.site_id is not None:
+    if policy.admin_name is not None:
+        _require_policy_owner(policy, current_user)
+    elif policy.site_id is not None:
         verify_site_access(policy.site_id, current_user, db)
 
     storage_root = Path(get_settings().MEDIA_STORAGE_PATH).resolve()
@@ -497,6 +564,7 @@ def delete_policy(
     policy = db.query(Policy).filter(Policy.id == policy_id).first()
     if not policy:
         raise HTTPException(status_code=404, detail="Policy document not found.")
+    _require_policy_owner(policy, admin_user)
 
     rel_path = policy.file_path
     policy_title = policy.title

@@ -1079,7 +1079,7 @@ export default function TeamManagement({
                         <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-4">
                             <div>
                                 <h3 id="edit-user-heading" className="text-lg font-bold text-slate-900">
-                                    Edit User Record (PostgreSQL)
+                                    Edit User Record
                                 </h3>
                                 <p className="mt-1 font-mono text-xs text-slate-500">
                                     serial_no: {editing.serialNo ?? '—'} · user_id: {editing.userId}

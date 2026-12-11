@@ -1,6 +1,6 @@
 import ReportViewer from './components/reports/ReportViewer'
 import PolicyManagementPage from './components/policies/PolicyManagementPage'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import AppLayout from './components/layout/AppLayout'
 import Overview from './components/dashboard/Overview'
 import SupervisorDashboard from './components/dashboard/SupervisorDashboard'
@@ -24,6 +24,7 @@ import PlatformLogin from './components/auth/PlatformLogin'
 import PlatformLayout from './components/platform/PlatformLayout'
 import AdminAuditLogs from './components/admin/AdminAuditLogs'
 import AdminSettings from './components/admin/AdminSettings'
+import { SubscriptionRequiredScreen } from './components/admin/AdminSubscription'
 import {
   authenticatePlatformAdmin,
   clearPlatformSession,
@@ -44,10 +45,12 @@ import {
 } from './data/platformCompanies'
 import {
   INITIAL_PLATFORM_COMPANY_REQUESTS,
+  mapSubscriptionRequestToCompanyRequest,
   type PlatformCompanyRequest,
   type PlatformCompanyRequestStatus,
   type ReminderMilestoneDays,
 } from './data/platformCompanyRequests'
+import type { SubscriptionApprovalInput, SubscriptionPlanOption } from './components/platform/PlatformCompanyRequests'
 import {
   createPlatformAuditEvent,
   type NewPlatformAuditEvent,
@@ -116,6 +119,15 @@ import {
   deletePlatformCompanyApi,
   transitionPlatformCompanyRequestApi,
   recordPlatformCompanyRequestReminderApi,
+  listPlatformSubscriptionRequestsApi,
+  listPlatformSubscriptionPlansApi,
+  getCurrentSubscriptionApi,
+  approvePlatformSubscriptionRequestApi,
+  rejectPlatformSubscriptionRequestApi,
+  updatePlatformSubscriptionDatesApi,
+  revokePlatformSubscriptionApi,
+  createPlatformSubscriptionPlanApi,
+  updatePlatformSubscriptionPlanApi,
   createPlatformSuperAdminApi,
   updatePlatformSuperAdminApi,
   updatePlatformSuperAdminStatusApi,
@@ -218,6 +230,10 @@ function AppContent() {
       history: [...request.history],
     })),
   )
+  const [platformSubscriptionPlans, setPlatformSubscriptionPlans] = useState<SubscriptionPlanOption[]>([])
+  // Company users may only use the app with an active subscription.
+  // 'unknown' (demo/no-token/preview/backend unreachable) never blocks.
+  const [subscriptionAccess, setSubscriptionAccess] = useState<'unknown' | 'active' | 'blocked'>('unknown')
   const [platformAuditEvents, setPlatformAuditEvents] = useState<PlatformAuditEvent[]>([])
   const [platformSettings, setPlatformSettings] = useState<PlatformSettings>(getDefaultPlatformSettings)
   const [platformCompanyInvitations, setPlatformCompanyInvitations] = useState<PlatformCompanyAdminInvitation[]>([])
@@ -287,6 +303,37 @@ function AppContent() {
         ? getDefaultPage(effectiveUser)
         : 'Overview'
 
+  const refreshSubscriptionAccess = useCallback(async () => {
+    if (!apiUser || previewUserId || !getStoredAccessToken()) {
+      setSubscriptionAccess('unknown')
+      return
+    }
+    try {
+      const current = await getCurrentSubscriptionApi()
+      setSubscriptionAccess(current.status === 'active' ? 'active' : 'blocked')
+    } catch (err: any) {
+      // No company association (403) means the account cannot use the app.
+      // Other failures (offline demo backend) fail open rather than lock everyone out.
+      setSubscriptionAccess(err?.status === 403 ? 'blocked' : 'unknown')
+    }
+  }, [apiUser?.id, previewUserId])
+
+  useEffect(() => {
+    void refreshSubscriptionAccess()
+  }, [refreshSubscriptionAccess])
+
+  useEffect(() => {
+    if (subscriptionAccess !== 'blocked') return
+    const timer = setInterval(() => { void refreshSubscriptionAccess() }, 20000)
+    return () => clearInterval(timer)
+  }, [subscriptionAccess, refreshSubscriptionAccess])
+
+  useEffect(() => {
+    const onFocus = () => { void refreshSubscriptionAccess() }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [refreshSubscriptionAccess])
+
   function recordPlatformAuditEvent(event: NewPlatformAuditEvent) {
     setPlatformAuditEvents(previous => [createPlatformAuditEvent(event), ...previous])
   }
@@ -319,6 +366,20 @@ function AppContent() {
     }
     if (Array.isArray(data?.requests)) {
       setPlatformRequests(data.requests)
+    }
+    try {
+      const [subscriptionRequests, subscriptionPlans] = await Promise.all([
+        listPlatformSubscriptionRequestsApi(),
+        listPlatformSubscriptionPlansApi(),
+      ])
+      setPlatformSubscriptionPlans(subscriptionPlans)
+      const mapped = subscriptionRequests.map(mapSubscriptionRequestToCompanyRequest)
+      setPlatformRequests(current => {
+        const registration = current.filter(r => (r.requestType ?? 'company_registration') === 'company_registration')
+        return [...mapped, ...registration]
+      })
+    } catch {
+      // Subscription data is auxiliary; keep the registration requests loaded above.
     }
     if (Array.isArray(data?.invitations)) {
       setPlatformCompanyInvitations(data.invitations)
@@ -413,6 +474,72 @@ function AppContent() {
     days: ReminderMilestoneDays,
   ): Promise<PlatformCompanyRequest> {
     const updated = await recordPlatformCompanyRequestReminderApi(request.id, days)
+    await refreshPlatformAuditLogs()
+    return updated
+  }
+
+  async function handleApprovePlatformSubscriptionRequest(
+    request: PlatformCompanyRequest,
+    payload: SubscriptionApprovalInput,
+  ): Promise<PlatformCompanyRequest> {
+    const updated = await approvePlatformSubscriptionRequestApi(request.id, payload)
+    await refreshPlatformAuditLogs()
+    return mapSubscriptionRequestToCompanyRequest(updated)
+  }
+
+  async function handleRejectPlatformSubscriptionRequest(
+    request: PlatformCompanyRequest,
+    rejectionReason: string,
+    internalReviewNote?: string,
+  ): Promise<PlatformCompanyRequest> {
+    const updated = await rejectPlatformSubscriptionRequestApi(request.id, {
+      rejectionReason,
+      internalReviewNote,
+    })
+    await refreshPlatformAuditLogs()
+    return mapSubscriptionRequestToCompanyRequest(updated)
+  }
+
+  async function handleUpdatePlatformSubscriptionDates(
+    request: PlatformCompanyRequest,
+    payload: { startDate: string; endDate: string; reason?: string },
+  ): Promise<PlatformCompanyRequest> {
+    if (!request.subscriptionId) throw new Error('This request has no subscription to update.')
+    const updated = await updatePlatformSubscriptionDatesApi(request.subscriptionId, payload)
+    await refreshPlatformAuditLogs()
+    return mapSubscriptionRequestToCompanyRequest(updated)
+  }
+
+  async function handleRevokePlatformSubscription(
+    request: PlatformCompanyRequest,
+    reason?: string,
+  ): Promise<PlatformCompanyRequest> {
+    if (!request.subscriptionId) throw new Error('This request has no subscription to revoke.')
+    const updated = await revokePlatformSubscriptionApi(request.subscriptionId, reason)
+    await refreshPlatformAuditLogs()
+    return mapSubscriptionRequestToCompanyRequest(updated)
+  }
+
+  async function handleCreatePlatformSubscriptionPlan(input: {
+    name: string
+    description: string
+    price: number
+    billingCycle: string
+    maxUsers: number | null
+    maxSites: number | null
+    features: string[]
+    durationMonths: number
+    isActive: boolean
+  }) {
+    const created = await createPlatformSubscriptionPlanApi(input)
+    setPlatformSubscriptionPlans(current => [...current, created])
+    await refreshPlatformAuditLogs()
+    return created
+  }
+
+  async function handleUpdatePlatformSubscriptionPlan(planId: string, input: { isActive: boolean }) {
+    const updated = await updatePlatformSubscriptionPlanApi(planId, input)
+    setPlatformSubscriptionPlans(current => current.map(plan => (plan.id === planId ? updated : plan)))
     await refreshPlatformAuditLogs()
     return updated
   }
@@ -1428,6 +1555,13 @@ function AppContent() {
         onRefreshInvitations={isPlatformSynced ? handleRefreshPlatformInvitations : undefined}
         onTransitionRequest={isPlatformSynced ? handleTransitionPlatformRequest : undefined}
         onRecordReminderRequest={isPlatformSynced ? handleRecordPlatformRequestReminder : undefined}
+        onApproveSubscriptionRequest={isPlatformSynced ? handleApprovePlatformSubscriptionRequest : undefined}
+        onRejectSubscriptionRequest={isPlatformSynced ? handleRejectPlatformSubscriptionRequest : undefined}
+        onUpdateSubscriptionDates={isPlatformSynced ? handleUpdatePlatformSubscriptionDates : undefined}
+        onRevokeSubscription={isPlatformSynced ? handleRevokePlatformSubscription : undefined}
+        subscriptionPlans={platformSubscriptionPlans}
+        onCreateSubscriptionPlan={isPlatformSynced ? handleCreatePlatformSubscriptionPlan : undefined}
+        onUpdateSubscriptionPlan={isPlatformSynced ? handleUpdatePlatformSubscriptionPlan : undefined}
         onCreateAdministrator={isPlatformSynced ? handleCreatePlatformAdministrator : undefined}
         onUpdateAdministrator={isPlatformSynced ? handleUpdatePlatformAdministrator : undefined}
         onChangeAdministratorStatus={isPlatformSynced ? handleChangePlatformAdministratorStatus : undefined}
@@ -1507,6 +1641,10 @@ function AppContent() {
   const showChatPage = canUseChat && activePage === 'Intelligence Chat'
   const canUseUpload = allowedPages.includes('Upload')
   const showUploadPage = canUseUpload && activePage === 'Upload'
+
+  if (subscriptionAccess === 'blocked') {
+    return <SubscriptionRequiredScreen onRefreshAccess={() => { void refreshSubscriptionAccess() }} />
+  }
 
   return (
     <AppLayout

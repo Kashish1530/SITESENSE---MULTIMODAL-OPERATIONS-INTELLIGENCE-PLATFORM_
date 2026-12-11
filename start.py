@@ -38,7 +38,7 @@ def _is_port_open(host: str, port: int) -> bool:
         return False
 
 
-def _wait_for_port(host: str, port: int, proc: subprocess.Popen, timeout_s: float = 45.0) -> bool:
+def _wait_for_port(host: str, port: int, proc: subprocess.Popen, timeout_s: float = 180.0) -> bool:
     """Wait until TCP port accepts connections or backend exits."""
     deadline = time.time() + timeout_s
     while time.time() < deadline:
@@ -129,7 +129,7 @@ def main() -> int:
             backend_cmd, cwd=str(BACKEND_DIR), env=backend_env, **popen_kwargs
         )
         print("Waiting for backend API on http://localhost:8000 before starting frontend...")
-        ready = _wait_for_port("127.0.0.1", 8000, backend_proc, timeout_s=90.0)
+        ready = _wait_for_port("127.0.0.1", 8000, backend_proc, timeout_s=180.0)
         if shutting_down:
             print("\nShutting down SiteSense services...")
             shutdown()
@@ -140,7 +140,7 @@ def main() -> int:
             return backend_proc.returncode or 1
         if not ready:
             print(
-                "Error: Backend API did not open port 8000 within 90s (check import/startup errors above).\n"
+                "Error: Backend API did not open port 8000 within 180s (check import/startup errors above).\n"
                 "Stopping backend and aborting startup."
             )
             _terminate_proc_tree(backend_proc)

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { Activity, ArrowLeft, CheckCircle2, Eye, EyeOff, HardHat } from 'lucide-react'
+import { Activity, ArrowLeft, CheckCircle2, Eye, EyeOff } from 'lucide-react'
 import { platformForgotPasswordApi } from '../../api/client'
 import ThreeBackground from './ThreeBackground'
 import {
@@ -15,7 +15,7 @@ type Props = {
   onForgotPassword?: (email: string) => Promise<{ message?: string } | void>
 }
 
-export default function PlatformLogin({ platformName, administrators, isSynced = false, onLogin, onForgotPassword }: Props) {
+export default function PlatformLogin({ administrators, isSynced = false, onLogin, onForgotPassword }: Props) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
@@ -142,16 +142,7 @@ export default function PlatformLogin({ platformName, administrators, isSynced =
           <form onSubmit={submitForgot} className="flex flex-col justify-center px-6 py-10 sm:px-12 lg:px-14">
             <div className="mx-auto w-full max-w-md space-y-5">
               <div>
-                <div className="mb-3 flex items-center gap-2.5">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-400/15 text-amber-500 ring-1 ring-amber-400/30">
-                    <HardHat size={21} />
-                  </div>
-                  <div>
-                    <p className="text-sm font-bold tracking-tight text-slate-900">{platformName}</p>
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-indigo-600">Platform Administration</p>
-                  </div>
-                </div>
-                <h1 className="mt-2 text-2xl font-bold text-slate-900">Reset Super Admin password</h1>
+                <h1 className="text-2xl font-bold text-slate-900">Reset Super Admin password</h1>
                 <p className="mt-1.5 text-sm text-slate-600">
                   Enter your registered Super Admin email address and we will send a single-use reset link.
                 </p>
@@ -197,16 +188,7 @@ export default function PlatformLogin({ platformName, administrators, isSynced =
         <form onSubmit={submit} className="flex flex-col justify-center px-6 py-10 sm:px-12 lg:px-14">
           <div className="mx-auto w-full max-w-md space-y-5">
         <div>
-          <div className="mb-3 flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-400/15 text-amber-500 ring-1 ring-amber-400/30">
-              <HardHat size={21} />
-            </div>
-            <div>
-              <p className="text-sm font-bold tracking-tight text-slate-900">{platformName}</p>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-indigo-600">Platform Administration</p>
-            </div>
-          </div>
-          <h1 className="mt-2 text-2xl font-bold text-slate-900">Platform Super Admin</h1>
+          <h1 className="text-2xl font-bold text-slate-900">Platform Super Admin</h1>
           <p className="mt-1.5 text-sm text-slate-600">
             {isSynced
               ? 'Sign in to manage the platform.'

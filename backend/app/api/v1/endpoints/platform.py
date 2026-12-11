@@ -30,8 +30,17 @@ from app.schemas.platform import (
     PlatformSuperAdminStatusUpdate,
     PlatformSuperAdminUpdate,
 )
+from app.schemas.subscriptions import (
+    SubscriptionApproveInput,
+    SubscriptionDatesUpdateInput,
+    SubscriptionPlanResponse,
+    SubscriptionRejectInput,
+    SubscriptionRequestResponse,
+    SubscriptionRevokeInput,
+)
 from app.services.auth_service import AuthService
 from app.services.platform_service import PlatformService
+from app.services.subscription_service import SubscriptionService
 
 router = APIRouter()
 
@@ -230,6 +239,100 @@ def record_request_reminder(
     return PlatformService.record_request_reminder(
         db, request_id, payload.milestoneDays, admin_user
     )
+
+
+@router.get(
+    "/subscription-plans",
+    response_model=List[SubscriptionPlanResponse],
+    summary="List Subscription Plans (including inactive)",
+)
+def list_subscription_plans(
+    _admin: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> List[SubscriptionPlanResponse]:
+    return SubscriptionService.list_plans(db, active_only=False)
+
+
+@router.get(
+    "/subscription-requests",
+    response_model=List[SubscriptionRequestResponse],
+    summary="List Subscription Requests Across Companies",
+)
+def list_subscription_requests(
+    status_filter: Optional[str] = Query(default=None, alias="status"),
+    _admin: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> List[SubscriptionRequestResponse]:
+    return SubscriptionService.list_platform_requests(db, status=status_filter)
+
+
+@router.get(
+    "/subscription-requests/{request_id}",
+    response_model=SubscriptionRequestResponse,
+    summary="Get Subscription Request Details",
+)
+def get_subscription_request(
+    request_id: uuid.UUID,
+    _admin: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> SubscriptionRequestResponse:
+    return SubscriptionService.get_platform_request(db, request_id)
+
+
+@router.post(
+    "/subscription-requests/{request_id}/approve",
+    response_model=SubscriptionRequestResponse,
+    summary="Approve Subscription Request and Activate Subscription",
+)
+def approve_subscription_request(
+    request_id: uuid.UUID,
+    payload: SubscriptionApproveInput,
+    admin_user: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> SubscriptionRequestResponse:
+    return SubscriptionService.approve_request(db, admin_user, request_id, payload)
+
+
+@router.post(
+    "/subscription-requests/{request_id}/reject",
+    response_model=SubscriptionRequestResponse,
+    summary="Reject Subscription Request",
+)
+def reject_subscription_request(
+    request_id: uuid.UUID,
+    payload: SubscriptionRejectInput,
+    admin_user: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> SubscriptionRequestResponse:
+    return SubscriptionService.reject_request(db, admin_user, request_id, payload)
+
+
+@router.patch(
+    "/company-subscriptions/{subscription_id}",
+    response_model=SubscriptionRequestResponse,
+    summary="Change a Company Subscription's Start/End Dates (Super Admin)",
+)
+def update_company_subscription_dates(
+    subscription_id: uuid.UUID,
+    payload: SubscriptionDatesUpdateInput,
+    admin_user: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> SubscriptionRequestResponse:
+    return SubscriptionService.update_subscription_dates(db, admin_user, subscription_id, payload)
+
+
+@router.post(
+    "/company-subscriptions/{subscription_id}/revoke",
+    response_model=SubscriptionRequestResponse,
+    summary="Revoke a Company Subscription (Super Admin)",
+)
+def revoke_company_subscription(
+    subscription_id: uuid.UUID,
+    payload: SubscriptionRevokeInput,
+    admin_user: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> SubscriptionRequestResponse:
+    return SubscriptionService.revoke_subscription(db, admin_user, subscription_id, payload)
 
 
 @router.get(

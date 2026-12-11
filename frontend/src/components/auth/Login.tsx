@@ -7,7 +7,6 @@ import {
     CheckCircle2,
     Eye,
     EyeOff,
-    HardHat,
     LockKeyhole,
     Mail,
 } from 'lucide-react'
@@ -122,17 +121,8 @@ export default function Login({ onLogin, onForgotPassword, error, isLoading = fa
 
                 <section className="flex flex-col justify-center px-6 py-10 sm:px-12 lg:px-14">
                     <div>
-                        <div className="mb-3 flex items-center gap-3">
-                            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-400/15 text-amber-500 ring-1 ring-amber-400/30">
-                                <HardHat size={21} />
-                            </div>
-                            <div>
-                                <p className="text-sm font-bold tracking-tight text-slate-900">SiteSense</p>
-                                <p className="text-[11px] font-semibold uppercase tracking-wider text-indigo-600">Company Administration</p>
-                            </div>
-                        </div>
-                        <h2 className="mt-2 text-2xl font-bold text-slate-900">
-                            {forgotMode ? 'Reset your password' : 'Company Admin'}
+                        <h2 className="text-2xl font-bold text-slate-900">
+                            {forgotMode ? 'Reset your password' : 'Company login'}
                         </h2>
                         <p className="mt-1.5 text-sm text-slate-600">
                             {forgotMode

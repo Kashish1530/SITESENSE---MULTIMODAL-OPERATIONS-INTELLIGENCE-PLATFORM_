@@ -7,7 +7,7 @@ import type { PlatformAdminAccount } from '../../data/platformAdmin'
 import { INITIAL_PLATFORM_COMPANIES, type PlatformCompany } from '../../data/platformCompanies'
 import { INITIAL_PLATFORM_COMPANY_REQUESTS, type PlatformCompanyRequest } from '../../data/platformCompanyRequests'
 import PlatformCompanies from './PlatformCompanies'
-import PlatformCompanyRequests from './PlatformCompanyRequests'
+import PlatformCompanyRequests, { type SubscriptionApprovalInput, type SubscriptionPlanOption } from './PlatformCompanyRequests'
 import PlatformDashboard from './PlatformDashboard'
 import PlatformSuperAdmins from './PlatformSuperAdmins'
 import PlatformAuditLogs from './PlatformAuditLogs'
@@ -53,6 +53,36 @@ type PlatformLayoutProps = {
     request: PlatformCompanyRequest,
     days: ReminderMilestoneDays,
   ) => Promise<PlatformCompanyRequest>
+  onApproveSubscriptionRequest?: (
+    request: PlatformCompanyRequest,
+    payload: SubscriptionApprovalInput,
+  ) => Promise<PlatformCompanyRequest>
+  onRejectSubscriptionRequest?: (
+    request: PlatformCompanyRequest,
+    rejectionReason: string,
+    internalReviewNote?: string,
+  ) => Promise<PlatformCompanyRequest>
+  subscriptionPlans?: SubscriptionPlanOption[]
+  onCreateSubscriptionPlan?: (input: {
+    name: string
+    description: string
+    price: number
+    billingCycle: string
+    maxUsers: number | null
+    maxSites: number | null
+    features: string[]
+    durationMonths: number
+    isActive: boolean
+  }) => Promise<unknown>
+  onUpdateSubscriptionPlan?: (planId: string, input: { isActive: boolean }) => Promise<unknown>
+  onUpdateSubscriptionDates?: (
+    request: PlatformCompanyRequest,
+    payload: { startDate: string; endDate: string; reason?: string },
+  ) => Promise<PlatformCompanyRequest>
+  onRevokeSubscription?: (
+    request: PlatformCompanyRequest,
+    reason?: string,
+  ) => Promise<PlatformCompanyRequest>
   onCreateAdministrator?: (input: PlatformAdminInput) => Promise<PlatformAdminAccount>
   onUpdateAdministrator?: (adminId: string, input: PlatformAdminInput) => Promise<PlatformAdminAccount>
   onChangeAdministratorStatus?: (targetAdmin: PlatformAdminAccount, nextActive: boolean) => Promise<PlatformAdminAccount>
@@ -94,6 +124,11 @@ export default function PlatformLayout({
   onRefreshInvitations,
   onTransitionRequest,
   onRecordReminderRequest,
+  onApproveSubscriptionRequest,
+  onRejectSubscriptionRequest,
+  onUpdateSubscriptionDates,
+  onRevokeSubscription,
+  subscriptionPlans = [],
   onCreateAdministrator,
   onUpdateAdministrator,
   onChangeAdministratorStatus,
@@ -181,6 +216,11 @@ export default function PlatformLayout({
                 isSynced={isSynced}
                 onTransitionRequest={onTransitionRequest}
                 onRecordReminderRequest={onRecordReminderRequest}
+                onApproveSubscriptionRequest={onApproveSubscriptionRequest}
+                onRejectSubscriptionRequest={onRejectSubscriptionRequest}
+                onUpdateSubscriptionDates={onUpdateSubscriptionDates}
+                onRevokeSubscription={onRevokeSubscription}
+                subscriptionPlans={subscriptionPlans}
               />
             ) : activePage === 'Super Admin Management' ? (
               <PlatformSuperAdmins

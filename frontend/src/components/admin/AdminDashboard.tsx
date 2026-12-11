@@ -1,39 +1,26 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  Activity,
-  Bot,
   Building2,
-  CheckCircle2,
   ClipboardCheck,
   Cloud,
   Crown,
-  Database,
   FileText,
-  HardDrive,
   MapPin,
   Plus,
   Settings,
-  Shield,
   Sliders,
-  Sparkles,
   Upload,
   Users,
   Cpu,
 } from 'lucide-react'
 import {
-  getAdminAuditLogsApi,
-  getAdminCompaniesApi,
-  getAdminSettingsSyncApi,
   getAdminStatsApi,
   getHealthApi,
   getPoliciesApi,
   getRulesApi,
   getSitesApi,
   getStoredAccessToken,
-  type BackendAdminCompany,
-  type BackendAuditLogEntry,
   type BackendHealthStatus,
-  type BackendPlatformGovernanceSummary,
 } from '../../api/client'
 import type { DemoSite, DemoUser } from '../../data/users'
 import type { InspectionRecord } from '../../inspections/types'
@@ -50,71 +37,6 @@ type AdminDashboardProps = {
 type TrendPoint = {
   label: string
   count: number
-}
-
-function formatRelativeTime(iso?: string | null): string {
-  if (!iso) return 'Just now'
-  const dt = new Date(iso)
-  if (Number.isNaN(dt.getTime())) return 'Recently'
-  const diffMins = Math.max(0, Math.floor((Date.now() - dt.getTime()) / 60000))
-  if (diffMins < 1) return 'Just now'
-  if (diffMins < 60) return `${diffMins} min ago`
-  const diffHours = Math.floor(diffMins / 60)
-  if (diffHours < 24) return `${diffHours} hr ago`
-  const diffDays = Math.floor(diffHours / 24)
-  return `${diffDays}d ago`
-}
-
-function formatAuditTitle(entry: BackendAuditLogEntry): string {
-  const details = entry.details || {}
-  const target =
-    details.targetName ||
-    details.name ||
-    details.email ||
-    details.code ||
-    details.title ||
-    details.site_name ||
-    entry.entity_id ||
-    entry.entity_type
-  const actionMap: Record<string, string> = {
-    create_user: 'New user added',
-    update_user: 'User updated',
-    upload_policy: 'Policy uploaded',
-    delete_policy: 'Policy removed',
-    create_site: 'Site created',
-    update_site: 'Site updated',
-    run_detection: 'Vision inspection ran',
-    create_inspection: 'Inspection created',
-    review_finding: 'Compliance finding reviewed',
-    approve_ticket: 'Ticket approved',
-    create_invitation: 'Admin invitation sent',
-    accept_invitation: 'Account setup completed',
-    company_created: 'Company registered',
-    company_edited: 'Company updated',
-    company_deactivated: 'Company deactivated',
-    company_reactivated: 'Company reactivated',
-    company_admin_invitation_created: 'Company Admin invited',
-    company_admin_invitation_resent: 'Company Admin invite resent',
-    request_approved: 'Company request approved',
-    request_rejected: 'Company request rejected',
-    request_marked_under_review: 'Company request under review',
-    request_more_information: 'Company request info requested',
-    request_closed: 'Company request closed',
-    administrator_added: 'Super Admin added',
-    administrator_edited: 'Super Admin updated',
-    administrator_deactivated: 'Super Admin deactivated',
-    administrator_reactivated: 'Super Admin reactivated',
-    platform_settings_updated: 'Platform settings updated',
-    organization_settings_updated: 'Organization settings updated',
-    platform_login: 'Super Admin signed in',
-    platform_logout: 'Super Admin signed out',
-  }
-  const prefix =
-    actionMap[entry.action] ||
-    entry.action
-      .replace(/_/g, ' ')
-      .replace(/\b\w/g, (c) => c.toUpperCase())
-  return target ? `${prefix}: ${target}` : prefix
 }
 
 function InspectionTrendChart({ points }: { points: TrendPoint[] }) {
@@ -261,10 +183,6 @@ export default function AdminDashboard({
   const [policiesCount, setPoliciesCount] = useState<number>(0)
   const [rulesCount, setRulesCount] = useState<number>(0)
   const [health, setHealth] = useState<BackendHealthStatus | null>(null)
-  const [auditLogs, setAuditLogs] = useState<BackendAuditLogEntry[]>([])
-  const [companies, setCompanies] = useState<BackendAdminCompany[]>([])
-  const [platformGovernance, setPlatformGovernance] =
-    useState<BackendPlatformGovernanceSummary | null>(null)
   const [showAddSiteModal, setShowAddSiteModal] = useState(false)
   const [siteCreatedBanner, setSiteCreatedBanner] = useState('')
 
@@ -277,10 +195,7 @@ export default function AdminDashboard({
       getPoliciesApi().catch(() => []),
       getRulesApi().catch(() => []),
       getHealthApi().catch(() => null),
-      getAdminAuditLogsApi({ limit: 5 }).catch(() => ({ items: [], total: 0 })),
-      getAdminCompaniesApi().catch(() => []),
-      getAdminSettingsSyncApi().catch(() => null),
-    ]).then(([st, siteList, policies, rules, hlth, logs, companyList, settingsSync]) => {
+    ]).then(([st, siteList, policies, rules, hlth]) => {
       if (isCancelled?.()) return
       if (st) setStats(st)
       if (Array.isArray(siteList)) {
@@ -294,11 +209,6 @@ export default function AdminDashboard({
       if (Array.isArray(policies)) setPoliciesCount(policies.length)
       if (Array.isArray(rules)) setRulesCount(rules.length)
       if (hlth) setHealth(hlth)
-      if (logs?.items) setAuditLogs(logs.items)
-      if (Array.isArray(companyList)) setCompanies(companyList)
-      if (settingsSync?.platform_settings) {
-        setPlatformGovernance(settingsSync.platform_settings)
-      }
     })
   }
 
@@ -347,82 +257,6 @@ export default function AdminDashboard({
 
     return buckets.map(({ label, count }) => ({ label, count }))
   }, [inspections])
-
-  const services = [
-    {
-      name: 'Vision Service (YOLO & ResNet-50)',
-      status: 'Running',
-      healthy: true,
-      icon: Cpu,
-    },
-    {
-      name: 'GenAI / RAG Service',
-      status: 'Running',
-      healthy: true,
-      icon: Sparkles,
-    },
-    {
-      name: 'Agent Service',
-      status: 'Running',
-      healthy: true,
-      icon: Bot,
-    },
-    {
-      name: 'MinIO / Object Storage',
-      status: 'Running',
-      healthy: true,
-      icon: HardDrive,
-    },
-    {
-      name: 'PostgreSQL DB',
-      status: health
-        ? dbHealthy
-          ? 'Running'
-          : 'Offline'
-        : 'Running',
-      healthy: dbHealthy,
-      icon: Database,
-    },
-  ]
-
-  const recentActivities = useMemo(() => {
-    if (auditLogs.length > 0) {
-      return auditLogs.slice(0, 4).map((entry) => ({
-        id: entry.id,
-        title: formatAuditTitle(entry),
-        time: formatRelativeTime(entry.created_at),
-        entityType: entry.entity_type,
-      }))
-    }
-
-    const fallback: { id: string; title: string; time: string; entityType: string }[] = []
-    for (const item of inspections.slice(0, 3)) {
-      fallback.push({
-        id: `insp-${item.id}`,
-        title: `Inspection: ${item.title}`,
-        time: formatRelativeTime(item.submittedAt ?? item.createdAt),
-        entityType: 'inspection',
-      })
-    }
-    if (users.length > 0 && fallback.length < 4) {
-      const latestUser = users[0]
-      fallback.push({
-        id: `usr-${latestUser.id}`,
-        title: `Active member: ${latestUser.name} (${latestUser.role})`,
-        time: 'Active',
-        entityType: 'user',
-      })
-    }
-    if (fallback.length === 0) {
-      fallback.push({
-        id: 'sys-ready',
-        title: 'SiteSense Operations Intelligence Platform initialized',
-        time: 'Just now',
-        entityType: 'system',
-      })
-    }
-    return fallback
-  }, [auditLogs, inspections, users])
 
   const kpiCards = [
     {

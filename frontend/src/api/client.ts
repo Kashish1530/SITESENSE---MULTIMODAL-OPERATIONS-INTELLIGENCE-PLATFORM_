@@ -2308,6 +2308,190 @@ export async function recordPlatformCompanyRequestReminderApi(
   })
 }
 
+// ---------------------------------------------------------------------------
+// Subscriptions (company-side + platform-admin)
+// ---------------------------------------------------------------------------
+
+export interface BackendSubscriptionPlan {
+  id: string
+  name: string
+  description: string
+  price: number
+  billingCycle: string
+  maxUsers: number | null
+  maxSites: number | null
+  features: string[]
+  durationMonths: number
+  isActive: boolean
+}
+
+export interface BackendCompanySubscription {
+  id: string
+  companyId: string
+  planId: string
+  planName: string | null
+  requestId: string | null
+  status: string
+  billingCycle: string
+  startDate: string
+  endDate: string
+  approvedBy: { id: string | null; name: string; email: string } | null
+  revokedAt: string | null
+  revokedBy: { id: string | null; name: string; email: string } | null
+  revocationReason: string | null
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+export interface BackendSubscriptionRequest {
+  id: string
+  companyId: string
+  companyName: string
+  companyCode: string | null
+  requestedPlanId: string
+  planName: string
+  plan: BackendSubscriptionPlan | null
+  billingCycle: string
+  requestedDurationMonths: number | null
+  comments: string | null
+  status: string
+  requestedBy: { id: string | null; name: string; email: string }
+  reviewedBy: { id: string | null; name: string; email: string } | null
+  reviewedAt: string | null
+  rejectionReason: string | null
+  internalReviewNote: string | null
+  history: any[]
+  previousSubscription: BackendCompanySubscription | null
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+export interface BackendSubscriptionCurrent {
+  status: 'free' | 'pending' | 'active' | 'rejected' | 'expired' | 'revoked'
+  companyId: string
+  companyName: string
+  subscription: BackendCompanySubscription | null
+  pendingRequest: BackendSubscriptionRequest | null
+  latestRequest: BackendSubscriptionRequest | null
+}
+
+export async function listSubscriptionPlansApi(): Promise<BackendSubscriptionPlan[]> {
+  const data = await apiFetch<BackendSubscriptionPlan[]>('/subscriptions/plans')
+  return Array.isArray(data) ? data : []
+}
+
+export async function getCurrentSubscriptionApi(): Promise<BackendSubscriptionCurrent> {
+  return await apiFetch<BackendSubscriptionCurrent>('/subscriptions/current')
+}
+
+export async function listMySubscriptionRequestsApi(): Promise<BackendSubscriptionRequest[]> {
+  const data = await apiFetch<BackendSubscriptionRequest[]>('/subscriptions/requests')
+  return Array.isArray(data) ? data : []
+}
+
+export async function createSubscriptionRequestApi(payload: {
+  planId: string
+  billingCycle?: string
+  requestedDurationMonths?: number
+  comments?: string
+}): Promise<BackendSubscriptionRequest> {
+  return await apiFetch<BackendSubscriptionRequest>('/subscriptions/requests', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function listPlatformSubscriptionRequestsApi(): Promise<BackendSubscriptionRequest[]> {
+  const data = await apiFetch<BackendSubscriptionRequest[]>('/platform/subscription-requests')
+  return Array.isArray(data) ? data : []
+}
+
+export async function getPlatformSubscriptionRequestApi(
+  requestId: string,
+): Promise<BackendSubscriptionRequest> {
+  return await apiFetch<BackendSubscriptionRequest>(
+    `/platform/subscription-requests/${encodeURIComponent(requestId)}`,
+  )
+}
+
+export async function approvePlatformSubscriptionRequestApi(
+  requestId: string,
+  payload: {
+    planId?: string
+    billingCycle?: string
+    startDate: string
+    endDate?: string
+    internalReviewNote?: string
+  },
+): Promise<BackendSubscriptionRequest> {
+  return await apiFetch<BackendSubscriptionRequest>(
+    `/platform/subscription-requests/${encodeURIComponent(requestId)}/approve`,
+    { method: 'POST', body: JSON.stringify(payload) },
+  )
+}
+
+export async function rejectPlatformSubscriptionRequestApi(
+  requestId: string,
+  payload: { rejectionReason: string; internalReviewNote?: string },
+): Promise<BackendSubscriptionRequest> {
+  return await apiFetch<BackendSubscriptionRequest>(
+    `/platform/subscription-requests/${encodeURIComponent(requestId)}/reject`,
+    { method: 'POST', body: JSON.stringify(payload) },
+  )
+}
+
+export async function updatePlatformSubscriptionDatesApi(
+  subscriptionId: string,
+  payload: { startDate: string; endDate: string; reason?: string },
+): Promise<BackendSubscriptionRequest> {
+  return await apiFetch<BackendSubscriptionRequest>(
+    `/platform/company-subscriptions/${encodeURIComponent(subscriptionId)}`,
+    { method: 'PATCH', body: JSON.stringify(payload) },
+  )
+}
+
+export async function revokePlatformSubscriptionApi(
+  subscriptionId: string,
+  reason?: string,
+): Promise<BackendSubscriptionRequest> {
+  return await apiFetch<BackendSubscriptionRequest>(
+    `/platform/company-subscriptions/${encodeURIComponent(subscriptionId)}/revoke`,
+    { method: 'POST', body: JSON.stringify({ reason }) },
+  )
+}
+
+export async function listPlatformSubscriptionPlansApi(): Promise<BackendSubscriptionPlan[]> {
+  const data = await apiFetch<BackendSubscriptionPlan[]>('/platform/subscription-plans')
+  return Array.isArray(data) ? data : []
+}
+
+export async function createPlatformSubscriptionPlanApi(payload: {
+  name: string
+  description?: string
+  price?: number
+  billingCycle?: string
+  maxUsers?: number | null
+  maxSites?: number | null
+  features?: string[]
+  durationMonths?: number
+  isActive?: boolean
+}): Promise<BackendSubscriptionPlan> {
+  return await apiFetch<BackendSubscriptionPlan>('/platform/subscription-plans', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function updatePlatformSubscriptionPlanApi(
+  planId: string,
+  payload: Partial<BackendSubscriptionPlan>,
+): Promise<BackendSubscriptionPlan> {
+  return await apiFetch<BackendSubscriptionPlan>(
+    `/platform/subscription-plans/${encodeURIComponent(planId)}`,
+    { method: 'PATCH', body: JSON.stringify(payload) },
+  )
+}
+
 export async function createPlatformSuperAdminApi(payload: {
   name: string
   email: string

@@ -12,6 +12,7 @@ from app.models.base import Base, TimestampMixin, UUIDMixin
 from app.models.account_setup import AccountSetupToken
 from app.models.password_reset import PasswordResetToken
 from app.models.platform import PlatformCompanyRequest, PlatformSetting
+from app.models.subscriptions import Subscription
 
 # Group A: User and site management
 from app.models.users_sites import (
@@ -111,6 +112,7 @@ __all__ = [
     "RequestTraceRecord",
     "PlatformSetting",
     "PlatformCompanyRequest",
+    "Subscription",
     # Group G: Site Text Intelligence
     "SiteTextReport",
     "SiteTextEntity",

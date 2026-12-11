@@ -176,10 +176,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.info(
             f"Database connected successfully: {db_status['dialect']} (latency: {db_status['latency_ms']}ms)"
         )
-        _ensure_media_columns()
-        _ensure_classification_table()
-        _ensure_policy_admin_name_column()
-        _ensure_platform_sync_schema()
+        # Idempotent legacy-schema checks/seeds can take tens of seconds against a
+        # cold remote Postgres (Neon). Run them in the background so the API starts
+        # accepting traffic immediately; each helper logs and swallows its own errors.
+        def _startup_schema_ensures() -> None:
+            _ensure_media_columns()
+            _ensure_classification_table()
+            _ensure_policy_admin_name_column()
+            _ensure_platform_sync_schema()
+            logger.info("Startup schema checks completed.")
+
+        threading.Thread(
+            target=_startup_schema_ensures, daemon=True, name="startup-schema-ensures"
+        ).start()
     else:
         logger.error(f"Database connection failed on startup: {db_status.get('error')}")
 

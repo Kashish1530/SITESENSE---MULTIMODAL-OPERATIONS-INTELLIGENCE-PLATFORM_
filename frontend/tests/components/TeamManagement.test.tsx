@@ -273,7 +273,7 @@ describe('Users Table Full-Column Integration & Demo Removal', () => {
     const editButtons = screen.getAllByRole('button', { name: /Edit/i })
     fireEvent.click(editButtons[1])
 
-    expect(screen.getByText('Edit User Record (PostgreSQL)')).toBeInTheDocument()
+    expect(screen.getByText('Edit User Record')).toBeInTheDocument()
     expect((screen.getByPlaceholderText('e.g. Admin User') as HTMLInputElement).value).toBe('Admin User')
     fireEvent.change(screen.getByLabelText(/^City$/i), { target: { value: 'Leeds' } })
     fireEvent.click(screen.getByRole('button', { name: /Save Changes/i }))

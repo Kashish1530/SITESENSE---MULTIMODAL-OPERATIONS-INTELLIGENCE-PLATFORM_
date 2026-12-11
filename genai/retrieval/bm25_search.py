@@ -79,6 +79,7 @@ def load_live_db_chunks() -> List[Dict]:
                 FROM policy_chunks pc
                 JOIN policies p ON pc.policy_id = p.policy_id
                 WHERE COALESCE(p.status, 'active') = 'active'
+                  AND COALESCE(p.is_active, true) = true
                   AND COALESCE(pc.content, '') <> ''
                 UNION ALL
                 SELECT
@@ -94,6 +95,8 @@ def load_live_db_chunks() -> List[Dict]:
                 FROM document_chunks dc
                 LEFT JOIN document d ON dc.doc_id = d.doc_id
                 WHERE dc.created_at >= NOW() - INTERVAL '30 days'
+                  AND COALESCE(dc.is_active, true) = true
+                  AND COALESCE(d.is_active, true) = true
                   AND COALESCE(dc.content, '') <> ''
                 """
             )

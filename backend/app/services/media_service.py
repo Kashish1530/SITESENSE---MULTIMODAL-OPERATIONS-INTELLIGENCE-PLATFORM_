@@ -594,7 +594,7 @@ class MediaService:
         current_user: User,
     ) -> MediaResponse:
         """Retrieve media metadata by ID, checking access permissions."""
-        media = db.query(Media).filter(Media.id == media_id).first()
+        media = db.query(Media).filter(Media.id == media_id, Media.is_active.is_(True)).first()
         if not media:
             raise NotFoundError(
                 message=f"Media {media_id} not found.",
@@ -615,7 +615,7 @@ class MediaService:
         """Stream original or annotated binary media from storage with site RBAC and accurate MIME type."""
         from pathlib import Path
 
-        media = db.query(Media).filter(Media.id == media_id).first()
+        media = db.query(Media).filter(Media.id == media_id, Media.is_active.is_(True)).first()
         if not media:
             raise NotFoundError(
                 message=f"Media {media_id} not found.",
@@ -662,7 +662,7 @@ class MediaService:
         media_type: Optional[str] = None,
     ) -> List[MediaResponse]:
         """List all media records for an inspection."""
-        inspection = db.query(Inspection).filter(Inspection.id == inspection_id).first()
+        inspection = db.query(Inspection).filter(Inspection.id == inspection_id, Inspection.is_active.is_(True)).first()
         if not inspection:
             raise NotFoundError(
                 message=f"Inspection {inspection_id} not found.",
@@ -671,7 +671,7 @@ class MediaService:
 
         verify_site_access(inspection.site_id, current_user, db)
 
-        query = db.query(Media).filter(Media.inspection_id == inspection_id)
+        query = db.query(Media).filter(Media.inspection_id == inspection_id, Media.is_active.is_(True))
         if media_type:
             query = query.filter(Media.type == media_type.lower())
 
@@ -712,7 +712,9 @@ class MediaService:
         offset: int = 0,
     ) -> Tuple[List[MediaResponse], int]:
         """Query media records filtered by site, date range, user, inspection, or type with RBAC."""
-        query = db.query(Media).outerjoin(Inspection, Media.inspection_id == Inspection.id)
+        query = db.query(Media).outerjoin(Inspection, Media.inspection_id == Inspection.id).filter(
+            Media.is_active.is_(True), or_(Inspection.id.is_(None), Inspection.is_active.is_(True))
+        )
 
         if site_id is not None:
             verify_site_access(site_id, current_user, db)
@@ -766,8 +768,8 @@ class MediaService:
         media_id: uuid.UUID,
         current_user: User,
     ) -> bool:
-        """Delete media record, any uploaded document chunks, and underlying disk/MinIO files."""
-        media = db.query(Media).filter(Media.id == media_id).first()
+        """Soft-delete media while preserving its database row and stored files."""
+        media = db.query(Media).filter(Media.id == media_id, Media.is_active.is_(True)).first()
         if not media:
             raise NotFoundError(
                 message=f"Media {media_id} not found.",
@@ -793,19 +795,21 @@ class MediaService:
                     detail={"user_role": current_user.role, "media_id": str(media_id)},
                 )
 
+        media.is_active = False
         if is_document:
-            from app.services.document_ingestion_service import DocumentIngestionService
+            # Document ingestion uses the media UUID as doc_id. Archive its indexed
+            # rows with the media row so it cannot keep appearing in policy search.
+            from sqlalchemy import text
 
-            res = DocumentIngestionService.delete_document_everywhere(db=db, doc_id=str(media.id))
-            if res.get("deleted_media"):
-                return True
-
-        # Remove physical & MinIO files
-        storage_service.delete_file(media.path)
-        if media.annotated_path:
-            storage_service.delete_file(media.annotated_path)
-
-        # Remove from DB (cascades to detections/extractions)
+            media_doc_id = str(media.id)
+            db.execute(
+                text("UPDATE document SET is_active = false WHERE doc_id = :doc_id AND is_active = true"),
+                {"doc_id": media_doc_id},
+            )
+            db.execute(
+                text("UPDATE document_chunks SET is_active = false WHERE doc_id = :doc_id AND is_active = true"),
+                {"doc_id": media_doc_id},
+            )
         from app.services.audit_service import AuditService
 
         AuditService.record_event(
@@ -820,6 +824,9 @@ class MediaService:
                 "inspection_id": str(media.inspection_id) if media.inspection_id else None,
             },
         )
-        db.delete(media)
         db.commit()
+        if is_document:
+            from app.services.document_ingestion_service import DocumentIngestionService
+
+            DocumentIngestionService._clear_retrieval_cache()
         return True

@@ -91,3 +91,17 @@ def update_site(
 ) -> SiteResponse:
     """Update site attributes."""
     return SiteService.update_site(db, site_id, payload, actor_user_id=current_user.id)
+
+
+@router.delete(
+    "/{site_id}",
+    summary="Deactivate Site (Admin Only)",
+    description="Soft-deletes a site by setting is_active=false while preserving historical inspections, alerts, and team history.",
+)
+def delete_site(
+    site_id: uuid.UUID,
+    current_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Soft-delete a physical site."""
+    return SiteService.delete_site(db, site_id, current_user)

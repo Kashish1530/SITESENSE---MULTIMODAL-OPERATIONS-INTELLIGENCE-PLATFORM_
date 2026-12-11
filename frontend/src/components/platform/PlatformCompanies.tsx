@@ -20,6 +20,7 @@ import {
   type PlatformCompanyAdminInvitationStatus,
 } from '../../data/platformCompanyInvitations'
 import { formatPlatformDate, formatPlatformDateTime, type PlatformDateFormat } from '../../data/platformSettings'
+import LocationFields from '../common/LocationFields'
 
 type Props = {
   admin: PlatformAdmin
@@ -235,7 +236,7 @@ export default function PlatformCompanies({
   }
 
   async function deleteCompany(company: PlatformCompany) {
-    if (!window.confirm(`Permanently delete "${company.name}" and ALL related users, sites, and data? This cannot be undone.`)) return
+    if (!window.confirm(`Archive "${company.name}"? The company, its users, and its sites will be marked inactive and preserved.`)) return
     try {
       if (isSynced && onDeleteCompany) {
         await onDeleteCompany(company)
@@ -243,7 +244,7 @@ export default function PlatformCompanies({
       onCompaniesChange(companies.filter(item => item.id !== company.id))
       if (selectedId === company.id) setSelectedId(null)
       if (modal?.type === 'edit' && modal.company.id === company.id) setModal(null)
-      setCompanyNotice({ tone: 'success', text: `Company "${company.name}" and all related data deleted.` })
+      setCompanyNotice({ tone: 'success', text: `Company "${company.name}" and its users and sites were archived.` })
       if (!isSynced) {
         onRecordAuditEvent({
           category: 'companies',
@@ -799,10 +800,32 @@ export default function PlatformCompanies({
                 </div>
                 {errors.password && <span className="mt-1 block text-xs font-medium text-red-600">{errors.password}</span>}
               </div>
-              <Field label="Country" value={form.country} error={errors.country} onChange={country => setForm({ ...form, country })} placeholder="e.g. United Kingdom" />
-              <Field label="State" value={form.state} error={errors.state} onChange={state => setForm({ ...form, state })} placeholder="e.g. Greater Manchester" />
-              <Field label="City" value={form.city} error={errors.city} onChange={city => setForm({ ...form, city })} placeholder="e.g. Manchester" />
-              <Field label="Pincode" value={form.pincode} error={errors.pincode} onChange={pincode => setForm({ ...form, pincode })} placeholder="e.g. M1 2AB" />
+              <LocationFields
+                country={form.country}
+                state={form.state}
+                city={form.city}
+                pincode={form.pincode}
+                countryLabel="Country"
+                stateLabel="State"
+                cityLabel="City"
+                pincodeLabel="Pincode"
+                countryPlaceholder="Select country"
+                statePlaceholder="Select state"
+                cityPlaceholder="Select city"
+                pincodePlaceholder="e.g. M1 2AB / 400001 (auto-fills)"
+                errors={errors}
+                labelTextClassName="mb-1.5 block text-sm font-medium text-slate-700"
+                inputClassName="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-3.5 pr-9 text-sm text-slate-900 outline-none focus:border-blue-500"
+                onChange={(next) =>
+                  setForm({
+                    ...form,
+                    country: next.country,
+                    state: next.state,
+                    city: next.city,
+                    pincode: next.pincode,
+                  })
+                }
+              />
             </div>
             <div className="mt-6 flex justify-end gap-2">
               <button type="button" onClick={() => setModal(null)} className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700">Cancel</button>

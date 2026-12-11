@@ -178,7 +178,7 @@ def delete_user(
     admin_user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> dict:
-    """Admin endpoint to permanently delete a user account within the admin's company."""
+    """Admin endpoint to soft-delete a user account within the admin's company."""
     return AdminService.delete_user(db, user_id, admin_user)
 
 

@@ -8,6 +8,7 @@ from app.api.v1.endpoints import (
     inspections,
     invitations,
     jobs,
+    locations,
     media,
     modules,
     notifications,
@@ -33,6 +34,7 @@ api_router.include_router(auth.router, prefix="/auth", tags=["Authentication & R
 
 # REST API Layer (Core Specification Surface)
 api_router.include_router(sites.router, prefix="/sites", tags=["Sites & Locations"])
+api_router.include_router(locations.router, prefix="/locations", tags=["Locations & Pincode Lookup"])
 api_router.include_router(media.router, prefix="/media", tags=["Media & File Upload"])
 
 # harsh changes starts

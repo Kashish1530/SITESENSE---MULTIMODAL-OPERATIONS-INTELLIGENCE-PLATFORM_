@@ -166,8 +166,8 @@ function InspectionDashboard({
             }
             setUploadNotice(
                 deletedList.length === 1
-                    ? `Inspection "${deletedList[0].title}" was permanently deleted.`
-                    : `${deletedList.length} inspections were permanently deleted.`,
+                    ? `Inspection "${deletedList[0].title}" was archived.`
+                    : `${deletedList.length} inspections were archived.`,
             )
         }
 
@@ -1257,7 +1257,7 @@ function InspectionDashboard({
                                         : `Delete ${inspectionsToDelete.length} Inspections?`}
                                 </h3>
                                 <p className="text-xs text-slate-500">
-                                    This action is permanent and restricted to Administrators.
+                                    This archives the inspections and is restricted to Administrators.
                                 </p>
                             </div>
                         </div>
@@ -1265,19 +1265,19 @@ function InspectionDashboard({
                         <p className="mt-4 rounded-xl border border-red-100 bg-red-50/70 p-3.5 text-xs text-slate-700">
                             {inspectionsToDelete.length === 1 ? (
                                 <>
-                                    Are you sure you want to permanently delete{' '}
+                                    Are you sure you want to archive{' '}
                                     <strong className="font-semibold text-slate-900">
                                         "{inspectionsToDelete[0].title}"
                                     </strong>{' '}
-                                    and all attached media, uploaded document chunks, and findings?
+                                    and hide its related records from active use? All database rows and files will be preserved.
                                 </>
                             ) : (
                                 <>
-                                    Are you sure you want to permanently delete{' '}
+                                    Are you sure you want to archive{' '}
                                     <strong className="font-semibold text-slate-900">
                                         {inspectionsToDelete.length} selected inspections
                                     </strong>{' '}
-                                    and all of their attached media, uploaded document chunks, and findings?
+                                    and hide their related records from active use? All database rows and files will be preserved.
                                 </>
                             )}
                         </p>

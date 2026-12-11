@@ -50,12 +50,20 @@ def has_indexed_knowledge_pdfs() -> bool:
                             FROM policy_chunks pc
                             JOIN policies p ON pc.policy_id = p.policy_id
                             WHERE COALESCE(p.status, 'active') = 'active'
+                              AND COALESCE(p.is_active, true) = true
                               AND COALESCE(pc.content, '') <> ''
                         )
                         OR EXISTS (
                             SELECT 1
                             FROM document_chunks dc
                             WHERE dc.created_at >= NOW() - INTERVAL '30 days'
+                              AND COALESCE(dc.is_active, true) = true
+                              AND EXISTS (
+                                  SELECT 1
+                                  FROM document d
+                                  WHERE d.doc_id = dc.doc_id
+                                    AND COALESCE(d.is_active, true) = true
+                              )
                               AND COALESCE(dc.content, '') <> ''
                         )
                     )

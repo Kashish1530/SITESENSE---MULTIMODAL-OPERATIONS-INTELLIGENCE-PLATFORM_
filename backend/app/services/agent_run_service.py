@@ -1,368 +1,205 @@
-"""Agent execution trace service (M7.3 / M7.4).
-
-Authorization follows the existing project conventions:
-
-* ``admin`` / ``super_admin`` see every run.
-* ``manager`` / ``supervisor`` have unrestricted site scope (the same rule as
-  :func:`app.api.deps.verify_site_access`).
-* ``reviewer`` sees their own runs plus runs whose chat session belongs to a
-  site they are a member of.
-* ``field`` / ``employee`` see only their own runs.
-
-Runs with no chat session are never exposed to another user.
-"""
+"""Agent audit queries backed by the consolidated chat_messages table."""
 
 from __future__ import annotations
 
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import func, or_
+from sqlalchemy import case
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import NotFoundError
-from app.models.agent_review import AgentRun, AgentToolCall, ChatSession
+from app.models.agent_review import ChatMessage, ChatSession
 from app.models.users_sites import Site, SiteMembership, User
-from app.schemas.agent_runs import (
-    AgentRunDetail,
-    AgentRunStats,
-    AgentRunSummary,
-    AgentToolCallItem,
-)
+from app.schemas.agent_runs import AgentRunDetail, AgentRunStats, AgentRunSummary, AgentToolCallItem
 
 _ALL_SITES_ROLES = {"admin", "super_admin", "manager", "supervisor"}
-_SENSITIVE_KEY_FRAGMENTS = (
-    "password",
-    "passwd",
-    "secret",
-    "token",
-    "api_key",
-    "apikey",
-    "authorization",
-    "credential",
-    "database_url",
-    "dsn",
-)
-_SECRET_IN_TEXT = re.compile(
-    r"(?i)\b(password|passwd|secret|token|api[_-]?key|authorization)\b\s*[:=]\s*\S+"
-)
+_SENSITIVE_KEY_FRAGMENTS = ("password", "passwd", "secret", "token", "api_key", "apikey", "authorization", "credential", "database_url", "dsn")
+_SECRET_IN_TEXT = re.compile(r"(?i)\b(password|passwd|secret|token|api[_-]?key|authorization)\b\s*[:=]\s*\S+")
 _DSN_CREDENTIALS = re.compile(r"://[^/\s@]+@")
-_MAX_STRING = 2000
-_MAX_ITEMS = 50
-_MAX_DEPTH = 6
-
-
-def _is_all_sites(user: User) -> bool:
-    return (user.role or "").lower() in _ALL_SITES_ROLES
-
-
-def _is_admin(user: User) -> bool:
-    return (user.role or "").lower() in {"admin", "super_admin"}
 
 
 def _scrub_text(value: str) -> str:
-    text = _SECRET_IN_TEXT.sub(lambda m: f"{m.group(1)}=<redacted>", value)
-    text = _DSN_CREDENTIALS.sub("://<redacted>@", text)
-    if len(text) > _MAX_STRING:
-        text = f"{text[:_MAX_STRING]}…<truncated>"
-    return text
+    value = _SECRET_IN_TEXT.sub(lambda m: f"{m.group(1)}=<redacted>", value)
+    value = _DSN_CREDENTIALS.sub("://<redacted>@", value)
+    return value if len(value) <= 2000 else f"{value[:2000]}…<truncated>"
 
 
-def redact(value: Any, _depth: int = 0) -> Any:
-    """Recursively redact secrets and bound the size of trace payloads."""
-    if _depth > _MAX_DEPTH:
+def redact(value: Any, depth: int = 0) -> Any:
+    if depth > 6:
         return "<truncated: depth>"
     if value is None or isinstance(value, (bool, int, float)):
         return value
     if isinstance(value, str):
         return _scrub_text(value)
     if isinstance(value, dict):
-        cleaned: Dict[str, Any] = {}
-        for key, item in value.items():
-            key_text = str(key)
-            if any(fragment in key_text.lower() for fragment in _SENSITIVE_KEY_FRAGMENTS):
-                cleaned[key_text] = "<redacted>"
-            else:
-                cleaned[key_text] = redact(item, _depth + 1)
-        return cleaned
+        return {
+            str(key): "<redacted>" if any(part in str(key).lower() for part in _SENSITIVE_KEY_FRAGMENTS) else redact(item, depth + 1)
+            for key, item in value.items()
+        }
     if isinstance(value, (list, tuple)):
-        items = [redact(item, _depth + 1) for item in list(value)[:_MAX_ITEMS]]
-        if len(value) > _MAX_ITEMS:
-            items.append(f"<truncated: {len(value) - _MAX_ITEMS} more items>")
-        return items
+        values = [redact(item, depth + 1) for item in list(value)[:50]]
+        if len(value) > 50:
+            values.append(f"<truncated: {len(value) - 50} more items>")
+        return values
     return _scrub_text(str(value))
 
 
-class AgentRunService:
-    """Query, authorize, and serialise persisted agent executions."""
+def _calls(row: ChatMessage) -> List[Dict[str, Any]]:
+    raw = row.tool_calls or []
+    return [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
 
-    # -- authorization --------------------------------------------------
+
+def _call_item(run_id: uuid.UUID, call: Dict[str, Any], index: int) -> AgentToolCallItem:
+    raw_id = call.get("id")
+    try:
+        call_id = uuid.UUID(str(raw_id)) if raw_id else uuid.uuid5(run_id, str(index))
+    except (ValueError, TypeError, AttributeError):
+        call_id = uuid.uuid5(run_id, str(index))
+    raw_created = call.get("created_at")
+    if isinstance(raw_created, str):
+        try:
+            raw_created = datetime.fromisoformat(raw_created.replace("Z", "+00:00"))
+        except ValueError:
+            raw_created = None
+    return AgentToolCallItem(
+        id=call_id,
+        step_index=int(call.get("step_index") or index),
+        tool_name=str(call.get("tool_name") or "agent_tool"),
+        status=str(call.get("status") or "success"),
+        arguments=redact(call.get("arguments") or {}),
+        result=redact(call.get("result")),
+        latency_ms=float(call["latency_ms"]) if call.get("latency_ms") is not None else None,
+        created_at=raw_created if isinstance(raw_created, datetime) else None,
+    )
+
+
+class AgentRunService:
+    """Query audit runs and tool traces directly from chat_messages."""
+
     @classmethod
-    def _scope_query(cls, db: Session, query, user: User):
-        if _is_admin(user):
-            return query
-        if _is_all_sites(user):
-            return query
+    def _query(cls, db: Session, user: User):
+        query = db.query(ChatMessage).outerjoin(ChatSession, ChatMessage.session_id == ChatSession.id)
+        query = query.filter(ChatMessage.agent_run_id.is_not(None))
         role = (user.role or "").lower()
+        if role in {"admin", "super_admin"} | _ALL_SITES_ROLES:
+            return query
         if role == "reviewer":
-            site_ids = [
-                membership.site_id
-                for membership in db.query(SiteMembership)
-                .filter(SiteMembership.user_id == user.id)
-                .all()
-            ]
-            conditions = [AgentRun.user_id == user.id]
+            site_ids = [r[0] for r in db.query(SiteMembership.site_id).filter(SiteMembership.user_id == user.id).all()]
+            conditions = [ChatMessage.user_id == user.id]
             if site_ids:
                 conditions.append(ChatSession.site_id.in_(site_ids))
+            from sqlalchemy import or_
             return query.filter(or_(*conditions))
-        return query.filter(AgentRun.user_id == user.id)
+        return query.filter(ChatMessage.user_id == user.id)
 
     @classmethod
-    def _scoped_runs(cls, db: Session, user: User):
-        query = (
-            db.query(AgentRun)
-            .outerjoin(ChatSession, AgentRun.session_id == ChatSession.id)
-        )
-        return cls._scope_query(db, query, user)
-
-    @classmethod
-    def _get_scoped_run(cls, db: Session, run_id: uuid.UUID, user: User) -> AgentRun:
-        run = cls._scoped_runs(db, user).filter(AgentRun.id == run_id).first()
-        if run is None:
-            # 404 rather than 403: do not confirm that another user's run exists.
+    def _get(cls, db: Session, run_id: uuid.UUID, user: User) -> ChatMessage:
+        row = cls._query(db, user).filter(ChatMessage.agent_run_id == run_id).first()
+        if row is None:
             raise NotFoundError(message=f"Agent run '{run_id}' not found.")
-        return run
+        return row
 
-    # -- serialisation --------------------------------------------------
-    @staticmethod
-    def _summary(
-        run: AgentRun,
-        user_name: Optional[str],
-        site_id: Optional[uuid.UUID],
-        site_name: Optional[str],
-        tool_call_count: int,
-    ) -> AgentRunSummary:
+    @classmethod
+    def _summary(cls, db: Session, row: ChatMessage) -> AgentRunSummary:
+        user = db.query(User).filter(User.id == row.user_id).first() if row.user_id else None
+        site_id = row.site_id
+        if row.session_id:
+            session_site = db.query(ChatSession.site_id).filter(ChatSession.id == row.session_id).scalar()
+            site_id = session_site or site_id
+        site = db.query(Site).filter(Site.id == site_id).first() if site_id else None
         return AgentRunSummary(
-            id=run.id,
-            status=run.status,
-            route=run.route_name or run.route,
-            user_id=run.user_id,
-            user_name=user_name,
-            session_id=run.session_id,
+            id=row.agent_run_id,
+            status=row.status,
+            route=row.route,
+            user_id=row.user_id,
+            user_name=user.name if user else None,
+            session_id=row.session_id,
             site_id=site_id,
-            site_name=site_name,
-            started_at=run.created_at,
-            completed_at=run.completed_at,
-            latency_ms=run.latency_ms_value,
-            total_tokens=run.tokens_total,
-            token_source=run.token_source,
-            cost_usd=run.cost_amount if run.cost_source == "calculated" else None,
-            cost_source=run.cost_source,
-            tool_call_count=tool_call_count,
-            error=run.error,
+            site_name=site.name if site else None,
+            started_at=row.started_at,
+            completed_at=row.completed_at,
+            latency_ms=row.total_latency_ms or row.agent_run_latency_ms,
+            total_tokens=row.total_tokens,
+            token_source=row.token_source,
+            cost_usd=row.cost_usd if row.cost_source == "calculated" else None,
+            cost_source=row.cost_source,
+            tool_call_count=len(_calls(row)),
+            error=row.error,
         )
 
     @classmethod
-    def _decorate(
-        cls, db: Session, runs: Sequence[AgentRun]
-    ) -> List[AgentRunSummary]:
-        if not runs:
-            return []
-        run_ids = [run.id for run in runs]
-        user_ids = {run.user_id for run in runs if run.user_id}
-        session_ids = {run.session_id for run in runs if run.session_id}
-
-        user_names = {
-            user_row.id: user_row.name
-            for user_row in db.query(User).filter(User.id.in_(user_ids)).all()
-        } if user_ids else {}
-
-        session_sites: Dict[uuid.UUID, Optional[uuid.UUID]] = {}
-        if session_ids:
-            session_sites = {
-                row[0]: row[1]
-                for row in db.query(ChatSession.id, ChatSession.site_id)
-                .filter(ChatSession.id.in_(session_ids))
-                .all()
-            }
-        site_ids = {sid for sid in session_sites.values() if sid}
-        site_names = {
-            row[0]: row[1]
-            for row in db.query(Site.id, Site.name).filter(Site.id.in_(site_ids)).all()
-        } if site_ids else {}
-
-        counts = {
-            row[0]: int(row[1])
-            for row in db.query(
-                AgentToolCall.agent_run_id, func.count(AgentToolCall.id)
-            )
-            .filter(AgentToolCall.agent_run_id.in_(run_ids))
-            .group_by(AgentToolCall.agent_run_id)
-            .all()
-        }
-
-        summaries: List[AgentRunSummary] = []
-        for run in runs:
-            site_id = session_sites.get(run.session_id) if run.session_id else None
-            summaries.append(
-                cls._summary(
-                    run,
-                    user_names.get(run.user_id),
-                    site_id,
-                    site_names.get(site_id) if site_id else None,
-                    counts.get(run.id, 0),
-                )
-            )
-        return summaries
-
-    # -- public API -----------------------------------------------------
-    @classmethod
-    def list_runs(
-        cls,
-        db: Session,
-        user: User,
-        *,
-        status: Optional[str] = None,
-        route: Optional[str] = None,
-        user_id: Optional[uuid.UUID] = None,
-        session_id: Optional[uuid.UUID] = None,
-        site_id: Optional[uuid.UUID] = None,
-        date_from: Optional[datetime] = None,
-        date_to: Optional[datetime] = None,
-        limit: int = 50,
-        offset: int = 0,
-    ) -> Tuple[List[AgentRunSummary], int]:
-        query = cls._scoped_runs(db, user)
+    def list_runs(cls, db: Session, user: User, *, status: Optional[str] = None,
+                  route: Optional[str] = None, user_id: Optional[uuid.UUID] = None,
+                  session_id: Optional[uuid.UUID] = None, site_id: Optional[uuid.UUID] = None,
+                  date_from: Optional[datetime] = None, date_to: Optional[datetime] = None,
+                  limit: int = 50, offset: int = 0) -> Tuple[List[AgentRunSummary], int]:
+        from sqlalchemy import func
+        query = cls._query(db, user)
         if status:
-            query = query.filter(AgentRun.status == status.strip().lower())
+            status_expr = case(
+                (ChatMessage.route == "blocked", "blocked"),
+                (ChatMessage.error.is_not(None), "failed"),
+                else_="completed",
+            )
+            query = query.filter(status_expr == status.strip().lower())
         if route:
-            query = query.filter(AgentRun.route_name == route.strip().lower())
+            query = query.filter(ChatMessage.route == route.strip().lower())
         if user_id:
-            query = query.filter(AgentRun.user_id == user_id)
+            query = query.filter(ChatMessage.user_id == user_id)
         if session_id:
-            query = query.filter(AgentRun.session_id == session_id)
+            query = query.filter(ChatMessage.session_id == session_id)
         if site_id:
             query = query.filter(ChatSession.site_id == site_id)
         if date_from:
-            query = query.filter(AgentRun.created_at >= date_from)
+            query = query.filter(ChatMessage.started_at >= date_from)
         if date_to:
-            query = query.filter(AgentRun.created_at <= date_to)
-
-        total = query.count()
-        runs = (
-            query.order_by(AgentRun.created_at.desc(), AgentRun.id.desc())
-            .offset(offset)
-            .limit(limit)
-            .all()
-        )
-        return cls._decorate(db, runs), total
+            query = query.filter(ChatMessage.started_at <= date_to)
+        total = query.with_entities(func.count(ChatMessage.serial_no)).scalar() or 0
+        rows = query.order_by(ChatMessage.started_at.desc(), ChatMessage.serial_no.desc()).offset(offset).limit(limit).all()
+        return [cls._summary(db, row) for row in rows], total
 
     @classmethod
     def get_run(cls, db: Session, run_id: uuid.UUID, user: User) -> AgentRunDetail:
-        run = cls._get_scoped_run(db, run_id, user)
-        summary = cls._decorate(db, [run])[0]
-        return AgentRunDetail(
-            **summary.model_dump(),
-            input=run.question,
-            output=run.output,
-            error_code=run.error_code,
-        )
+        row = cls._get(db, run_id, user)
+        return AgentRunDetail(**cls._summary(db, row).model_dump(), input=row.user_message or "",
+                              output=row.assistant_response, error_code=None)
 
     @classmethod
-    def get_tool_calls(
-        cls, db: Session, run_id: uuid.UUID, user: User
-    ) -> List[AgentToolCallItem]:
-        cls._get_scoped_run(db, run_id, user)
-        calls = (
-            db.query(AgentToolCall)
-            .filter(AgentToolCall.agent_run_id == run_id)
-            .order_by(
-                AgentToolCall.step_index.is_(None),
-                AgentToolCall.step_index.asc(),
-                AgentToolCall.created_at.asc(),
-                AgentToolCall.id.asc(),
-            )
-            .all()
-        )
-        return [
-            AgentToolCallItem(
-                id=call.id,
-                step_index=call.step_index,
-                tool_name=call.tool_name,
-                status=call.status,
-                arguments=redact(call.tool_args or {}),
-                result=redact(call.tool_result),
-                latency_ms=call.latency_ms_value,
-                created_at=call.created_at,
-            )
-            for call in calls
-        ]
+    def get_tool_calls(cls, db: Session, run_id: uuid.UUID, user: User) -> List[AgentToolCallItem]:
+        row = cls._get(db, run_id, user)
+        calls = _calls(row)
+        calls.sort(key=lambda c: (int(c.get("step_index") or 0), str(c.get("created_at") or "")))
+        return [_call_item(run_id, call, index) for index, call in enumerate(calls, 1)]
 
     @classmethod
-    def get_stats(
-        cls, db: Session, user: User, *, window_days: int = 30
-    ) -> AgentRunStats:
+    def get_stats(cls, db: Session, user: User, *, window_days: int = 30) -> AgentRunStats:
         since = datetime.now(timezone.utc) - timedelta(days=window_days)
-        runs = (
-            cls._scoped_runs(db, user)
-            .filter(AgentRun.created_at >= since)
-            .all()
-        )
-
-        total = len(runs)
-        completed = sum(
-            1 for run in runs if (run.status or "").lower() in {"completed", "success"}
-        )
-        failed = sum(
-            1 for run in runs if (run.status or "").lower() in {"failed", "failure", "error"}
-        )
-        blocked = sum(1 for run in runs if (run.status or "").lower() == "blocked")
-
-        latencies = sorted(
-            float(run.latency_ms_value)
-            for run in runs
-            if run.latency_ms_value is not None
-        )
-        latency_available = len(latencies) >= 20
-
-        def percentile(values: List[float], fraction: float) -> Optional[float]:
-            if not values:
+        rows = cls._query(db, user).filter(ChatMessage.started_at >= since).all()
+        statuses = [(row.status or "").lower() for row in rows]
+        latencies = sorted(float(row.total_latency_ms or row.agent_run_latency_ms) for row in rows
+                           if row.total_latency_ms is not None or row.agent_run_latency_ms is not None)
+        costs = [float(row.cost_usd) for row in rows if row.cost_source == "calculated" and row.cost_usd is not None]
+        tokens = [int(row.total_tokens) for row in rows if row.total_tokens is not None]
+        def percentile(fraction: float) -> Optional[float]:
+            if not latencies:
                 return None
-            index = min(len(values) - 1, max(0, int(round(fraction * (len(values) - 1)))))
-            return round(values[index], 2)
-
-        token_values = [run.tokens_total for run in runs if run.tokens_total is not None]
-        cost_values = [
-            float(run.cost_amount)
-            for run in runs
-            if run.cost_source == "calculated" and run.cost_amount is not None
-        ]
-
-        notes: List[str] = []
-        if not latency_available:
-            notes.append(
-                f"Percentiles require at least 20 measured runs; {len(latencies)} available."
-            )
-        if not cost_values:
-            notes.append("No run has a calculated cost; cost is unavailable.")
-
+            return round(latencies[min(len(latencies)-1, max(0, int(round(fraction*(len(latencies)-1)))))], 2)
+        total = len(rows)
+        completed = sum(s in {"completed", "success"} for s in statuses)
         return AgentRunStats(
-            window_days=window_days,
-            total_runs=total,
-            completed_runs=completed,
-            failed_runs=failed,
-            blocked_runs=blocked,
+            window_days=window_days, total_runs=total, completed_runs=completed,
+            failed_runs=sum(s in {"failed", "failure", "error"} for s in statuses),
+            blocked_runs=sum(s == "blocked" for s in statuses),
             success_rate=(completed / total) if total else None,
-            latency_sample_size=len(latencies),
-            avg_latency_ms=round(sum(latencies) / len(latencies), 2) if latencies else None,
-            p50_latency_ms=percentile(latencies, 0.50) if latency_available else None,
-            p95_latency_ms=percentile(latencies, 0.95) if latency_available else None,
-            latency_percentiles_available=latency_available,
-            tokens_total=sum(token_values) if token_values else None,
-            token_reported_runs=len(token_values),
-            cost_total=round(sum(cost_values), 6) if cost_values else None,
-            cost_available=bool(cost_values),
-            notes=notes,
+            latency_sample_size=len(latencies), avg_latency_ms=round(sum(latencies)/len(latencies), 2) if latencies else None,
+            p50_latency_ms=percentile(.50) if len(latencies) >= 20 else None,
+            p95_latency_ms=percentile(.95) if len(latencies) >= 20 else None,
+            latency_percentiles_available=len(latencies) >= 20,
+            tokens_total=sum(tokens) if tokens else None, token_reported_runs=len(tokens),
+            cost_total=round(sum(costs), 6) if costs else None, cost_available=bool(costs),
+            notes=([f"Percentiles require at least 20 measured runs; {len(latencies)} available."] if len(latencies) < 20 else []) +
+                  ([] if costs else ["No run has a calculated cost; cost is unavailable."]),
         )

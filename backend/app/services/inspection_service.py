@@ -37,7 +37,7 @@ class InspectionService:
         offset: int = 0,
     ) -> Tuple[List[InspectionListItem], int]:
         """List inspections with optional filters, scoped to user role permissions."""
-        query = db.query(Inspection, Site.name.label("site_name")).join(Site, Site.id == Inspection.site_id)
+        query = db.query(Inspection, Site.name.label("site_name")).join(Site, Site.id == Inspection.site_id).filter(Inspection.is_active.is_(True))
 
         user_role = (current_user.role or "").lower()
         if user_role == "super_admin":
@@ -64,6 +64,29 @@ class InspectionService:
         total = query.count()
         rows = query.order_by(Inspection.created_at.desc()).offset(offset).limit(limit).all()
 
+        page_inspection_ids = [insp.id for insp, _site_name in rows]
+        media_by_inspection: Dict[uuid.UUID, List[MediaItem]] = {}
+        if page_inspection_ids:
+            media_rows = (
+                db.query(Media)
+                .filter(Media.inspection_id.in_(page_inspection_ids), Media.is_active.is_(True))
+                .order_by(Media.created_at.asc())
+                .all()
+            )
+            for media in media_rows:
+                media_by_inspection.setdefault(media.inspection_id, []).append(
+                    MediaItem(
+                        id=media.id,
+                        inspection_id=media.inspection_id,
+                        type=media.type,
+                        path=media.path,
+                        filename=media.filename,
+                        is_annotated=media.is_annotated,
+                        annotated_path=media.annotated_path,
+                        created_at=media.created_at,
+                    )
+                )
+
         results: List[InspectionListItem] = []
         for insp, site_name in rows:
             results.append(
@@ -76,6 +99,7 @@ class InspectionService:
                     job_id=insp.job_id,
                     pass_rate=insp.pass_rate,
                     created_at=insp.created_at,
+                    media=media_by_inspection.get(insp.id, []),
                 )
             )
 
@@ -89,7 +113,7 @@ class InspectionService:
         insp_row = (
             db.query(Inspection, Site.name.label("site_name"))
             .join(Site, Site.id == Inspection.site_id)
-            .filter(Inspection.id == inspection_id)
+            .filter(Inspection.id == inspection_id, Inspection.is_active.is_(True))
             .first()
         )
         if not insp_row:
@@ -208,6 +232,7 @@ class InspectionService:
             job_id=insp.job_id,
             pass_rate=insp.pass_rate,
             created_at=insp.created_at,
+            media=media_items,
         )
 
         return InspectionDetailResponse(
@@ -252,62 +277,29 @@ class InspectionService:
 
     @classmethod
     def delete_inspection(cls, db: Session, inspection_id: uuid.UUID) -> dict:
-        """Permanently delete an inspection, its media, document chunks, storage/MinIO files, and caches."""
-        from sqlalchemy import inspect, text
-        from app.models.agent_review import Ticket
-        from app.services.storage_service import storage_service
-
-        inspection = db.query(Inspection).filter(Inspection.id == inspection_id).first()
+        """Soft-delete an inspection while preserving its related records and files."""
+        inspection = db.query(Inspection).filter(
+            Inspection.id == inspection_id, Inspection.is_active.is_(True)
+        ).first()
         if not inspection:
             raise NotFoundError(message=f"Inspection '{inspection_id}' not found.")
-
-        media_rows = db.query(Media).filter(Media.inspection_id == inspection_id).all()
-        paths_to_delete: List[str] = []
-        doc_ids: List[str] = []
-        for m in media_rows:
-            if m.path:
-                paths_to_delete.append(m.path)
-            if m.annotated_path:
-                paths_to_delete.append(m.annotated_path)
-            doc_ids.append(str(m.id))
-
-        # Remove uploaded document chunks & document rows linked to this inspection's media
-        cleared_doc_chunks = False
-        bind = db.get_bind()
-        inspector = inspect(bind)
-        if doc_ids and inspector.has_table("document_chunks"):
-            for did in doc_ids:
-                res = db.execute(text("DELETE FROM document_chunks WHERE doc_id = :d"), {"d": did})
-                if res.rowcount:
-                    cleared_doc_chunks = True
-        if doc_ids and inspector.has_table("document"):
-            for did in doc_ids:
-                db.execute(text("DELETE FROM document WHERE doc_id = :d"), {"d": did})
-
-        # Clean up dependent tickets referencing this inspection
-        db.query(Ticket).filter(Ticket.inspection_id == inspection_id).delete(synchronize_session=False)
-
-        db.delete(inspection)
+        inspection.is_active = False
+        media_ids = [str(row[0]) for row in db.query(Media.id).filter(Media.inspection_id == inspection_id).all()]
+        db.query(Media).filter(Media.inspection_id == inspection_id).update(
+            {Media.is_active: False}, synchronize_session=False
+        )
+        if media_ids:
+            from sqlalchemy import text
+            for media_id in media_ids:
+                db.execute(text("UPDATE document SET is_active = false WHERE doc_id = :id"), {"id": media_id})
+                db.execute(text("UPDATE document_chunks SET is_active = false WHERE doc_id = :id"), {"id": media_id})
         db.commit()
-
-        for rel in set(p for p in paths_to_delete if p):
-            try:
-                storage_service.delete_file(rel)
-            except Exception:
-                pass
-
-        if cleared_doc_chunks:
-            try:
-                from agentic.tools.search_policies import clear_retrieval_and_cache
-
-                clear_retrieval_and_cache()
-            except Exception:
-                pass
-
         return {
             "success": True,
             "deleted_id": str(inspection_id),
-            "message": f"Inspection '{inspection_id}' and all associated media/records were permanently deleted.",
+            "is_active": False,
+            "soft_deleted": True,
+            "message": f"Inspection '{inspection_id}' was archived; its records and files were preserved.",
         }
 
     @classmethod

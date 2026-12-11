@@ -34,6 +34,10 @@ class ChatSession(Base):
         nullable=False,
         doc="Unique UUID primary key",
     )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False,
+        doc="Soft-delete flag; inactive sessions are excluded from active views",
+    )
     title: Mapped[str] = mapped_column(
         String(255), default="New Conversation", nullable=False
     )
@@ -50,6 +54,15 @@ class ChatSession(Base):
         nullable=False,
         doc="Record last update timestamp in IST (UTC+05:30)",
     )
+    summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    summary_status: Mapped[str] = mapped_column(
+        String(20), default="pending", server_default="pending", nullable=False
+    )
+    summary_generated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    summary_source_updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    summary_generation_started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    summary_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    summary_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     # Foreign keys at end of table
     user_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
@@ -70,9 +83,6 @@ class ChatSession(Base):
     messages: Mapped[List["ChatMessage"]] = relationship(
         "ChatMessage", back_populates="session", cascade="all, delete-orphan"
     )
-    agent_runs: Mapped[List["AgentRun"]] = relationship(
-        "AgentRun", back_populates="session"
-    )
 
 
 class ChatMessage(Base):
@@ -84,12 +94,12 @@ class ChatMessage(Base):
         Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
     )
     id: Mapped[uuid.UUID] = mapped_column(
-        "message_id",
+        "chat_message_id",
         Uuid(as_uuid=True),
         primary_key=True,
         default=uuid.uuid4,
         nullable=False,
-        doc="Primary UUID identifier (message_id)",
+        doc="Primary UUID identifier (chat_message_id)",
     )
     user_message: Mapped[Optional[str]] = mapped_column(
         Text, nullable=True, doc="User query prompt text"
@@ -106,31 +116,47 @@ class ChatMessage(Base):
     confidence_score: Mapped[Optional[float]] = mapped_column(
         Float, default=0.90, nullable=True
     )
-    final_agent_reply: Mapped[Optional[str]] = mapped_column(
-        Text, nullable=True, doc="Final synthesized agent answer"
-    )
     intent_label: Mapped[Optional[str]] = mapped_column(
         String(100), nullable=True
     )
     risk_level: Mapped[Optional[str]] = mapped_column(
         String(50), nullable=True
     )
+    risk_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     safety_action: Mapped[Optional[str]] = mapped_column(
         Text, nullable=True
     )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=datetime.utcnow, nullable=False
+    started_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), default=ist_now, server_default="CURRENT_TIMESTAMP", nullable=True
     )
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    route: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    agent_run_id: Mapped[Optional[uuid.UUID]] = mapped_column(Uuid(as_uuid=True), nullable=True, unique=True)
+    tool_name: Mapped[Optional[List[str]]] = mapped_column(JSON, nullable=True)
+    argument: Mapped[Optional[List[Dict[str, Any]]]] = mapped_column(JSON, nullable=True)
+    result: Mapped[Optional[List[Any]]] = mapped_column(JSON, nullable=True)
+    tool_calls: Mapped[Optional[List[Dict[str, Any]]]] = mapped_column(JSON, nullable=True)
+    total_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    estimated_cost_usd: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    agent_run_latency_ms: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    agent_tool_calls_latency_ms: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    total_latency_ms: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    prompt_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    completion_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    token_source: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    cost_usd: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    cost_source: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     citations: Mapped[Optional[List[Dict[str, Any]]]] = mapped_column(
         JSON,
         nullable=True,
         doc="Grounded citations JSON with file_type (safety_handbook, company_policy, notes, etc.)",
     )
     # Foreign keys at end of table
-    session_id: Mapped[uuid.UUID] = mapped_column(
+    session_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("chat_sessions.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
         index=True,
     )
     user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
@@ -153,10 +179,10 @@ class ChatMessage(Base):
     )
 
     def __init__(self, **kwargs: Any) -> None:
-        if "message_id" in kwargs and "id" not in kwargs:
-            kwargs["id"] = kwargs.pop("message_id")
+        if "chat_message_id" in kwargs and "id" not in kwargs:
+            kwargs["id"] = kwargs.pop("chat_message_id")
         else:
-            kwargs.pop("message_id", None)
+            kwargs.pop("chat_message_id", None)
         role_arg = kwargs.pop("role", None)
         content_arg = kwargs.pop("content", None)
         self._transient_role = role_arg
@@ -166,12 +192,17 @@ class ChatMessage(Base):
             kwargs["user_message"] = content_arg
         elif role_arg in ("assistant", "system") and content_arg and "assistant_response" not in kwargs:
             kwargs["assistant_response"] = content_arg
-            kwargs.setdefault("final_agent_reply", content_arg)
         super().__init__(**kwargs)
 
     @property
-    def message_id(self) -> uuid.UUID:
+    def chat_message_id(self) -> uuid.UUID:
         return self.id
+
+    @property
+    def status(self) -> str:
+        if (self.route or "").lower() == "blocked":
+            return "blocked"
+        return "failed" if self.error else "completed"
 
     @property
     def role(self) -> str:
@@ -191,7 +222,7 @@ class ChatMessage(Base):
             return explicit
         if self.role == "user":
             return self.user_message or ""
-        return self.assistant_response or self.final_agent_reply or self.user_message or ""
+        return self.assistant_response or self.user_message or ""
 
     @property
     def attachment_metadata(self) -> Optional[List[Dict[str, Any]]]:
@@ -202,232 +233,8 @@ class ChatMessage(Base):
         self._transient_attachment_metadata = value
 
     # Relationships
-    session: Mapped["ChatSession"] = relationship("ChatSession", back_populates="messages")
+    session: Mapped[Optional["ChatSession"]] = relationship("ChatSession", back_populates="messages")
     attached_media: Mapped[Optional["Media"]] = relationship("Media")
-
-
-class AgentRun(Base):
-    """Audit log and execution metrics aligned strictly with Neon agent_runs schema."""
-
-    __tablename__ = "agent_runs"
-
-    serial_no: Mapped[Optional[int]] = mapped_column(
-        Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
-    )
-    id: Mapped[uuid.UUID] = mapped_column(
-        "agent_runs_id",
-        Uuid(as_uuid=True),
-        primary_key=True,
-        default=uuid.uuid4,
-        nullable=False,
-        doc="Primary UUID identifier (agent_runs_id)",
-    )
-    status: Mapped[str] = mapped_column(
-        String(50), default="completed", server_default="completed", nullable=False
-    )
-    question: Mapped[str] = mapped_column(
-        "input", Text, nullable=False, doc="User prompt or run input"
-    )
-    route: Mapped[Optional[str]] = mapped_column(
-        String(50), default="multimodal", server_default="multimodal", nullable=True, doc="Query router classification"
-    )
-    total_tokens: Mapped[Optional[int]] = mapped_column(
-        Integer, default=0, server_default="0", nullable=True, doc="Total LLM tokens consumed"
-    )
-    estimated_cost_usd: Mapped[Optional[float]] = mapped_column(
-        Float, default=0.0, server_default="0.0", nullable=True, doc="Estimated USD run cost"
-    )
-    latency_ms: Mapped[Optional[float]] = mapped_column(
-        Float, default=0.0, server_default="0.0", nullable=True, doc="End-to-end execution latency in milliseconds"
-    )
-    output: Mapped[Optional[str]] = mapped_column(
-        Text, nullable=True, doc="Agent response or run output summary"
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        "started_at", DateTime(timezone=True), default=datetime.utcnow, nullable=False
-    )
-    completed_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    error: Mapped[Optional[str]] = mapped_column(
-        Text, nullable=True
-    )
-    # Foreign keys at end of table
-    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("users.user_id", ondelete="CASCADE"),
-        nullable=True,
-        index=True,
-    )
-    session_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("chat_sessions.id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
-    )
-
-    def __init__(self, **kwargs: Any) -> None:
-        if "agent_runs_id" in kwargs and "id" not in kwargs:
-            kwargs["id"] = kwargs.pop("agent_runs_id")
-        else:
-            kwargs.pop("agent_runs_id", None)
-        if "input" in kwargs and "question" not in kwargs:
-            kwargs["question"] = kwargs.pop("input")
-        if "started_at" in kwargs and "created_at" not in kwargs:
-            kwargs["created_at"] = kwargs.pop("started_at")
-        if "tokens" in kwargs and "total_tokens" not in kwargs:
-            kwargs["total_tokens"] = kwargs.pop("tokens")
-        else:
-            kwargs.pop("tokens", None)
-        if "cost" in kwargs and "estimated_cost_usd" not in kwargs:
-            kwargs["estimated_cost_usd"] = kwargs.pop("cost")
-        else:
-            kwargs.pop("cost", None)
-        if "latency" in kwargs and "latency_ms" not in kwargs:
-            lat_val = float(kwargs.pop("latency") or 0.0)
-            kwargs["latency_ms"] = round(lat_val * 1000.0, 2) if lat_val < 120.0 else round(lat_val, 2)
-        else:
-            kwargs.pop("latency", None)
-        kwargs.setdefault("route", "multimodal")
-        kwargs.setdefault("total_tokens", 0)
-        kwargs.setdefault("estimated_cost_usd", 0.0)
-        kwargs.setdefault("latency_ms", 0.0)
-        self._transient_tools_called = kwargs.pop("tools_called", None)
-        if "completed_at" not in kwargs:
-            kwargs["completed_at"] = datetime.utcnow()
-        super().__init__(**kwargs)
-
-    @property
-    def agent_runs_id(self) -> uuid.UUID:
-        return self.id
-
-    @property
-    def input(self) -> str:
-        return self.question
-
-    @property
-    def started_at(self) -> datetime:
-        return self.created_at
-
-    @property
-    def tools_called(self) -> List[Dict[str, Any]]:
-        explicit = getattr(self, "_transient_tools_called", None)
-        if explicit is not None:
-            return explicit
-        return [
-            {
-                "tool": tc.tool_name,
-                "name": tc.tool_name,
-                "arguments": tc.tool_args,
-                "result": tc.tool_result,
-                "status": tc.status,
-                "latency_ms": tc.latency_ms,
-                "created_at": tc.created_at.isoformat() if tc.created_at else None,
-            }
-            for tc in (self.tool_calls or [])
-        ]
-
-    @property
-    def tokens(self) -> int:
-        if self.total_tokens is not None:
-            return int(self.total_tokens)
-        return (len(self.question or "") + len(self.output or "")) // 4
-
-    @property
-    def cost(self) -> float:
-        if self.estimated_cost_usd is not None:
-            return float(self.estimated_cost_usd)
-        return 0.0
-
-    @property
-    def latency(self) -> float:
-        if self.latency_ms is not None and self.latency_ms > 0:
-            return float(self.latency_ms)
-        if self.completed_at and self.created_at:
-            return round(max(0.0, (self.completed_at - self.created_at).total_seconds() * 1000.0), 1)
-        return 0.0
-
-    # Relationships
-    session: Mapped[Optional["ChatSession"]] = relationship("ChatSession", back_populates="agent_runs")
-    tool_calls: Mapped[List["AgentToolCall"]] = relationship(
-        "AgentToolCall", back_populates="agent_run", cascade="all, delete-orphan"
-    )
-
-
-class AgentToolCall(Base):
-    """Step-by-step trace of tool invocations aligned strictly with Neon agent_tool_calls schema."""
-
-    __tablename__ = "agent_tool_calls"
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        "agent_tool_calls_id",
-        Uuid(as_uuid=True),
-        primary_key=True,
-        default=uuid.uuid4,
-        nullable=False,
-        doc="Primary UUID identifier (agent_tool_calls_id)",
-    )
-    tool_name: Mapped[str] = mapped_column(
-        String(100),
-        nullable=False,
-        doc="Invoked tool (e.g. search_policies, analyse_media, query_database, raise_ticket)",
-    )
-    tool_args: Mapped[Dict[str, Any]] = mapped_column(
-        "arguments", JSON, nullable=False, doc="Arguments supplied to the tool"
-    )
-    tool_result: Mapped[Optional[Dict[str, Any]]] = mapped_column(
-        "result", JSON, nullable=True, doc="Structured result returned by the tool"
-    )
-    status: Mapped[str] = mapped_column(
-        String(50), default="success", server_default="success", nullable=False
-    )
-    latency_ms: Mapped[Optional[float]] = mapped_column(
-        Float, default=0.0, server_default="0.0", nullable=True, doc="Tool call duration in milliseconds"
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=datetime.utcnow, nullable=False
-    )
-    # Foreign key at end of table
-    agent_run_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("agent_runs.agent_runs_id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-
-    def __init__(self, **kwargs: Any) -> None:
-        if "agent_tool_calls_id" in kwargs and "id" not in kwargs:
-            kwargs["id"] = kwargs.pop("agent_tool_calls_id")
-        else:
-            kwargs.pop("agent_tool_calls_id", None)
-        if "arguments" in kwargs and "tool_args" not in kwargs:
-            kwargs["tool_args"] = kwargs.pop("arguments")
-        if "result" in kwargs and "tool_result" not in kwargs:
-            kwargs["tool_result"] = kwargs.pop("result")
-        is_err = kwargs.pop("is_error", None)
-        if is_err is not None and "status" not in kwargs:
-            kwargs["status"] = "failure" if is_err else "success"
-        kwargs.setdefault("latency_ms", 0.0)
-        super().__init__(**kwargs)
-
-    @property
-    def agent_tool_calls_id(self) -> uuid.UUID:
-        return self.id
-
-    @property
-    def arguments(self) -> Dict[str, Any]:
-        return self.tool_args
-
-    @property
-    def result(self) -> Optional[Dict[str, Any]]:
-        return self.tool_result
-
-    @property
-    def is_error(self) -> bool:
-        return (self.status or "").lower() in ("error", "failure", "failed")
-
-    # Relationships
-    agent_run: Mapped["AgentRun"] = relationship("AgentRun", back_populates="tool_calls")
 
 
 class Review(Base):

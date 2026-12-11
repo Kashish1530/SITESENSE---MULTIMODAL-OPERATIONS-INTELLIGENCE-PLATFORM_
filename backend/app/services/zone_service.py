@@ -223,7 +223,7 @@ class ZoneService:
         actor_user_id: Optional[uuid.UUID] = None,
     ) -> ZoneConfigResponse:
         """Update an existing polygon zone or counting line (Admin only)."""
-        zone = db.query(ZoneConfig).filter(ZoneConfig.id == zone_id).first()
+        zone = db.query(ZoneConfig).filter(ZoneConfig.id == zone_id, ZoneConfig.is_active.is_(True)).first()
         if not zone:
             raise NotFoundError(message=f"Zone '{zone_id}' not found.")
 
@@ -270,8 +270,7 @@ class ZoneService:
         site_id = str(zone.site_id)
         zone_name = zone.name
         camera_id = zone.camera_id
-        db.delete(zone)
-        db.flush()
+        zone.is_active = False
 
         from app.services.audit_service import AuditService
 

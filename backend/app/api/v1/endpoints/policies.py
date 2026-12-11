@@ -6,7 +6,7 @@ import uuid
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import and_, func, or_
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
@@ -17,11 +17,10 @@ from app.api.deps import (
     limit_upload_requests,
     require_admin,
     require_policy_uploader,
-    verify_site_access,
 )
 from app.config.settings import get_settings
 from app.models.knowledge_compliance import Policy, PolicyChunk, Rule
-from app.models.users_sites import Site, SiteMembership, User
+from app.models.users_sites import User
 from app.services.document_ingestion_service import DocumentIngestionService
 from app.services.policy_ingestion_service import PolicyIngestionService
 from app.services.site_service import SiteService
@@ -32,47 +31,28 @@ require_pdf_viewer = RoleChecker(["admin", "super_admin", "supervisor"])
 
 
 def _scope_policy_query(db: Session, query, current_user: User):
-    """Restrict Policy rows to the caller's company and permitted sites."""
+    """Restrict Policy rows to active policies in the caller's company."""
+    query = query.filter(Policy.is_active.is_(True))
     role_low = (current_user.role or "").strip().lower()
     if role_low == "super_admin":
         return query
 
     company_id = SiteService._resolve_user_company_id(db, current_user)
     if company_id is not None:
-        company_site_ids = [
-            row[0]
-            for row in db.query(Site.id).filter(Site.company_id == company_id).all()
-        ]
-        company_clauses = [
-            Policy.company_id == company_id,
-            and_(Policy.company_id.is_(None), Policy.site_id.is_(None)),
-        ]
-        if company_site_ids:
-            company_clauses.append(
-                and_(Policy.company_id.is_(None), Policy.site_id.in_(company_site_ids))
-            )
-        query = query.filter(or_(*company_clauses))
-
-    if role_low not in ("admin", "manager", "supervisor"):
-        member_site_ids = [
-            row[0]
-            for row in db.query(SiteMembership.site_id)
-            .filter(SiteMembership.user_id == current_user.id)
-            .all()
-        ]
-        if member_site_ids:
-            query = query.filter(
-                or_(Policy.site_id.is_(None), Policy.site_id.in_(member_site_ids))
-            )
-        else:
-            query = query.filter(Policy.site_id.is_(None))
+        query = query.filter(Policy.company_id == company_id)
+    else:
+        query = query.filter(Policy.company_id.is_(None))
 
     return query
 
 
 def _get_authorized_policy(db: Session, policy_id: uuid.UUID, current_user: User) -> Policy:
-    """Fetch a policy by ID and enforce tenant company & site clearance."""
-    policy = db.query(Policy).filter(Policy.id == policy_id).first()
+    """Fetch an active policy by ID and enforce tenant company clearance."""
+    policy = (
+        db.query(Policy)
+        .filter(Policy.id == policy_id, Policy.is_active.is_(True))
+        .first()
+    )
     if not policy:
         raise HTTPException(status_code=404, detail="Policy document not found.")
 
@@ -82,17 +62,12 @@ def _get_authorized_policy(db: Session, policy_id: uuid.UUID, current_user: User
 
     caller_company_id = SiteService._resolve_user_company_id(db, current_user)
     policy_company_id = policy.company_id
-    if policy_company_id is None and policy.site_id is not None:
-        policy_company_id = db.query(Site.company_id).filter(Site.id == policy.site_id).scalar()
 
     if caller_company_id is not None and policy_company_id is not None and policy_company_id != caller_company_id:
         raise HTTPException(
             status_code=403,
             detail="Access denied: policy belongs to another company.",
         )
-
-    if policy.site_id is not None:
-        verify_site_access(policy.site_id, current_user, db)
 
     return policy
 
@@ -105,8 +80,8 @@ class PolicySummaryResponse(BaseModel):
     effective_date: Optional[str] = None
     description: Optional[str] = None
     status: str
+    is_active: bool = True
     chunks_count: int = 0
-    site_id: Optional[uuid.UUID] = None
     company_id: Optional[uuid.UUID] = None
     file_path: Optional[str] = None
 
@@ -156,8 +131,8 @@ def list_policies(
                 effective_date=p.effective_date.isoformat() if p.effective_date else None,
                 description=p.description,
                 status=p.status,
+                is_active=bool(p.is_active if p.is_active is not None else True),
                 chunks_count=chunk_counts.get(p.id, 0),
-                site_id=p.site_id,
                 company_id=p.company_id,
                 file_path=p.file_path,
             ).model_dump(mode="json")
@@ -187,6 +162,7 @@ def get_uploaded_document_file(
             SELECT doc_id, title, source_file, file_path
             FROM document
             WHERE doc_id = :doc_id
+              AND is_active = true
               AND created_at >= :cutoff
             """
         ),
@@ -228,6 +204,7 @@ def get_uploaded_document_content(
             SELECT doc_id, title, source_file, description, created_at
             FROM document
             WHERE doc_id = :doc_id
+              AND is_active = true
               AND created_at >= :cutoff
             """
         ),
@@ -242,6 +219,7 @@ def get_uploaded_document_content(
             SELECT doc_index, page_number, section_heading, content
             FROM document_chunks
             WHERE doc_id = :doc_id
+              AND is_active = true
               AND created_at >= :cutoff
             ORDER BY page_number ASC, doc_index ASC
             """
@@ -271,16 +249,31 @@ def get_uploaded_document_content(
 @router.delete(
     "/documents/{doc_id}",
     summary="Delete an Uploaded Document",
-    description="Permanently deletes an uploaded document, purging all associated chunks, media record, and disk/MinIO files. Restricted to Administrators.",
+    description="Archives an uploaded document and chunks by marking them inactive while preserving database rows and stored files. Restricted to Administrators.",
 )
 def delete_uploaded_document(
     doc_id: str,
     admin_user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    res = DocumentIngestionService.delete_document_everywhere(db=db, doc_id=doc_id)
-    if not res.get("found"):
+    from sqlalchemy import text
+
+    exists = db.execute(
+        text("SELECT 1 FROM document WHERE doc_id = :doc_id AND is_active = true"),
+        {"doc_id": doc_id},
+    ).first()
+    if not exists:
         raise HTTPException(status_code=404, detail="Uploaded document not found.")
+    db.execute(
+        text("UPDATE document_chunks SET is_active = false WHERE doc_id = :doc_id"),
+        {"doc_id": doc_id},
+    )
+    db.execute(
+        text("UPDATE document SET is_active = false WHERE doc_id = :doc_id"),
+        {"doc_id": doc_id},
+    )
+    db.commit()
+    res = {"found": True, "soft_deleted": True, "is_active": False}
     try:
         from app.services.audit_service import AuditService
 
@@ -298,7 +291,7 @@ def delete_uploaded_document(
         pass
     return {
         "success": True,
-        "message": "Uploaded document, chunks, and stored files were permanently deleted.",
+        "message": "Uploaded document and chunks were archived; database rows and stored files were preserved.",
         "deleted_id": doc_id,
         **res,
     }
@@ -326,8 +319,8 @@ def get_policy(
         effective_date=policy.effective_date.isoformat() if policy.effective_date else None,
         description=policy.description,
         status=policy.status,
+        is_active=bool(policy.is_active if policy.is_active is not None else True),
         chunks_count=chunks_count,
-        site_id=policy.site_id,
         company_id=policy.company_id,
         file_path=policy.file_path,
     ).model_dump(mode="json")
@@ -371,7 +364,6 @@ def get_policy_document_content(
         "effective_date": policy.effective_date.isoformat() if policy.effective_date else None,
         "description": policy.description,
         "status": policy.status,
-        "site_id": str(policy.site_id) if policy.site_id else None,
         "company_id": str(policy.company_id) if policy.company_id else None,
         "sections": sections,
         "full_text": full_text,
@@ -415,7 +407,6 @@ def get_policy_chunks(
     description="Uploads and processes one or multiple operational policy PDFs for RAG chunking and vector storage.",
 )
 def upload_policy(
-    site_id: uuid.UUID = Form(...),
     title: Optional[str] = Form(None),
     titles_json: Optional[str] = Form(None),
     version: str = Form("1.0"),
@@ -464,7 +455,7 @@ def upload_policy(
         try:
             return PolicyIngestionService.ingest(
                 db=db,
-                site_id=site_id,
+                company_id=SiteService._resolve_user_company_id(db, current_user),
                 current_user=current_user,
                 upload=single_file,
                 title=resolved_title,
@@ -488,7 +479,7 @@ def upload_policy(
         try:
             res = PolicyIngestionService.ingest(
                 db=db,
-                site_id=site_id,
+                company_id=SiteService._resolve_user_company_id(db, current_user),
                 current_user=current_user,
                 upload=upload_item,
                 title=item_title,
@@ -551,8 +542,8 @@ def get_policy_file(
 
 @router.delete(
     "/{policy_id}",
-    summary="Delete a Policy Document",
-    description="Permanently deletes a policy document, purging all associated vector chunks and storage/MinIO files. Restricted to Administrators.",
+    summary="Deactivate a Policy Document",
+    description="Soft-deletes a policy document by marking is_active=false so it is excluded from active policy listings and AI retrieval while preserving database records. Restricted to Administrators.",
 )
 def delete_policy(
     policy_id: uuid.UUID,
@@ -561,14 +552,11 @@ def delete_policy(
 ) -> Dict[str, Any]:
     policy = _get_authorized_policy(db, policy_id, admin_user)
 
-    rel_path = policy.file_path
     policy_title = policy.title
     policy_src = policy.source_file
 
-    # 1. Detach any rules referencing this policy and purge all chunks + policy row
-    db.query(Rule).filter(Rule.policy_id == policy_id).update({"policy_id": None}, synchronize_session=False)
-    db.query(PolicyChunk).filter(PolicyChunk.policy_id == policy_id).delete(synchronize_session=False)
-    db.delete(policy)
+    # 1. Soft-delete policy row by marking is_active=False (keep status, chunks, and history intact)
+    policy.is_active = False
     from app.services.audit_service import AuditService
 
     AuditService.record_event(
@@ -577,18 +565,16 @@ def delete_policy(
         entity_type="policy",
         entity_id=policy_id,
         user_id=admin_user.id,
-        details={"title": policy_title, "source_file": policy_src},
+        details={
+            "title": policy_title,
+            "source_file": policy_src,
+            "is_active": False,
+            "soft_deleted": True,
+        },
     )
     db.commit()
 
-    # 2. Clean up disk and MinIO storage
-    if rel_path:
-        try:
-            storage_service.delete_file(rel_path)
-        except Exception:
-            pass
-
-    # 3. Clear in-memory BM25 index and cached responses
+    # 2. Clear in-memory BM25 index and cached responses so deactivated policies are no longer used
     try:
         from agentic.tools.search_policies import clear_retrieval_and_cache
 
@@ -598,6 +584,7 @@ def delete_policy(
 
     return {
         "success": True,
-        "message": f"Policy '{policy_title}' and all associated vector chunks were deleted from everywhere.",
+        "is_active": False,
+        "message": f"Policy '{policy_title}' was deactivated and excluded from active policies and AI retrieval.",
         "deleted_id": str(policy_id),
     }

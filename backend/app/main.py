@@ -34,6 +34,17 @@ def _run_document_retention_cleanup() -> None:
         db.close()
 
 
+def _run_idle_chat_summaries() -> None:
+    try:
+        from app.services.chat_summary_service import ChatSummaryService
+
+        count = ChatSummaryService.process_idle_sessions()
+        if count:
+            logger.info("Generated %s idle chat session summary/summaries", count)
+    except Exception as exc:
+        logger.warning("Idle chat summary pass skipped: %s", exc)
+
+
 def _ensure_media_columns() -> None:
     """Idempotently ensure `media.metadata` and `media.site_id` (plus backfill/index) exist in older DBs."""
     try:
@@ -146,6 +157,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             _run_document_retention_cleanup()
 
     threading.Thread(target=_retention_loop, daemon=True, name="doc-retention-cleanup").start()
+
+    def _chat_summary_loop() -> None:
+        while not stop_event.is_set():
+            _run_idle_chat_summaries()
+            if stop_event.wait(60):
+                break
+
+    threading.Thread(target=_chat_summary_loop, daemon=True, name="idle-chat-summaries").start()
 
     logger.info(f"API v1 endpoints mounted under {settings.API_V1_PREFIX}")
     logger.info(f"Swagger Documentation available at /docs")

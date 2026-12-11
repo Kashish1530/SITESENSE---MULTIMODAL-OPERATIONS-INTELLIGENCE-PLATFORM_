@@ -61,6 +61,13 @@ class Policy(Base):
     status: Mapped[str] = mapped_column(
         String(50), default="active", server_default="active", nullable=False
     )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        server_default="true",
+        nullable=False,
+        doc="Soft-delete flag; False excludes policy from listings and AI retrieval",
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=datetime.utcnow,
@@ -75,13 +82,6 @@ class Policy(Base):
         doc="Record last update timestamp in UTC",
     )
     # Foreign keys at end of table
-    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("sites.site_id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
-        doc="Owning site; NULL means unassigned/global policy",
-    )
     company_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("companies.company_id", ondelete="SET NULL"),
@@ -102,7 +102,6 @@ class Policy(Base):
         return self.id
 
     # Relationships
-    site: Mapped[Optional["Site"]] = relationship("Site")
     company: Mapped[Optional["Company"]] = relationship("Company")
     chunks: Mapped[List["PolicyChunk"]] = relationship(
         "PolicyChunk", back_populates="policy", cascade="all, delete-orphan"

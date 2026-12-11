@@ -1,12 +1,13 @@
 import logging
+import json
 import os
 from pathlib import Path
 import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import uuid
-from sqlalchemy import func, text
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy import case, func, text
+from sqlalchemy.orm import Session
 from app.config.settings import get_settings
 from app.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
 from app.core.tracing import (
@@ -15,7 +16,7 @@ from app.core.tracing import (
     link_agent_run,
     trace_span,
 )
-from app.models.agent_review import AgentRun, AgentToolCall, ChatMessage, ChatSession
+from app.models.agent_review import ChatMessage, ChatSession
 from app.models.users_sites import Site, SiteMembership, User
 from app.schemas.chat import (
     AgentRunAuditResponse,
@@ -341,14 +342,14 @@ class ChatService:
                 func.count(ChatSession.id).over().label("total_count"),
             )
             .outerjoin(msg_counts_sq, ChatSession.id == msg_counts_sq.c.session_id)
-            .filter(ChatSession.user_id == user.id)
+            .filter(ChatSession.user_id == user.id, ChatSession.is_active.is_(True))
             .order_by(ChatSession.updated_at.desc(), ChatSession.created_at.desc())
             .offset(offset)
             .limit(limit)
             .all()
         )
         total = int(rows[0][2]) if rows else (
-            db.query(func.count(ChatSession.id)).filter(ChatSession.user_id == user.id).scalar() or 0
+            db.query(func.count(ChatSession.id)).filter(ChatSession.user_id == user.id, ChatSession.is_active.is_(True)).scalar() or 0
             if offset > 0
             else 0
         )
@@ -361,23 +362,19 @@ class ChatService:
 
     @classmethod
     def delete_session(cls, db: Session, session_id: uuid.UUID, user: User) -> None:
-        """Delete a chat session owned by the user (or any session for admins)."""
+        """Soft-delete a chat session while retaining its messages and agent runs."""
         cls.get_session(db, session_id, user)
-        db.query(AgentRun).filter(AgentRun.session_id == session_id).update(
-            {"session_id": None}, synchronize_session=False
-        )
-        db.query(ChatMessage).filter(ChatMessage.session_id == session_id).delete(
-            synchronize_session=False
-        )
-        db.query(ChatSession).filter(ChatSession.id == session_id).delete(
-            synchronize_session=False
+        db.query(ChatSession).filter(ChatSession.id == session_id).update(
+            {ChatSession.is_active: False}, synchronize_session=False
         )
         db.commit()
 
     @classmethod
     def get_session(cls, db: Session, session_id: uuid.UUID, user: User) -> ChatSessionResponse:
         """Get session metadata, ensuring user access."""
-        query = db.query(ChatSession).filter(ChatSession.id == session_id)
+        query = db.query(ChatSession).filter(
+            ChatSession.id == session_id, ChatSession.is_active.is_(True)
+        )
         if (user.role or "").lower() != "admin":
             query = query.filter(ChatSession.user_id == user.id)
         session = query.first()
@@ -396,17 +393,9 @@ class ChatService:
         rows = (
             db.query(ChatMessage)
             .filter(ChatMessage.session_id == session_id)
-            .order_by(ChatMessage.created_at.asc())
+            .order_by(ChatMessage.started_at.asc())
             .all()
         )
-        runs = (
-            db.query(AgentRun)
-            .options(selectinload(AgentRun.tool_calls))
-            .filter(AgentRun.session_id == session_id)
-            .order_by(AgentRun.created_at.asc())
-            .all()
-        )
-        unused_runs = list(runs)
         media_ids = [r.attached_media_id for r in rows if r.attached_media_id]
         media_map = (
             {m.id: m for m in db.query(Media).filter(Media.id.in_(media_ids)).all()}
@@ -417,7 +406,7 @@ class ChatService:
         expanded: List[ChatMessageResponse] = []
         for m in rows:
             u_text = (m.user_message or "").strip()
-            a_text = (m.assistant_response or m.final_agent_reply or "").strip()
+            a_text = (m.assistant_response or "").strip()
             att_meta = None
             if m.attached_media_id and m.attached_media_id in media_map:
                 med = media_map[m.attached_media_id]
@@ -440,35 +429,21 @@ class ChatService:
                         attached_media_id=m.attached_media_id,
                         attachment_metadata=att_meta,
                         citations=None,
-                        created_at=m.created_at,
+                        created_at=m.started_at,
                     )
                 )
             if a_text:
-                matched_run: Optional[AgentRun] = None
-                for idx_r, candidate in enumerate(unused_runs):
-                    if u_text and (candidate.question or "").strip() == u_text:
-                        matched_run = unused_runs.pop(idx_r)
-                        break
-                if matched_run is None and unused_runs:
-                    matched_run = unused_runs.pop(0)
-
-                run_tools = None
-                if matched_run is not None:
-                    sorted_tcs = sorted(
-                        matched_run.tool_calls or [],
-                        key=lambda tc: tc.created_at.timestamp() if tc.created_at else 0.0,
-                    )
-                    run_tools = [
-                        {
-                            "tool": tc.tool_name,
-                            "name": tc.tool_name,
-                            "arguments": tc.tool_args or {},
-                            "result": tc.tool_result,
-                            "status": tc.status or "success",
-                            "latency_ms": float(tc.latency_ms or 0.0),
-                        }
-                        for tc in sorted_tcs
-                    ]
+                run_tools = [
+                    {
+                        "tool": call.get("tool_name") or "agent_tool",
+                        "name": call.get("tool_name") or "agent_tool",
+                        "arguments": call.get("arguments") or {},
+                        "result": call.get("result"),
+                        "status": call.get("status") or "success",
+                        "latency_ms": float(call.get("latency_ms") or 0.0),
+                    }
+                    for call in (m.tool_calls or []) if isinstance(call, dict)
+                ]
 
                 expanded.append(
                     ChatMessageResponse(
@@ -479,24 +454,12 @@ class ChatService:
                         attached_media_id=m.attached_media_id,
                         attachment_metadata=None,
                         citations=m.citations,
-                        created_at=m.created_at,
-                        audit_run_id=matched_run.id if matched_run else None,
-                        route=matched_run.route if matched_run else None,
-                        total_tokens=(
-                            int(matched_run.total_tokens)
-                            if matched_run and matched_run.total_tokens is not None
-                            else (matched_run.tokens if matched_run else None)
-                        ),
-                        estimated_cost_usd=(
-                            float(matched_run.estimated_cost_usd)
-                            if matched_run and matched_run.estimated_cost_usd is not None
-                            else (matched_run.cost if matched_run else None)
-                        ),
-                        latency_ms=(
-                            float(matched_run.latency_ms)
-                            if matched_run and matched_run.latency_ms is not None
-                            else (matched_run.latency if matched_run else None)
-                        ),
+                        created_at=m.started_at,
+                        audit_run_id=m.agent_run_id,
+                        route=m.route,
+                        total_tokens=m.total_tokens,
+                        estimated_cost_usd=m.estimated_cost_usd,
+                        latency_ms=m.total_latency_ms or m.agent_run_latency_ms,
                         tools_called=run_tools,
                     )
                 )
@@ -834,7 +797,7 @@ class ChatService:
         prior_msgs = (
             db.query(ChatMessage)
             .filter(ChatMessage.session_id == session_id)
-            .order_by(ChatMessage.created_at.asc())
+            .order_by(ChatMessage.started_at.asc())
             .all()
         )
         if not prior_msgs:
@@ -884,6 +847,7 @@ class ChatService:
             "Review attachments" if attachments_meta or payload.attached_media_id else ""
         )
         turn_id = uuid.uuid4()
+        turn_started_dt = datetime.now(timezone.utc)
         resolved_media_uuid: Optional[uuid.UUID] = payload.attached_media_id
         user_msg_resp = ChatMessageResponse(
             id=turn_id,
@@ -892,7 +856,7 @@ class ChatService:
             content=user_prompt_text,
             attached_media_id=payload.attached_media_id,
             attachment_metadata=attachments_meta if attachments_meta else None,
-            created_at=datetime.now(timezone.utc),
+            started_at=turn_started_dt,
         )
 
         # 2. Determine route and generate assistant reply
@@ -1859,13 +1823,14 @@ class ChatService:
             site_id=eff_site_id,
             user_message=user_prompt_text,
             assistant_response=assistant_content,
-            final_agent_reply=assistant_content,
             memory_used=mem_used,
             rag_used=rag_used,
             confidence_score=conf_score,
             intent_label=intent_label,
             risk_level=risk,
+            risk_score={"high": 0.9, "medium": 0.5, "low": 0.1}.get(risk),
             safety_action=safety_action,
+            created_at=turn_started_dt,
             attached_media_id=resolved_media_uuid,
             citations=citations,
         )
@@ -1896,43 +1861,46 @@ class ChatService:
                 run_status = str(agent_result["stop_reason"])
 
         latency_ms_val = round(latency_val * 1000.0, 2)
-        started_dt = datetime.now(timezone.utc)
-        completed_dt = datetime.fromtimestamp(started_dt.timestamp() + max(latency_val, 0.01), tz=timezone.utc)
-        agent_run = AgentRun(
-            user_id=user.id,
-            session_id=session_id,
-            status=run_status,
-            question=user_prompt_text,
-            output=assistant_content,
-            route=route,
-            total_tokens=tokens_val,
-            estimated_cost_usd=cost_val,
-            latency_ms=latency_ms_val,
-            created_at=started_dt,
-            completed_at=completed_dt,
-        )
-        db.add(agent_run)
-        db.flush()
-        link_agent_run(str(agent_run.id))
-
-        for tc in tools_called_audit:
-            raw_result = tc.get("result")
-            tool_result_dict = (
-                raw_result
-                if isinstance(raw_result, dict)
-                else {"summary": str(raw_result or "Executed")}
-            )
-            raw_latency = tc.get("latency_ms")
-            db.add(
-                AgentToolCall(
-                    agent_run_id=agent_run.id,
-                    tool_name=str(tc.get("name") or "agent_tool")[:100],
-                    tool_args=tc.get("arguments") if isinstance(tc.get("arguments"), dict) else {},
-                    tool_result=tool_result_dict,
-                    status=str(tc.get("status") or "success")[:50],
-                    latency_ms=float(raw_latency) if isinstance(raw_latency, (int, float, str)) else 0.0,
-                )
-            )
+        completed_dt = datetime.now(timezone.utc)
+        # A fresh audit identifier is required for this persisted turn, including
+        # cache hits whose cached result may refer to an earlier turn.
+        agent_run_id = uuid.uuid4()
+        detailed_tool_calls = []
+        for index, call in enumerate(tools_called_audit, start=1):
+            raw_result = call.get("result")
+            safe_arguments = call.get("arguments") if isinstance(call.get("arguments"), dict) else {}
+            safe_result = json.loads(json.dumps(raw_result, default=str)) if raw_result is not None else None
+            detailed_tool_calls.append({
+                "id": str(uuid.uuid4()),
+                "step_index": index,
+                "tool_name": str(call.get("name") or "agent_tool")[:100],
+                "arguments": json.loads(json.dumps(safe_arguments, default=str)),
+                "result": safe_result,
+                "status": str(call.get("status") or "success")[:50],
+                "latency_ms": float(call.get("latency_ms") or 0.0),
+                "created_at": completed_dt.isoformat(),
+            })
+        tool_latency_ms = round(sum(call["latency_ms"] for call in detailed_tool_calls), 2)
+        turn_msg.agent_run_id = agent_run_id
+        turn_msg.started_at = turn_started_dt
+        turn_msg.completed_at = completed_dt
+        turn_msg.route = route
+        turn_msg.error = (agent_result or {}).get("error")
+        turn_msg.tool_name = [call["tool_name"] for call in detailed_tool_calls]
+        turn_msg.argument = [call["arguments"] for call in detailed_tool_calls]
+        turn_msg.result = [call["result"] for call in detailed_tool_calls]
+        turn_msg.tool_calls = detailed_tool_calls
+        turn_msg.total_tokens = tokens_val
+        turn_msg.estimated_cost_usd = cost_val
+        turn_msg.agent_run_latency_ms = latency_ms_val
+        turn_msg.agent_tool_calls_latency_ms = tool_latency_ms
+        turn_msg.total_latency_ms = latency_ms_val
+        turn_msg.prompt_tokens = (agent_result or {}).get("prompt_tokens")
+        turn_msg.completion_tokens = (agent_result or {}).get("completion_tokens")
+        turn_msg.token_source = (agent_result or {}).get("token_source") or ("estimated" if tokens_val else None)
+        turn_msg.cost_usd = cost_val if cost_val else None
+        turn_msg.cost_source = (agent_result or {}).get("cost_source") or ("estimated" if cost_val else None)
+        link_agent_run(str(agent_run_id))
 
         from app.services.audit_service import AuditService
 
@@ -1940,10 +1908,10 @@ class ChatService:
             db,
             action="agent_run",
             entity_type="agent_run",
-            entity_id=agent_run.id,
+            entity_id=agent_run_id,
             user_id=user.id,
             details={
-                "agent_run_id": str(agent_run.id),
+                "agent_run_id": str(agent_run_id),
                 "trace_id": get_current_trace_id(),
                 "session_id": str(session_id),
                 "question": user_prompt_text,
@@ -1965,43 +1933,44 @@ class ChatService:
                     assistant_messages=[assistant_content],
                     attachments_meta=attachments_meta,
                 )
-            db_session.updated_at = datetime.now(timezone.utc)
+            db_session.updated_at = completed_dt
+            db_session.summary_status = "pending"
+            db_session.summary_generation_started_at = None
+            db_session.summary_error = None
 
         db.flush()
 
         # Sync chat_analysis summary when running on PostgreSQL
         if db.bind is not None and db.bind.dialect.name == "postgresql":
-            try:
-                import json as _json
-                existing_ca = db.execute(
-                    text("SELECT analysis_id FROM chat_analysis WHERE session_id = :sid LIMIT 1"),
-                    {"sid": session_id},
-                ).first()
-                summary_text = f"{(db_session.title if db_session else 'Session')}: {assistant_content.replace(chr(10), ' ').strip()[:220]}"
-                followups_json = _json.dumps({
-                    "intent": intent_label,
-                    "actions": ["Review cited safety clauses", safety_action],
-                })
-                if existing_ca:
-                    db.execute(
-                        text("""
-                            UPDATE chat_analysis
-                            SET summary = :sum, risk_level = :risk, safety_action = :sact,
-                                recommanded_followups = CAST(:fups AS jsonb), updated_at = CURRENT_TIMESTAMP
-                            WHERE session_id = :sid
-                        """),
-                        {"sum": summary_text, "risk": risk, "sact": safety_action, "fups": followups_json, "sid": session_id},
-                    )
-                else:
-                    db.execute(
-                        text("""
-                            INSERT INTO chat_analysis (session_id, user_id, summary, risk_level, safety_action, recommanded_followups)
-                            VALUES (:sid, :uid, :sum, :risk, :sact, CAST(:fups AS jsonb))
-                        """),
-                        {"sid": session_id, "uid": user.id, "sum": summary_text, "risk": risk, "sact": safety_action, "fups": followups_json},
-                    )
-            except Exception as sync_err:
-                logger.warning(f"PostgreSQL chat_analysis sync skipped: {sync_err}")
+            import json as _json
+            summary_text = f"{(db_session.title if db_session else 'Session')}: {assistant_content.replace(chr(10), ' ').strip()[:220]}"
+            followups_json = _json.dumps({
+                "intent": intent_label,
+                "actions": ["Review cited safety clauses", safety_action],
+            })
+            params = {"sid": session_id, "uid": user.id, "sum": summary_text,
+                      "risk": risk, "sact": safety_action, "fups": followups_json}
+            db.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext(CAST(:sid AS text))::bigint)"),
+                {"sid": session_id},
+            )
+            updated = db.execute(
+                text("""
+                    UPDATE chat_analysis
+                    SET user_id = :uid, summary = :sum, risk_level = :risk,
+                        safety_action = :sact, recommanded_followups = CAST(:fups AS jsonb),
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE session_id = :sid
+                """), params,
+            )
+            if not updated.rowcount:
+                db.execute(
+                    text("""
+                        INSERT INTO chat_analysis
+                            (session_id, user_id, summary, risk_level, safety_action, recommanded_followups)
+                        VALUES (:sid, :uid, :sum, :risk, :sact, CAST(:fups AS jsonb))
+                    """), params,
+                )
 
         db.commit()
         db.refresh(turn_msg)
@@ -2026,8 +1995,8 @@ class ChatService:
             attached_media_id=resolved_media_uuid,
             attachment_metadata=assistant_attachments if assistant_attachments else None,
             citations=citations,
-            created_at=turn_msg.created_at,
-            audit_run_id=agent_run.id,
+            created_at=turn_msg.started_at,
+            audit_run_id=agent_run_id,
             route=route,
             total_tokens=tokens_val,
             estimated_cost_usd=cost_val,
@@ -2070,7 +2039,7 @@ class ChatService:
             assistant_message=assistant_msg_resp,
             route=route,
             citations=citations,
-            audit_run_id=agent_run.id,
+            audit_run_id=agent_run_id,
             total_tokens=tokens_val,
             estimated_cost_usd=cost_val,
             latency_ms=latency_ms_val,
@@ -2080,40 +2049,45 @@ class ChatService:
         )
 
     @classmethod
-    def _serialize_agent_run(cls, run: AgentRun) -> AgentRunAuditResponse:
-        sorted_calls = sorted(
-            run.tool_calls or [],
-            key=lambda tc: tc.created_at.timestamp() if tc.created_at else 0.0,
-        )
-        call_items = [
-            AgentToolCallAuditItem(
-                id=tc.id,
-                tool_name=tc.tool_name,
-                arguments=tc.tool_args or {},
-                result=tc.tool_result,
-                status=tc.status or "success",
-                latency_ms=float(tc.latency_ms or 0.0),
-                created_at=tc.created_at,
-            )
-            for tc in sorted_calls
-        ]
+    def _serialize_agent_run(cls, run: ChatMessage) -> AgentRunAuditResponse:
+        raw_calls = run.tool_calls if isinstance(run.tool_calls, list) else []
+        call_items = []
+        for index, call in enumerate(raw_calls, 1):
+            if not isinstance(call, dict):
+                continue
+            try:
+                call_id = uuid.UUID(str(call.get("id")))
+            except (ValueError, TypeError, AttributeError):
+                call_id = uuid.uuid5(run.agent_run_id, str(index))
+            created = call.get("created_at")
+            if isinstance(created, str):
+                try:
+                    created = datetime.fromisoformat(created.replace("Z", "+00:00"))
+                except ValueError:
+                    created = None
+            call_items.append(AgentToolCallAuditItem(
+                id=call_id,
+                tool_name=str(call.get("tool_name") or "agent_tool"),
+                arguments=call.get("arguments") or {},
+                result=call.get("result"),
+                status=call.get("status") or "success",
+                latency_ms=float(call.get("latency_ms") or 0.0),
+                created_at=created if isinstance(created, datetime) else run.completed_at,
+            ))
         resolved_route = run.route or "multimodal"
-        resolved_tokens = int(run.total_tokens) if run.total_tokens is not None else run.tokens
-        resolved_cost = float(run.estimated_cost_usd) if run.estimated_cost_usd is not None else run.cost
-        resolved_latency_ms = float(run.latency_ms) if run.latency_ms else run.latency
         return AgentRunAuditResponse(
-            id=run.id,
+            id=run.agent_run_id,
             user_id=run.user_id,
             session_id=run.session_id,
-            question=run.question,
+            question=run.user_message or "",
             route=resolved_route,
-            status=run.status or "completed",
-            output=run.output,
-            total_tokens=resolved_tokens,
-            estimated_cost_usd=resolved_cost,
-            latency_ms=resolved_latency_ms,
+            status=run.status,
+            output=run.assistant_response,
+            total_tokens=run.total_tokens,
+            estimated_cost_usd=run.estimated_cost_usd,
+            latency_ms=run.total_latency_ms or run.agent_run_latency_ms,
             error=run.error,
-            started_at=run.created_at,
+            started_at=run.started_at,
             completed_at=run.completed_at,
             tool_count=len(call_items),
             tool_calls=call_items,
@@ -2131,20 +2105,25 @@ class ChatService:
         offset: int = 0,
     ) -> Tuple[List[AgentRunAuditResponse], int]:
         """List recorded agent audit runs with full tool traces (privileged roles see all runs)."""
-        query = db.query(AgentRun).options(selectinload(AgentRun.tool_calls))
+        query = db.query(ChatMessage).filter(ChatMessage.agent_run_id.is_not(None))
         role_low = (current_user.role or "").lower()
         if role_low not in ("admin", "super_admin", "supervisor", "manager"):
-            query = query.filter(AgentRun.user_id == current_user.id)
+            query = query.filter(ChatMessage.user_id == current_user.id)
         if session_id is not None:
-            query = query.filter(AgentRun.session_id == session_id)
+            query = query.filter(ChatMessage.session_id == session_id)
         if route:
-            query = query.filter(AgentRun.route == route.strip().lower())
+            query = query.filter(ChatMessage.route == route.strip().lower())
         if status:
-            query = query.filter(AgentRun.status == status.strip().lower())
+            status_expr = case(
+                (ChatMessage.route == "blocked", "blocked"),
+                (ChatMessage.error.is_not(None), "failed"),
+                else_="completed",
+            )
+            query = query.filter(status_expr == status.strip().lower())
 
         total = query.count()
         runs = (
-            query.order_by(AgentRun.created_at.desc())
+            query.order_by(ChatMessage.started_at.desc())
             .offset(offset)
             .limit(limit)
             .all()
@@ -2160,9 +2139,8 @@ class ChatService:
     ) -> AgentRunAuditResponse:
         """Retrieve a single agent run and its ordered tool calls + distributed trace spans."""
         run = (
-            db.query(AgentRun)
-            .options(selectinload(AgentRun.tool_calls))
-            .filter(AgentRun.id == run_id)
+            db.query(ChatMessage)
+            .filter(ChatMessage.agent_run_id == run_id)
             .first()
         )
         if not run:
@@ -2174,11 +2152,15 @@ class ChatService:
             and run.user_id != current_user.id
         ):
             raise ForbiddenError(message="You do not have permission to view this agent run.")
+        role_low = (current_user.role or "").lower()
+        if (role_low not in ("admin", "super_admin", "supervisor", "manager")
+                and run.user_id is not None and run.user_id != current_user.id):
+            raise ForbiddenError(message="You do not have permission to view this agent run.")
         serialized = cls._serialize_agent_run(run)
         try:
             from app.services.trace_service import TraceService
 
-            linked_trace = TraceService.get_trace_by_agent_run(db, run.id, current_user)
+            linked_trace = TraceService.get_trace_by_agent_run(db, run.agent_run_id, current_user)
             if linked_trace is not None:
                 serialized.trace_id = linked_trace.trace_id
                 serialized.trace_spans = [s.model_dump() for s in linked_trace.spans]

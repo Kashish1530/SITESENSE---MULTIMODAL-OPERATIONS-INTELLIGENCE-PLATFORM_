@@ -28,3 +28,6 @@ redis>=5.0.0
 jsonschema>=4.20.0
 rank-bm25>=0.2.0
 sentence-transformers>=3.0.0
+countrystatecity-countries>=3.1.0
+pgeocode>=0.5.0
+zipcodes>=3.0.1

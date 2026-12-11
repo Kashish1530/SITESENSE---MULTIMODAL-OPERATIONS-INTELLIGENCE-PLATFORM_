@@ -6,7 +6,6 @@ Supports two tiers:
    from PostgreSQL ``chat_messages`` across restarts, plus follow-up resolution).
 2. Longer-term persistent PostgreSQL context:
    - Per-site memory (``site_memory`` table + recent ``inspections`` / ``findings`` / ``ticket`` summaries)
-   - Per-user memory (``user_memory`` table + recent ``chat_analysis`` / discussed issues)
 """
 
 import re
@@ -57,7 +56,7 @@ _FOLLOWUP_MARKERS = (
 
 
 class ConversationMemory:
-    """Manages active session dialogues and persistent per-user / per-site context."""
+    """Manages active session dialogue context and persistent per-site context."""
 
     def __init__(self, max_turns: int = 10):
         self.max_turns = max_turns
@@ -72,7 +71,7 @@ class ConversationMemory:
         return db_url
 
     def _init_db_tables(self) -> None:
-        """Ensures persistent site_memory and user_memory tables exist in PostgreSQL."""
+        """Ensures persistent site_memory exists in PostgreSQL."""
         db_url = self._pg_url()
         if not db_url:
             return
@@ -95,18 +94,7 @@ class ConversationMemory:
                 );
                 """
             )
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS user_memory (
-                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                    user_id UUID REFERENCES users(user_id) ON DELETE CASCADE,
-                    key VARCHAR(100) NOT NULL,
-                    value TEXT NOT NULL,
-                    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-                    CONSTRAINT unique_user_key UNIQUE(user_id, key)
-                );
-                """
-            )
+
         except Exception as err:
             print(f"[Memory] Failed to verify memory tables: {err}")
         finally:
@@ -431,142 +419,6 @@ class ConversationMemory:
                     pass
         return summary
 
-    # --- Persistent per-user storage (PostgreSQL) ---
-
-    def set_user_context(self, user_id: str, key: str, value: str) -> bool:
-        """Stores or updates persistent key-value context for a user across sessions/restarts."""
-        db_url = self._pg_url()
-        if not db_url or not user_id or not key:
-            return False
-        try:
-            uid = str(uuid.UUID(str(user_id)))
-        except Exception:
-            return False
-
-        conn = None
-        cur = None
-        try:
-            conn = psycopg2.connect(db_url)
-            conn.autocommit = True
-            cur = conn.cursor()
-            cur.execute(
-                """
-                INSERT INTO user_memory (user_id, key, value, updated_at)
-                VALUES (%s, %s, %s, CURRENT_TIMESTAMP)
-                ON CONFLICT (user_id, key)
-                DO UPDATE SET value = EXCLUDED.value, updated_at = CURRENT_TIMESTAMP;
-                """,
-                (uid, key[:100], value),
-            )
-            return True
-        except Exception as err:
-            print(f"[Memory] Could not persist user memory: {err}")
-            return False
-        finally:
-            if cur is not None:
-                try:
-                    cur.close()
-                except Exception:
-                    pass
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-
-    def get_user_context(self, user_id: str) -> Dict[str, str]:
-        """Returns persistent key-value memory stored for a user."""
-        db_url = self._pg_url()
-        if not db_url or not user_id:
-            return {}
-        try:
-            uid = str(uuid.UUID(str(user_id)))
-        except Exception:
-            return {}
-
-        conn = None
-        cur = None
-        try:
-            conn = psycopg2.connect(db_url)
-            cur = conn.cursor(cursor_factory=RealDictCursor)
-            cur.execute(
-                """
-                SELECT key, value FROM user_memory
-                WHERE user_id::text = %s
-                ORDER BY updated_at DESC;
-                """,
-                (uid,),
-            )
-            return {str(r["key"]): str(r["value"]) for r in (cur.fetchall() or []) if r.get("key")}
-        except Exception:
-            return {}
-        finally:
-            if cur is not None:
-                try:
-                    cur.close()
-                except Exception:
-                    pass
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-
-    def get_user_long_term_summary(self, user_id: str) -> Dict[str, Any]:
-        """Returns persistent user memory notes plus recent discussed issues from chat_analysis."""
-        notes = self.get_user_context(user_id)
-        out: Dict[str, Any] = {"notes": notes, "recent_discussions": [], "assigned_sites": []}
-        db_url = self._pg_url()
-        if not db_url or not user_id:
-            return out
-        try:
-            uid = str(uuid.UUID(str(user_id)))
-        except Exception:
-            return out
-
-        conn = None
-        cur = None
-        try:
-            conn = psycopg2.connect(db_url)
-            cur = conn.cursor(cursor_factory=RealDictCursor)
-            cur.execute(
-                """
-                SELECT LEFT(summary, 180) AS summary, risk_level, updated_at
-                FROM chat_analysis
-                WHERE user_id::text = %s
-                ORDER BY updated_at DESC
-                LIMIT 3;
-                """,
-                (uid,),
-            )
-            out["recent_discussions"] = [dict(r) for r in (cur.fetchall() or [])]
-
-            cur.execute(
-                """
-                SELECT s.site_id::text AS site_id, s.name
-                FROM site_memberships sm
-                JOIN sites s ON sm.site_id = s.site_id
-                WHERE sm.user_id::text = %s
-                LIMIT 5;
-                """,
-                (uid,),
-            )
-            out["assigned_sites"] = [dict(r) for r in (cur.fetchall() or [])]
-        except Exception:
-            pass
-        finally:
-            if cur is not None:
-                try:
-                    cur.close()
-                except Exception:
-                    pass
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-        return out
-
     # --- Combined Context Injection & Turn Extraction ---
 
     @staticmethod
@@ -591,56 +443,36 @@ class ConversationMemory:
         site_id: Optional[str] = None,
         question: str = "",
     ) -> str:
-        """Builds a grounded prompt section with persistent per-user and per-site context."""
-        sections: List[str] = []
-
-        user_summary = self.get_user_long_term_summary(user_id) if user_id else {}
-        if user_summary.get("notes") or user_summary.get("recent_discussions") or user_summary.get("assigned_sites"):
-            u_lines: List[str] = []
-            if user_summary.get("assigned_sites"):
-                sites_str = ", ".join(s.get("name") or s.get("site_id", "") for s in user_summary["assigned_sites"])
-                u_lines.append(f"- User assigned sites: {sites_str}")
-            for k, v in list((user_summary.get("notes") or {}).items())[:4]:
-                u_lines.append(f"- User memory [{k}]: {v}")
-            for disc in (user_summary.get("recent_discussions") or [])[:2]:
-                u_lines.append(f"- Prior discussion ({disc.get('risk_level', 'info')}): {disc.get('summary', '')}")
-            if u_lines:
-                sections.append("Per-User Long-Term Context:\n" + "\n".join(u_lines))
-
-        # Resolve target site from explicit site_id, current question, prior session turns, or user's last_active_site
+        """Build grounded context from current-session history and site memory only."""
         target_site = site_id or self._extract_site_reference(question)
         if not target_site and session_id:
-            for m in reversed(self.sessions.get(session_id, [])):
-                found_site = self._extract_site_reference(str(m.get("content") or ""))
-                if found_site:
-                    target_site = found_site
+            for message in reversed(self.sessions.get(session_id, [])):
+                target_site = self._extract_site_reference(str(message.get("content") or ""))
+                if target_site:
                     break
-        if not target_site and user_summary.get("notes", {}).get("last_active_site"):
-            target_site = user_summary["notes"]["last_active_site"]
-
-        if target_site:
-            site_summary = self.get_site_long_term_summary(target_site)
-            s_lines: List[str] = []
-            site_label = site_summary.get("site_name") or target_site
-            if site_summary.get("notes"):
-                for k, v in list(site_summary["notes"].items())[:5]:
-                    s_lines.append(f"- Site note [{k}]: {v}")
-            for insp in (site_summary.get("recent_inspections") or [])[:3]:
-                s_lines.append(
-                    f"- Recent inspection ({insp.get('status', 'unknown')}): {insp.get('summary') or insp.get('id')}"
-                )
-            for issue in (site_summary.get("recent_failed_issues") or [])[:3]:
-                s_lines.append(
-                    f"- Open/failed finding [{issue.get('rule_name') or 'Rule'}, {issue.get('severity', 'medium')}]: {issue.get('description', '')}"
-                )
-            if s_lines:
-                sections.append(f"Per-Site Long-Term Context ({site_label}):\n" + "\n".join(s_lines))
-
-        if not sections:
+        if not target_site:
             return ""
+
+        site_summary = self.get_site_long_term_summary(target_site)
+        lines: List[str] = []
+        for key, value in list((site_summary.get("notes") or {}).items())[:5]:
+            lines.append(f"- Site note [{key}]: {value}")
+        for inspection in (site_summary.get("recent_inspections") or [])[:3]:
+            lines.append(
+                f"- Recent inspection ({inspection.get('status', 'unknown')}): "
+                f"{inspection.get('summary') or inspection.get('id')}"
+            )
+        for issue in (site_summary.get("recent_failed_issues") or [])[:3]:
+            lines.append(
+                f"- Open/failed finding [{issue.get('rule_name') or 'Rule'}, "
+                f"{issue.get('severity', 'medium')}]: {issue.get('description', '')}"
+            )
+        if not lines:
+            return ""
+        site_label = site_summary.get("site_name") or target_site
         return (
-            "Persistent Operational Memory Context (use when resolving references, recent inspections, or prior issues; "
-            "still run fresh tools for live counts/reports):\n" + "\n\n".join(sections)
+            "Persistent Site Context (use when resolving references, recent inspections, or prior issues; "
+            "still run fresh tools for live counts/reports) for " + site_label + ":\n" + "\n".join(lines)
         )
 
     def record_turn_context(
@@ -653,19 +485,13 @@ class ConversationMemory:
         answer: str,
         tools_called: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
-        """Persists short-term turn plus extracted per-user / per-site context across restarts."""
+        """Updates the in-process session window and persistent site context."""
         self.add_message(session_id, "user", question)
         self.add_message(session_id, "assistant", answer)
 
         q_clean = " ".join((question or "").split())[:220]
         a_clean = " ".join((answer or "").split())[:240]
         resolved_site = site_id or self._extract_site_reference(question) or self._extract_site_reference(answer)
-
-        if user_id:
-            if resolved_site:
-                self.set_user_context(user_id, "last_active_site", resolved_site)
-            if q_clean:
-                self.set_user_context(user_id, "last_discussed_topic", f"Q: {q_clean} | A: {a_clean}")
 
         if resolved_site and q_clean:
             tools_used = ", ".join(

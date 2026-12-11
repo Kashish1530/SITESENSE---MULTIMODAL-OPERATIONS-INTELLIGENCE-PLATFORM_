@@ -182,14 +182,14 @@ def complete_inspection(
 @router.delete(
     "/{inspection_id}",
     summary="Delete Inspection Session",
-    description="Permanently deletes an inspection session, its media, uploaded document chunks, findings, and stored files. Restricted to Administrators.",
+    description="Archives an inspection by marking it inactive while preserving its records and stored files. Restricted to Administrators.",
 )
 def delete_inspection(
     inspection_id: uuid.UUID,
     _admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> dict:
-    """Permanently delete an inspection and all dependent records/files (Admin only)."""
+    """Soft-delete an inspection and hide it from active records (Admin only)."""
     return InspectionService.delete_inspection(db=db, inspection_id=inspection_id)
 
 

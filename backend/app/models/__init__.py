@@ -4,7 +4,7 @@ A. User and site management (User, Site, SiteMembership, RefreshToken)
 B. Inspection and media (Inspection, Media, Job)
 C. Computer Vision (Detection, TrackingResult, ZoneConfig)
 D. Knowledge and compliance (Policy, PolicyChunk, Extraction, Rule, Finding)
-E. Agent and human review (ChatSession, ChatMessage, AgentRun, AgentToolCall, Review, Ticket)
+E. Agent and human review (ChatSession, ChatMessage, Review, Ticket)
 F. System management (Report, Notification, AuditLog)
 """
 
@@ -48,8 +48,6 @@ from app.models.knowledge_compliance import (
 
 # Group E: Agent and human review
 from app.models.agent_review import (
-    AgentRun,
-    AgentToolCall,
     ChatMessage,
     ChatSession,
     Review,
@@ -100,8 +98,6 @@ __all__ = [
     # Group E
     "ChatSession",
     "ChatMessage",
-    "AgentRun",
-    "AgentToolCall",
     "Review",
     "Ticket",
     # Group F

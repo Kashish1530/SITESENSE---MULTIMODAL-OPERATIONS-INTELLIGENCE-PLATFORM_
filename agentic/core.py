@@ -3,7 +3,7 @@ SiteSense Operations Agent - Core Runtime.
 
 Orchestrates the ReAct (Reason-Act-Observe) loop using Groq function calling,
 delegates tasks to registered domain tools, and records full audit traces
-to the Postgres 'agent_runs' table.
+with each turn in the Postgres 'chat_messages' table.
 """
 
 import os
@@ -11,6 +11,7 @@ import re
 import json
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, Any, Iterable, List, Optional, Callable
 from dotenv import load_dotenv
@@ -30,6 +31,7 @@ from app.config.settings import get_settings as _get_settings
 from agentic.tools import registry
 from agentic.tools.search_policies import has_indexed_knowledge_pdfs
 from agentic.router import route_query
+from agentic.tools.query_database import get_db_url
 from agentic.guardrails import (
     check_input_guardrail,
     enforce_least_privilege_tool,
@@ -53,7 +55,6 @@ from agentic.security import (
     reset_tool_context,
     set_tool_context,
 )
-from agentic.tools.query_database import get_db_url
 from agentic.tracing_bridge import (
     ensure_root_trace,
     get_current_trace,
@@ -85,128 +86,91 @@ def log_agent_run_to_neon(
     status: Optional[str] = None,
     error: Optional[str] = None,
 ) -> Optional[str]:
-    """Logs the full execution trace (agent_runs + agent_tool_calls) to Neon PostgreSQL."""
+    """Persist standalone agent runs as rows in chat_messages."""
     db_url = get_db_url()
     if not db_url:
         return None
 
-    parsed_user_id = None
-    if user_id:
+    def _valid_uuid(value: Optional[str]) -> Optional[str]:
         try:
-            parsed_user_id = str(uuid.UUID(str(user_id)))
-        except Exception:
-            parsed_user_id = None
+            return str(uuid.UUID(str(value))) if value else None
+        except (ValueError, TypeError, AttributeError):
+            return None
 
-    parsed_session_id = None
-    if session_id:
-        try:
-            parsed_session_id = str(uuid.UUID(str(session_id)))
-        except Exception:
-            parsed_session_id = None
-
+    user_uuid = _valid_uuid(user_id)
+    session_uuid = _valid_uuid(session_id)
     run_id = str(uuid.uuid4())
-    run_status = status or ("blocked" if route == "blocked" else "success")
-    run_output = output if output is not None else (
-        f"Completed via {route} route ({len(tools_called)} tools, {tokens} tokens, {round(latency, 2)}s)"
-    )
+    completed_at = datetime.now(timezone.utc)
     latency_ms = round(float(latency or 0.0) * 1000.0, 2)
+    started_at = completed_at - timedelta(seconds=max(0.0, float(latency or 0.0)))
+    calls = []
+    for step, call in enumerate(tools_called or [], start=1):
+        if not isinstance(call, dict):
+            continue
+        raw_args = call.get("arguments")
+        raw_result = call.get("result")
+        calls.append({
+            "id": str(uuid.uuid4()),
+            "step_index": step,
+            "tool_name": str(call.get("tool") or call.get("name") or "agent_tool")[:100],
+            "arguments": raw_args if isinstance(raw_args, dict) else {"raw_arguments": raw_args},
+            "result": raw_result if isinstance(raw_result, (dict, list, str, int, float, bool)) else None,
+            "status": str(call.get("status") or "success")[:50],
+            "latency_ms": float(call.get("latency_ms") or 0.0),
+            "created_at": completed_at.isoformat(),
+        })
+    tool_names = [call["tool_name"] for call in calls]
+    arguments = [call["arguments"] for call in calls]
+    results = [call["result"] for call in calls]
+    tool_latency_ms = round(sum(call["latency_ms"] for call in calls), 2)
+    final_output = output or f"Completed via {route} route ({len(calls)} tools, {tokens} tokens)."
 
     try:
         with psycopg2.connect(db_url) as conn:
-            conn.autocommit = True
             with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    INSERT INTO agent_runs (
-                        agent_runs_id, user_id, session_id, status,
-                        input, output, route, total_tokens,
-                        estimated_cost_usd, latency_ms, error,
-                        started_at, completed_at
-                    )
-                    VALUES (
-                        %s, %s, %s, %s,
-                        %s, %s, %s, %s,
-                        %s, %s, %s,
-                        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
-                    )
-                    RETURNING agent_runs_id;
-                    """,
-                    (
-                        run_id,
-                        parsed_user_id,
-                        parsed_session_id,
-                        run_status[:50],
-                        question,
-                        run_output[:32000],
-                        (route or "multimodal")[:50],
-                        int(tokens or 0),
-                        float(cost or 0.0),
-                        latency_ms,
-                        error,
-                    ),
-                )
-                row = cur.fetchone()
-                persisted_run_id = str(row[0]) if row else run_id
-
-                for tc in (tools_called or []):
-                    if not isinstance(tc, dict):
-                        continue
-                    tc_name = str(tc.get("tool") or tc.get("name") or "agent_tool")[:100]
-                    tc_args = tc.get("arguments")
-                    if not isinstance(tc_args, dict):
-                        tc_args = {"raw_arguments": tc_args}
-                    tc_res = tc.get("result")
-                    if tc_res is not None and not isinstance(tc_res, dict):
-                        tc_res = {"value": tc_res}
-                    tc_status = str(tc.get("status") or "success")[:50]
-                    tc_lat = float(tc.get("latency_ms") or 0.0)
-                    cur.execute(
-                        """
-                        INSERT INTO agent_tool_calls (
-                            agent_tool_calls_id, agent_run_id, tool_name,
-                            arguments, result, status, latency_ms, created_at
-                        )
-                        VALUES (%s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, CURRENT_TIMESTAMP);
-                        """,
-                        (
-                            str(uuid.uuid4()),
-                            persisted_run_id,
-                            tc_name,
-                            json.dumps(tc_args, default=str),
-                            json.dumps(tc_res, default=str) if tc_res is not None else None,
-                            tc_status,
-                            tc_lat,
-                        ),
-                    )
-                audit_payload = {
-                    "agent_run_id": persisted_run_id,
-                    "session_id": parsed_session_id,
-                    "question": question,
-                    "route": route or "multimodal",
-                    "status": run_status,
-                    "total_tokens": int(tokens or 0),
-                    "estimated_cost_usd": float(cost or 0.0),
-                    "latency_ms": latency_ms,
-                    "tools_called": tools_called or [],
-                    "output": run_output[:8000],
-                }
-                cur.execute(
-                    """
-                    INSERT INTO audit_logs (
-                        audit_logs_id, user_id, action, entity_type, entity_id, details, created_at
-                    )
-                    VALUES (%s, %s, 'agent_run', 'agent_run', %s, %s::json, CURRENT_TIMESTAMP);
-                    """,
-                    (
-                        str(uuid.uuid4()),
-                        parsed_user_id,
-                        persisted_run_id,
-                        json.dumps(audit_payload, default=str),
-                    ),
-                )
-                return persisted_run_id
-    except Exception as err:
-        print(f"[Audit Log Warning] Could not persist agent run: {err}")
+                cur.execute("""
+                    INSERT INTO public.chat_messages (
+                        chat_message_id, agent_run_id, user_message, assistant_response,
+                        started_at, completed_at, error, route,
+                        total_tokens, estimated_cost_usd, agent_run_latency_ms,
+                        agent_tool_calls_latency_ms, total_latency_ms,
+                        token_source, cost_usd, cost_source, tool_name, argument,
+                        result, tool_calls, user_id, session_id
+                    ) VALUES (
+                        %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                        %s, %s, %s, %s, %s, %s, %s, %s,
+                        %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s
+                    ) RETURNING agent_run_id
+                """, (
+                    str(uuid.uuid4()), run_id, question, final_output,
+                    started_at, completed_at, error, (route or "multimodal")[:50],
+                    int(tokens or 0), float(cost or 0.0), latency_ms, tool_latency_ms, latency_ms,
+                    "estimated" if tokens else None, float(cost) if cost else None,
+                    "estimated" if cost else None, json.dumps(tool_names), json.dumps(arguments),
+                    json.dumps(results), json.dumps(calls, default=str), user_uuid, session_uuid,
+                ))
+                persisted_id = str(cur.fetchone()[0])
+                if session_uuid:
+                    cur.execute("""
+                        UPDATE public.chat_sessions
+                        SET updated_at = %s, summary_status = 'pending',
+                            summary_generation_started_at = NULL, summary_error = NULL
+                        WHERE id = %s
+                    """, (completed_at, session_uuid))
+                    cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s)::bigint)", (session_uuid,))
+                    cur.execute("""
+                        UPDATE public.chat_analysis
+                        SET user_id = %s, summary = %s, updated_at = CURRENT_TIMESTAMP
+                        WHERE session_id = %s
+                    """, (user_uuid, final_output[:500], session_uuid))
+                    if cur.rowcount == 0:
+                        cur.execute("""
+                            INSERT INTO public.chat_analysis (session_id, user_id, summary)
+                            VALUES (%s, %s, %s)
+                        """, (session_uuid, user_uuid, final_output[:500]))
+                return persisted_id
+    except Exception as exc:
+        print(f"[Agent Audit Warning] Could not persist consolidated chat turn: {exc}")
         return None
 
 

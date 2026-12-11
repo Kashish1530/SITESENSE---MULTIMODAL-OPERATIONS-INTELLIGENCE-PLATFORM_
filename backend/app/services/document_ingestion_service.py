@@ -210,73 +210,47 @@ class DocumentIngestionService:
         db: Session,
         doc_id: str,
     ) -> Dict[str, Any]:
-        """Delete an uploaded document row, its chunks, matching Media row, storage/MinIO files, and caches."""
-        bind = db.get_bind()
-        inspector = inspect(bind)
-        paths_to_delete: List[str] = []
-        deleted_chunks = 0
-        deleted_docs = 0
-        deleted_media = False
+        """Soft-delete a document, its chunks, and matching media without losing rows or files."""
+        from app.models.inspections_media import Media
 
-        if inspector.has_table("document"):
-            doc_row = db.execute(
-                text("SELECT file_path FROM document WHERE doc_id = :doc_id"),
-                {"doc_id": doc_id},
-            ).mappings().first()
-            if doc_row and doc_row.get("file_path"):
-                paths_to_delete.append(str(doc_row["file_path"]))
-
+        doc = db.execute(
+            text("SELECT 1 FROM document WHERE doc_id = :doc_id AND is_active = true"),
+            {"doc_id": doc_id},
+        ).first()
         media_obj = None
         try:
-            media_uuid = uuid.UUID(str(doc_id))
-            media_obj = db.query(Media).filter(Media.id == media_uuid).first()
-        except Exception:
-            media_obj = None
+            media_obj = db.query(Media).filter(Media.id == uuid.UUID(str(doc_id)), Media.is_active.is_(True)).first()
+        except (ValueError, TypeError):
+            pass
+        if not doc and not media_obj:
+            return {"found": False, "soft_deleted": False}
 
-        if media_obj is None and paths_to_delete:
-            media_obj = db.query(Media).filter(Media.path == paths_to_delete[0]).first()
-
-        if media_obj is not None:
-            if media_obj.path:
-                paths_to_delete.append(media_obj.path)
-            if media_obj.annotated_path:
-                paths_to_delete.append(media_obj.annotated_path)
-
-        if inspector.has_table("document_chunks"):
-            chunk_res = db.execute(
-                text("DELETE FROM document_chunks WHERE doc_id = :doc_id"),
+        chunks_result = db.execute(
+            text("UPDATE document_chunks SET is_active = false WHERE doc_id = :doc_id AND is_active = true"),
+            {"doc_id": doc_id},
+        )
+        docs_result = db.execute(
+            text("UPDATE document SET is_active = false WHERE doc_id = :doc_id AND is_active = true"),
+            {"doc_id": doc_id},
+        )
+        if media_obj is None:
+            path = db.execute(
+                text("SELECT file_path FROM document WHERE doc_id = :doc_id"),
                 {"doc_id": doc_id},
-            )
-            deleted_chunks = int(chunk_res.rowcount or 0)
-
-        if inspector.has_table("document"):
-            doc_del = db.execute(
-                text("DELETE FROM document WHERE doc_id = :doc_id"),
-                {"doc_id": doc_id},
-            )
-            deleted_docs = int(doc_del.rowcount or 0)
-
+            ).scalar()
+            if path:
+                media_obj = db.query(Media).filter(Media.path == path, Media.is_active.is_(True)).first()
         if media_obj is not None:
-            db.delete(media_obj)
-            deleted_media = True
-
-        if not (deleted_chunks or deleted_docs or deleted_media):
-            return {"found": False, "deleted_chunks": 0, "deleted_documents": 0, "deleted_media": False}
-
+            media_obj.is_active = False
         db.commit()
-
-        for rel_path in set(p for p in paths_to_delete if p):
-            try:
-                storage_service.delete_file(rel_path)
-            except Exception as exc:
-                logger.warning(f"Could not delete storage object '{rel_path}': {exc}")
-
         cls._clear_retrieval_cache()
         return {
             "found": True,
-            "deleted_chunks": deleted_chunks,
-            "deleted_documents": deleted_docs,
-            "deleted_media": deleted_media,
+            "soft_deleted": True,
+            "is_active": False,
+            "archived_chunks": int(chunks_result.rowcount or 0),
+            "archived_documents": int(docs_result.rowcount or 0),
+            "archived_media": bool(media_obj is not None),
         }
 
     @classmethod
@@ -285,7 +259,7 @@ class DocumentIngestionService:
         db: Session,
         retention_days: Optional[int] = None,
     ) -> Dict[str, int]:
-        """Delete `document_chunks` (and orphaned `document` rows + storage files) older than `retention_days`."""
+        """Archive expired document rows and chunks while preserving database rows and files."""
         if retention_days is None:
             retention_days = get_settings().DOCUMENT_RETENTION_DAYS
         try:
@@ -295,51 +269,25 @@ class DocumentIngestionService:
                 return {"deleted_chunks": 0, "deleted_documents": 0}
 
             cutoff = datetime.now(timezone.utc) - timedelta(days=retention_days)
-
-            expired_paths = [
-                str(r[0])
-                for r in db.execute(
-                    text("SELECT file_path FROM document WHERE created_at < :cutoff AND file_path IS NOT NULL"),
-                    {"cutoff": cutoff},
-                ).fetchall()
-                if r[0]
-            ]
-
             chunk_res = db.execute(
-                text("DELETE FROM document_chunks WHERE created_at < :cutoff"),
+                text("UPDATE document_chunks SET is_active = false WHERE created_at < :cutoff AND is_active = true"),
                 {"cutoff": cutoff},
             )
-            deleted_chunks = int(chunk_res.rowcount or 0)
-
             doc_res = db.execute(
-                text(
-                    """
-                    DELETE FROM document
-                    WHERE created_at < :cutoff
-                      AND NOT EXISTS (
-                          SELECT 1 FROM document_chunks WHERE document_chunks.doc_id = document.doc_id
-                      )
-                    """
-                ),
+                text("UPDATE document SET is_active = false WHERE created_at < :cutoff AND is_active = true"),
                 {"cutoff": cutoff},
             )
-            deleted_documents = int(doc_res.rowcount or 0)
-
-            if deleted_chunks or deleted_documents:
+            archived_chunks = int(chunk_res.rowcount or 0)
+            archived_documents = int(doc_res.rowcount or 0)
+            if archived_chunks or archived_documents:
                 db.commit()
-                for rel_path in set(expired_paths):
-                    try:
-                        storage_service.delete_file(rel_path)
-                    except Exception:
-                        pass
                 cls._clear_retrieval_cache()
                 logger.info(
-                    f"30-day retention cleanup removed {deleted_chunks} document_chunks and {deleted_documents} document rows."
+                    "Archived %s expired document_chunks and %s document rows.",
+                    archived_chunks,
+                    archived_documents,
                 )
-            return {
-                "deleted_chunks": deleted_chunks,
-                "deleted_documents": deleted_documents,
-            }
+            return {"deleted_chunks": archived_chunks, "deleted_documents": archived_documents}
         except Exception as exc:
             db.rollback()
             logger.warning(f"Expired document_chunks cleanup skipped/failed: {exc}")
@@ -436,30 +384,51 @@ class DocumentIngestionService:
         dialect_name = bind.dialect.name if bind is not None else ""
 
         if not is_new_media:
-            db.execute(text("DELETE FROM document_chunks WHERE doc_id = :doc_id"), {"doc_id": doc_id})
-            db.execute(text("DELETE FROM document WHERE doc_id = :doc_id"), {"doc_id": doc_id})
+            # Keep the prior indexed content for audit/history. New chunks are inserted
+            # as a fresh active set so stale text is never returned by retrieval.
+            db.execute(
+                text("UPDATE document_chunks SET is_active = false WHERE doc_id = :doc_id AND is_active = true"),
+                {"doc_id": doc_id},
+            )
 
-        db.execute(
-            text(
-                """
-                INSERT INTO document (
-                    doc_id, site_id, title, source_file, file_path, description, created_at
-                )
-                VALUES (
-                    :doc_id, :site_id, :title, :source_file, :file_path, :description, :created_at
-                )
-                """
-            ),
-            {
-                "doc_id": doc_id,
-                "site_id": site_id,
-                "title": Path(filename).stem.replace("_", " "),
-                "source_file": filename,
-                "file_path": media.path,
-                "description": f"Uploaded via Upload section (media_id={media.id}, auto-expires after {RETENTION_DAYS} days)",
-                "created_at": now_utc,
-            },
-        )
+        document_values = {
+            "doc_id": doc_id,
+            "site_id": site_id,
+            "title": Path(filename).stem.replace("_", " "),
+            "source_file": filename,
+            "file_path": media.path,
+            "description": f"Uploaded via Upload section (media_id={media.id}, auto-expires after {RETENTION_DAYS} days)",
+            "created_at": now_utc,
+        }
+        existing_document = db.execute(
+            text("SELECT 1 FROM document WHERE doc_id = :doc_id"), {"doc_id": doc_id}
+        ).first()
+        if existing_document:
+            db.execute(
+                text(
+                    """
+                    UPDATE document
+                    SET site_id = :site_id, title = :title, source_file = :source_file,
+                        file_path = :file_path, description = :description, is_active = true
+                    WHERE doc_id = :doc_id
+                    """
+                ),
+                document_values,
+            )
+        else:
+            db.execute(
+                text(
+                    """
+                    INSERT INTO document (
+                        doc_id, site_id, title, source_file, file_path, description, created_at
+                    )
+                    VALUES (
+                        :doc_id, :site_id, :title, :source_file, :file_path, :description, :created_at
+                    )
+                    """
+                ),
+                document_values,
+            )
 
         is_postgres = "postgres" in dialect_name.lower()
         insert_chunk_sql = (

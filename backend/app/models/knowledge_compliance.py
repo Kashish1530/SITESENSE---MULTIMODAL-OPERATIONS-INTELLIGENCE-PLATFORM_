@@ -20,7 +20,7 @@ from app.models.base import Base, UUIDMixin
 
 if TYPE_CHECKING:
     from app.models.inspections_media import Inspection, Media
-    from app.models.users_sites import Site, User
+    from app.models.users_sites import Company, Site, User
     from app.models.agent_review import Ticket
 
 
@@ -61,6 +61,13 @@ class Policy(Base):
     status: Mapped[str] = mapped_column(
         String(50), default="active", server_default="active", nullable=False
     )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        server_default="true",
+        nullable=False,
+        doc="Soft-delete flag; False excludes policy from listings and AI retrieval",
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=datetime.utcnow,
@@ -80,14 +87,7 @@ class Policy(Base):
         ForeignKey("companies.company_id", ondelete="SET NULL"),
         nullable=True,
         index=True,
-        doc="Owning company",
-    )
-    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("sites.site_id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
-        doc="Owning site; NULL means unassigned/global policy",
+        doc="Owning tenant company UUID; NULL means unassigned/global policy",
     )
     admin_name: Mapped[Optional[str]] = mapped_column(
         String(255),
@@ -108,7 +108,7 @@ class Policy(Base):
         return self.id
 
     # Relationships
-    site: Mapped[Optional["Site"]] = relationship("Site")
+    company: Mapped[Optional["Company"]] = relationship("Company")
     chunks: Mapped[List["PolicyChunk"]] = relationship(
         "PolicyChunk", back_populates="policy", cascade="all, delete-orphan"
     )

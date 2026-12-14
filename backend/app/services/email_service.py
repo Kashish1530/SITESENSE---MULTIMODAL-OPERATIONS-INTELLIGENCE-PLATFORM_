@@ -256,3 +256,54 @@ def send_user_credentials_email(
         from_email=settings.SMTP_FROM_EMAIL,
         from_name=settings.SMTP_FROM_NAME,
     )
+
+
+def send_password_reset_email(
+    *,
+    to_email: str,
+    user_name: str,
+    reset_url: str,
+    expires_at_iso: str,
+    portal_label: str = "SiteSense Workspace",
+) -> EmailDeliveryResult:
+    """Send a single-use password reset link via SMTP."""
+    settings = get_settings()
+    recipient = (to_email or "").strip().lower()
+    app_name = settings.PROJECT_NAME or "SiteSense"
+    greeting_name = (user_name or recipient or "User").strip()
+    subject = f"[{app_name}] Reset your {portal_label} password"
+
+    text_body = (
+        f"Hello {greeting_name},\n\n"
+        f"We received a request to reset your {portal_label} password on {app_name}.\n\n"
+        "Open the link below to set a new password (this link expires in 60 minutes "
+        "and can only be used once):\n"
+        f"{reset_url}\n\n"
+        f"Expires at: {expires_at_iso}\n\n"
+        "If you did not request a password reset, you can safely ignore this email.\n"
+    )
+
+    html_body = (
+        "<div style='font-family:Arial,sans-serif;max-width:560px;margin:0 auto;color:#0f172a;'>"
+        f"<h2 style='margin-bottom:8px;'>Reset Your {html.escape(portal_label)} Password</h2>"
+        f"<p>Hello {html.escape(greeting_name)},</p>"
+        f"<p>We received a request to reset your password for <strong>{html.escape(app_name)}</strong>.</p>"
+        "<p style='margin-top:16px;'><a href='"
+        f"{html.escape(reset_url)}' "
+        "style='display:inline-block;background:#2563eb;color:#ffffff;padding:10px 18px;"
+        "border-radius:8px;text-decoration:none;font-weight:600;'>Reset Password</a></p>"
+        f"<p style='font-size:13px;color:#475569;'>Or copy and paste this link into your browser:<br>"
+        f"<a href='{html.escape(reset_url)}'>{html.escape(reset_url)}</a></p>"
+        f"<p style='font-size:12px;color:#64748b;'>This single-use link expires at {html.escape(expires_at_iso)}.</p>"
+        "<p style='font-size:12px;color:#64748b;'>If you did not request this reset, you can safely ignore this email.</p>"
+        "</div>"
+    )
+
+    return send_email(
+        to_email=recipient,
+        subject=subject,
+        body=text_body,
+        html_body=html_body,
+        from_email=settings.SMTP_FROM_EMAIL,
+        from_name=settings.SMTP_FROM_NAME,
+    )

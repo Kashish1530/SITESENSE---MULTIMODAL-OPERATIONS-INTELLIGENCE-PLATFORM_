@@ -402,7 +402,6 @@ class ReviewService:
                 original_value = {
                     "class_name": det.class_name,
                     "confidence": det.confidence,
-                    "bbox": det.bbox,
                     "zone": det.zone,
                     "media_id": str(det.media_id),
                 }

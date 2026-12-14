@@ -2,30 +2,76 @@
 import { useState, type FormEvent } from 'react'
 import {
     Activity,
+    ArrowLeft,
     ArrowRight,
+    CheckCircle2,
     Eye,
     EyeOff,
     HardHat,
     LockKeyhole,
     Mail,
-    ShieldCheck,
 } from 'lucide-react'
+import { forgotPasswordApi } from '../../api/client'
 import ThreeBackground from './ThreeBackground'
 
 type LoginProps = {
     onLogin: (identifier: string, password: string) => void
+    onForgotPassword?: (identifier: string) => Promise<{ message?: string } | void>
     error: string
     isLoading?: boolean
 }
 
-export default function Login({ onLogin, error, isLoading = false }: LoginProps) {
+export default function Login({ onLogin, onForgotPassword, error, isLoading = false }: LoginProps) {
     const [identifier, setIdentifier] = useState('')
     const [password, setPassword] = useState('')
     const [showPassword, setShowPassword] = useState(false)
+    const [forgotMode, setForgotMode] = useState(false)
+    const [resetIdentifier, setResetIdentifier] = useState('')
+    const [resetSubmitting, setResetSubmitting] = useState(false)
+    const [resetError, setResetError] = useState('')
+    const [resetNotice, setResetNotice] = useState('')
 
     function handleSubmit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault()
         onLogin(identifier, password)
+    }
+
+    function openForgotMode() {
+        setResetIdentifier(identifier)
+        setResetError('')
+        setResetNotice('')
+        setForgotMode(true)
+    }
+
+    function closeForgotMode() {
+        setResetError('')
+        setResetNotice('')
+        setForgotMode(false)
+    }
+
+    async function handleForgotSubmit(event: FormEvent<HTMLFormElement>) {
+        event.preventDefault()
+        const trimmed = resetIdentifier.trim()
+        if (!trimmed) {
+            setResetError('Please enter your email or Employee ID.')
+            return
+        }
+        setResetSubmitting(true)
+        setResetError('')
+        setResetNotice('')
+        try {
+            const res = onForgotPassword
+                ? await onForgotPassword(trimmed)
+                : await forgotPasswordApi(trimmed)
+            setResetNotice(
+                res?.message ||
+                    'If an account matches those details, password reset instructions have been sent.',
+            )
+        } catch (err: any) {
+            setResetError(err?.message || 'Unable to process password reset request right now.')
+        } finally {
+            setResetSubmitting(false)
+        }
     }
 
     return (
@@ -53,11 +99,6 @@ export default function Login({ onLogin, error, isLoading = false }: LoginProps)
                     </div>
 
                     <div className="relative my-12">
-                        <div className="mb-5 inline-flex items-center gap-2 rounded-full border border-blue-400/20 bg-blue-400/10 px-3 py-1.5 text-xs font-medium text-blue-200">
-                            <ShieldCheck size={14} />
-                            Intelligent operations platform
-                        </div>
-
                         <h2 className="max-w-md text-4xl font-semibold leading-tight tracking-tight">
                             See more.
                             <br />
@@ -90,91 +131,171 @@ export default function Login({ onLogin, error, isLoading = false }: LoginProps)
                                 <p className="text-[11px] font-semibold uppercase tracking-wider text-indigo-600">Company Administration</p>
                             </div>
                         </div>
-                        <h2 className="mt-2 text-2xl font-bold text-slate-900">Company Admin</h2>
+                        <h2 className="mt-2 text-2xl font-bold text-slate-900">
+                            {forgotMode ? 'Reset your password' : 'Company Admin'}
+                        </h2>
                         <p className="mt-1.5 text-sm text-slate-600">
-                            Enter your account details to access your workspace.
+                            {forgotMode
+                                ? 'Enter your registered email or Employee ID and we will send a single-use reset link.'
+                                : 'Enter your account details to access your workspace.'}
                         </p>
                     </div>
 
-                    <form onSubmit={handleSubmit} className="mt-8 space-y-5">
-                        <div>
-                            <label
-                                htmlFor="identifier"
-                                className="mb-2 block text-sm font-medium text-slate-700"
-                            >
-                                Email or Employee ID
-                            </label>
-
-                            <div className="relative">
-                                <Mail
-                                    size={18}
-                                    className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
-                                />
-                                <input
-                                    id="identifier"
-                                    type="text"
-                                    autoComplete="username"
-                                    required
-                                    value={identifier}
-                                    onChange={(event) => setIdentifier(event.target.value)}
-                                    placeholder="Enter email or employee ID"
-                                    className="w-full rounded-xl border border-slate-200 bg-white py-3 pl-11 pr-4 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10"
-                                />
-                            </div>
-                        </div>
-
-                        <div>
-                            <label
-                                htmlFor="password"
-                                className="mb-2 block text-sm font-medium text-slate-700"
-                            >
-                                Password
-                            </label>
-
-                            <div className="relative">
-                                <LockKeyhole
-                                    size={18}
-                                    className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
-                                />
-                                <input
-                                    id="password"
-                                    type={showPassword ? 'text' : 'password'}
-                                    autoComplete="current-password"
-                                    required
-                                    value={password}
-                                    onChange={(event) => setPassword(event.target.value)}
-                                    placeholder="Enter your password"
-                                    className="w-full rounded-xl border border-slate-200 bg-white py-3 pl-11 pr-12 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10"
-                                />
-                                <button
-                                    type="button"
-                                    onClick={() => setShowPassword(!showPassword)}
-                                    className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
-                                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    {forgotMode ? (
+                        <form onSubmit={handleForgotSubmit} className="mt-8 space-y-5">
+                            <div>
+                                <label
+                                    htmlFor="reset-identifier"
+                                    className="mb-2 block text-sm font-medium text-slate-700"
                                 >
-                                    {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
-                                </button>
-                            </div>
-                        </div>
+                                    Email or Employee ID
+                                </label>
 
-                        {error && (
-                            <div
-                                role="alert"
-                                className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+                                <div className="relative">
+                                    <Mail
+                                        size={18}
+                                        className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
+                                    />
+                                    <input
+                                        id="reset-identifier"
+                                        type="text"
+                                        autoComplete="username"
+                                        required
+                                        value={resetIdentifier}
+                                        onChange={(event) => setResetIdentifier(event.target.value)}
+                                        placeholder="Enter email or employee ID"
+                                        className="w-full rounded-xl border border-slate-200 bg-white py-3 pl-11 pr-4 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10"
+                                    />
+                                </div>
+                            </div>
+
+                            {resetError && (
+                                <div
+                                    role="alert"
+                                    className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+                                >
+                                    {resetError}
+                                </div>
+                            )}
+
+                            {resetNotice && (
+                                <div
+                                    role="status"
+                                    className="flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800"
+                                >
+                                    <CheckCircle2 size={18} className="mt-0.5 shrink-0 text-emerald-600" />
+                                    <span>{resetNotice}</span>
+                                </div>
+                            )}
+
+                            <button
+                                type="submit"
+                                disabled={resetSubmitting}
+                                className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-3.5 text-sm font-semibold text-white shadow-lg shadow-blue-600/20 transition hover:bg-blue-700 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60"
                             >
-                                {error}
-                            </div>
-                        )}
+                                {resetSubmitting ? 'Sending reset link...' : 'Send reset link'}
+                                <ArrowRight size={17} />
+                            </button>
 
-                        <button
-                            type="submit"
-                            disabled={isLoading}
-                            className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-3.5 text-sm font-semibold text-white shadow-lg shadow-blue-600/20 transition hover:bg-blue-700 active:scale-[0.99] disabled:opacity-60 disabled:cursor-not-allowed"
-                        >
-                            {isLoading ? 'Connecting to SiteSense...' : 'Sign in'}
-                            <ArrowRight size={17} />
-                        </button>
-                    </form>
+                            <button
+                                type="button"
+                                onClick={closeForgotMode}
+                                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+                            >
+                                <ArrowLeft size={16} />
+                                Back to sign in
+                            </button>
+                        </form>
+                    ) : (
+                        <form onSubmit={handleSubmit} className="mt-8 space-y-5">
+                            <div>
+                                <label
+                                    htmlFor="identifier"
+                                    className="mb-2 block text-sm font-medium text-slate-700"
+                                >
+                                    Email or Employee ID
+                                </label>
+
+                                <div className="relative">
+                                    <Mail
+                                        size={18}
+                                        className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
+                                    />
+                                    <input
+                                        id="identifier"
+                                        type="text"
+                                        autoComplete="username"
+                                        required
+                                        value={identifier}
+                                        onChange={(event) => setIdentifier(event.target.value)}
+                                        placeholder="Enter email or employee ID"
+                                        className="w-full rounded-xl border border-slate-200 bg-white py-3 pl-11 pr-4 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10"
+                                    />
+                                </div>
+                            </div>
+
+                            <div>
+                                <div className="mb-2 flex items-center justify-between gap-2">
+                                    <label
+                                        htmlFor="password"
+                                        className="block text-sm font-medium text-slate-700"
+                                    >
+                                        Password
+                                    </label>
+                                    <button
+                                        type="button"
+                                        onClick={openForgotMode}
+                                        className="text-xs font-semibold text-blue-600 transition hover:text-blue-700 hover:underline"
+                                    >
+                                        Forgot password?
+                                    </button>
+                                </div>
+
+                                <div className="relative">
+                                    <LockKeyhole
+                                        size={18}
+                                        className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
+                                    />
+                                    <input
+                                        id="password"
+                                        type={showPassword ? 'text' : 'password'}
+                                        autoComplete="current-password"
+                                        required
+                                        value={password}
+                                        onChange={(event) => setPassword(event.target.value)}
+                                        placeholder="Enter your password"
+                                        className="w-full rounded-xl border border-slate-200 bg-white py-3 pl-11 pr-12 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10"
+                                    />
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowPassword(!showPassword)}
+                                        className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                                    >
+                                        {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                                    </button>
+                                </div>
+                            </div>
+
+                            {error && (
+                                <div
+                                    role="alert"
+                                    className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+                                >
+                                    {error}
+                                </div>
+                            )}
+
+                            <button
+                                type="submit"
+                                disabled={isLoading}
+                                className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-3.5 text-sm font-semibold text-white shadow-lg shadow-blue-600/20 transition hover:bg-blue-700 active:scale-[0.99] disabled:opacity-60 disabled:cursor-not-allowed"
+                            >
+                                {isLoading ? 'Connecting to SiteSense...' : 'Sign in'}
+                                <ArrowRight size={17} />
+                            </button>
+                        </form>
+                    )}
 
                     <p className="mt-8 text-center text-xs text-slate-400">
                         © 2026 SiteSense. All rights reserved.

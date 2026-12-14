@@ -203,7 +203,7 @@ export default function PlatformSuperAdmins({
       setStatusError('You cannot delete your own active Super Admin account.')
       return
     }
-    if (!window.confirm(`Permanently delete ${targetAdmin.name}'s Super Admin account? This cannot be undone.`)) return
+    if (!window.confirm(`Deactivate ${targetAdmin.name}'s Super Admin account? The account will be preserved and marked inactive.`)) return
     try {
       if (onDeleteAdministrator) {
         await onDeleteAdministrator(targetAdmin.id)

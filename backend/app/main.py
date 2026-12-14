@@ -15,7 +15,7 @@ from app.core.openapi import configure_openapi
 from app.db.session import SessionLocal, check_database_connection, engine
 from app.models.users_sites import User
 from app.services.login_rate_limiter import LoginRateLimiter
-from sqlalchemy import inspect as sa_inspect, text
+from sqlalchemy import Table, inspect as sa_inspect, text
 
 settings = get_settings()
 logger = get_logger("app.main")
@@ -32,6 +32,17 @@ def _run_document_retention_cleanup() -> None:
         logger.warning(f"Document retention cleanup skipped: {exc}")
     finally:
         db.close()
+
+
+def _run_idle_chat_summaries() -> None:
+    try:
+        from app.services.chat_summary_service import ChatSummaryService
+
+        count = ChatSummaryService.process_idle_sessions()
+        if count:
+            logger.info("Generated %s idle chat session summary/summaries", count)
+    except Exception as exc:
+        logger.warning("Idle chat summary pass skipped: %s", exc)
 
 
 def _ensure_media_columns() -> None:
@@ -97,7 +108,9 @@ def _ensure_classification_table() -> None:
     try:
         from app.models.computer_vision import ObstacleClassification
 
-        ObstacleClassification.__table__.create(bind=engine, checkfirst=True)
+        table = ObstacleClassification.__table__
+        if isinstance(table, Table):
+            table.create(bind=engine, checkfirst=True)
     except Exception as exc:
         logger.warning(f"Classification table check skipped: {exc}")
 
@@ -150,8 +163,12 @@ def _ensure_policy_admin_name_column() -> None:
 def _ensure_platform_sync_schema() -> None:
     """Idempotently ensure Super Admin platform tables, columns, and initial records exist."""
     try:
+        from app.models.password_reset import PasswordResetToken
         from app.services.platform_service import PlatformService
 
+        reset_table = PasswordResetToken.__table__
+        if isinstance(reset_table, Table):
+            reset_table.create(bind=engine, checkfirst=True)
         PlatformService.ensure_schema_and_seed(engine)
     except Exception as exc:
         logger.warning(f"Platform sync schema check skipped: {exc}")
@@ -186,6 +203,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             _run_document_retention_cleanup()
 
     threading.Thread(target=_retention_loop, daemon=True, name="doc-retention-cleanup").start()
+
+    def _chat_summary_loop() -> None:
+        while not stop_event.is_set():
+            _run_idle_chat_summaries()
+            if stop_event.wait(60):
+                break
+
+    threading.Thread(target=_chat_summary_loop, daemon=True, name="idle-chat-summaries").start()
 
     logger.info(f"API v1 endpoints mounted under {settings.API_V1_PREFIX}")
     logger.info(f"Swagger Documentation available at /docs")

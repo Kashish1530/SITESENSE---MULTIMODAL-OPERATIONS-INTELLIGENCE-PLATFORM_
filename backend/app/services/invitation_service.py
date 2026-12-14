@@ -171,7 +171,16 @@ def create_company_admin_invitation(
                 if c_site.id not in target_site_ids:
                     target_site_ids.append(c_site.id)
         for sid in target_site_ids:
-            db.add(SiteMembership(user_id=user.id, site_id=sid))
+            membership = (
+                db.query(SiteMembership)
+                .execution_options(include_inactive=True)
+                .filter(SiteMembership.user_id == user.id, SiteMembership.site_id == sid)
+                .first()
+            )
+            if membership is None:
+                db.add(SiteMembership(user_id=user.id, site_id=sid))
+            else:
+                membership.is_active = True
         if target_site_ids:
             db.flush()
     else:
@@ -376,11 +385,14 @@ def accept_company_admin_invitation(
     for sid in sync_sites:
         has_mem = (
             db.query(SiteMembership)
+            .execution_options(include_inactive=True)
             .filter(SiteMembership.user_id == user.id, SiteMembership.site_id == sid)
             .first()
         )
         if not has_mem:
             db.add(SiteMembership(user_id=user.id, site_id=sid))
+        elif not has_mem.is_active:
+            has_mem.is_active = True
     from app.services.audit_service import AuditService
 
     AuditService.record_event(

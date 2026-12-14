@@ -384,7 +384,7 @@ def get_media_classification(
 @router.delete(
     "/{media_id}",
     summary="Delete Media File",
-    description="Permanently deletes the media record from PostgreSQL and removes physical binary files from disk.",
+    description="Archives the media record by marking it inactive while preserving its row and stored files.",
 )
 def delete_media_file(
     media_id: uuid.UUID,
@@ -394,6 +394,6 @@ def delete_media_file(
     """Delete media file and record."""
     MediaService.delete_media(db=db, media_id=media_id, current_user=current_user)
     return {
-        "message": "Media file deleted successfully",
+        "message": "Media archived successfully; its database row and stored files were preserved.",
         "media_id": str(media_id),
     }

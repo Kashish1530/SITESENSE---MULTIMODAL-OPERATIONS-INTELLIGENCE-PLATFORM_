@@ -332,16 +332,26 @@ def test_policy_deletion_and_rbac(client: TestClient, api_test_setup):
     res_field = client.delete(f"/api/v1/policies/{policy_id}", headers={"Authorization": f"Bearer {field_token}"})
     assert res_field.status_code == 403
 
-    # 2. Admin successfully deletes policy (200 OK)
+    # 2. Admin successfully soft-deletes policy (200 OK)
     res_admin = client.delete(f"/api/v1/policies/{policy_id}", headers={"Authorization": f"Bearer {admin_token}"})
     assert res_admin.status_code == 200
     assert res_admin.json()["success"] is True
+    assert res_admin.json()["is_active"] is False
 
-    # 3. Verify policy and chunk no longer exist
+    # 3. Verify policy row & chunks remain in DB with is_active=False (status preserved), and active endpoints hide it
     verify_session: Session = SessionLocal()
-    assert verify_session.query(Policy).filter(Policy.id == uuid.UUID(policy_id)).first() is None
-    assert verify_session.query(PolicyChunk).filter(PolicyChunk.policy_id == uuid.UUID(policy_id)).count() == 0
+    soft_deleted = verify_session.query(Policy).filter(Policy.id == uuid.UUID(policy_id)).first()
+    assert soft_deleted is not None
+    assert soft_deleted.is_active is False
+    assert soft_deleted.status == "active"
+    assert verify_session.query(PolicyChunk).filter(PolicyChunk.policy_id == uuid.UUID(policy_id)).count() == 1
     verify_session.close()
+
+    res_get = client.get(f"/api/v1/policies/{policy_id}", headers={"Authorization": f"Bearer {admin_token}"})
+    assert res_get.status_code == 404
+    res_list = client.get("/api/v1/policies", headers={"Authorization": f"Bearer {admin_token}"})
+    assert res_list.status_code == 200
+    assert all(item["id"] != policy_id for item in res_list.json()["items"])
 
 
 def test_policy_batch_upload(client: TestClient, api_test_setup, monkeypatch):

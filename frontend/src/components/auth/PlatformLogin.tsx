@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
-import { Activity, Eye, EyeOff, HardHat } from 'lucide-react'
+import { Activity, ArrowLeft, CheckCircle2, Eye, EyeOff, HardHat } from 'lucide-react'
+import { platformForgotPasswordApi } from '../../api/client'
 import ThreeBackground from './ThreeBackground'
 import {
   authenticatePlatformAdmin,
@@ -11,14 +12,20 @@ type Props = {
   administrators: PlatformAdminAccount[]
   isSynced?: boolean
   onLogin: (email: string, password: string) => void | Promise<boolean | string | void>
+  onForgotPassword?: (email: string) => Promise<{ message?: string } | void>
 }
 
-export default function PlatformLogin({ platformName, administrators, isSynced = false, onLogin }: Props) {
+export default function PlatformLogin({ platformName, administrators, isSynced = false, onLogin, onForgotPassword }: Props) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [forgotMode, setForgotMode] = useState(false)
+  const [resetEmail, setResetEmail] = useState('')
+  const [resetSubmitting, setResetSubmitting] = useState(false)
+  const [resetError, setResetError] = useState('')
+  const [resetNotice, setResetNotice] = useState('')
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -42,6 +49,48 @@ export default function PlatformLogin({ platformName, administrators, isSynced =
     const admin = authenticatePlatformAdmin(email, password, administrators)
     if (admin) onLogin(email, password)
     else setError('Invalid platform admin email or password.')
+  }
+
+  function openForgotMode() {
+    setResetEmail(email)
+    setResetError('')
+    setResetNotice('')
+    setForgotMode(true)
+  }
+
+  function closeForgotMode() {
+    setResetError('')
+    setResetNotice('')
+    setForgotMode(false)
+  }
+
+  async function submitForgot(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const trimmed = resetEmail.trim()
+    if (!trimmed) {
+      setResetError('Please enter your Super Admin email address.')
+      return
+    }
+    if (!isSynced && !onForgotPassword) {
+      setResetError('Password reset emails require the live SiteSense backend connection.')
+      return
+    }
+    setResetSubmitting(true)
+    setResetError('')
+    setResetNotice('')
+    try {
+      const res = onForgotPassword
+        ? await onForgotPassword(trimmed)
+        : await platformForgotPasswordApi(trimmed)
+      setResetNotice(
+        res?.message ||
+          'If an account matches those details, password reset instructions have been sent.',
+      )
+    } catch (err: any) {
+      setResetError(err?.message || 'Unable to process password reset request right now.')
+    } finally {
+      setResetSubmitting(false)
+    }
   }
 
   return (
@@ -89,6 +138,62 @@ export default function PlatformLogin({ platformName, administrators, isSynced =
           </div>
         </section>
 
+        {forgotMode ? (
+          <form onSubmit={submitForgot} className="flex flex-col justify-center px-6 py-10 sm:px-12 lg:px-14">
+            <div className="mx-auto w-full max-w-md space-y-5">
+              <div>
+                <div className="mb-3 flex items-center gap-2.5">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-400/15 text-amber-500 ring-1 ring-amber-400/30">
+                    <HardHat size={21} />
+                  </div>
+                  <div>
+                    <p className="text-sm font-bold tracking-tight text-slate-900">{platformName}</p>
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-indigo-600">Platform Administration</p>
+                  </div>
+                </div>
+                <h1 className="mt-2 text-2xl font-bold text-slate-900">Reset Super Admin password</h1>
+                <p className="mt-1.5 text-sm text-slate-600">
+                  Enter your registered Super Admin email address and we will send a single-use reset link.
+                </p>
+              </div>
+              <label className="block text-sm font-medium text-slate-700">
+                Email
+                <input
+                  aria-label="Reset platform admin email"
+                  type="email"
+                  autoComplete="username"
+                  required
+                  value={resetEmail}
+                  onChange={e => setResetEmail(e.target.value)}
+                  placeholder="Enter your platform admin email"
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15"
+                />
+              </label>
+              {resetError && <p role="alert" className="text-sm font-medium text-red-700">{resetError}</p>}
+              {resetNotice && (
+                <div role="status" className="flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+                  <CheckCircle2 size={18} className="mt-0.5 shrink-0 text-emerald-600" />
+                  <span>{resetNotice}</span>
+                </div>
+              )}
+              <button
+                type="submit"
+                disabled={resetSubmitting}
+                className="w-full rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-3 font-semibold text-white shadow-sm hover:from-indigo-700 hover:to-violet-700 disabled:opacity-60"
+              >
+                {resetSubmitting ? 'Sending reset link...' : 'Send reset link'}
+              </button>
+              <button
+                type="button"
+                onClick={closeForgotMode}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <ArrowLeft size={16} />
+                Back to sign in
+              </button>
+            </div>
+          </form>
+        ) : (
         <form onSubmit={submit} className="flex flex-col justify-center px-6 py-10 sm:px-12 lg:px-14">
           <div className="mx-auto w-full max-w-md space-y-5">
         <div>
@@ -120,10 +225,13 @@ export default function PlatformLogin({ platformName, administrators, isSynced =
             className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15"
           />
         </label>
-        <label className="block text-sm font-medium text-slate-700">
-          Password
+        <div>
+          <label htmlFor="platform-admin-password" className="block text-sm font-medium text-slate-700">
+            Password
+          </label>
           <div className="relative mt-1">
             <input
+              id="platform-admin-password"
               aria-label="Platform admin password"
               type={showPassword ? 'text' : 'password'}
               autoComplete="current-password"
@@ -141,7 +249,7 @@ export default function PlatformLogin({ platformName, administrators, isSynced =
               {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
             </button>
           </div>
-        </label>
+        </div>
         {error && <p role="alert" className="text-sm font-medium text-red-700">{error}</p>}
         <button
           type="submit"
@@ -150,7 +258,15 @@ export default function PlatformLogin({ platformName, administrators, isSynced =
         >
           {submitting ? 'Signing in...' : 'Platform Login'}
         </button>
-        <p className="text-xs text-slate-500">Sessions are authenticated against the live SiteSense backend and PostgreSQL database.</p>
+        <div className="text-center">
+          <button
+            type="button"
+            onClick={openForgotMode}
+            className="text-sm font-semibold text-indigo-600 transition hover:text-indigo-700 hover:underline"
+          >
+            Forgot password?
+          </button>
+        </div>
         {!isSynced && (
           <p className="text-xs text-slate-500">
             New demo administrators can sign in during this app session. Their account and session may not survive a reload.
@@ -158,6 +274,7 @@ export default function PlatformLogin({ platformName, administrators, isSynced =
         )}
           </div>
         </form>
+        )}
       </div>
     </main>
   )

@@ -438,9 +438,43 @@ export async function firstLoginSetupApi(payload: {
   return { user: mappedUser, token: data.access_token || data.token }
 }
 
+export async function forgotPasswordApi(
+  identifier: string,
+): Promise<{ success: boolean; message: string }> {
+  return await apiFetch<{ success: boolean; message: string }>('/auth/forgot-password', {
+    method: 'POST',
+    body: JSON.stringify({ identifier: identifier.trim() }),
+  })
+}
+
+export async function getResetPasswordStatusApi(
+  token: string,
+): Promise<{ status: string; portal: string }> {
+  return await apiFetch<{ status: string; portal: string }>(
+    `/auth/reset-password/status?token=${encodeURIComponent(token)}`,
+  )
+}
+
+export async function confirmResetPasswordApi(
+  token: string,
+  newPassword: string,
+): Promise<{ success: boolean; portal: string; message: string }> {
+  return await apiFetch<{ success: boolean; portal: string; message: string }>(
+    '/auth/reset-password',
+    {
+      method: 'POST',
+      body: JSON.stringify({ token, new_password: newPassword }),
+    },
+  )
+}
+
 export async function logoutApi(): Promise<void> {
+  const refresh = getStoredRefreshToken()
   try {
-    await apiFetch('/auth/logout', { method: 'POST' })
+    await apiFetch('/auth/logout', {
+      method: 'POST',
+      body: JSON.stringify(refresh ? { refresh_token: refresh } : {}),
+    })
   } catch {
     // Ignore backend failure on logout
   } finally {
@@ -559,6 +593,7 @@ export interface BackendInspectionItem {
   job_id?: string
   pass_rate?: number
   created_at: string
+  media?: BackendMediaItem[]
 }
 
 export async function getInspectionsApi(siteId?: string): Promise<BackendInspectionItem[]> {
@@ -919,6 +954,9 @@ export interface ChatSessionSummary {
   message_count?: number
   created_at?: string | null
   updated_at?: string | null
+  summary?: string | null
+  summary_status?: 'pending' | 'generating' | 'completed' | 'failed' | string
+  summary_generated_at?: string | null
 }
 
 export interface ChatMessageDto {
@@ -1521,7 +1559,6 @@ export function getPolicyFileUrl(policyId: string): string {
 }
 
 export async function uploadPolicyApi(payload: {
-  siteId?: string
   title: string
   version?: string
   effectiveDate?: string
@@ -1529,9 +1566,6 @@ export async function uploadPolicyApi(payload: {
   file: File
 }): Promise<any> {
   const formData = new FormData()
-  if (payload.siteId) {
-    formData.append('site_id', payload.siteId)
-  }
   formData.append('title', payload.title)
   formData.append('version', payload.version || '1.0')
   if (payload.effectiveDate) {
@@ -1558,7 +1592,6 @@ export async function uploadPolicyApi(payload: {
 }
 
 export async function uploadPoliciesBatchApi(payload: {
-  siteId?: string
   version?: string
   effectiveDate?: string
   description?: string
@@ -1571,9 +1604,6 @@ export async function uploadPoliciesBatchApi(payload: {
   message?: string
 }> {
   const formData = new FormData()
-  if (payload.siteId) {
-    formData.append('site_id', payload.siteId)
-  }
   formData.append('version', payload.version || '1.0')
   if (payload.effectiveDate) {
     formData.append('effective_date', payload.effectiveDate)
@@ -2172,6 +2202,15 @@ export async function platformLoginApi(email: string, password: string): Promise
   }
 }
 
+export async function platformForgotPasswordApi(
+  email: string,
+): Promise<{ success: boolean; message: string }> {
+  return await apiFetch<{ success: boolean; message: string }>('/platform/auth/forgot-password', {
+    method: 'POST',
+    body: JSON.stringify({ email: email.trim() }),
+  })
+}
+
 export async function platformLogoutApi(): Promise<void> {
   const refresh = getStoredRefreshToken()
   try {
@@ -2348,4 +2387,92 @@ export async function fetchAnnotatedMediaBlobApi(mediaId: string): Promise<Blob>
     throw new Error(`Failed to load media (${res.status})`)
   }
   return res.blob()
+}
+
+export interface LocationCountryOption {
+  name: string
+  iso2: string
+  iso3: string
+}
+
+export interface LocationStateOption {
+  name: string
+  iso2: string
+}
+
+export interface LocationCityOption {
+  name: string
+}
+
+export interface PincodeLookupResult {
+  found: boolean
+  pincode: string
+  country: string | null
+  country_iso2: string | null
+  state: string | null
+  state_iso2: string | null
+  city: string | null
+  source: string | null
+}
+
+let cachedCountriesList: LocationCountryOption[] | null = null
+const cachedStatesByCountry = new Map<string, LocationStateOption[]>()
+const cachedCitiesByRegion = new Map<string, LocationCityOption[]>()
+
+export async function getCountriesApi(): Promise<LocationCountryOption[]> {
+  if (cachedCountriesList) return cachedCountriesList
+  const data = await apiFetch<{ items?: LocationCountryOption[] }>('/locations/countries')
+  const items = Array.isArray(data?.items) ? data.items : []
+  if (items.length > 0) cachedCountriesList = items
+  return items
+}
+
+export async function getStatesApi(country: string): Promise<LocationStateOption[]> {
+  const key = country.trim().toLowerCase()
+  if (!key) return []
+  const hit = cachedStatesByCountry.get(key)
+  if (hit) return hit
+  const data = await apiFetch<{ items?: LocationStateOption[] }>(
+    `/locations/states?country=${encodeURIComponent(country.trim())}`,
+  )
+  const items = Array.isArray(data?.items) ? data.items : []
+  if (items.length > 0) cachedStatesByCountry.set(key, items)
+  return items
+}
+
+export async function getCitiesApi(country: string, state?: string): Promise<LocationCityOption[]> {
+  const cKey = country.trim().toLowerCase()
+  if (!cKey) return []
+  const sKey = (state || '').trim().toLowerCase()
+  const cacheKey = `${cKey}::${sKey}`
+  const hit = cachedCitiesByRegion.get(cacheKey)
+  if (hit) return hit
+  const params = new URLSearchParams({ country: country.trim() })
+  if (state && state.trim()) params.set('state', state.trim())
+  const data = await apiFetch<{ items?: LocationCityOption[] }>(`/locations/cities?${params.toString()}`)
+  const items = Array.isArray(data?.items) ? data.items : []
+  if (items.length > 0) cachedCitiesByRegion.set(cacheKey, items)
+  return items
+}
+
+export async function lookupPincodeApi(
+  pincode: string,
+  country?: string,
+): Promise<PincodeLookupResult> {
+  const cleanPin = pincode.trim()
+  if (cleanPin.length < 3) {
+    return {
+      found: false,
+      pincode: cleanPin,
+      country: null,
+      country_iso2: null,
+      state: null,
+      state_iso2: null,
+      city: null,
+      source: null,
+    }
+  }
+  const params = new URLSearchParams({ pincode: cleanPin })
+  if (country && country.trim()) params.set('country', country.trim())
+  return apiFetch<PincodeLookupResult>(`/locations/lookup-pincode?${params.toString()}`)
 }

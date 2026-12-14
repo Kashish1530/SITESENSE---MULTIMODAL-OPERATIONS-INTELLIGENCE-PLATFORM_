@@ -10,6 +10,7 @@ from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Extraction, Finding
 from app.models.users_sites import Site, SiteMembership, User
 from app.schemas.reviews import ReviewCreate, ReviewQueueItem, ReviewResponse
+from app.services.site_access import permitted_site_ids as _resolve_permitted_site_ids
 
 VALID_REVIEW_ACTIONS = {"accepted", "corrected", "rejected"}
 VALID_REVIEW_ITEM_TYPES = {"extraction", "detection", "finding"}
@@ -111,32 +112,9 @@ class ReviewService:
     def _permitted_site_ids(
         cls, db: Session, current_user: Optional[User]
     ) -> Optional[set]:
-        """Site IDs the caller may see in review data.
-
-        `None` means unrestricted: super admins, anonymous internal callers
-        (legacy), and admin/manager/supervisor users with no company linkage
-        (pre-provisioning accounts). Company-linked privileged users are
-        scoped to their company's sites; everyone else to their memberships.
-        """
-        if current_user is None:
-            return None
-        role = (current_user.role or "").lower()
-        if role == "super_admin":
-            return None
-        if role in ("admin", "manager", "supervisor"):
-            company_id = getattr(current_user, "company_id", None)
-            if company_id is None:
-                return None
-            return {
-                row[0]
-                for row in db.query(Site.id).filter(Site.company_id == company_id).all()
-            }
-        return {
-            row[0]
-            for row in db.query(SiteMembership.site_id)
-            .filter(SiteMembership.user_id == current_user.id)
-            .all()
-        }
+        """Site IDs the caller may see in review data (see site_access):
+        memberships when available, else users.site_id / company derivation."""
+        return _resolve_permitted_site_ids(db, current_user)
 
     @classmethod
     def get_queue(

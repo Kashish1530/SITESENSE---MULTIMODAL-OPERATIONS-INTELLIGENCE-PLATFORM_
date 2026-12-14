@@ -7,6 +7,7 @@ from app.core.exceptions import ConflictError, NotFoundError
 from app.models.inspections_media import Inspection
 from app.models.computer_vision import ZoneConfig
 from app.models.users_sites import Company, Site, SiteMembership, User
+from app.services.site_access import resolve_user_site_ids
 from app.schemas.sites import SiteCreate, SiteDetailResponse, SiteResponse, SiteUpdate
 
 
@@ -60,17 +61,14 @@ class SiteService:
             if company_id is not None:
                 query = query.filter(Site.company_id == company_id)
             else:
-                member_site_subquery = db.query(SiteMembership.site_id).filter(
-                    SiteMembership.user_id == current_user.id
-                )
                 query = query.filter(
-                    or_(Site.user_id == current_user.id, Site.id.in_(member_site_subquery))
+                    or_(
+                        Site.user_id == current_user.id,
+                        Site.id.in_(resolve_user_site_ids(db, current_user)),
+                    )
                 )
         else:
-            member_site_subquery = db.query(SiteMembership.site_id).filter(
-                SiteMembership.user_id == current_user.id
-            )
-            query = query.filter(Site.id.in_(member_site_subquery))
+            query = query.filter(Site.id.in_(resolve_user_site_ids(db, current_user)))
             if company_id is not None:
                 query = query.filter(Site.company_id == company_id)
 

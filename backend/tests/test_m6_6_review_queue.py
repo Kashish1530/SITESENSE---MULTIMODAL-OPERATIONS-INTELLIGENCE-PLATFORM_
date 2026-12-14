@@ -7,7 +7,7 @@ from app.models.agent_review import Review
 from app.models.computer_vision import Detection
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Extraction
-from app.models.users_sites import Site, User
+from app.models.users_sites import Site, SiteMembership, User
 from app.services.storage_service import storage_service
 
 
@@ -34,6 +34,10 @@ def test_human_review_queue_media_corrections_and_attribution(client):
             password_hash=hash_password("FieldPass@2026"),
         )
         db.add_all([site, reviewer, other_user])
+        db.flush()
+        # Reviewer is assigned to the site under test (queue scoping is
+        # membership/site based; without an assignment the queue is empty).
+        db.add(SiteMembership(user_id=reviewer.id, site_id=site.id))
         db.flush()
 
         inspection = Inspection(site_id=site.id, user_id=other_user.id, status="completed")

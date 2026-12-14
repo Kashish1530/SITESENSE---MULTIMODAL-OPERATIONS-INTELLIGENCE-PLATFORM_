@@ -44,10 +44,14 @@ class AuthService:
 
     @classmethod
     def _build_user_summary(cls, user: User, requires_onboarding: bool = False) -> UserSummary:
-        ordered_sites: list[uuid.UUID] = []
-        for mem in getattr(user, "site_memberships", None) or []:
-            if mem.site_id not in ordered_sites:
-                ordered_sites.append(mem.site_id)
+        # Resolve sites via memberships when available, else fall back to
+        # users.site_id / company derivation (site_access) so login does not
+        # depend on the site_memberships table existing.
+        from sqlalchemy.orm import object_session
+
+        from app.services.site_access import resolve_user_site_ids
+
+        ordered_sites = resolve_user_site_ids(object_session(user), user)
 
         role_low = (user.role or "").strip().lower()
         multi_site = role_low in ("admin", "super_admin", "supervisor", "reviewer")
@@ -148,7 +152,9 @@ class AuthService:
         )
         db.add(db_refresh_token)
         db.commit()
-        db.refresh(user)
+        # No db.refresh(user): all summary fields are already in memory, and
+        # refreshing can force-load relationships (e.g. site_memberships)
+        # whose absence would fail an otherwise successful login.
 
         return TokenResponse(
             token=access_token,

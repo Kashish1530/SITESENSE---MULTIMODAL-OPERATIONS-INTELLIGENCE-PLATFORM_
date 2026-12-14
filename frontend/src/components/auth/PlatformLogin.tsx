@@ -141,6 +141,17 @@ export default function PlatformLogin({ administrators, isSynced = false, onLogi
         {forgotMode ? (
           <form onSubmit={submitForgot} className="flex flex-col justify-center px-6 py-10 sm:px-12 lg:px-14">
             <div className="mx-auto w-full max-w-md space-y-5">
+              <div className="flex items-center gap-3 lg:hidden">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white">
+                  <Activity size={25} />
+                </div>
+                <div>
+                  <p className="text-xl font-bold tracking-tight text-slate-900">SiteSense</p>
+                  <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-500">
+                    Operations Intelligence
+                  </p>
+                </div>
+              </div>
               <div>
                 <h1 className="text-2xl font-bold text-slate-900">Reset Super Admin password</h1>
                 <p className="mt-1.5 text-sm text-slate-600">
@@ -187,6 +198,17 @@ export default function PlatformLogin({ administrators, isSynced = false, onLogi
         ) : (
         <form onSubmit={submit} className="flex flex-col justify-center px-6 py-10 sm:px-12 lg:px-14">
           <div className="mx-auto w-full max-w-md space-y-5">
+        <div className="flex items-center gap-3 lg:hidden">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white">
+            <Activity size={25} />
+          </div>
+          <div>
+            <p className="text-xl font-bold tracking-tight text-slate-900">SiteSense</p>
+            <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-500">
+              Operations Intelligence
+            </p>
+          </div>
+        </div>
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Platform Super Admin</h1>
           <p className="mt-1.5 text-sm text-slate-600">

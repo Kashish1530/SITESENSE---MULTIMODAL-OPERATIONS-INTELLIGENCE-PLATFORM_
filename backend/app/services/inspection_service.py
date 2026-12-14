@@ -9,6 +9,7 @@ from app.models.computer_vision import Detection
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Extraction, Finding, Rule
 from app.models.users_sites import Site, SiteMembership, User
+from app.services.site_access import resolve_user_site_ids
 from app.schemas.inspections import (
     DetectionItem,
     ExtractionItem,
@@ -47,10 +48,9 @@ class InspectionService:
             if user_company_id is not None:
                 query = query.filter(Site.company_id == user_company_id)
         else:
-            member_site_subquery = db.query(SiteMembership.site_id).filter(
-                SiteMembership.user_id == current_user.id
+            query = query.filter(
+                Inspection.site_id.in_(resolve_user_site_ids(db, current_user))
             )
-            query = query.filter(Inspection.site_id.in_(member_site_subquery))
 
         if site_id:
             query = query.filter(Inspection.site_id == site_id)

@@ -92,7 +92,7 @@ def _derive_primary_site_id(user: User, ordered_ids: List[uuid.UUID]) -> Optiona
     return ordered_ids[0] if ordered_ids else None
 
 
-def _sync_supervisor_memberships_for_manager(
+def _sync_supervisor_memberships_for_manager_impl(
     db: Session,
     manager_user: User,
     *,
@@ -122,7 +122,7 @@ def _sync_supervisor_memberships_for_manager(
             break
 
 
-def _sync_site_membership(
+def _sync_site_membership_impl(
     db: Session,
     user: User,
     *,
@@ -217,21 +217,81 @@ def _sync_site_membership(
         db.expire(user, ["site_memberships"])
 
 
+def _sync_site_membership(
+    db: Session,
+    user: User,
+    *,
+    site_id: Optional[uuid.UUID] = None,
+    site_ids: Optional[List[uuid.UUID]] = None,
+    site_id_provided: bool = False,
+    site_ids_provided: bool = False,
+) -> None:
+    """Membership sync with fallback: if site_memberships is unavailable
+    (missing table), roll back only the sync (SAVEPOINT) and persist the
+    primary site on the legacy users.site_id column (raw SQL; the column is
+    present in some DBs and intentionally unmapped) instead of failing the
+    whole user write."""
+    try:
+        with db.begin_nested():
+            _sync_site_membership_impl(
+                db, user,
+                site_id=site_id, site_ids=site_ids,
+                site_id_provided=site_id_provided,
+                site_ids_provided=site_ids_provided,
+            )
+    except Exception:
+        primary = site_id or (site_ids[0] if site_ids else None)
+        if primary is not None:
+            try:
+                with db.begin_nested():
+                    from sqlalchemy import text
+
+                    db.execute(
+                        text("UPDATE users SET site_id = :sid WHERE user_id = :uid"),
+                        {"sid": primary, "uid": user.id},
+                    )
+            except Exception:
+                pass
+
+
+def _sync_supervisor_memberships_for_manager(
+    db: Session,
+    manager_user: User,
+    *,
+    site_id: Optional[uuid.UUID] = None,
+) -> None:
+    try:
+        with db.begin_nested():
+            _sync_supervisor_memberships_for_manager_impl(db, manager_user, site_id=site_id)
+    except Exception:
+        pass
+
+
 def _ordered_site_ids(user: User) -> List[uuid.UUID]:
-    ordered: List[uuid.UUID] = []
-    for membership in getattr(user, "site_memberships", None) or []:
-        if membership.site_id not in ordered:
-            ordered.append(membership.site_id)
-    return ordered
+    from sqlalchemy.orm import object_session
+
+    from app.services.site_access import resolve_user_site_ids
+
+    return resolve_user_site_ids(object_session(user), user)
 
 
 def _ordered_site_names(user: User) -> List[str]:
-    names_by_id: Dict[uuid.UUID, str] = {}
-    for membership in user.site_memberships:
-        site_obj = getattr(membership, "site", None)
-        if site_obj is not None and site_obj.name:
-            names_by_id[membership.site_id] = site_obj.name
-    return [names_by_id[sid] for sid in _ordered_site_ids(user) if sid in names_by_id]
+    from sqlalchemy.orm import object_session
+
+    db = object_session(user)
+    ids = _ordered_site_ids(user)
+    if db is None or not ids:
+        return []
+    try:
+        rows = db.query(Site.id, Site.name).filter(Site.id.in_(ids)).all()
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        return []
+    names_by_id = {sid: name for sid, name in rows if name}
+    return [names_by_id[sid] for sid in ids if sid in names_by_id]
 
 
 def _format_user_full_name(user: User) -> str:

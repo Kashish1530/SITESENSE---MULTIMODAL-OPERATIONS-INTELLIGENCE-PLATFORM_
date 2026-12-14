@@ -69,9 +69,12 @@ describe('Field Supervisor Dashboard (EmployeeDashboard)', () => {
             />,
         )
 
-        fireEvent.click(
-            screen.getByRole('button', { name: 'Open Field AI Agent Chatbot' }),
-        )
+        const launcher = screen.getByRole('button', { name: 'Open Field AI Agent Chatbot' })
+        // Mobile: circle icon-only launcher (label hidden below sm)
+        expect(launcher.className).toContain('max-sm:h-14')
+        expect(launcher.className).toContain('max-sm:w-14')
+        expect(screen.getByText('Ask SiteSense AI Agent').className).toContain('max-sm:hidden')
+        fireEvent.click(launcher)
 
         expect(
             screen.getByRole('dialog', { name: 'SiteSense AI Agent Chatbot' }),

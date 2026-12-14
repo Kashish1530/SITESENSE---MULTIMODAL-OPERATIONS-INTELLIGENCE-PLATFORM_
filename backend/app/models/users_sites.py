@@ -103,6 +103,10 @@ class User(Base):
         index=True,
         doc="Owning tenant company UUID (NULL for platform super_admin)",
     )
+    # NOTE: some existing DBs still carry a legacy users.site_id column. It is
+    # intentionally NOT mapped here (target schema keeps site assignment in
+    # site_memberships); site_access reads it via raw SQL only as a fallback
+    # when site_memberships is unavailable.
 
     def __init__(self, **kwargs: Any) -> None:
         if "user_id" in kwargs and "id" not in kwargs:
@@ -131,20 +135,48 @@ class User(Base):
                     kwargs[key] = str(val).strip()
         super().__init__(**kwargs)
 
+    def _legacy_site_id_via_sql(self) -> Optional[uuid.UUID]:
+        """Read the legacy users.site_id column via raw SQL when present.
+        Runs in a SAVEPOINT so a missing column rolls back only the probe,
+        never the caller's outer transaction."""
+        try:
+            session = sa_inspect(self).session
+            if session is None:
+                return None
+            from sqlalchemy import text
+
+            with session.begin_nested():
+                row = session.execute(
+                    text("SELECT site_id FROM users WHERE user_id = :uid"),
+                    {"uid": self.id},
+                ).first()
+            return row[0] if row else None
+        except Exception:
+            return None
+
     @property
     def site_id(self) -> Optional[uuid.UUID]:
-        """Derived primary site UUID from site_memberships for single-site roles only."""
+        """Derived primary site UUID from site_memberships for single-site roles only.
+
+        Falls back to the legacy users.site_id column (raw SQL; the column is
+        not mapped) when memberships cannot be loaded, rolling the session
+        back so a failed query does not poison subsequent statements.
+        """
         role_low = (self.role or "").strip().lower()
         if role_low in ("admin", "super_admin", "supervisor", "reviewer"):
             return None
         try:
             state = sa_inspect(self)
-            if state.session is None and "site_memberships" in state.unloaded:
+            if state.session is None:
                 return None
-            memberships = list(self.site_memberships or [])
-            return memberships[0].site_id if memberships else None
+            if "site_memberships" in state.unloaded:
+                with state.session.begin_nested():
+                    memberships = list(self.site_memberships or [])
+            else:
+                memberships = list(self.site_memberships or [])
+            return memberships[0].site_id if memberships else self._legacy_site_id_via_sql()
         except Exception:
-            return None
+            return self._legacy_site_id_via_sql()
 
     @property
     def user_id(self) -> uuid.UUID:

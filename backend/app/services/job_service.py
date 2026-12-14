@@ -5,6 +5,7 @@ from app.api.deps import verify_site_access
 from app.core.exceptions import ForbiddenError, NotFoundError
 from app.models.inspections_media import Inspection, Job
 from app.models.users_sites import SiteMembership, User
+from app.services.site_access import resolve_user_site_ids
 from app.schemas.jobs import JobCreate, JobResponse
 
 
@@ -61,12 +62,7 @@ class JobService:
 
         query = db.query(Job)
         if current_user is not None and not cls._is_privileged(current_user):
-            site_ids = [
-                row[0]
-                for row in db.query(SiteMembership.site_id)
-                .filter(SiteMembership.user_id == current_user.id)
-                .all()
-            ]
+            site_ids = resolve_user_site_ids(db, current_user)
             if not site_ids:
                 return [], 0
             query = query.join(Inspection, Job.inspection_id == Inspection.id).filter(

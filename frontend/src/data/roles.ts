@@ -77,10 +77,6 @@ export const ROLE_CONFIGS: RoleConfig[] = [
         description: 'Verify flagged findings, low-confidence detections, and inspection submissions.',
         navigation: [
             'Review Queue',
-            'Detections Review',
-            'Document Review',
-            'My Reviews',
-            'Review History',
             'Inspections',
             'Policies & Knowledge',
             'Intelligence Chat',

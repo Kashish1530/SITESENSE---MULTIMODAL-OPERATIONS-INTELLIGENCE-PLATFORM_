@@ -17,6 +17,7 @@ from app.core.tracing import (
 )
 from app.models.agent_review import AgentRun, AgentToolCall, ChatMessage, ChatSession
 from app.models.users_sites import Site, SiteMembership, User
+from app.services.site_access import resolve_user_site_ids
 from app.schemas.chat import (
     AgentRunAuditResponse,
     AgentToolCallAuditItem,
@@ -60,13 +61,7 @@ class ChatService:
             user_role = (user.role or "").lower()
             unrestricted = user_role in ("admin", "super_admin", "manager", "supervisor")
             permitted = unrestricted or (
-                db.query(SiteMembership)
-                .filter(
-                    SiteMembership.site_id == payload.site_id,
-                    SiteMembership.user_id == user.id,
-                )
-                .first()
-                is not None
+                payload.site_id in resolve_user_site_ids(db, user)
             )
             if not permitted:
                 raise ForbiddenError(
@@ -417,7 +412,7 @@ class ChatService:
         expanded: List[ChatMessageResponse] = []
         for m in rows:
             u_text = (m.user_message or "").strip()
-            a_text = (m.assistant_response or m.final_agent_reply or "").strip()
+            a_text = (m.assistant_response or "").strip()
             att_meta = None
             if m.attached_media_id and m.attached_media_id in media_map:
                 med = media_map[m.attached_media_id]
@@ -526,13 +521,9 @@ class ChatService:
 
         resolved_site_id = session_obj.site_id
         if not resolved_site_id:
-            membership = (
-                db.query(SiteMembership)
-                .filter(SiteMembership.user_id == user.id)
-                .first()
-            )
-            if membership:
-                resolved_site_id = membership.site_id
+            user_site_ids = resolve_user_site_ids(db, user)
+            if user_site_ids:
+                resolved_site_id = user_site_ids[0]
 
         if not resolved_site_id:
             site_row = db.query(Site).first()
@@ -674,13 +665,9 @@ class ChatService:
 
         resolved_site_id = session_obj.site_id
         if not resolved_site_id:
-            membership = (
-                db.query(SiteMembership)
-                .filter(SiteMembership.user_id == user.id)
-                .first()
-            )
-            if membership:
-                resolved_site_id = membership.site_id
+            user_site_ids = resolve_user_site_ids(db, user)
+            if user_site_ids:
+                resolved_site_id = user_site_ids[0]
 
         if not resolved_site_id:
             site_row = db.query(Site).first()
@@ -1905,7 +1892,6 @@ class ChatService:
             site_id=eff_site_id,
             user_message=user_prompt_text,
             assistant_response=assistant_content,
-            final_agent_reply=assistant_content,
             memory_used=mem_used,
             rag_used=rag_used,
             confidence_score=conf_score,
@@ -2015,37 +2001,43 @@ class ChatService:
 
         db.flush()
 
-        # Sync chat_analysis summary when running on PostgreSQL
+        # Sync chat_analysis summary when running on PostgreSQL. Runs in a
+        # SAVEPOINT: a sync failure (e.g. schema drift) must roll back only
+        # itself, never abort the transaction carrying the chat turn — an
+        # aborted Postgres transaction would otherwise silently discard the
+        # turn on commit and break the db.refresh() below. The actual column
+        # is user_summary (not summary).
         if db.bind is not None and db.bind.dialect.name == "postgresql":
             try:
-                import json as _json
-                existing_ca = db.execute(
-                    text("SELECT analysis_id FROM chat_analysis WHERE session_id = :sid LIMIT 1"),
-                    {"sid": session_id},
-                ).first()
-                summary_text = f"{(db_session.title if db_session else 'Session')}: {assistant_content.replace(chr(10), ' ').strip()[:220]}"
-                followups_json = _json.dumps({
-                    "intent": intent_label,
-                    "actions": ["Review cited safety clauses", safety_action],
-                })
-                if existing_ca:
-                    db.execute(
-                        text("""
-                            UPDATE chat_analysis
-                            SET summary = :sum, risk_level = :risk, safety_action = :sact,
-                                recommanded_followups = CAST(:fups AS jsonb), updated_at = CURRENT_TIMESTAMP
-                            WHERE session_id = :sid
-                        """),
-                        {"sum": summary_text, "risk": risk, "sact": safety_action, "fups": followups_json, "sid": session_id},
-                    )
-                else:
-                    db.execute(
-                        text("""
-                            INSERT INTO chat_analysis (session_id, user_id, summary, risk_level, safety_action, recommanded_followups)
-                            VALUES (:sid, :uid, :sum, :risk, :sact, CAST(:fups AS jsonb))
-                        """),
-                        {"sid": session_id, "uid": user.id, "sum": summary_text, "risk": risk, "sact": safety_action, "fups": followups_json},
-                    )
+                with db.begin_nested():
+                    import json as _json
+                    existing_ca = db.execute(
+                        text("SELECT analysis_id FROM chat_analysis WHERE session_id = :sid LIMIT 1"),
+                        {"sid": session_id},
+                    ).first()
+                    summary_text = f"{(db_session.title if db_session else 'Session')}: {assistant_content.replace(chr(10), ' ').strip()[:220]}"
+                    followups_json = _json.dumps({
+                        "intent": intent_label,
+                        "actions": ["Review cited safety clauses", safety_action],
+                    })
+                    if existing_ca:
+                        db.execute(
+                            text("""
+                                UPDATE chat_analysis
+                                SET user_summary = :sum, risk_level = :risk, safety_action = :sact,
+                                    recommanded_followups = CAST(:fups AS jsonb), updated_at = CURRENT_TIMESTAMP
+                                WHERE session_id = :sid
+                            """),
+                            {"sum": summary_text, "risk": risk, "sact": safety_action, "fups": followups_json, "sid": session_id},
+                        )
+                    else:
+                        db.execute(
+                            text("""
+                                INSERT INTO chat_analysis (session_id, user_id, user_summary, risk_level, safety_action, recommanded_followups)
+                                VALUES (:sid, :uid, :sum, :risk, :sact, CAST(:fups AS jsonb))
+                            """),
+                            {"sid": session_id, "uid": user.id, "sum": summary_text, "risk": risk, "sact": safety_action, "fups": followups_json},
+                        )
             except Exception as sync_err:
                 logger.warning(f"PostgreSQL chat_analysis sync skipped: {sync_err}")
 

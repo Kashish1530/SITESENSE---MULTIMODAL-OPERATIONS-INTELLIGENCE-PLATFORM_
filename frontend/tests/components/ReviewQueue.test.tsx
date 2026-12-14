@@ -497,4 +497,42 @@ describe('ReviewQueue (6.6 Human review queue)', () => {
         expect(screen.getByText('Review Progress (This Month)')).toBeInTheDocument()
         expect(screen.getByText('Review by Type')).toBeInTheDocument()
     })
+
+    it('collapses and expands the queue list from the mobile toggle arrow', async () => {
+        mockGetReviewQueueApi.mockResolvedValue([sampleDetectionItem])
+
+        render(
+            <ReviewQueue
+                currentUser={reviewerUser}
+                users={[reviewerUser]}
+                inspections={[]}
+                setInspections={vi.fn()}
+                evidence={[]}
+                findings={[]}
+                correctiveActions={[]}
+            />,
+        )
+
+        await waitFor(() => {
+            expect(screen.getByTestId('proposed-value-box')).toHaveTextContent('no_helmet')
+        })
+
+        const list = screen.getByTestId('review-queue-list')
+        expect(list.className).not.toContain('hidden')
+
+        fireEvent.click(screen.getByRole('button', { name: 'Collapse review queue' }))
+        expect(list.className).toContain('hidden')
+        expect(list.className).toContain('lg:block')
+        expect(screen.getByRole('button', { name: 'Expand review queue' })).toHaveAttribute(
+            'aria-expanded',
+            'false',
+        )
+
+        fireEvent.click(screen.getByRole('button', { name: 'Expand review queue' }))
+        expect(list.className).not.toContain('hidden')
+        expect(screen.getByRole('button', { name: 'Collapse review queue' })).toHaveAttribute(
+            'aria-expanded',
+            'true',
+        )
+    })
 })

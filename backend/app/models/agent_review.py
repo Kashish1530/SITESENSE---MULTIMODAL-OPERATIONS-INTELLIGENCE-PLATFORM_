@@ -76,7 +76,8 @@ class ChatSession(Base):
 
 
 class ChatMessage(Base):
-    """Conversational turns aligned strictly with Neon chat_messages schema."""
+    """Conversational turns aligned with the actual chat_messages schema
+    (chat_message_id PK, started_at timestamp; see DB information_schema)."""
 
     __tablename__ = "chat_messages"
 
@@ -84,12 +85,12 @@ class ChatMessage(Base):
         Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
     )
     id: Mapped[uuid.UUID] = mapped_column(
-        "message_id",
+        "chat_message_id",
         Uuid(as_uuid=True),
         primary_key=True,
         default=uuid.uuid4,
         nullable=False,
-        doc="Primary UUID identifier (message_id)",
+        doc="Primary UUID identifier (chat_message_id)",
     )
     user_message: Mapped[Optional[str]] = mapped_column(
         Text, nullable=True, doc="User query prompt text"
@@ -106,9 +107,6 @@ class ChatMessage(Base):
     confidence_score: Mapped[Optional[float]] = mapped_column(
         Float, default=0.90, nullable=True
     )
-    final_agent_reply: Mapped[Optional[str]] = mapped_column(
-        Text, nullable=True, doc="Final synthesized agent answer"
-    )
     intent_label: Mapped[Optional[str]] = mapped_column(
         String(100), nullable=True
     )
@@ -119,7 +117,7 @@ class ChatMessage(Base):
         Text, nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=datetime.utcnow, nullable=False
+        "started_at", DateTime(timezone=True), default=datetime.utcnow, nullable=False
     )
     citations: Mapped[Optional[List[Dict[str, Any]]]] = mapped_column(
         JSON,
@@ -166,7 +164,6 @@ class ChatMessage(Base):
             kwargs["user_message"] = content_arg
         elif role_arg in ("assistant", "system") and content_arg and "assistant_response" not in kwargs:
             kwargs["assistant_response"] = content_arg
-            kwargs.setdefault("final_agent_reply", content_arg)
         super().__init__(**kwargs)
 
     @property
@@ -191,7 +188,7 @@ class ChatMessage(Base):
             return explicit
         if self.role == "user":
             return self.user_message or ""
-        return self.assistant_response or self.final_agent_reply or self.user_message or ""
+        return self.assistant_response or self.user_message or ""
 
     @property
     def attachment_metadata(self) -> Optional[List[Dict[str, Any]]]:

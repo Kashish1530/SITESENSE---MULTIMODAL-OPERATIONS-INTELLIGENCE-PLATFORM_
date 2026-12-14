@@ -6,6 +6,7 @@ from app.core.exceptions import NotFoundError
 from app.models.inspections_media import Inspection
 from app.models.knowledge_compliance import Finding, Rule
 from app.models.users_sites import SiteMembership, User
+from app.services.site_access import resolve_user_site_ids
 from app.schemas.findings import FindingCreate, FindingResponse, FindingUpdate
 
 
@@ -48,12 +49,7 @@ class FindingService:
         query = db.query(Finding)
         joined_insp = False
         if current_user is not None and (current_user.role or "").lower() not in ("admin", "manager", "supervisor"):
-            member_site_ids = [
-                row[0]
-                for row in db.query(SiteMembership.site_id)
-                .filter(SiteMembership.user_id == current_user.id)
-                .all()
-            ]
+            member_site_ids = resolve_user_site_ids(db, current_user)
             query = query.join(Inspection, Finding.inspection_id == Inspection.id)
             joined_insp = True
             query = query.filter(

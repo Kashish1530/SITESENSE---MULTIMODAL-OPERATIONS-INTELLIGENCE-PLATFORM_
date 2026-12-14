@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import NotFoundError
 from app.models.agent_review import AgentRun, AgentToolCall, ChatSession
 from app.models.users_sites import Site, SiteMembership, User
+from app.services.site_access import resolve_user_site_ids
 from app.schemas.agent_runs import (
     AgentRunDetail,
     AgentRunStats,
@@ -107,12 +108,7 @@ class AgentRunService:
             return query
         role = (user.role or "").lower()
         if role == "reviewer":
-            site_ids = [
-                membership.site_id
-                for membership in db.query(SiteMembership)
-                .filter(SiteMembership.user_id == user.id)
-                .all()
-            ]
+            site_ids = resolve_user_site_ids(db, user)
             conditions = [AgentRun.user_id == user.id]
             if site_ids:
                 conditions.append(ChatSession.site_id.in_(site_ids))

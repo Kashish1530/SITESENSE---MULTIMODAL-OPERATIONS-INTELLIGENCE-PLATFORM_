@@ -29,11 +29,15 @@ class Detection(Base):
     __tablename__ = "detections"
 
     id: Mapped[uuid.UUID] = mapped_column(
+        "detection_id",
         Uuid(as_uuid=True),
         primary_key=True,
         default=uuid.uuid4,
         nullable=False,
         doc="Unique UUID primary key",
+    )
+    bbox: Mapped[Optional[list]] = mapped_column(
+        "bbox", JSONVariant, nullable=True, doc="Bounding box [x1, y1, x2, y2]"
     )
     class_name: Mapped[str] = mapped_column(
         String(100),

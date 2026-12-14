@@ -940,7 +940,7 @@ function AppContent() {
     // the workflow handlers below set the target then navigate, preserving it.
     if (page !== 'Report Viewer') setReportInspectionId(null)
     if (page !== 'Agent Trace') setAgentTraceRunId(null)
-    if (!['Review Queue', 'Detections Review', 'Document Review', 'My Reviews', 'Review History'].includes(page)) {
+    if (page !== 'Review Queue') {
       setReviewTargetDetectionId(null)
     }
 
@@ -1414,23 +1414,9 @@ function AppContent() {
       )
     }
 
-    if (
-      activePage === 'Review Queue' ||
-      activePage === 'Detections Review' ||
-      activePage === 'Document Review' ||
-      activePage === 'My Reviews' ||
-      activePage === 'Review History'
-    ) {
-      const initialTab =
-        activePage === 'My Reviews' || activePage === 'Review History'
-          ? 'history'
-          : 'ai_queue'
-      const initialFilter =
-        activePage === 'Detections Review'
-          ? 'detection'
-          : activePage === 'Document Review'
-            ? 'extraction'
-            : 'all'
+    // Single review surface: type filtering (all/detections/documents) and
+    // the history tab live inside ReviewQueue itself.
+    if (activePage === 'Review Queue') {
       return (
         <ReviewQueue
           currentUser={user}
@@ -1440,9 +1426,6 @@ function AppContent() {
           evidence={evidence}
           findings={findings}
           correctiveActions={correctiveActions}
-          initialTab={initialTab}
-          initialFilter={initialFilter}
-          filterMyReviews={activePage === 'My Reviews'}
           initialSelectedItemId={reviewTargetDetectionId ?? undefined}
         />
       )

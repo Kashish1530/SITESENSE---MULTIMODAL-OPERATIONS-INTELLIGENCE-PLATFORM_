@@ -699,18 +699,6 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                   className="w-full rounded-lg border border-slate-200 py-2 pl-9 pr-3 text-sm text-slate-800 outline-none transition focus:border-blue-500 sm:w-64"
                 />
               </div>
-              <select
-                value={selectedSiteFilter}
-                onChange={(e) => setSelectedSiteFilter(e.target.value)}
-                className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 outline-none transition hover:bg-slate-50"
-              >
-                <option value="all">All Facilities ({sites.length})</option>
-                {sites.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
               <button
                 onClick={loadData}
                 disabled={isLoading}

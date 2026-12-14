@@ -73,7 +73,7 @@ type PolicyPageCacheEntry = {
 }
 
 const _policyPageCache = new Map<string, PolicyPageCacheEntry>()
-const _isTestMode = typeof import.meta !== 'undefined' && import.meta.env?.MODE === 'test'
+const _isTestMode = typeof import.meta !== 'undefined' && (import.meta as any).env?.MODE === 'test'
 
 export default function PolicyManagementPage({ currentUser }: Props) {
   const cacheKey = currentUser?.id || 'anon'

@@ -5,17 +5,10 @@ import {
     Crown,
     Menu,
     Search,
-    Command,
     LogOut,
     Eye,
     HardHat,
-    FileText,
-    Building2,
-    ClipboardCheck,
-    BookOpen,
-    Compass,
     CheckCheck,
-    X,
 } from 'lucide-react'
 import type { DemoUser } from '../../data/users'
 import { getRoleConfig } from '../../data/roles'
@@ -79,10 +72,9 @@ export default function Header({
     const [profileOpen, setProfileOpen] = useState(false)
 
     // Upper header live search state
-    const [searchOpen, setSearchOpen] = useState(false)
-    const [searchQuery, setSearchQuery] = useState('')
-    const [liveRecords, setLiveRecords] = useState<SearchResultItem[]>([])
-    const [isLoadingSearch, setIsLoadingSearch] = useState(false)
+    const [, setSearchOpen] = useState(false)
+    const [, setLiveRecords] = useState<SearchResultItem[]>([])
+    const [, setIsLoadingSearch] = useState(false)
     const searchLoadedRef = useRef(false)
     const searchInputRef = useRef<HTMLInputElement | null>(null)
     const searchBoxRef = useRef<HTMLDivElement | null>(null)
@@ -116,18 +108,6 @@ export default function Header({
                     : 'Monitor site compliance, AI inspections, and policy intelligence'
 
     const roleConfig = useMemo(() => getRoleConfig(currentUser.role), [currentUser.role])
-
-    const pageItems = useMemo<SearchResultItem[]>(
-        () =>
-            roleConfig.navigation.map(nav => ({
-                id: `page-${nav}`,
-                title: nav,
-                subtitle: `Navigate to ${nav} workspace`,
-                category: 'Page',
-                targetPage: nav,
-            })),
-        [roleConfig.navigation],
-    )
 
     const fetchLiveSearchData = async () => {
         const token = getStoredAccessToken()
@@ -244,34 +224,6 @@ export default function Header({
         }
     }, [currentUser.role])
 
-    const searchResults = useMemo(() => {
-        const q = searchQuery.trim().toLowerCase()
-        const all = [...pageItems, ...liveRecords]
-        if (!q) return pageItems.slice(0, 8)
-        return all
-            .filter(
-                item =>
-                    item.title.toLowerCase().includes(q) ||
-                    item.subtitle.toLowerCase().includes(q) ||
-                    item.category.toLowerCase().includes(q),
-            )
-            .slice(0, 10)
-    }, [searchQuery, pageItems, liveRecords])
-
-    const handleSelectSearchItem = (item: SearchResultItem) => {
-        setSearchOpen(false)
-        setSearchQuery('')
-        onNavigate?.(item.targetPage)
-    }
-
-    const handleOpenSearch = () => {
-        setNotificationsOpen(false)
-        setProfileOpen(false)
-        setSearchOpen(true)
-        void fetchLiveSearchData()
-        setTimeout(() => searchInputRef.current?.focus(), 0)
-    }
-
     const handleToggleNotifications = () => {
         const nextOpen = !notificationsOpen
         setSearchOpen(false)
@@ -310,21 +262,6 @@ export default function Header({
         setUnreadCount(0)
         if (getStoredAccessToken()) {
             void markAllNotificationsReadApi().catch(() => {})
-        }
-    }
-
-    const renderCategoryIcon = (cat: SearchResultItem['category']) => {
-        switch (cat) {
-            case 'Site':
-                return <Building2 size={14} className="text-indigo-500 shrink-0" />
-            case 'Policy':
-                return <BookOpen size={14} className="text-blue-600 shrink-0" />
-            case 'Inspection':
-                return <ClipboardCheck size={14} className="text-emerald-600 shrink-0" />
-            case 'Report':
-                return <FileText size={14} className="text-amber-600 shrink-0" />
-            default:
-                return <Compass size={14} className="text-slate-500 shrink-0" />
         }
     }
 

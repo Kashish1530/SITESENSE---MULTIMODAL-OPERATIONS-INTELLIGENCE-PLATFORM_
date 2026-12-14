@@ -108,6 +108,7 @@ def main() -> int:
         "--port",
         str(SUPER_ADMIN_PORT),
         "--strictPort",
+        "--bypass-lock",
     ]
 
     super_admin_url = f"http://localhost:{SUPER_ADMIN_PORT}/super-admin"

@@ -675,6 +675,7 @@ export interface DetectionReportEvidence {
   annotated_available: boolean
   original_available: boolean
   frame_no?: number | null
+  timestamp_sec?: number | null
   bbox: number[]
 }
 
@@ -728,6 +729,63 @@ export async function deleteInspectionApi(inspectionId: string): Promise<any> {
 // MEDIA & UPLOAD API
 // ==========================================
 
+function canUseXhrUpload(): boolean {
+  return (
+    !isVitestEnv &&
+    typeof XMLHttpRequest !== 'undefined' &&
+    typeof window !== 'undefined' &&
+    typeof fetch !== 'undefined'
+  )
+}
+
+/** POST FormData via XMLHttpRequest so onProgress reports real byte progress
+ *  for the files in this single request (0–95 while sending, 100 on success). */
+function xhrUploadForm(
+  urlPath: string,
+  formData: FormData,
+  onProgress?: (progress: number) => void,
+): Promise<any> {
+  const token = getStoredAccessToken()
+  return new Promise<any>((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', `${API_BASE_URL}${urlPath}`, true)
+    if (token) {
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`)
+    }
+    xhr.upload.onprogress = evt => {
+      if (evt.lengthComputable && evt.total > 0 && onProgress) {
+        onProgress(Math.min(95, Math.round((evt.loaded / evt.total) * 100)))
+      }
+    }
+    xhr.onload = () => {
+      let payload: any = {}
+      try {
+        payload = xhr.responseText ? JSON.parse(xhr.responseText) : {}
+      } catch {
+        payload = {}
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        if (onProgress) onProgress(100)
+        resolve(payload)
+      } else {
+        const errObj = payload?.error
+        reject(
+          new ApiException(
+            xhr.status,
+            errObj?.message || payload?.detail || `HTTP ${xhr.status} upload error`,
+            errObj?.code || 'UPLOAD_ERROR',
+            errObj?.detail,
+          ),
+        )
+      }
+    }
+    xhr.onerror = () => {
+      reject(new ApiException(0, 'Network connection interrupted during upload. Retry failed files.', 'NETWORK_ERROR'))
+    }
+    xhr.send(formData)
+  })
+}
+
 export async function uploadMediaFileApi(
   inspectionId: string,
   file: File,
@@ -737,7 +795,9 @@ export async function uploadMediaFileApi(
   formData.append('inspection_id', inspectionId)
   formData.append('file', file, file.name)
 
-  if (onProgress) onProgress(20)
+  if (canUseXhrUpload()) {
+    return xhrUploadForm('/media/upload', formData, onProgress)
+  }
   const result = await apiFetch<any>('/media/upload', {
     method: 'POST',
     body: formData,
@@ -771,63 +831,13 @@ export async function batchUploadMediaApi(
   }
   files.forEach(f => formData.append('files', f, f.name))
 
-  if (onProgress) onProgress(10)
-
-  // Use XMLHttpRequest in real browsers for live upload byte progress over slow mobile links
-  const canUseXhr =
-    !isVitestEnv &&
-    typeof XMLHttpRequest !== 'undefined' &&
-    typeof window !== 'undefined' &&
-    typeof fetch !== 'undefined'
-
-  if (canUseXhr) {
-    try {
-      const token = getStoredAccessToken()
-      return await new Promise<any>((resolve, reject) => {
-        const xhr = new XMLHttpRequest()
-        xhr.open('POST', `${API_BASE_URL}/media/batch-upload`, true)
-        if (token) {
-          xhr.setRequestHeader('Authorization', `Bearer ${token}`)
-        }
-        xhr.upload.onprogress = evt => {
-          if (evt.lengthComputable && evt.total > 0 && onProgress) {
-            const pct = Math.min(95, Math.max(10, Math.round((evt.loaded / evt.total) * 95)))
-            onProgress(pct)
-          }
-        }
-        xhr.onload = () => {
-          let payload: any = {}
-          try {
-            payload = xhr.responseText ? JSON.parse(xhr.responseText) : {}
-          } catch {
-            payload = {}
-          }
-          if (xhr.status >= 200 && xhr.status < 300) {
-            if (onProgress) onProgress(100)
-            resolve(payload)
-          } else {
-            const errObj = payload?.error
-            reject(
-              new ApiException(
-                xhr.status,
-                errObj?.message || payload?.detail || `HTTP ${xhr.status} upload error`,
-                errObj?.code || 'UPLOAD_ERROR',
-                errObj?.detail,
-              ),
-            )
-          }
-        }
-        xhr.onerror = () => {
-          reject(new ApiException(0, 'Network connection interrupted during upload. Retry failed files.', 'NETWORK_ERROR'))
-        }
-        xhr.send(formData)
-      })
-    } catch (xhrErr) {
-      throw xhrErr
-    }
+  // XMLHttpRequest in real browsers for live per-request byte progress over
+  // slow mobile links. Callers uploading one file per request (UploadPage)
+  // therefore get true per-file progress.
+  if (canUseXhrUpload()) {
+    return xhrUploadForm('/media/batch-upload', formData, onProgress)
   }
 
-  if (onProgress) onProgress(30)
   const result = await apiFetch<any>('/media/batch-upload', {
     method: 'POST',
     body: formData,
@@ -909,10 +919,14 @@ export interface BackendReviewRecord {
 export async function getReviewQueueApi(
   siteId?: string,
   itemType?: string,
+  limit?: number,
+  offset?: number,
 ): Promise<BackendReviewQueueItem[]> {
   const params = new URLSearchParams()
   if (siteId) params.set('site_id', siteId)
   if (itemType) params.set('item_type', itemType)
+  if (limit !== undefined) params.set('limit', String(limit))
+  if (offset !== undefined) params.set('offset', String(offset))
   const query = params.toString() ? `?${params.toString()}` : ''
   const data = await apiFetch<any>(`/reviews/queue${query}`)
   return Array.isArray(data) ? data : (data?.items || [])

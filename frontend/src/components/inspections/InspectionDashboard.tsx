@@ -36,7 +36,7 @@ import MetricCard from '../dashboard/MetricCard'
 import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
 import { useUiState } from '../../contexts/UiStateContext'
 import LineChart from '../analytics/LineChart'
-import DonutChart from '../analytics/DonutChart'
+import PieChart from '../analytics/PieChart'
 import BarChart from '../analytics/BarChart'
 import CreateInspectionModal from './CreateInspectionModal'
 import InspectionDetail from './InspectionDetail'
@@ -126,6 +126,9 @@ function InspectionDashboard({
     const [activeTab, setActiveTab] = useState<InspectionTab>('Overview')
     const [search, setSearch] = useState('')
     const [statusFilter, setStatusFilter] = useState('All')
+    const [siteFilter, setSiteFilter] = useState('all')
+    const [startDate, setStartDate] = useState('')
+    const [endDate, setEndDate] = useState('')
     const [selectedPeriod, setSelectedPeriod] = useState<{ weekKey: string; label: string } | null>(null)
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false)
     const [uploadNotice, setUploadNotice] = useState<string | null>(null)
@@ -318,8 +321,40 @@ function InspectionDashboard({
         )
         : []
 
+    // Single filtered set driving BOTH the charts/KPIs and the table, so
+    // chart totals always match table totals under the active filters.
+    const filteredInspections = useMemo(
+        () =>
+            visibleInspections.filter(inspection => {
+                const matchesSearch =
+                    inspection.title.toLowerCase().includes(search.toLowerCase()) ||
+                    inspection.id.toLowerCase().includes(search.toLowerCase())
+
+                const matchesStatus =
+                    statusFilter === 'All' || inspection.status === statusFilter
+
+                const matchesPeriod =
+                    !selectedPeriod || weeklyBucketKey(inspection.createdAt) === selectedPeriod.weekKey
+
+                const matchesSite =
+                    siteFilter === 'all' || inspection.siteId === siteFilter
+
+                let matchesDateRange = true
+                if (startDate || endDate) {
+                    const day = (inspection.createdAt || '').slice(0, 10)
+                    matchesDateRange =
+                        Boolean(day) &&
+                        (!startDate || day >= startDate) &&
+                        (!endDate || day <= endDate)
+                }
+
+                return matchesSearch && matchesStatus && matchesPeriod && matchesSite && matchesDateRange
+            }),
+        [visibleInspections, search, statusFilter, selectedPeriod, siteFilter, startDate, endDate],
+    )
+
     const metrics = useMemo(() => {
-        const analyticsRecords = visibleInspections.map(inspection => ({
+        const analyticsRecords = filteredInspections.map(inspection => ({
             id: inspection.id,
             siteId: inspection.siteId,
             status: inspection.status,
@@ -329,10 +364,10 @@ function InspectionDashboard({
         }))
 
         return calculateInspectionMetrics(analyticsRecords)
-    }, [visibleInspections])
+    }, [filteredInspections])
 
     const weeklyTrend = useMemo(() => {
-        const analyticsRecords = visibleInspections.map(inspection => ({
+        const analyticsRecords = filteredInspections.map(inspection => ({
             id: inspection.id,
             siteId: inspection.siteId,
             status: inspection.status,
@@ -342,25 +377,11 @@ function InspectionDashboard({
         }))
 
         return calculateWeeklyInspectionTrend(analyticsRecords)
-    }, [visibleInspections])
-
-    const filteredInspections = visibleInspections.filter(inspection => {
-        const matchesSearch =
-            inspection.title.toLowerCase().includes(search.toLowerCase()) ||
-            inspection.id.toLowerCase().includes(search.toLowerCase())
-
-        const matchesStatus =
-            statusFilter === 'All' || inspection.status === statusFilter
-
-        const matchesPeriod =
-            !selectedPeriod || weeklyBucketKey(inspection.createdAt) === selectedPeriod.weekKey
-
-        return matchesSearch && matchesStatus && matchesPeriod
-    })
+    }, [filteredInspections])
 
     const statusCounts = Object.keys(statusColors).map(status => ({
         label: status,
-        value: visibleInspections.filter(
+        value: filteredInspections.filter(
             inspection => inspection.status === status,
         ).length,
         color: statusColors[status],
@@ -373,10 +394,35 @@ function InspectionDashboard({
         completed: week.completed,
     }))
 
+    const chartSiteOptions = Array.from(
+        new Map(
+            visibleInspections
+                .filter(inspection => inspection.siteId)
+                .map(inspection => [inspection.siteId, inspection.siteName || inspection.siteId]),
+        ).entries(),
+    ).map(([id, name]) => ({ id, name }))
+
+    const hasChartFilters =
+        siteFilter !== 'all' ||
+        Boolean(startDate) ||
+        Boolean(endDate) ||
+        Boolean(search) ||
+        statusFilter !== 'All' ||
+        Boolean(selectedPeriod)
+
+    const clearChartFilters = () => {
+        setSiteFilter('all')
+        setStartDate('')
+        setEndDate('')
+        setSearch('')
+        setStatusFilter('All')
+        setSelectedPeriod(null)
+    }
+
     const [remoteSites, setRemoteSites] = useState<DemoSite[]>([])
 
     const performanceChart = useMemo(() => {
-        const completedInspections = visibleInspections.filter(
+        const completedInspections = filteredInspections.filter(
             inspection => inspection.status === 'Completed',
         )
 
@@ -458,7 +504,7 @@ function InspectionDashboard({
                 },
             ],
         }
-    }, [visibleInspections, currentUser, users, metrics])
+    }, [filteredInspections, currentUser, users, metrics, remoteSites])
 
     const canManage = currentUser.role !== 'employee'
 
@@ -958,6 +1004,49 @@ function InspectionDashboard({
 
             {activeTab === 'Overview' && (
                 <>
+                    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3">
+                        <span className="text-xs font-semibold text-slate-700">Chart filters:</span>
+                        <select
+                            aria-label="Filter charts by site"
+                            value={siteFilter}
+                            onChange={event => setSiteFilter(event.target.value)}
+                            className="rounded-lg border border-slate-200 px-2 py-1.5 text-xs"
+                        >
+                            <option value="all">All Sites</option>
+                            {chartSiteOptions.map(site => (
+                                <option key={site.id} value={site.id}>
+                                    {site.name}
+                                </option>
+                            ))}
+                        </select>
+                        <input
+                            type="date"
+                            aria-label="From date"
+                            value={startDate}
+                            onChange={event => setStartDate(event.target.value)}
+                            className="rounded-lg border border-slate-200 px-2 py-1.5 text-xs"
+                        />
+                        <input
+                            type="date"
+                            aria-label="To date"
+                            value={endDate}
+                            onChange={event => setEndDate(event.target.value)}
+                            className="rounded-lg border border-slate-200 px-2 py-1.5 text-xs"
+                        />
+                        {hasChartFilters && (
+                            <button
+                                type="button"
+                                onClick={clearChartFilters}
+                                className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+                            >
+                                Clear filters
+                            </button>
+                        )}
+                        <span className="ml-auto text-xs text-slate-500">
+                            Showing {filteredInspections.length} of {visibleInspections.length} inspections
+                        </span>
+                    </div>
+
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
                         <MetricCard
                             title="Total Inspections"
@@ -1028,12 +1117,10 @@ function InspectionDashboard({
                         </div>
 
                         <div className="rounded-xl border border-slate-200 bg-white p-5">
-                            <DonutChart
+                            <PieChart
                                 title="Inspection Status"
                                 description="Current status distribution"
                                 data={statusCounts}
-                                centerLabel="Total"
-                                centerValue={String(metrics.total)}
                             />
                         </div>
                     </div>

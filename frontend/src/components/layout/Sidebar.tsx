@@ -51,6 +51,7 @@ const iconMap = {
     'Sites & Zones': Building2,
     Team: Users,
     'Audit Logs': ScrollText,
+    'Agent Trace': Activity,
     Settings,
     'My Tasks': FilePlus2,
     'My History': FileText,
@@ -199,6 +200,7 @@ export default function Sidebar({
     const isManager = currentUser.role === 'manager'
     const isFieldSupervisor = currentUser.role === 'employee'
     const roleLabel = isFieldSupervisor ? 'Field Supervisor' : roleConfig.name || currentUser.role
+    const companyName = currentUser.companyName?.trim() || null
 
     const renderNavButton = (item: string) => {
         const Icon =
@@ -364,6 +366,15 @@ export default function Sidebar({
                             )}
                             <span className="truncate">{roleLabel}</span>
                         </div>
+                        {companyName && (
+                            <p
+                                className="mt-2 flex items-center gap-1.5 px-1 text-xs font-medium text-white/70"
+                                title={companyName}
+                            >
+                                <Building2 size={13} className="shrink-0" />
+                                <span className="truncate">{companyName}</span>
+                            </p>
+                        )}
                     </div>
                 )}
 

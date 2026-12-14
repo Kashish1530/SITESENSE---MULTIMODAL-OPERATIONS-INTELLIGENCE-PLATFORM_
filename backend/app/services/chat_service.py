@@ -1112,6 +1112,51 @@ class ChatService:
                                     f"{worker_block}"
                                     f"Scene Assessment: {overall_status}.{cls_line}{ocr_line}"
                                 )
+
+                                # Still-image violation snapshot: mirror the video
+                                # branch by emitting the annotated image as inline
+                                # evidence when a violation was detected.
+                                annotated_rel = att.get("annotated_path")
+                                has_violation = bool(
+                                    obstacles_det or cls_is_obstacle or (persons and not all_compliant)
+                                )
+                                if annotated_rel and has_violation:
+                                    snap_id = str(uuid.uuid4())
+                                    try:
+                                        storage_service.register_chat_attachment(
+                                            relative_path=annotated_rel,
+                                            owner_id=user.id,
+                                            session_id=session_id,
+                                            filename=os.path.basename(annotated_rel),
+                                            media_type="image",
+                                            mime_type="image/jpeg",
+                                            attachment_id=uuid.UUID(snap_id),
+                                        )
+                                    except Exception:
+                                        pass
+                                    violation_snapshots_meta.append({
+                                        "id": snap_id,
+                                        "kind": "violation_snapshot",
+                                        "name": os.path.basename(annotated_rel),
+                                        "type": "image",
+                                        "storage_path": annotated_rel,
+                                        "preview_url": f"/api/v1/chat/attachments/{snap_id}",
+                                        "frame_no": 0,
+                                        "timestamp_sec": 0.0,
+                                        "severity": "HIGH",
+                                        "zone_name": (
+                                            (obstacles_det[0].get("zone") if obstacles_det else None)
+                                            or next((d.get("zone") for d in dets if d.get("zone")), None)
+                                            or "Safety Alert"
+                                        ),
+                                        "alert_type": "obstacle" if (obstacles_det or cls_is_obstacle) else "ppe_violation",
+                                        "class_name": (
+                                            "obstacle" if obstacles_det
+                                            else "person" if persons
+                                            else str((obstacle_cls or {}).get("predicted_class") or "")
+                                        ),
+                                        "track_id": None,
+                                    })
                             elif cls_line or (pipe and (pipe.get("ocr_summary") or {}).get("full_text")):
                                 from agentic.guardrails import sanitize_untrusted_content
                                 raw_ocr_text = ((pipe or {}).get("ocr_summary") or {}).get("full_text", "")
@@ -1479,6 +1524,7 @@ class ChatService:
                         obstacle_classification=vqa_classifications[0] if vqa_classifications else None,
                         ocr_text=" | ".join(vqa_ocr_texts) if vqa_ocr_texts else None,
                         policy_clauses=explicit_clauses,
+                        token_callback=lambda text: _emit({"type": "token", "text": text}) if text else None,
                     )
                     if vqa_res.get("vlm_used") or os.getenv("PYTEST_CURRENT_TEST"):
                         assistant_content = vqa_res["answer"]

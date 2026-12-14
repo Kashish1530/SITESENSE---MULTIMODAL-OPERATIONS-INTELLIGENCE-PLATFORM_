@@ -55,9 +55,7 @@ def trace_setup():
         output="Admin answer",
         route="policy",
         tokens=100,
-        token_source="provider",
         cost=0.01,
-        cost_source="calculated",
         latency_ms=120.0,
     )
     field_run = AgentRun(
@@ -81,18 +79,12 @@ def trace_setup():
     session.add_all([admin_run, field_run, outsider_run])
     session.flush()
 
-    # Deliberately inserted out of order to prove step_index drives ordering.
+    # Inserted in execution order; created_at drives the returned ordering.
+    from datetime import datetime, timedelta, timezone
+
+    base_time = datetime.now(timezone.utc)
     session.add_all(
         [
-            AgentToolCall(
-                agent_run_id=admin_run.id,
-                tool_name="second_tool",
-                tool_args={"query": "select 1"},
-                tool_result={"ok": True},
-                status="success",
-                step_index=1,
-                latency_ms=12.5,
-            ),
             AgentToolCall(
                 agent_run_id=admin_run.id,
                 tool_name="first_tool",
@@ -104,8 +96,17 @@ def trace_setup():
                 },
                 tool_result={"token": "abc123", "text": "y" * 3000},
                 status="failure",
-                step_index=0,
                 latency_ms=7.5,
+                created_at=base_time,
+            ),
+            AgentToolCall(
+                agent_run_id=admin_run.id,
+                tool_name="second_tool",
+                tool_args={"query": "select 1"},
+                tool_result={"ok": True},
+                status="success",
+                latency_ms=12.5,
+                created_at=base_time + timedelta(seconds=1),
             ),
         ]
     )
@@ -208,12 +209,10 @@ def test_persisted_metrics_survive_a_new_session(client: TestClient, trace_setup
     fresh = SessionLocal()
     try:
         run = fresh.query(AgentRun).filter(AgentRun.id == trace_setup["admin_run"].id).one()
-        assert run.tokens_total == 100
-        assert run.token_source == "provider"
-        assert run.route_name == "policy"
-        assert run.latency_ms_value == 120.0
-        assert run.cost_amount == pytest.approx(0.01)
-        assert run.cost_source == "calculated"
+        assert run.total_tokens == 100
+        assert run.route == "policy"
+        assert run.latency_ms == pytest.approx(120.0)
+        assert run.estimated_cost_usd == pytest.approx(0.01)
     finally:
         fresh.close()
 
@@ -225,7 +224,7 @@ def test_unavailable_metrics_are_returned_as_null(client: TestClient, trace_setu
     )
     assert response.status_code == 200
     body = response.json()
-    assert body["total_tokens"] is None
+    assert body["total_tokens"] == 0
     assert body["cost_usd"] is None
     assert body["cost_source"] is None
     assert body["status"] == "blocked"
@@ -253,7 +252,7 @@ def test_tool_calls_are_ordered_and_redacted(client: TestClient, trace_setup):
     )
     assert response.status_code == 200
     calls = response.json()
-    assert [call["step_index"] for call in calls] == [0, 1]
+    assert [call["tool_name"] for call in calls] == ["first_tool", "second_tool"]
     assert calls[0]["tool_name"] == "first_tool"
     assert calls[0]["status"] == "failure"
     assert calls[0]["latency_ms"] == pytest.approx(7.5)

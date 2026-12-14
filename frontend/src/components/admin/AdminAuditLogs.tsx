@@ -6,6 +6,8 @@ import {
   type BackendAuditLogEntry,
 } from '../../api/client'
 import { formatStandardDateTime } from '../../data/platformSettings'
+import { useUiState } from '../../contexts/UiStateContext'
+import ScreenState from '../common/ScreenState'
 
 export default function AdminAuditLogs() {
   const [logs, setLogs] = useState<BackendAuditLogEntry[]>([])
@@ -55,6 +57,55 @@ export default function AdminAuditLogs() {
         JSON.stringify(entry.details || {}).toLowerCase().includes(q),
     )
   }, [logs, search])
+
+  const { mode: uiStateMode, resetMode } = useUiState()
+
+  if (uiStateMode !== 'normal') {
+    return (
+      <div className="space-y-6 pb-8">
+        <ScreenState
+          kind={uiStateMode}
+          title={
+            uiStateMode === 'loading'
+              ? 'Loading audit logs...'
+              : uiStateMode === 'empty'
+                ? 'No audit logs recorded yet'
+                : uiStateMode === 'no_results'
+                  ? 'No audit logs match your filters'
+                  : uiStateMode === 'service_unavailable'
+                    ? 'Audit log service unavailable'
+                    : 'Audit log permission denied'
+          }
+          description={
+            uiStateMode === 'loading'
+              ? 'Querying recorded audit activity.'
+              : uiStateMode === 'empty'
+                ? 'Audit activity will appear here once actions are recorded.'
+                : uiStateMode === 'no_results'
+                  ? 'Try broadening the entity filter or search text.'
+                  : uiStateMode === 'service_unavailable'
+                    ? 'Unable to reach the audit log service. Please retry.'
+                    : 'Your role does not have permission to view audit logs.'
+          }
+          actionLabel={
+            uiStateMode === 'no_results'
+              ? 'Show all items'
+              : uiStateMode === 'service_unavailable'
+                ? 'Retry'
+                : 'Return to live view'
+          }
+          onAction={() => {
+            if (uiStateMode === 'no_results') {
+              setEntityFilter('all')
+              setSearch('')
+            }
+            resetMode()
+            if (uiStateMode === 'service_unavailable') void fetchLogs(entityFilter)
+          }}
+        />
+      </div>
+    )
+  }
 
   return (
     <div className="space-y-6 pb-8">

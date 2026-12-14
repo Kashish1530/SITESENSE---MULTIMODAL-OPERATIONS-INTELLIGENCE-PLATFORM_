@@ -85,7 +85,8 @@ export default function AppLayout({
                                     Preview Mode
                                 </p>
                                 <p className="text-xs text-amber-800">
-                                    Viewing {currentUser.name} ({currentUser.role}) as {actualUser.name}
+                                    Viewing {currentUser.name} ({currentUser.role}
+                                    {currentUser.companyName?.trim() ? ` @ ${currentUser.companyName.trim()}` : ''}) as {actualUser.name}
                                 </p>
                             </div>
                         </div>

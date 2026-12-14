@@ -154,7 +154,17 @@ export default function DonutChart({
                                         }
                                         strokeLinecap="butt"
                                         transform={`rotate(-90 ${CENTER} ${CENTER})`}
-                                        className="transition-all duration-200"
+                                        tabIndex={0}
+                                        role="button"
+                                        aria-label={`${segment.label}: ${segment.value} (${(segment.percentage * 100).toFixed(1)}%)`}
+                                        onMouseEnter={() => setActiveItemKey(segment.key)}
+                                        onMouseLeave={() => setActiveItemKey(null)}
+                                        onFocus={() => setActiveItemKey(segment.key)}
+                                        onBlur={() => setActiveItemKey(null)}
+                                        onClick={() =>
+                                            setActiveItemKey(isActive ? null : segment.key)
+                                        }
+                                        className="cursor-pointer transition-all duration-200 focus:outline-none"
                                     />
                                 )
                             })}

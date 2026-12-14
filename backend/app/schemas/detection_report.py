@@ -33,6 +33,7 @@ class DetectionReportEvidence(BaseModel):
     annotated_available: bool = False
     original_available: bool = False
     frame_no: Optional[int] = None
+    timestamp_sec: Optional[float] = None
     bbox: List[float] = Field(default_factory=list)
 
 

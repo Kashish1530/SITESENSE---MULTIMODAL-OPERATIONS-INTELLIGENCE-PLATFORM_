@@ -31,6 +31,7 @@ import type {
     InspectionReportData,
 } from '../../inspections/types'
 import ImageLightboxModal, { type LightboxImage } from '../common/ImageLightboxModal'
+import DetectionReportPage from '../detections/DetectionReportPage'
 
 type Props = {
     inspection: InspectionRecord
@@ -115,12 +116,37 @@ function useAuthenticatedMediaSrc(rawUrl?: string | null): string {
     return resolvedSrc
 }
 
+type EvidenceMediaKind = 'image' | 'video' | 'document'
+
+function getEvidenceMediaKind(
+    item: Pick<InspectionEvidence, 'type' | 'mimeType' | 'fileName'>,
+): EvidenceMediaKind {
+    if (item.type === 'Video') return 'video'
+    if (item.type === 'Document') return 'document'
+    const mime = (item.mimeType || '').toLowerCase()
+    if (mime.startsWith('video/')) return 'video'
+    if (
+        mime === 'application/pdf' ||
+        mime.startsWith('application/msword') ||
+        mime.includes('officedocument') ||
+        mime === 'text/csv' ||
+        mime.startsWith('text/')
+    ) {
+        return 'document'
+    }
+    const name = (item.fileName || '').toLowerCase()
+    if (/\.(mp4|mov|avi|webm|mkv)$/i.test(name)) return 'video'
+    if (/\.(pdf|doc|docx|xls|xlsx|csv|txt)$/i.test(name)) return 'document'
+    return 'image'
+}
+
 function MediaPane({
     title,
     badge,
     rawUrl,
     filename,
     emptyLabel,
+    mediaKind = 'image',
     onZoom,
 }: {
     title: string
@@ -128,9 +154,12 @@ function MediaPane({
     rawUrl?: string | null
     filename: string
     emptyLabel: string
+    mediaKind?: EvidenceMediaKind
     onZoom?: (url: string) => void
 }) {
     const resolvedSrc = useAuthenticatedMediaSrc(rawUrl)
+    const isPdfDocument =
+        mediaKind === 'document' && filename.toLowerCase().endsWith('.pdf')
 
     return (
         <div className="flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-slate-50/70">
@@ -143,11 +172,41 @@ function MediaPane({
             <div className="relative flex min-h-[190px] items-center justify-center bg-slate-900/5 p-2">
                 {resolvedSrc ? (
                     <>
-                        <img
-                            src={resolvedSrc}
-                            alt={`${title} - ${filename}`}
-                            className="max-h-56 w-full rounded-lg object-contain"
-                        />
+                        {mediaKind === 'video' ? (
+                            <video
+                                src={resolvedSrc}
+                                controls
+                                playsInline
+                                preload="metadata"
+                                aria-label={`Video: ${title} - ${filename}`}
+                                className="max-h-56 w-full rounded-lg object-contain"
+                            />
+                        ) : mediaKind === 'document' && isPdfDocument ? (
+                            <iframe
+                                src={resolvedSrc}
+                                title={`Document preview of ${filename}`}
+                                className="h-56 w-full rounded-lg border-0 bg-white"
+                            />
+                        ) : mediaKind === 'document' ? (
+                            <div className="flex flex-col items-center px-4 py-6 text-center text-xs text-slate-600">
+                                <FileText size={28} className="mb-1.5 text-slate-400" />
+                                <span className="max-w-full break-all font-medium text-slate-700">{filename}</span>
+                                <a
+                                    href={resolvedSrc}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="mt-2 text-blue-600 hover:underline"
+                                >
+                                    Open document
+                                </a>
+                            </div>
+                        ) : (
+                            <img
+                                src={resolvedSrc}
+                                alt={`${title} - ${filename}`}
+                                className="max-h-56 w-full rounded-lg object-contain"
+                            />
+                        )}
                         {onZoom && (
                             <button
                                 type="button"
@@ -229,6 +288,7 @@ function InspectionDetail({
         images: LightboxImage[]
         index: number
     } | null>(null)
+    const [reportDetectionId, setReportDetectionId] = useState<string | null>(null)
 
     const mediaCardRefs = useRef<Record<string, HTMLDivElement | null>>({})
 
@@ -258,7 +318,14 @@ function InspectionDetail({
                               : 'Photo',
                     fileName: m.filename || m.path || `media-${String(m.id).slice(0, 8)}`,
                     fileSizeLabel: 'Stored media',
-                    mimeType: m.type === 'doc' ? 'application/pdf' : 'image/jpeg',
+                    mimeType:
+                        m.mime_type ||
+                        m.content_type ||
+                        (m.type === 'doc'
+                            ? 'application/pdf'
+                            : m.type === 'video'
+                              ? 'video/mp4'
+                              : 'image/jpeg'),
                     uploadedByUserId: String(detail.inspection?.user_id || inspection.assignedToUserId || ''),
                     uploadedAt: m.created_at || inspection.createdAt,
                     previewUrl: `${API_BASE_URL}/media/${m.id}/download`,
@@ -299,9 +366,18 @@ function InspectionDetail({
                     ruleId: f.rule_id ? String(f.rule_id) : undefined,
                     ruleName: f.rule_name || 'Compliance Rule',
                     ruleStatus: f.status || 'fail',
-                    evidenceIds: Array.isArray(f.evidence_ids)
-                        ? f.evidence_ids.map((id: any) => String(id))
-                        : [],
+                    evidenceIds: Array.from(
+                        new Set(
+                            [
+                                ...(Array.isArray(f.evidence_ids)
+                                    ? f.evidence_ids.map((id: any) => String(id))
+                                    : []),
+                                // Fallback for findings carrying a single evidencing media reference
+                                ...(f.media_id ? [String(f.media_id)] : []),
+                                ...(f.evidence_id ? [String(f.evidence_id)] : []),
+                            ].filter(Boolean),
+                        ),
+                    ),
                     title: f.rule_name || 'Compliance Rule Evaluation',
                     description: f.reasoning || 'Automated compliance evaluation result.',
                     location: inspection.zone || inspection.siteName || 'Inspection Site',
@@ -513,6 +589,31 @@ function InspectionDetail({
         if (el && typeof el.scrollIntoView === 'function') {
             el.scrollIntoView({ behavior: 'smooth', block: 'center' })
         }
+        // One click opens the evidencing media itself (annotated preferred),
+        // not just a scroll to its card.
+        const item = evidenceById.get(mediaId)
+        const url = item?.annotatedPreviewUrl || item?.previewUrl
+        if (item && url) {
+            const kind = getEvidenceMediaKind(item)
+            setLightboxState({
+                images: [
+                    {
+                        url,
+                        name: item.fileName,
+                        subtitle: item.annotatedPreviewUrl ? 'Annotated evidencing media' : 'Evidencing media',
+                        mediaType:
+                            kind === 'video'
+                                ? 'video'
+                                : kind === 'document'
+                                  ? item.fileName.toLowerCase().endsWith('.pdf')
+                                      ? 'pdf'
+                                      : 'doc'
+                                  : 'image',
+                    },
+                ],
+                index: 0,
+            })
+        }
     }
 
     async function handleGenerateReport() {
@@ -592,6 +693,18 @@ function InspectionDetail({
     }
 
     const highlightedMedia = highlightedMediaId ? evidenceById.get(highlightedMediaId) : undefined
+
+    // Per-detection report (6.12): opened from the detections table below,
+    // with a way back to this inspection view.
+    if (reportDetectionId) {
+        return (
+            <DetectionReportPage
+                initialInspectionId={inspection.id}
+                initialDetectionId={reportDetectionId}
+                onBack={() => setReportDetectionId(null)}
+            />
+        )
+    }
 
     return (
         <div className="space-y-6">
@@ -870,6 +983,7 @@ function InspectionDetail({
                                             rawUrl={item.previewUrl}
                                             filename={item.fileName}
                                             emptyLabel="Original preview unavailable"
+                                            mediaKind={getEvidenceMediaKind(item)}
                                             onZoom={url =>
                                                 setLightboxState({
                                                     images: [
@@ -877,7 +991,14 @@ function InspectionDetail({
                                                             url,
                                                             name: `${item.fileName} (Original)`,
                                                             subtitle: 'Original uploaded media',
-                                                            mediaType: 'image',
+                                                            mediaType:
+                                                                getEvidenceMediaKind(item) === 'video'
+                                                                    ? 'video'
+                                                                    : getEvidenceMediaKind(item) === 'document'
+                                                                      ? item.fileName.toLowerCase().endsWith('.pdf')
+                                                                          ? 'pdf'
+                                                                          : 'doc'
+                                                                      : 'image',
                                                         },
                                                     ],
                                                     index: 0,
@@ -890,6 +1011,7 @@ function InspectionDetail({
                                             rawUrl={annotatedSrc}
                                             filename={item.fileName}
                                             emptyLabel="No annotated output generated yet"
+                                            mediaKind={getEvidenceMediaKind(item)}
                                             onZoom={url =>
                                                 setLightboxState({
                                                     images: [
@@ -897,7 +1019,14 @@ function InspectionDetail({
                                                             url,
                                                             name: `${item.fileName} (Annotated)`,
                                                             subtitle: 'YOLO detections & zone overlays',
-                                                            mediaType: 'image',
+                                                            mediaType:
+                                                                getEvidenceMediaKind(item) === 'video'
+                                                                    ? 'video'
+                                                                    : getEvidenceMediaKind(item) === 'document'
+                                                                      ? item.fileName.toLowerCase().endsWith('.pdf')
+                                                                          ? 'pdf'
+                                                                          : 'doc'
+                                                                      : 'image',
                                                         },
                                                     ],
                                                     index: 0,
@@ -926,6 +1055,7 @@ function InspectionDetail({
                                     <th className="py-2 pr-4">Class</th>
                                     <th className="py-2 pr-4">Confidence</th>
                                     <th className="py-2 pr-4">Zone</th>
+                                    <th className="py-2 pr-4">Frame</th>
                                     <th className="py-2 pr-4">Bounding Box [x1,y1,x2,y2]</th>
                                     <th className="py-2">Evidence</th>
                                 </tr>
@@ -947,18 +1077,32 @@ function InspectionDetail({
                                             <td className="py-2.5 pr-4 text-slate-600">
                                                 {det.zone || 'Unassigned Zone'}
                                             </td>
+                                            <td className="py-2.5 pr-4 font-mono text-xs text-slate-600">
+                                                {det.frameNo ?? '—'}
+                                            </td>
                                             <td className="py-2.5 pr-4 font-mono text-xs text-slate-500">
                                                 [{det.bbox.map(v => Math.round(v)).join(', ')}]
                                             </td>
                                             <td className="py-2.5">
-                                                <button
-                                                    type="button"
-                                                    onClick={() => handleJumpToMedia(det.mediaId)}
-                                                    className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline"
-                                                >
-                                                    <ImageIcon size={12} />
-                                                    {media?.fileName || det.mediaId.slice(0, 8)}
-                                                </button>
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleJumpToMedia(det.mediaId)}
+                                                        className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline"
+                                                    >
+                                                        <ImageIcon size={12} />
+                                                        {media?.fileName || det.mediaId.slice(0, 8)}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setReportDetectionId(det.id)}
+                                                        aria-label={`View detection report for ${det.className}`}
+                                                        className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 transition hover:bg-indigo-100"
+                                                    >
+                                                        <FileText size={12} />
+                                                        Report
+                                                    </button>
+                                                </div>
                                             </td>
                                         </tr>
                                     )

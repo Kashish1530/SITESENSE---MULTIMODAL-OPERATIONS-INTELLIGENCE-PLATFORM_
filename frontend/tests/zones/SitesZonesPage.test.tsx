@@ -99,7 +99,14 @@ describe('SitesZonesPage', () => {
             expect(firstCheckbox).toBeEnabled()
         })
 
-        it('saves changes and Discard restores the last saved state', () => {
+        it('saves changes and Discard restores the last saved state', async () => {
+            vi.spyOn(apiClient, 'getStoredAccessToken').mockReturnValue('fake-jwt-token')
+            vi.spyOn(apiClient, 'getSitesApi').mockResolvedValue([])
+            vi.spyOn(apiClient, 'getZonesApi').mockResolvedValue({ zones: [], lines: [] } as any)
+            vi.spyOn(apiClient, 'saveZoneApi').mockResolvedValue({ id: '22222222-2222-2222-2222-222222222222' } as any)
+            vi.spyOn(apiClient, 'updateZoneApi').mockResolvedValue({ id: '33333333-3333-3333-3333-333333333333' } as any)
+            vi.spyOn(apiClient, 'deleteZoneApi').mockResolvedValue({} as any)
+
             render(<SitesZonesPage currentUser={admin} />)
 
             fireEvent.click(screen.getByRole('button', {
@@ -120,7 +127,7 @@ describe('SitesZonesPage', () => {
             expect(saveButton).toBeEnabled()
             fireEvent.click(saveButton)
 
-            expect(screen.getByRole('button', {
+            expect(await screen.findByRole('button', {
                 name: 'Edit configuration',
             })).toBeInTheDocument()
 
@@ -224,6 +231,15 @@ describe('SitesZonesPage', () => {
                 zones: [],
                 lines: [],
             })
+            const uploadBgSpy = vi.spyOn(apiClient, 'uploadChatAttachmentApi').mockResolvedValue({
+                id: 'att-bg-1',
+                name: 'cam03.png',
+                type: 'image',
+                mime_type: 'image/png',
+                size: 128,
+                path: 'chat/general/cam03.png',
+                download_url: '/api/v1/chat/attachments/att-bg-1',
+            } as any)
             const saveZoneSpy = vi.spyOn(apiClient, 'saveZoneApi').mockResolvedValue({
                 id: '22222222-2222-2222-2222-222222222222',
                 site_id: '11111111-1111-1111-1111-111111111111',
@@ -307,6 +323,10 @@ describe('SitesZonesPage', () => {
                     rules_config: expect.objectContaining({
                         coordinate_space: 'normalized_100',
                         clear_required: true,
+                        background: expect.objectContaining({
+                            id: 'att-bg-1',
+                            download_url: '/api/v1/chat/attachments/att-bg-1',
+                        }),
                     }),
                 }),
             )
@@ -315,6 +335,39 @@ describe('SitesZonesPage', () => {
                     'Configuration saved and active in the detection pipeline.',
                 ),
             ).toBeInTheDocument()
+            // Background frame was uploaded to server storage on save
+            expect(uploadBgSpy).toHaveBeenCalledWith(expect.any(File))
+        })
+
+        it('requires authentication to save instead of silently keeping a local-only copy', async () => {
+            vi.spyOn(apiClient, 'getStoredAccessToken').mockReturnValue(null)
+            const saveZoneSpy = vi.spyOn(apiClient, 'saveZoneApi')
+
+            const { container } = render(<SitesZonesPage currentUser={admin} />)
+
+            fireEvent.click(screen.getByRole('button', { name: 'Edit configuration' }))
+
+            const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
+            const originalFileReader = window.FileReader
+            class MockFileReader {
+                result = 'data:image/png;base64,iVBORw0KGgo='
+                onload: ((this: FileReader, ev: ProgressEvent<FileReader>) => any) | null = null
+                readAsDataURL() {
+                    this.onload?.call(this as unknown as FileReader, {} as ProgressEvent<FileReader>)
+                }
+            }
+            window.FileReader = MockFileReader as unknown as typeof FileReader
+            fireEvent.change(fileInput, {
+                target: { files: [new File(['img'], 'frame.png', { type: 'image/png' })] },
+            })
+            window.FileReader = originalFileReader
+
+            fireEvent.click(await screen.findByRole('button', { name: 'Save changes' }))
+
+            expect(
+                await screen.findByText(/Authentication required to save zone configuration/i),
+            ).toBeInTheDocument()
+            expect(saveZoneSpy).not.toHaveBeenCalled()
         })
     })
 })

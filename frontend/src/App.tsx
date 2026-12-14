@@ -24,6 +24,7 @@ import PlatformLogin from './components/auth/PlatformLogin'
 import PlatformLayout from './components/platform/PlatformLayout'
 import AdminAuditLogs from './components/admin/AdminAuditLogs'
 import AdminSettings from './components/admin/AdminSettings'
+import AgentTraceViewer from './components/agents/AgentTraceViewer'
 import { SubscriptionRequiredScreen } from './components/admin/AdminSubscription'
 import {
   authenticatePlatformAdmin,
@@ -180,6 +181,21 @@ function getDefaultPage(user: DemoUser): string {
   return 'Overview'
 }
 
+/** URL hash for a page, e.g. #/Review%20Queue — deep-linkable without a router dependency. */
+function hashForPage(page: string): string {
+  return `#/${encodeURIComponent(page)}`
+}
+
+function pageFromHash(): string | null {
+  try {
+    const hash = window.location.hash.replace(/^#\/?/, '')
+    if (!hash) return null
+    return decodeURIComponent(hash)
+  } catch {
+    return null
+  }
+}
+
 function getNextNumber(
   users: DemoUser[],
   field: 'id' | 'employeeId',
@@ -275,8 +291,16 @@ function AppContent() {
   const [needsOnboarding, setNeedsOnboarding] = useState<boolean>(() => isOnboardingPending())
   const [previewUserId, setPreviewUserId] = useState<string | null>(null)
   const [loginError, setLoginError] = useState('')
-  const [selectedPage, setSelectedPage] = useState('Overview')
+  // Deep-link support: on a fresh page load the URL hash selects the initial
+  // page (role guard below still applies). Login handlers override this with
+  // the role default, so a previous user's hash never leaks into a new login.
+  const [selectedPage, setSelectedPage] = useState<string>(() => pageFromHash() ?? 'Overview')
   const [openTeamAddUserForm, setOpenTeamAddUserForm] = useState(false)
+  // Cross-screen workflow targets (6.13): inspection opened from the chart
+  // list, and inspection whose detection reports were opened from a report.
+  const [reportInspectionId, setReportInspectionId] = useState<string | null>(null)
+  const [reviewTargetDetectionId, setReviewTargetDetectionId] = useState<string | null>(null)
+  const [agentTraceRunId, setAgentTraceRunId] = useState<string | null>(null)
   const [chatMounted, setChatMounted] = useState(false)
   const [uploadMounted, setUploadMounted] = useState(false)
 
@@ -302,6 +326,34 @@ function AppContent() {
       : effectiveUser
         ? getDefaultPage(effectiveUser)
         : 'Overview'
+
+  // URL ↔ page sync with a role guard: the hash may only select a page the
+  // signed-in (real backend) user's role is allowed to see; otherwise
+  // activePage above already falls back to the role default and the effect
+  // below rewrites the hash to that safe page.
+  // Sync FROM the URL only on mount and on external hash changes (deep link /
+  // back-forward). It must not depend on selectedPage: re-running it after a
+  // sidebar click would read the stale pre-click hash and revert the page,
+  // fighting the hash-writing effect below in a render loop (flicker).
+  useEffect(() => {
+    if (!effectiveUser) return
+    const syncFromHash = () => {
+      const page = pageFromHash()
+      if (page) setSelectedPage(prev => (page !== prev ? page : prev))
+    }
+    window.addEventListener('hashchange', syncFromHash)
+    return () => window.removeEventListener('hashchange', syncFromHash)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveUser?.id, effectiveUser?.role, previewUserId])
+
+  useEffect(() => {
+    if (!effectiveUser) return
+    const hash = hashForPage(activePage)
+    if (window.location.hash !== hash) {
+      window.history.replaceState(null, '', hash)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveUser?.id, effectiveUser?.role, activePage, selectedPage])
 
   const refreshSubscriptionAccess = useCallback(async () => {
     if (!apiUser || previewUserId || !getStoredAccessToken()) {
@@ -884,6 +936,14 @@ function AppContent() {
       return
     }
 
+    // Drop stale cross-screen targets when navigating elsewhere via menu;
+    // the workflow handlers below set the target then navigate, preserving it.
+    if (page !== 'Report Viewer') setReportInspectionId(null)
+    if (page !== 'Agent Trace') setAgentTraceRunId(null)
+    if (!['Review Queue', 'Detections Review', 'Document Review', 'My Reviews', 'Review History'].includes(page)) {
+      setReviewTargetDetectionId(null)
+    }
+
     setSelectedPage(page)
   }
 
@@ -1346,6 +1406,10 @@ function AppContent() {
           setEvidence={setEvidence}
           correctiveActions={correctiveActions}
           setCorrectiveActions={setCorrectiveActions}
+          onOpenReport={inspectionId => {
+            setReportInspectionId(inspectionId)
+            handleNavigate('Report Viewer')
+          }}
         />
       )
     }
@@ -1379,6 +1443,7 @@ function AppContent() {
           initialTab={initialTab}
           initialFilter={initialFilter}
           filterMyReviews={activePage === 'My Reviews'}
+          initialSelectedItemId={reviewTargetDetectionId ?? undefined}
         />
       )
     }
@@ -1403,8 +1468,16 @@ function AppContent() {
           findings={findings}
           evidence={evidence}
           correctiveActions={correctiveActions}
+          initialInspectionId={reportInspectionId}
+          onOpenReviewQueue={detectionId => {
+            setReviewTargetDetectionId(detectionId)
+            handleNavigate('Review Queue')
+          }}
         />
       )
+    }
+    if (activePage === 'Agent Trace') {
+      return <AgentTraceViewer currentUser={user} initialRunId={agentTraceRunId} />
     }
     if (
       activePage === 'Audit Logs' &&
@@ -1675,7 +1748,13 @@ function AppContent() {
       )}
       {(chatMounted || showChatPage) && canUseChat && (
         <div className={showChatPage ? 'block' : 'hidden'}>
-          <ChatPage currentUser={effectiveUser} />
+          <ChatPage
+            currentUser={effectiveUser}
+            onOpenAgentTrace={runId => {
+              setAgentTraceRunId(runId ?? null)
+              handleNavigate('Agent Trace')
+            }}
+          />
         </div>
       )}
     </AppLayout>

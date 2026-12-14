@@ -144,10 +144,18 @@ class AgentRunService:
         site_name: Optional[str],
         tool_call_count: int,
     ) -> AgentRunSummary:
+        # AgentRun persists route/latency_ms/total_tokens/estimated_cost_usd;
+        # a positive estimated cost is a calculated cost, zero means unavailable.
+        estimated_cost = run.estimated_cost_usd
+        cost_source = (
+            "calculated"
+            if estimated_cost is not None and float(estimated_cost) > 0
+            else None
+        )
         return AgentRunSummary(
             id=run.id,
             status=run.status,
-            route=run.route_name or run.route,
+            route=run.route,
             user_id=run.user_id,
             user_name=user_name,
             session_id=run.session_id,
@@ -155,11 +163,11 @@ class AgentRunService:
             site_name=site_name,
             started_at=run.created_at,
             completed_at=run.completed_at,
-            latency_ms=run.latency_ms_value,
-            total_tokens=run.tokens_total,
-            token_source=run.token_source,
-            cost_usd=run.cost_amount if run.cost_source == "calculated" else None,
-            cost_source=run.cost_source,
+            latency_ms=run.latency_ms,
+            total_tokens=run.total_tokens,
+            token_source="provider" if run.total_tokens else None,
+            cost_usd=float(estimated_cost) if cost_source == "calculated" else None,
+            cost_source=cost_source,
             tool_call_count=tool_call_count,
             error=run.error,
         )
@@ -238,7 +246,7 @@ class AgentRunService:
         if status:
             query = query.filter(AgentRun.status == status.strip().lower())
         if route:
-            query = query.filter(AgentRun.route_name == route.strip().lower())
+            query = query.filter(AgentRun.route == route.strip().lower())
         if user_id:
             query = query.filter(AgentRun.user_id == user_id)
         if session_id:
@@ -267,7 +275,7 @@ class AgentRunService:
             **summary.model_dump(),
             input=run.question,
             output=run.output,
-            error_code=run.error_code,
+            error_code=None,
         )
 
     @classmethod
@@ -279,8 +287,6 @@ class AgentRunService:
             db.query(AgentToolCall)
             .filter(AgentToolCall.agent_run_id == run_id)
             .order_by(
-                AgentToolCall.step_index.is_(None),
-                AgentToolCall.step_index.asc(),
                 AgentToolCall.created_at.asc(),
                 AgentToolCall.id.asc(),
             )
@@ -289,12 +295,12 @@ class AgentRunService:
         return [
             AgentToolCallItem(
                 id=call.id,
-                step_index=call.step_index,
+                step_index=None,
                 tool_name=call.tool_name,
                 status=call.status,
                 arguments=redact(call.tool_args or {}),
                 result=redact(call.tool_result),
-                latency_ms=call.latency_ms_value,
+                latency_ms=call.latency_ms,
                 created_at=call.created_at,
             )
             for call in calls
@@ -321,9 +327,9 @@ class AgentRunService:
         blocked = sum(1 for run in runs if (run.status or "").lower() == "blocked")
 
         latencies = sorted(
-            float(run.latency_ms_value)
+            float(run.latency_ms)
             for run in runs
-            if run.latency_ms_value is not None
+            if run.latency_ms is not None
         )
         latency_available = len(latencies) >= 20
 
@@ -333,11 +339,11 @@ class AgentRunService:
             index = min(len(values) - 1, max(0, int(round(fraction * (len(values) - 1)))))
             return round(values[index], 2)
 
-        token_values = [run.tokens_total for run in runs if run.tokens_total is not None]
+        token_values = [run.total_tokens for run in runs if run.total_tokens]
         cost_values = [
-            float(run.cost_amount)
+            float(run.estimated_cost_usd)
             for run in runs
-            if run.cost_source == "calculated" and run.cost_amount is not None
+            if run.estimated_cost_usd is not None and float(run.estimated_cost_usd) > 0
         ]
 
         notes: List[str] = []

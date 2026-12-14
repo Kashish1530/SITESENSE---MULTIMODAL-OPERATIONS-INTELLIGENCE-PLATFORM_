@@ -317,29 +317,41 @@ export default function LineChart({
                         </svg>
                     </div>
 
-                    {selectedPoint && (
+                    {selectedPoint && (() => {
+                        const pointTotal = selectedPoint.values.reduce<number>(
+                            (sum, value) => sum + (value ?? 0),
+                            0,
+                        )
+                        return (
                         <div className="mt-2 rounded-lg bg-slate-50 p-3">
                             <p className="mb-2 text-xs font-semibold text-slate-700">
                                 {selectedPoint.label}
                             </p>
 
                             <div className="flex flex-wrap gap-x-5 gap-y-2">
-                                {chartData.series.map((item, index) => (
-                                    <div
-                                        key={item.key}
-                                        className="flex items-center gap-2 text-xs text-slate-600"
-                                    >
-                                        <span
-                                            className="h-2.5 w-2.5 rounded-full"
-                                            style={{ backgroundColor: item.color }}
-                                        />
-                                        {item.label}:{' '}
-                                        {selectedPoint.values[index] ?? '—'}
-                                    </div>
-                                ))}
+                                {chartData.series.map((item, index) => {
+                                    const value = selectedPoint.values[index]
+                                    const pct =
+                                        value !== null && value !== undefined && pointTotal > 0
+                                            ? ` (${((value / pointTotal) * 100).toFixed(1)}%)`
+                                            : ''
+                                    return (
+                                        <div
+                                            key={item.key}
+                                            className="flex items-center gap-2 text-xs text-slate-600"
+                                        >
+                                            <span
+                                                className="h-2.5 w-2.5 rounded-full"
+                                                style={{ backgroundColor: item.color }}
+                                            />
+                                            {item.label}: {value ?? '—'}{pct}
+                                        </div>
+                                    )
+                                })}
                             </div>
                         </div>
-                    )}
+                        )
+                    })()}
 
                     <div className="mt-5 flex flex-wrap gap-5">
                         {chartData.series.map(item => (

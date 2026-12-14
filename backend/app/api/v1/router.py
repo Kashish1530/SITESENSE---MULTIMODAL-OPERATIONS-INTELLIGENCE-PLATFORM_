@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 from app.api.v1.endpoints import (
     admin,
+    agent_runs,
     auth,
     chat,
     findings,
@@ -43,6 +44,7 @@ api_router.include_router(jobs.router, prefix="/jobs", tags=["Job Status & Proce
 api_router.include_router(inspections.router, prefix="/inspections", tags=["Inspections & Evidence"])
 api_router.include_router(findings.router, prefix="/findings", tags=["Compliance Findings"])
 api_router.include_router(chat.router, prefix="/chat", tags=["Intelligence Chat"])
+api_router.include_router(agent_runs.router, prefix="/agent-runs", tags=["Agent Traces"])
 api_router.include_router(reviews.router, prefix="/reviews", tags=["Human Review Queue"])
 api_router.include_router(reports.router, prefix="/reports", tags=["Inspection Reports"])
 api_router.include_router(notifications.router, prefix="/notifications", tags=["Notifications"])

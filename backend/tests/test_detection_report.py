@@ -39,6 +39,8 @@ def _seed_report_data(
     rule_parameters: dict | None = None,
     finding_status: str = "fail",
     finding_severity: str = "critical",
+    detection_frame_no: int | None = None,
+    detection_metadata: dict | None = None,
 ) -> dict:
     session: Session = SessionLocal()
     suffix = uuid.uuid4().hex[:8]
@@ -88,7 +90,8 @@ def _seed_report_data(
             bbox=[100.0, 120.0, 240.0, 480.0],
             confidence=0.87,
             zone="General Site Area",
-            frame_no=None,
+            frame_no=detection_frame_no,
+            metadata_json=detection_metadata,
             model_version="yolo11s_sitesense_best3",
         )
         session.add(detection)
@@ -139,7 +142,9 @@ def test_complete_report_includes_observation_compliance_policy_and_recommendati
     client: TestClient,
 ):
     data = _seed_report_data(
-        rule_parameters={"recommendation": "Stop work and fit helmets."}
+        rule_parameters={"recommendation": "Stop work and fit helmets."},
+        detection_frame_no=315,
+        detection_metadata={"timestamp_sec": 12.5},
     )
     headers = _login(client, data["manager_email"])
 
@@ -167,6 +172,9 @@ def test_complete_report_includes_observation_compliance_policy_and_recommendati
     assert body["recommendation_source"] == "rule_parameters"
     assert body["evidence"]["media_id"] == str(data["media_id"])
     assert body["evidence"]["bbox"] == [100.0, 120.0, 240.0, 480.0]
+    assert body["frame_no"] == 315
+    assert body["evidence"]["frame_no"] == 315
+    assert body["evidence"]["timestamp_sec"] == 12.5
 
 
 def test_report_falls_back_to_system_recommendation(client: TestClient):

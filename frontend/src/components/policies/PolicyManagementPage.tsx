@@ -52,6 +52,7 @@ export type PolicyItem = {
   description?: string | null
   chunks_count?: number
   site_id?: string
+  company_id?: string
   admin_name?: string | null
   sections_count?: number
   pages_count?: number
@@ -126,11 +127,30 @@ export default function PolicyManagementPage({ currentUser }: Props) {
     if (isAdminRole) return null
     return getPermittedSiteIds(currentUser)
   }, [currentUser, isAdminRole])
-  const isPolicyVisible = (p: PolicyItem) =>
-    isAdminRole && (!p.admin_name || p.admin_name === currentUser?.name)
+  const isPolicyVisible = (p: PolicyItem) => {
+    if (!isAdminRole || (p.admin_name && p.admin_name !== currentUser?.name)) {
+      return false
+    }
+    if (
+      currentUser?.companyId &&
+      p.company_id &&
+      p.company_id !== currentUser.companyId
+    ) {
+      return false
+    }
+    if (
+      permittedSiteIds !== null &&
+      p.site_id &&
+      !permittedSiteIds.includes(p.site_id)
+    ) {
+      return false
+    }
+    return true
+  }
   const visiblePolicies = useMemo(
-    () => policies.filter((p) => isAdminRole && (!p.admin_name || p.admin_name === currentUser?.name)),
-    [policies, isAdminRole, currentUser?.name],
+    () => policies.filter((p) => isPolicyVisible(p)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [policies, permittedSiteIds, currentUser?.companyId, isAdminRole, currentUser?.name],
   )
 
   // Close the reader if the effective user's permissions no longer cover it
@@ -182,6 +202,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
           pages_count: typeof p.pages_count === 'number' ? p.pages_count : undefined,
           file_size: p.file_path ? 'PDF Document' : '—',
           site_id: p.site_id || undefined,
+          company_id: p.company_id || undefined,
           admin_name: p.admin_name ?? null,
           status: p.status || undefined,
         }))
@@ -437,7 +458,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
       setIngestStep('2. Extracting text, chapters & vector chunks...')
       await new Promise((r) => setTimeout(r, 250))
 
-      setIngestStep(`3. Indexing ${selectedFiles.length} document(s) into PostgreSQL Knowledge Base...`)
+      setIngestStep(`3. Indexing ${selectedFiles.length} document(s) into Knowledge Base...`)
 
       const createdPolicies: PolicyItem[] = []
       const effVersion = version.trim() || '1.0'
@@ -668,7 +689,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                 Authoritative Operational Documents ({filteredPolicies.length})
               </h2>
               <p className="mt-0.5 text-xs text-slate-500">
-                All uploaded compliance manuals indexed in PostgreSQL & accessible to supervisors and admins
+                All uploaded compliance manuals indexed & accessible to supervisors and admins
                 {searchQuery && (
                   <button
                     onClick={() => setSearchQuery('')}

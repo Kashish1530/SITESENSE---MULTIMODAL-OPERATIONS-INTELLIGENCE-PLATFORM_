@@ -17,6 +17,7 @@ from app.api.v1.endpoints import (
     reviews,
     rules,
     sites,
+    subscriptions,
     tickets,
     traces,
     zones,
@@ -48,6 +49,7 @@ api_router.include_router(notifications.router, prefix="/notifications", tags=["
 api_router.include_router(traces.router, prefix="/traces", tags=["End-to-End Tracing"])
 api_router.include_router(admin.router, prefix="/admin", tags=["Admin & System Audit"])
 api_router.include_router(platform.router, prefix="/platform", tags=["Platform Super Admin"])
+api_router.include_router(subscriptions.router, prefix="/subscriptions", tags=["Subscriptions"])
 
 # Domain & Orchestration Engines
 api_router.include_router(rules.router, prefix="/rules", tags=["Compliance Rules"])

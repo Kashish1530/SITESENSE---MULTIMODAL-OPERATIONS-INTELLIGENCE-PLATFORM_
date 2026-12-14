@@ -22,6 +22,7 @@ from app.core.exceptions import (
 from app.core.logging import get_logger
 from app.core.security import hash_password, verify_password
 from app.models.account_setup import AccountSetupToken
+from app.models.password_reset import PasswordResetToken
 from app.models.agent_review import AgentRun, AgentToolCall, ChatMessage, ChatSession, Review, Ticket
 from app.models.computer_vision import Detection, ObstacleClassification, TrackingResult, ZoneConfig
 from app.models.inspections_media import Inspection, Job, Media
@@ -1155,11 +1156,12 @@ class PlatformService:
             else []
         )
 
-        policy_ids = (
-            [r[0] for r in db.query(Policy.id).filter(Policy.site_id.in_(site_ids)).all()]
-            if site_ids
-            else []
-        )
+        policy_filters = [Policy.company_id == company.id]
+        if site_ids:
+            policy_filters.append(Policy.site_id.in_(site_ids))
+        policy_ids = [
+            r[0] for r in db.query(Policy.id).filter(or_(*policy_filters)).all()
+        ]
         rule_ids = (
             [r[0] for r in db.query(Rule.id).filter(Rule.policy_id.in_(policy_ids)).all()]
             if policy_ids
@@ -1328,6 +1330,9 @@ class PlatformService:
                 synchronize_session=False
             )
             db.query(AccountSetupToken).filter(AccountSetupToken.user_id.in_(user_ids)).delete(
+                synchronize_session=False
+            )
+            db.query(PasswordResetToken).filter(PasswordResetToken.user_id.in_(user_ids)).delete(
                 synchronize_session=False
             )
             db.query(RefreshToken).filter(RefreshToken.user_id.in_(user_ids)).delete(

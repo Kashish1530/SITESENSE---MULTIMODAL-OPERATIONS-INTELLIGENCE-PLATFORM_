@@ -20,7 +20,7 @@ from app.models.base import Base, UUIDMixin
 
 if TYPE_CHECKING:
     from app.models.inspections_media import Inspection, Media
-    from app.models.users_sites import Site, User
+    from app.models.users_sites import Company, Site, User
     from app.models.agent_review import Ticket
 
 
@@ -75,19 +75,19 @@ class Policy(Base):
         doc="Record last update timestamp in UTC",
     )
     # Foreign keys at end of table
-    company_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("companies.company_id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
-        doc="Owning company",
-    )
     site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("sites.site_id", ondelete="SET NULL"),
         nullable=True,
         index=True,
         doc="Owning site; NULL means unassigned/global policy",
+    )
+    company_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("companies.company_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        doc="Owning tenant company UUID; NULL means unassigned/global policy",
     )
     admin_name: Mapped[Optional[str]] = mapped_column(
         String(255),
@@ -109,6 +109,7 @@ class Policy(Base):
 
     # Relationships
     site: Mapped[Optional["Site"]] = relationship("Site")
+    company: Mapped[Optional["Company"]] = relationship("Company")
     chunks: Mapped[List["PolicyChunk"]] = relationship(
         "PolicyChunk", back_populates="policy", cascade="all, delete-orphan"
     )

@@ -177,7 +177,6 @@ def review_setup():
         return Detection(
             media_id=media.id,
             class_name=class_name,
-            bbox=[10.0, 20.0, 30.0, 40.0],
             confidence=confidence,
             zone="Line A",
         )

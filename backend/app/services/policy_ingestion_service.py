@@ -169,6 +169,7 @@ class PolicyIngestionService:
             except Exception:
                 pass
 
+            policy_company_id = site.company_id or getattr(current_user, "company_id", None)
             admin_name = (
                 getattr(current_user, "full_name", None)
                 or getattr(current_user, "name", None)
@@ -176,8 +177,8 @@ class PolicyIngestionService:
             )
             policy = Policy(
                 id=policy_id,
-                company_id=company_id,
                 site_id=site_id,
+                company_id=policy_company_id,
                 admin_name=admin_name,
                 title=title.strip(),
                 version=version.strip(),
@@ -230,6 +231,7 @@ class PolicyIngestionService:
                     "version": version.strip(),
                     "source_file": original_name,
                     "site_id": str(site_id) if site_id else None,
+                    "company_id": str(policy_company_id) if policy_company_id else None,
                     "chunks_created": len(policy_chunks),
                 },
             )
@@ -245,6 +247,7 @@ class PolicyIngestionService:
             return {
                 "policy_id": str(policy_id),
                 "site_id": str(site_id),
+                "company_id": str(policy_company_id) if policy_company_id else None,
                 "title": title,
                 "filename": original_name,
                 "pages_extracted": len(pages),

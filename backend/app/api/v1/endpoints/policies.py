@@ -6,7 +6,7 @@ import uuid
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
@@ -21,13 +21,80 @@ from app.api.deps import (
 )
 from app.config.settings import get_settings
 from app.models.knowledge_compliance import Policy, PolicyChunk, Rule
-from app.models.users_sites import User
+from app.models.users_sites import Site, SiteMembership, User
 from app.services.document_ingestion_service import DocumentIngestionService
 from app.services.policy_ingestion_service import PolicyIngestionService
+from app.services.site_service import SiteService
 from app.services.storage_service import storage_service
 
 router = APIRouter()
 require_pdf_viewer = RoleChecker(["admin", "super_admin", "supervisor"])
+
+
+def _scope_policy_query(db: Session, query, current_user: User):
+    """Restrict Policy rows to the caller's company and permitted sites."""
+    role_low = (current_user.role or "").strip().lower()
+    if role_low == "super_admin":
+        return query
+
+    company_id = SiteService._resolve_user_company_id(db, current_user)
+    if company_id is not None:
+        company_site_ids = [
+            row[0]
+            for row in db.query(Site.id).filter(Site.company_id == company_id).all()
+        ]
+        company_clauses = [
+            Policy.company_id == company_id,
+            and_(Policy.company_id.is_(None), Policy.site_id.is_(None)),
+        ]
+        if company_site_ids:
+            company_clauses.append(
+                and_(Policy.company_id.is_(None), Policy.site_id.in_(company_site_ids))
+            )
+        query = query.filter(or_(*company_clauses))
+
+    if role_low not in ("admin", "manager", "supervisor"):
+        member_site_ids = [
+            row[0]
+            for row in db.query(SiteMembership.site_id)
+            .filter(SiteMembership.user_id == current_user.id)
+            .all()
+        ]
+        if member_site_ids:
+            query = query.filter(
+                or_(Policy.site_id.is_(None), Policy.site_id.in_(member_site_ids))
+            )
+        else:
+            query = query.filter(Policy.site_id.is_(None))
+
+    return query
+
+
+def _get_authorized_policy(db: Session, policy_id: uuid.UUID, current_user: User) -> Policy:
+    """Fetch a policy by ID and enforce tenant company & site clearance."""
+    policy = db.query(Policy).filter(Policy.id == policy_id).first()
+    if not policy:
+        raise HTTPException(status_code=404, detail="Policy document not found.")
+
+    role_low = (current_user.role or "").strip().lower()
+    if role_low == "super_admin":
+        return policy
+
+    caller_company_id = SiteService._resolve_user_company_id(db, current_user)
+    policy_company_id = policy.company_id
+    if policy_company_id is None and policy.site_id is not None:
+        policy_company_id = db.query(Site.company_id).filter(Site.id == policy.site_id).scalar()
+
+    if caller_company_id is not None and policy_company_id is not None and policy_company_id != caller_company_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Access denied: policy belongs to another company.",
+        )
+
+    if policy.site_id is not None:
+        verify_site_access(policy.site_id, current_user, db)
+
+    return policy
 
 
 class PolicySummaryResponse(BaseModel):
@@ -92,7 +159,7 @@ def list_policies(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    """List operational policy documents uploaded by the current admin (single-query)."""
+    """List operational policy documents uploaded by the current admin, within their company/site scope."""
     if not _is_admin_user(current_user):
         return {"items": [], "total": 0, "limit": limit, "offset": offset}
 
@@ -118,8 +185,9 @@ def list_policies(
     )
 
     rows = (
-        db.query(Policy, chunks_count_subq)
-        .filter(*base_filter)
+        _scope_policy_query(
+            db, db.query(Policy, chunks_count_subq).filter(*base_filter), current_user
+        )
         .order_by(Policy.created_at.desc())
         .offset(offset)
         .limit(limit)
@@ -129,7 +197,9 @@ def list_policies(
     if offset == 0 and len(rows) < limit:
         total = len(rows)
     else:
-        total = db.query(func.count(Policy.id)).filter(*base_filter).scalar() or 0
+        total = _scope_policy_query(
+            db, db.query(func.count(Policy.id)).filter(*base_filter), current_user
+        ).scalar() or 0
 
     items: List[Dict[str, Any]] = [
         PolicySummaryResponse(
@@ -300,9 +370,7 @@ def get_policy(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    policy = db.query(Policy).filter(Policy.id == policy_id).first()
-    if not policy:
-        raise HTTPException(status_code=404, detail="Policy document not found.")
+    policy = _get_authorized_policy(db, policy_id, current_user)
     _require_policy_owner(policy, current_user)
 
     chunks_count = db.query(func.count(PolicyChunk.id)).filter(PolicyChunk.policy_id == policy_id).scalar() or 0
@@ -330,13 +398,11 @@ def get_policy(
 )
 def get_policy_document_content(
     policy_id: uuid.UUID,
-    current_user: User = Depends(require_admin),
+    viewer: User = Depends(require_pdf_viewer),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    policy = db.query(Policy).filter(Policy.id == policy_id).first()
-    if not policy:
-        raise HTTPException(status_code=404, detail="Policy document not found.")
-    _require_policy_owner(policy, current_user)
+    policy = _get_authorized_policy(db, policy_id, viewer)
+    _require_policy_owner(policy, viewer)
 
     chunks = (
         db.query(PolicyChunk)
@@ -365,6 +431,7 @@ def get_policy_document_content(
         "description": policy.description,
         "status": policy.status,
         "site_id": str(policy.site_id) if policy.site_id else None,
+        "company_id": str(policy.company_id) if policy.company_id else None,
         "sections": sections,
         "full_text": full_text,
     }
@@ -380,9 +447,7 @@ def get_policy_chunks(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> List[Dict[str, Any]]:
-    policy = db.query(Policy).filter(Policy.id == policy_id).first()
-    if not policy:
-        raise HTTPException(status_code=404, detail="Policy document not found.")
+    policy = _get_authorized_policy(db, policy_id, current_user)
     _require_policy_owner(policy, current_user)
     chunks = (
         db.query(PolicyChunk)
@@ -527,15 +592,12 @@ def get_policy_file(
     current_user: User = Depends(get_download_user),
     db: Session = Depends(get_db),
 ) -> FileResponse:
-    policy = db.query(Policy).filter(Policy.id == policy_id).first()
-    if not policy or not policy.file_path:
+    policy = _get_authorized_policy(db, policy_id, current_user)
+    if not policy.file_path:
         raise HTTPException(status_code=404, detail="Policy file not found.")
 
-    if policy.admin_name is not None:
+    if policy.admin_name is not None and _is_admin_user(current_user):
         _require_policy_owner(policy, current_user)
-    elif policy.site_id is not None:
-        verify_site_access(policy.site_id, current_user, db)
-
     storage_root = Path(get_settings().MEDIA_STORAGE_PATH).resolve()
     full_path = (storage_root / policy.file_path).resolve()
     if not full_path.is_relative_to(storage_root):
@@ -561,9 +623,7 @@ def delete_policy(
     admin_user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    policy = db.query(Policy).filter(Policy.id == policy_id).first()
-    if not policy:
-        raise HTTPException(status_code=404, detail="Policy document not found.")
+    policy = _get_authorized_policy(db, policy_id, admin_user)
     _require_policy_owner(policy, admin_user)
 
     rel_path = policy.file_path

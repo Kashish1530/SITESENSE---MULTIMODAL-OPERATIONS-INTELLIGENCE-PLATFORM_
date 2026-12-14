@@ -1,5 +1,6 @@
 from typing import Any, Dict, Optional
-from fastapi import APIRouter, Body, Depends, Request, status
+from fastapi import APIRouter, Body, Depends, Query, Request, status
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from app.api.deps import (
     get_current_user,
@@ -12,9 +13,13 @@ from app.models.users_sites import User
 from app.schemas.auth import (
     ChangePasswordRequest,
     FirstLoginSetupRequest,
+    ForgotPasswordRequest,
+    ForgotPasswordResponse,
     LoginRequest,
     LogoutResponse,
     RefreshTokenRequest,
+    ResetPasswordRequest,
+    ResetPasswordStatusResponse,
     TokenRefreshResponse,
     TokenResponse,
     UserSummary,
@@ -81,6 +86,10 @@ def refresh_token(
     return AuthService.refresh_access_token(db, payload.refresh_token)
 
 
+class LogoutRequest(BaseModel):
+    refresh_token: Optional[str] = None
+
+
 @router.post(
     "/logout",
     response_model=LogoutResponse,
@@ -88,11 +97,12 @@ def refresh_token(
     description="Explicitly revokes the refresh token in the database so it can no longer be used.",
 )
 def logout(
-    payload: RefreshTokenRequest,
+    payload: Optional[LogoutRequest] = Body(default=None),
     db: Session = Depends(get_db),
 ) -> LogoutResponse:
-    """Revoke refresh token on logout."""
-    AuthService.revoke_refresh_token(db, payload.refresh_token)
+    """Revoke refresh token on logout when provided."""
+    if payload and payload.refresh_token:
+        AuthService.revoke_refresh_token(db, payload.refresh_token)
     return LogoutResponse(
         success=True,
         message="Session terminated and refresh token revoked successfully.",
@@ -153,6 +163,50 @@ def change_password(
         db, current_user, payload.current_password, payload.new_password
     )
     return {"success": True, "message": "Password changed successfully. Please log in with your new credentials."}
+
+
+@router.post(
+    "/forgot-password",
+    response_model=ForgotPasswordResponse,
+    summary="Request Password Reset Link",
+    description="Sends a single-use password reset link via email when the identifier matches a non-Super-Admin account.",
+)
+def forgot_password(
+    payload: ForgotPasswordRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> ForgotPasswordResponse:
+    result = AuthService.request_password_reset(
+        db,
+        payload.identifier,
+        portal="app",
+        origin_base_url=request.headers.get("origin"),
+    )
+    return ForgotPasswordResponse(**result)
+
+
+@router.get(
+    "/reset-password/status",
+    response_model=ResetPasswordStatusResponse,
+    summary="Check Password Reset Token Status",
+)
+def get_reset_password_status(
+    token: str = Query(..., min_length=1),
+    db: Session = Depends(get_db),
+) -> ResetPasswordStatusResponse:
+    return ResetPasswordStatusResponse(**AuthService.get_password_reset_status(db, token))
+
+
+@router.post(
+    "/reset-password",
+    summary="Confirm Password Reset",
+    description="Validates a single-use reset token, updates the password hash, and revokes active sessions.",
+)
+def reset_password(
+    payload: ResetPasswordRequest,
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    return AuthService.confirm_password_reset(db, payload.token, payload.new_password)
 
 
 # ------------------------------------------------------------------------------

@@ -612,7 +612,6 @@ export default function TeamManagement({
                 />
             )}
 
-
             {actionMessage && (
                 <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-800">
                     <CheckCircle2 size={17} />
@@ -1080,7 +1079,7 @@ export default function TeamManagement({
                         <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-4">
                             <div>
                                 <h3 id="edit-user-heading" className="text-lg font-bold text-slate-900">
-                                    Edit User Record (PostgreSQL)
+                                    Edit User Record
                                 </h3>
                                 <p className="mt-1 font-mono text-xs text-slate-500">
                                     serial_no: {editing.serialNo ?? '—'} · user_id: {editing.userId}

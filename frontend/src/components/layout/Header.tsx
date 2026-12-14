@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
     Bell,
     Bot,
@@ -11,13 +11,8 @@ import {
     CheckCheck,
 } from 'lucide-react'
 import type { DemoUser } from '../../data/users'
-import { getRoleConfig } from '../../data/roles'
 import {
-    getInspectionsApi,
     getNotificationsApi,
-    getPoliciesApi,
-    getReportsApi,
-    getSitesApi,
     getStoredAccessToken,
     markAllNotificationsReadApi,
     markNotificationReadApi,
@@ -31,14 +26,6 @@ type HeaderProps = {
     currentUser: DemoUser
     onLogout: () => void
     onNavigate?: (page: string) => void
-}
-
-type SearchResultItem = {
-    id: string
-    title: string
-    subtitle: string
-    category: 'Page' | 'Site' | 'Policy' | 'Inspection' | 'Report'
-    targetPage: string
 }
 
 function getInitials(name: string) {
@@ -71,14 +58,6 @@ export default function Header({
 }: HeaderProps) {
     const [profileOpen, setProfileOpen] = useState(false)
 
-    // Upper header live search state
-    const [, setSearchOpen] = useState(false)
-    const [, setLiveRecords] = useState<SearchResultItem[]>([])
-    const [, setIsLoadingSearch] = useState(false)
-    const searchLoadedRef = useRef(false)
-    const searchInputRef = useRef<HTMLInputElement | null>(null)
-    const searchBoxRef = useRef<HTMLDivElement | null>(null)
-
     // Notifications state
     const [notificationsOpen, setNotificationsOpen] = useState(false)
     const [notifications, setNotifications] = useState<BackendNotification[]>([])
@@ -107,65 +86,6 @@ export default function Header({
                     ? 'Monitor assigned teams, site pass rates, and inspection remediation'
                     : 'Monitor site compliance, AI inspections, and policy intelligence'
 
-    const roleConfig = useMemo(() => getRoleConfig(currentUser.role), [currentUser.role])
-
-    const fetchLiveSearchData = async () => {
-        const token = getStoredAccessToken()
-        if (!token || searchLoadedRef.current) return
-        searchLoadedRef.current = true
-        setIsLoadingSearch(true)
-        try {
-            const canSeeReports = ['admin', 'supervisor', 'manager', 'reviewer'].includes(currentUser.role)
-            const [sites, policies, inspections, reports] = await Promise.all([
-                getSitesApi().catch(() => []),
-                getPoliciesApi().catch(() => []),
-                getInspectionsApi().catch(() => []),
-                canSeeReports ? getReportsApi().catch(() => []) : Promise.resolve([]),
-            ])
-
-            const collected: SearchResultItem[] = []
-            for (const s of sites || []) {
-                collected.push({
-                    id: `site-${s.id}`,
-                    title: s.name || String(s.id),
-                    subtitle: `${s.type || 'Facility'}${s.region ? ` · ${s.region}` : ''}`,
-                    category: 'Site',
-                    targetPage: roleConfig.navigation.includes('Sites & Zones') ? 'Sites & Zones' : 'Inspections',
-                })
-            }
-            for (const p of policies || []) {
-                collected.push({
-                    id: `pol-${p.id}`,
-                    title: p.title || p.source_file || 'Policy Document',
-                    subtitle: `${p.source_file || 'PDF'}${p.version ? ` · v${p.version}` : ''}`,
-                    category: 'Policy',
-                    targetPage: 'Policies & Knowledge',
-                })
-            }
-            for (const insp of (inspections || []).slice(0, 20)) {
-                const rawSummary = (insp as any).summary as string | undefined
-                collected.push({
-                    id: `insp-${insp.id}`,
-                    title: rawSummary || (insp.site_name ? `Inspection — ${insp.site_name}` : `Inspection ${String(insp.id).slice(0, 8)}`),
-                    subtitle: `Status: ${insp.status || 'pending'}${insp.site_name ? ` · ${insp.site_name}` : ''}`,
-                    category: 'Inspection',
-                    targetPage: 'Inspections',
-                })
-            }
-            for (const rep of (reports || []).slice(0, 15)) {
-                collected.push({
-                    id: `rep-${rep.id || rep.report_code}`,
-                    title: rep.title || rep.report_code || 'Compliance Report',
-                    subtitle: `${rep.report_code || 'Report'} · ${rep.overall_status || rep.status || 'generated'}`,
-                    category: 'Report',
-                    targetPage: 'Report Viewer',
-                })
-            }
-            setLiveRecords(collected)
-        } finally {
-            setIsLoadingSearch(false)
-        }
-    }
 
     const loadNotifications = async () => {
         const token = getStoredAccessToken()
@@ -189,26 +109,15 @@ export default function Header({
         }
     }, [currentUser.id])
 
-    // Ctrl+K / Cmd+K opens header search; Escape / outside click closes popovers
+    // Escape / outside click closes popovers
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
-            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-                e.preventDefault()
-                setNotificationsOpen(false)
-                setProfileOpen(false)
-                setSearchOpen(true)
-                void fetchLiveSearchData()
-                setTimeout(() => searchInputRef.current?.focus(), 0)
-            } else if (e.key === 'Escape') {
-                setSearchOpen(false)
+            if (e.key === 'Escape') {
                 setNotificationsOpen(false)
                 setProfileOpen(false)
             }
         }
         const handleClickOutside = (e: MouseEvent) => {
-            if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
-                setSearchOpen(false)
-            }
             if (notifBoxRef.current && !notifBoxRef.current.contains(e.target as Node)) {
                 setNotificationsOpen(false)
             }
@@ -226,7 +135,6 @@ export default function Header({
 
     const handleToggleNotifications = () => {
         const nextOpen = !notificationsOpen
-        setSearchOpen(false)
         setProfileOpen(false)
         setNotificationsOpen(nextOpen)
         if (nextOpen && getStoredAccessToken()) {
@@ -424,7 +332,6 @@ export default function Header({
                     <button
                         type="button"
                         onClick={() => {
-                            setSearchOpen(false)
                             setNotificationsOpen(false)
                             setProfileOpen(!profileOpen)
                         }}

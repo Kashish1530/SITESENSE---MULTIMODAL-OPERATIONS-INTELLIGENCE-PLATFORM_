@@ -28,6 +28,7 @@ export const ROLE_CONFIGS: RoleConfig[] = [
             'Intelligence Chat',
             'Audit Logs',
             'Report Viewer',
+            'Agent Trace',
             'Settings',
         ],
     },
@@ -46,8 +47,8 @@ export const ROLE_CONFIGS: RoleConfig[] = [
             'Review Queue',
             'Intelligence Chat',
             'Report Viewer',
+            'Agent Trace',
             'Sites & Zones',
-            'Team',
         ],
     },
     {
@@ -65,6 +66,7 @@ export const ROLE_CONFIGS: RoleConfig[] = [
             'Review Queue',
             'Intelligence Chat',
             'Report Viewer',
+            'Agent Trace',
         ],
     },
     {
@@ -83,6 +85,7 @@ export const ROLE_CONFIGS: RoleConfig[] = [
             'Policies & Knowledge',
             'Intelligence Chat',
             'Report Viewer',
+            'Agent Trace',
             'Help & Support',
         ],
     },

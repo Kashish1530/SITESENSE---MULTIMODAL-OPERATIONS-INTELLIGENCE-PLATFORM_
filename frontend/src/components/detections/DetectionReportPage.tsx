@@ -145,11 +145,13 @@ function ReportPanel({
   loading,
   error,
   onRetry,
+  onOpenReviewQueue,
 }: {
   report: DetectionReport | null
   loading: boolean
   error: string
   onRetry: () => void
+  onOpenReviewQueue?: (detectionId: string) => void
 }) {
   if (loading) {
     return (
@@ -219,6 +221,15 @@ function ReportPanel({
           <p className="mt-2 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700">
             {report.message}
           </p>
+        )}
+        {onOpenReviewQueue && (
+          <button
+            type="button"
+            onClick={() => onOpenReviewQueue(report.detection_id)}
+            className="mt-3 inline-flex items-center rounded-full bg-amber-500 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-amber-600"
+          >
+            Review this detection
+          </button>
         )}
       </div>
 
@@ -299,6 +310,7 @@ function ReportPanel({
             annotatedAvailable={evidence.annotated_available}
             bbox={evidence.bbox}
             frameNo={evidence.frame_no}
+            timestampSec={evidence.timestamp_sec}
             filename={evidence.filename}
           />
         ) : (
@@ -336,12 +348,24 @@ function ReportPanel({
   )
 }
 
-export default function DetectionReportPage() {
+export default function DetectionReportPage({
+  initialInspectionId,
+  initialDetectionId,
+  onBack,
+  onOpenReviewQueue,
+}: {
+  initialInspectionId?: string
+  initialDetectionId?: string
+  onBack?: () => void
+  onOpenReviewQueue?: (detectionId: string) => void
+} = {}) {
   const [inspections, setInspections] = useState<BackendInspectionItem[]>([])
   const [inspectionsLoading, setInspectionsLoading] = useState(true)
   const [inspectionsError, setInspectionsError] = useState('')
   const [inspectionRetry, setInspectionRetry] = useState(0)
-  const [selectedInspectionId, setSelectedInspectionId] = useState('')
+  const [selectedInspectionId, setSelectedInspectionId] = useState(
+    initialInspectionId ?? '',
+  )
 
   const [detail, setDetail] = useState<BackendInspectionDetail | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
@@ -446,6 +470,15 @@ export default function DetectionReportPage() {
     }
   }, [selectedInspectionId, selectedDetectionId, reportRetry])
 
+  // Preselect the detection the user opened this report from (e.g. the
+  // InspectionDetail detections table), once its inspection detail loads.
+  useEffect(() => {
+    if (!initialDetectionId || !detail) return
+    if (detail.detections.some(detection => detection.id === initialDetectionId)) {
+      setSelectedDetectionId(initialDetectionId)
+    }
+  }, [detail, initialDetectionId])
+
   const mediaNames = useMemo(() => {
     const map = new Map<string, string>()
     detail?.media?.forEach(item => {
@@ -458,6 +491,15 @@ export default function DetectionReportPage() {
 
   return (
     <div className="space-y-5">
+      {onBack && (
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex items-center gap-2 text-sm font-medium text-blue-600 hover:text-blue-800"
+        >
+          <span aria-hidden="true">←</span> Back to inspection
+        </button>
+      )}
       <header>
         <h1 className="text-2xl font-semibold text-slate-900">
           Detection Reports
@@ -571,6 +613,7 @@ export default function DetectionReportPage() {
             loading={reportLoading}
             error={reportError}
             onRetry={() => setReportRetry(value => value + 1)}
+            onOpenReviewQueue={onOpenReviewQueue}
           />
         </div>
       </div>

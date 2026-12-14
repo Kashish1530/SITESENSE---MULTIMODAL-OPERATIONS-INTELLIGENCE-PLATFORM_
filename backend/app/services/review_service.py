@@ -198,7 +198,9 @@ class ReviewService:
                 det_query = det_query.filter(Detection.id.notin_(reviewed_detection_ids))
             detections = (
                 det_query.order_by(Detection.confidence.asc(), Detection.created_at.desc())
-                .limit(30)
+                # Cover the merged window the caller is paging through, instead
+                # of a fixed 30 that truncates deeper pages.
+                .limit(max(30, offset + limit))
                 .all()
             )
             for det in detections:

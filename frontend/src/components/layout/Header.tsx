@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
     Bell,
     Bot,
+    Building2,
     Crown,
     Menu,
     Search,
@@ -19,6 +20,7 @@ import {
     type BackendNotification,
 } from '../../api/client'
 import { formatStandardDateTime } from '../../data/platformSettings'
+import { UI_STATE_LABELS, useUiState, type UiStateMode } from '../../contexts/UiStateContext'
 
 type HeaderProps = {
     onMenuClick: () => void
@@ -56,6 +58,7 @@ export default function Header({
     onLogout,
     onNavigate,
 }: HeaderProps) {
+    const { mode: uiStateMode, setMode: setUiStateMode } = useUiState()
     const [profileOpen, setProfileOpen] = useState(false)
 
     // Notifications state
@@ -70,6 +73,8 @@ export default function Header({
     const isReviewer = currentUser.role === 'reviewer'
     const isManager = currentUser.role === 'manager'
     const isFieldSupervisor = currentUser.role === 'employee'
+    const companyName = currentUser.companyName?.trim() || null
+    const roleLabel = isFieldSupervisor ? 'Field Supervisor' : currentUser.role
     const headerTitle =
         isFieldSupervisor && activePage === 'My Dashboard'
             ? 'Field Supervisor Dashboard'
@@ -215,6 +220,19 @@ export default function Header({
             </div>
 
             <div className="flex items-center gap-2 sm:gap-3">
+                <select
+                    aria-label="UI state mode"
+                    value={uiStateMode}
+                    onChange={e => setUiStateMode(e.target.value as UiStateMode)}
+                    title="Preview non-happy states on this screen"
+                    className="hidden max-w-[170px] rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-600 outline-none transition focus:border-indigo-400 md:block"
+                >
+                    {(Object.keys(UI_STATE_LABELS) as UiStateMode[]).map(mode => (
+                        <option key={mode} value={mode}>
+                            {UI_STATE_LABELS[mode]}
+                        </option>
+                    ))}
+                </select>
                 {onNavigate && activePage !== 'Intelligence Chat' && (
                     <button
                         type="button"
@@ -338,7 +356,7 @@ export default function Header({
                         className="flex h-9 w-9 items-center justify-center rounded-full p-0.5 transition hover:ring-2 hover:ring-indigo-200"
                         aria-expanded={profileOpen}
                         aria-label="Open account menu"
-                        title={currentUser.name}
+                        title={companyName ? `${currentUser.name} @ ${companyName}` : currentUser.name}
                     >
                         <div className={`flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold text-white shadow-xs ${isAdmin ? 'bg-indigo-600' : isReviewer ? 'bg-orange-500' : isManager ? 'bg-blue-600' : 'bg-emerald-500'}`}>
                             {getInitials(currentUser.name)}
@@ -355,8 +373,18 @@ export default function Header({
                                     {currentUser.email}
                                 </p>
                                 <p className="mt-1 text-xs capitalize text-blue-600">
-                                    {isFieldSupervisor ? 'Field Supervisor' : currentUser.role}
+                                    {roleLabel}
+                                    {companyName ? ` @ ${companyName}` : ''}
                                 </p>
+                                {companyName && (
+                                    <p
+                                        className="mt-1 flex items-center gap-1.5 truncate text-xs font-medium text-slate-600"
+                                        title={companyName}
+                                    >
+                                        <Building2 size={13} className="shrink-0 text-slate-400" />
+                                        <span className="truncate">{companyName}</span>
+                                    </p>
+                                )}
                                 <div className="mt-2 inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-amber-700">
                                     <Eye size={12} />
                                     Preview identity

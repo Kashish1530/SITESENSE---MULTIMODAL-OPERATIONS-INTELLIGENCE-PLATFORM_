@@ -317,6 +317,92 @@ describe('ReportViewer', () => {
         expect(printSpy).toHaveBeenCalledOnce()
     })
 
+    it('shows an explicit authentication error instead of silently printing when Export PDF has no token', async () => {
+        const printSpy = vi
+            .spyOn(window, 'print')
+            .mockImplementation(() => undefined)
+
+        renderViewer(admin)
+
+        fireEvent.click(
+            screen.getByRole('button', { name: /^export pdf$/i }),
+        )
+
+        expect(
+            await screen.findByText(/Authentication required to export the PDF report/i),
+        ).toBeInTheDocument()
+        expect(printSpy).not.toHaveBeenCalled()
+    })
+
+    it('renders video evidence with a player and documents with an open link', () => {
+        const related = INSPECTION_EVIDENCE.filter(
+            item => item.inspectionId === INSPECTIONS[0].id,
+        )
+        const videoEvidence = related.map((item, idx) =>
+            idx === 0
+                ? {
+                      ...item,
+                      type: 'Video' as const,
+                      fileName: 'walkthrough.mp4',
+                      mimeType: 'video/mp4',
+                      previewUrl: 'data:video/mp4;base64,vid',
+                  }
+                : item,
+        )
+
+        renderViewer(admin, videoEvidence)
+
+        expect(screen.getByLabelText('Video evidence: walkthrough.mp4')).toHaveAttribute(
+            'src',
+            'data:video/mp4;base64,vid',
+        )
+    })
+
+    it('shows an explicit missing-preview state when no preview file is attached', () => {
+        const related = INSPECTION_EVIDENCE.filter(
+            item => item.inspectionId === INSPECTIONS[0].id,
+        )
+        const missingEvidence = related.map((item, idx) =>
+            idx === 0 ? { ...item, previewUrl: undefined } : item,
+        )
+
+        renderViewer(admin, missingEvidence)
+
+        expect(screen.getByText('Photo preview unavailable')).toBeInTheDocument()
+        expect(
+            screen.getByText('No preview file is attached to this evidence record.'),
+        ).toBeInTheDocument()
+    })
+
+    it('switches to the Detection Report tab from the tab bar and from a finding button', async () => {
+        renderViewer(admin)
+
+        fireEvent.click(screen.getByRole('tab', { name: 'Detection Report' }))
+        expect(
+            await screen.findByRole('heading', { name: 'Detection Reports' }),
+        ).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('tab', { name: 'Inspection Report' }))
+        const findingButton = await screen.findByRole('button', {
+            name: 'View detection reports',
+        })
+        fireEvent.click(findingButton)
+        expect(
+            await screen.findByRole('heading', { name: 'Detection Reports' }),
+        ).toBeInTheDocument()
+    })
+
+    it('renders checklist outcome pie chart and findings-by-severity bar chart for the selected inspection', () => {
+        renderViewer(admin)
+
+        expect(
+            screen.getByRole('heading', { name: 'Checklist outcomes' }),
+        ).toBeInTheDocument()
+        expect(
+            screen.getByRole('heading', { name: 'Severity breakdown' }),
+        ).toBeInTheDocument()
+    })
+
     it('loads live inspection evidence images and exports backend PDF deliverable', async () => {
         sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
         const inspUuid = '11111111-2222-3333-4444-555555555555'

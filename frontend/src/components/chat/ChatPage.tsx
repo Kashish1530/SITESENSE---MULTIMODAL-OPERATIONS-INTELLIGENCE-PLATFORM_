@@ -35,17 +35,13 @@ import {
     sendChatMessageApi,
     sendChatMessageStreamApi,
     uploadChatAttachmentApi,
-    listAgentRunsApi,
-    getAgentRunDetailApi,
     getStoredAccessToken,
     getPoliciesApi,
     approveTicketApi,
     rejectTicketApi,
-    type AgentRunAuditRecord,
     type ChatMessageDto,
     type ChatSessionSummary,
 } from '../../api/client'
-import AgentAuditTrailDrawer from './AgentAuditTrailDrawer'
 import AgentTracePanel from './AgentTracePanel'
 import type {
     AttachmentType,
@@ -750,7 +746,13 @@ function HistoryAttachmentMedia({
     )
 }
 
-function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
+function ChatPage({
+    currentUser,
+    onOpenAgentTrace,
+}: {
+    currentUser?: DemoUser
+    onOpenAgentTrace?: (runId?: string) => void
+}) {
     const canOpenCitedPdf = ['admin', 'super_admin', 'supervisor'].includes(
         (currentUser?.role || '').toLowerCase()
     )
@@ -776,12 +778,6 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
     const [citationPdfError, setCitationPdfError] = useState('')
     const [citationAccessNotice, setCitationAccessNotice] = useState('')
     const [citationFallbackText, setCitationFallbackText] = useState<string>('')
-    const [showAuditTrail, setShowAuditTrail] = useState(false)
-    const [auditRuns, setAuditRuns] = useState<AgentRunAuditRecord[]>([])
-    const [selectedAuditRun, setSelectedAuditRun] = useState<AgentRunAuditRecord | null>(null)
-    const [auditLoading, setAuditLoading] = useState(false)
-    const [auditDetailLoading, setAuditDetailLoading] = useState(false)
-    const [auditError, setAuditError] = useState('')
     const [lightboxState, setLightboxState] = useState<{
         images: LightboxImage[]
         index: number
@@ -1619,44 +1615,9 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
         setAttachmentError('')
     }
 
-    async function refreshAuditRuns() {
-        setAuditLoading(true)
-        setAuditError('')
-        try {
-            const res = await listAgentRunsApi({ limit: 30 })
-            setAuditRuns(res.items || [])
-        } catch (err: any) {
-            setAuditError(err?.message || 'Could not load agent audit runs.')
-        } finally {
-            setAuditLoading(false)
-        }
-    }
-
-    async function openAuditRun(runId?: string) {
-        setSelectedCitation(null)
-        setShowAuditTrail(true)
-        if (!auditRuns.length) {
-            void refreshAuditRuns()
-        }
-        if (!runId) {
-            setSelectedAuditRun(null)
-            return
-        }
-        setAuditDetailLoading(true)
-        setAuditError('')
-        try {
-            const detail = await getAgentRunDetailApi(runId)
-            setSelectedAuditRun(detail)
-        } catch (err: any) {
-            setAuditError(err?.message || 'Could not reconstruct selected audit run.')
-        } finally {
-            setAuditDetailLoading(false)
-        }
-    }
-
     const firstName = (currentUser?.name || 'there').split(' ')[0]
     const showGeminiHero = messages.length <= 1 && activeSessionId === null
-    const hasRightDrawer = Boolean((selectedCitation && canOpenCitedPdf) || showAuditTrail)
+    const hasRightDrawer = Boolean(selectedCitation && canOpenCitedPdf)
     const { mode: uiStateMode, resetMode } = useUiState()
 
     if (uiStateMode !== 'normal') {
@@ -1849,24 +1810,11 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                         <div className="flex items-center gap-2">
                             <button
                                 type="button"
-                                onClick={() => {
-                                    if (showAuditTrail) {
-                                        setShowAuditTrail(false)
-                                    } else {
-                                        setSelectedCitation(null)
-                                        setSelectedAuditRun(null)
-                                        setShowAuditTrail(true)
-                                        void refreshAuditRuns()
-                                    }
-                                }}
-                                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition ${
-                                    showAuditTrail
-                                        ? 'border-blue-500 bg-blue-50 text-blue-700'
-                                        : 'border-slate-200 bg-white text-slate-600 hover:bg-[#F0F4F9]'
-                                }`}
+                                onClick={() => onOpenAgentTrace?.()}
+                                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-600 transition hover:bg-[#F0F4F9]"
                             >
                                 <Activity size={13} />
-                                Audit Trail
+                                Agent Trace
                             </button>
 
                         </div>
@@ -2170,7 +2118,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                         Boolean(message.content) && (
                                             <AgentTracePanel
                                                 message={message}
-                                                onOpenAuditDrawer={runId => void openAuditRun(runId)}
+                                                onOpenAgentTrace={onOpenAgentTrace}
                                             />
                                         )}
 
@@ -2178,11 +2126,11 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                         <div className="mt-2 flex flex-wrap items-center gap-2">
                                             <button
                                                 type="button"
-                                                onClick={() => void openAuditRun(message.auditRunId)}
+                                                onClick={() => onOpenAgentTrace?.(message.auditRunId)}
                                                 className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
                                             >
                                                 <Activity size={12} />
-                                                Audit Trace
+                                                Agent Trace
                                                 {message.route ? ` · ${message.route}` : ''}
                                                 {message.totalTokens ? ` · ${message.totalTokens} tok` : ''}
                                                 {message.latencyMs ? ` · ${Math.round(message.latencyMs)}ms` : ''}
@@ -2516,19 +2464,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                 </section>
 
                 {/* Right-side Retrieved Document & PDF Reader (only rendered when Supervisor/Admin clicks a citation PDF) */}
-                {showAuditTrail ? (
-                    <AgentAuditTrailDrawer
-                        runs={auditRuns}
-                        selectedRun={selectedAuditRun}
-                        loading={auditLoading}
-                        detailLoading={auditDetailLoading}
-                        error={auditError}
-                        onRefresh={() => void refreshAuditRuns()}
-                        onSelectRun={runId => void openAuditRun(runId)}
-                        onBackToList={() => setSelectedAuditRun(null)}
-                        onClose={() => setShowAuditTrail(false)}
-                    />
-                ) : selectedCitation && canOpenCitedPdf && (
+                {selectedCitation && canOpenCitedPdf && (
                     <aside
                         aria-label="Citation details"
                         className="flex min-h-[520px] xl:min-h-0 flex-col overflow-hidden rounded-3xl border border-slate-200/80 bg-white shadow-xs"

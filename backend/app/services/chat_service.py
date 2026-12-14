@@ -448,28 +448,52 @@ class ChatService:
             .all()
         )
         media_ids = [r.attached_media_id for r in rows if r.attached_media_id]
-        media_map = (
-            {m.id: m for m in db.query(Media).filter(Media.id.in_(media_ids)).all()}
-            if media_ids
-            else {}
-        )
+        turn_ids = [r.id for r in rows if r.id]
+        linked_media: List[Media] = []
+        if media_ids or turn_ids:
+            from sqlalchemy import or_
+
+            conds = []
+            if media_ids:
+                conds.append(Media.id.in_(media_ids))
+            if turn_ids:
+                conds.append(Media.chat_message_id.in_(turn_ids))
+            linked_media = db.query(Media).filter(or_(*conds)).all()
+        media_map = {m.id: m for m in linked_media}
+        by_chat_msg: Dict[uuid.UUID, List[Media]] = {}
+        for m in linked_media:
+            if m.chat_message_id:
+                by_chat_msg.setdefault(m.chat_message_id, []).append(m)
 
         expanded: List[ChatMessageResponse] = []
         for m in rows:
             u_text = (m.user_message or "").strip()
             a_text = (m.assistant_response or "").strip()
-            att_meta = None
+            msg_media: List[Media] = []
+            seen_mid: set[uuid.UUID] = set()
             if m.attached_media_id and m.attached_media_id in media_map:
-                med = media_map[m.attached_media_id]
-                att_meta = [
+                msg_media.append(media_map[m.attached_media_id])
+                seen_mid.add(m.attached_media_id)
+            for lm in by_chat_msg.get(m.id, []):
+                if lm.id not in seen_mid:
+                    msg_media.append(lm)
+                    seen_mid.add(lm.id)
+            att_meta = (
+                [
                     {
                         "id": str(med.id),
+                        "media_id": str(med.id),
                         "name": med.filename or "Attachment",
                         "type": med.type,
+                        "source": med.source,
                         "size": med.file_size_bytes,
                         "storage_path": med.path,
                     }
+                    for med in msg_media
                 ]
+                if msg_media
+                else None
+            )
             if u_text:
                 expanded.append(
                     ChatMessageResponse(
@@ -580,6 +604,120 @@ class ChatService:
         return insp
 
     @classmethod
+    def _ensure_chat_media_record(
+        cls,
+        db: Session,
+        session_obj: Any,
+        user: User,
+        att: Dict[str, Any],
+        att_path: str,
+        att_name: str,
+        *,
+        inspection_id: Optional[uuid.UUID] = None,
+        site_id: Optional[uuid.UUID] = None,
+        media_type: Optional[str] = None,
+    ) -> Optional[Any]:
+        """Ensure a single canonical Media row (source='chat_messages') exists and is MinIO-synced."""
+        from app.models.inspections_media import Media
+
+        local_path = None
+        try:
+            local_path = storage_service.get_absolute_path(att_path)
+        except Exception:
+            local_path = None
+        if local_path is not None and not local_path.exists():
+            local_path = None
+
+        file_name_for_meta = local_path.name if local_path is not None else att_name
+        det_media_type, mime_type = storage_service.validate_file_metadata(file_name_for_meta)
+        ext_low = (os.path.splitext(file_name_for_meta)[1] or "").lower()
+        effective_type = (
+            media_type
+            or ("image" if ext_low in (".jpg", ".jpeg", ".png", ".webp", ".bmp")
+                else ("video" if ext_low in (".mp4", ".mov", ".avi", ".webm", ".mkv")
+                      else (det_media_type or "doc")))
+        )
+        mime_type = att.get("mime_type") or mime_type
+        minio_key = storage_service._to_minio_key(att_path)
+        minio_synced = False
+        if local_path is not None:
+            minio_synced = storage_service.upload_local_file(local_path, att_path, content_type=mime_type) is not None
+
+        att_uuid: Optional[uuid.UUID] = None
+        for raw_candidate in (att.get("media_id"), att.get("id")):
+            if raw_candidate:
+                try:
+                    att_uuid = uuid.UUID(str(raw_candidate))
+                    break
+                except (ValueError, TypeError):
+                    pass
+
+        existing: Optional[Media] = None
+        if att_uuid is not None:
+            existing = db.query(Media).filter(Media.id == att_uuid).first()
+        if existing is None:
+            existing = (
+                db.query(Media)
+                .filter(Media.path == att_path, Media.source == "chat_messages")
+                .first()
+            )
+
+        resolved_site = site_id or getattr(session_obj, "site_id", None)
+        meta_update = {
+            "storage_backend": "minio" if (minio_synced or storage_service._get_minio_client()) else "local",
+            "minio_bucket": storage_service.minio_bucket,
+            "minio_object_key": minio_key,
+            "original_filename": att_name,
+            "source": "chat_messages",
+            "chat_session_id": str(session_obj.id),
+            "attachment_id": str(att.get("id") or (att_uuid or "")),
+        }
+
+        if existing is not None:
+            existing.source = "chat_messages"
+            if existing.uploaded_by is None:
+                existing.uploaded_by = user.id
+            if inspection_id is not None and existing.inspection_id is None:
+                existing.inspection_id = inspection_id
+            if resolved_site is not None and existing.site_id is None:
+                existing.site_id = resolved_site
+            merged_meta = dict(existing.metadata_json) if isinstance(existing.metadata_json, dict) else {}
+            merged_meta.update(meta_update)
+            existing.metadata_json = merged_meta
+            db.commit()
+            db.refresh(existing)
+            att["media_id"] = str(existing.id)
+            if existing.inspection_id:
+                att["inspection_id"] = str(existing.inspection_id)
+            return existing
+
+        if local_path is None and att.get("size") is None:
+            return None
+
+        file_size = local_path.stat().st_size if local_path is not None else int(att.get("size") or 0)
+        media_record = Media(
+            id=att_uuid or uuid.uuid4(),
+            inspection_id=inspection_id,
+            site_id=resolved_site,
+            uploaded_by=user.id,
+            source="chat_messages",
+            type=effective_type,
+            path=att_path,
+            filename=att_name,
+            mime_type=mime_type,
+            file_size_bytes=file_size,
+            metadata_json=meta_update,
+            is_annotated=False,
+        )
+        db.add(media_record)
+        db.commit()
+        db.refresh(media_record)
+        att["media_id"] = str(media_record.id)
+        if inspection_id is not None:
+            att["inspection_id"] = str(inspection_id)
+        return media_record
+
+    @classmethod
     def _run_inspection_pipeline_for_chat_media(
         cls,
         db: Session,
@@ -594,51 +732,25 @@ class ChatService:
         Execute the full Inspection upload pipeline (Media DB -> YOLO/Video Detection -> Annotated media
         & violation snapshots in MinIO chat/ -> PaddleOCR + SiteIntelligence -> OCR JSON in MinIO chat/ + 5 Neon OCR tables).
         """
-        from app.models.inspections_media import Media
         from app.workers.image_tasks import run_single_media_pipeline
 
-        local_path = storage_service.get_absolute_path(att_path)
-        if not local_path.exists():
-            return None
-
-        # Ensure raw file is also stored under chat/ in MinIO
-        minio_key = storage_service._to_minio_key(att_path)
-        detected_media_type, mime_type = storage_service.validate_file_metadata(local_path.name)
-        effective_type = media_type or detected_media_type
-        storage_service.upload_local_file(local_path, att_path, content_type=mime_type)
-
         chat_inspection = cls._get_or_create_chat_inspection(db, session_obj, user)
-        if chat_inspection is None:
+        media_record = cls._ensure_chat_media_record(
+            db,
+            session_obj,
+            user,
+            att,
+            att_path,
+            att_name,
+            inspection_id=chat_inspection.id if chat_inspection is not None else None,
+            site_id=chat_inspection.site_id if chat_inspection is not None else session_obj.site_id,
+            media_type=media_type,
+        )
+        if media_record is None or chat_inspection is None:
             return None
 
-        file_size = local_path.stat().st_size
-        media_record = Media(
-            inspection_id=chat_inspection.id,
-            site_id=chat_inspection.site_id,
-            type=effective_type,
-            path=att_path,
-            filename=att_name,
-            mime_type=mime_type,
-            file_size_bytes=file_size,
-            metadata_json={
-                "storage_backend": "minio" if storage_service._get_minio_client() else "local",
-                "minio_bucket": storage_service.minio_bucket,
-                "minio_object_key": minio_key,
-                "original_filename": att_name,
-                "source": "intelligence_chat",
-                "chat_session_id": str(session_obj.id),
-            },
-            is_annotated=False,
-        )
-        db.add(media_record)
-        db.commit()
-        db.refresh(media_record)
-
-        # Bind media_id immediately after commit so chat_messages.attached_media_id
-        # persists even if a downstream CV/OCR stage encounters an error.
-        att["media_id"] = str(media_record.id)
-        att["inspection_id"] = str(chat_inspection.id)
-
+        local_path = storage_service.get_absolute_path(att_path)
+        effective_type = media_record.type
         pipeline_res = run_single_media_pipeline(db, media_record.id, user)
         db.refresh(media_record)
         det_sum = pipeline_res.get("detection_summary", {})
@@ -799,7 +911,59 @@ class ChatService:
 
         # Multimodal media analysis workflow (CV + Policy Reasoning)
         violation_snapshots_meta: List[Dict[str, Any]] = []
+        turn_chat_media_ids: List[uuid.UUID] = []
         if has_attachment:
+            # Pre-register/link Media rows & commit initial ChatMessage turn before CV runs
+            # so Detection rows always receive message_id + user_id at insert time.
+            pre_insp = cls._get_or_create_chat_inspection(db, session_obj, user)
+            for att in attachments_meta:
+                att_path_pre = att.get("storage_path") or att.get("path")
+                if att_path_pre:
+                    ensured_pre = cls._ensure_chat_media_record(
+                        db,
+                        session_obj,
+                        user,
+                        att,
+                        att_path_pre,
+                        att.get("name") or os.path.basename(att_path_pre),
+                        inspection_id=pre_insp.id if pre_insp is not None else None,
+                        site_id=session_obj.site_id or (pre_insp.site_id if pre_insp is not None else None),
+                    )
+                    if ensured_pre is not None:
+                        if ensured_pre.id not in turn_chat_media_ids:
+                            turn_chat_media_ids.append(ensured_pre.id)
+                        if resolved_media_uuid is None:
+                            resolved_media_uuid = ensured_pre.id
+            if resolved_media_uuid is None and payload.attached_media_ids:
+                resolved_media_uuid = payload.attached_media_ids[0]
+            if resolved_media_uuid is not None:
+                user_msg_resp.attached_media_id = resolved_media_uuid
+                if resolved_media_uuid not in turn_chat_media_ids:
+                    turn_chat_media_ids.append(resolved_media_uuid)
+
+            pre_turn = ChatMessage(
+                id=turn_id,
+                session_id=session_id,
+                user_id=user.id,
+                site_id=session_obj.site_id,
+                user_message=user_prompt_text,
+                assistant_response=None,
+                route=route,
+                started_at=turn_started_dt,
+                attached_media_id=resolved_media_uuid,
+            )
+            db.add(pre_turn)
+            db.flush()
+            if turn_chat_media_ids:
+                from app.models.inspections_media import Media as _PreMedia
+
+                for _m in db.query(_PreMedia).filter(_PreMedia.id.in_(turn_chat_media_ids)).all():
+                    if _m.source == "chat_messages" or (_m.path or "").startswith("chat/"):
+                        _m.source = "chat_messages"
+                        _m.chat_message_id = pre_turn.id
+                        if _m.uploaded_by is None:
+                            _m.uploaded_by = user.id
+            db.commit()
             types_found = {a.get("type", "file").lower() for a in attachments_meta}
             if not types_found and payload.attached_media_id:
                 types_found.add("image")
@@ -1290,71 +1454,43 @@ class ChatService:
                     except Exception as pdf_err:
                         logger.warning(f"Error running ingestion and retrieval on chat PDF attachment: {pdf_err}")
 
-            if resolved_media_uuid is None and attachments_meta:
+            if attachments_meta:
+                # Ensure EVERY uploaded chat attachment (photos, videos, PDFs, sheets) has its own Media row (source='chat_messages')
+                chat_insp_fallback = None
                 for att in attachments_meta:
+                    mid_val: Optional[uuid.UUID] = None
                     if att.get("media_id"):
                         try:
-                            resolved_media_uuid = uuid.UUID(str(att["media_id"]))
-                            break
+                            mid_val = uuid.UUID(str(att["media_id"]))
                         except (ValueError, TypeError):
-                            pass
-            if resolved_media_uuid is None and attachments_meta:
-                # Register non-CV attachments (PDF/Excel/fallback media) in Media so chat_messages.attached_media_id is populated
-                for att in attachments_meta:
+                            mid_val = None
                     att_path = att.get("storage_path") or att.get("path")
-                    if not att_path:
-                        continue
-                    try:
-                        from app.models.inspections_media import Media
+                    if mid_val is None and att_path:
+                        try:
+                            if chat_insp_fallback is None:
+                                chat_insp_fallback = cls._get_or_create_chat_inspection(db, session_obj, user)
+                            ensured = cls._ensure_chat_media_record(
+                                db,
+                                session_obj,
+                                user,
+                                att,
+                                att_path,
+                                att.get("name") or os.path.basename(att_path),
+                                inspection_id=chat_insp_fallback.id if chat_insp_fallback is not None else None,
+                                site_id=session_obj.site_id or (chat_insp_fallback.site_id if chat_insp_fallback is not None else None),
+                            )
+                            if ensured is not None:
+                                mid_val = ensured.id
+                        except Exception:
+                            db.rollback()
+                    if mid_val is not None:
+                        if mid_val not in turn_chat_media_ids:
+                            turn_chat_media_ids.append(mid_val)
+                        if resolved_media_uuid is None:
+                            resolved_media_uuid = mid_val
 
-                        local_att_path = storage.get_absolute_path(att_path)
-                        if not local_att_path.exists():
-                            continue
-                        chat_insp = cls._get_or_create_chat_inspection(db, session_obj, user)
-                        if chat_insp is None:
-                            continue
-                        existing_media = (
-                            db.query(Media)
-                            .filter(Media.inspection_id == chat_insp.id, Media.path == att_path)
-                            .first()
-                        )
-                        if existing_media is not None:
-                            att["media_id"] = str(existing_media.id)
-                            att["inspection_id"] = str(chat_insp.id)
-                            resolved_media_uuid = existing_media.id
-                            break
-                        det_mtype, det_mime = storage_service.validate_file_metadata(local_att_path.name)
-                        ext_low = local_att_path.suffix.lower()
-                        eff_mtype = (
-                            "image" if ext_low in (".jpg", ".jpeg", ".png", ".webp", ".bmp")
-                            else ("video" if ext_low in (".mp4", ".mov", ".avi", ".webm", ".mkv")
-                                  else (det_mtype or "document"))
-                        )
-                        media_rec = Media(
-                            inspection_id=chat_insp.id,
-                            site_id=chat_insp.site_id,
-                            type=eff_mtype,
-                            path=att_path,
-                            filename=att.get("name") or local_att_path.name,
-                            mime_type=att.get("mime_type") or det_mime,
-                            file_size_bytes=local_att_path.stat().st_size,
-                            metadata_json={
-                                "source": "intelligence_chat",
-                                "chat_session_id": str(session_id),
-                                "attachment_id": att.get("id"),
-                            },
-                            is_annotated=False,
-                        )
-                        db.add(media_rec)
-                        db.commit()
-                        db.refresh(media_rec)
-                        att["media_id"] = str(media_rec.id)
-                        att["inspection_id"] = str(chat_insp.id)
-                        resolved_media_uuid = media_rec.id
-                        break
-                    except Exception:
-                        db.rollback()
-                        continue
+            if resolved_media_uuid is None and payload.attached_media_ids:
+                resolved_media_uuid = payload.attached_media_ids[0]
 
             if attachments_meta:
                 user_msg_resp.attachment_metadata = attachments_meta
@@ -1806,7 +1942,11 @@ class ChatService:
             )
         )
         conf_score = 0.94 if rag_used else 0.91
-        prior_count = db.query(ChatMessage).filter(ChatMessage.session_id == session_id).count()
+        prior_count = (
+            db.query(ChatMessage)
+            .filter(ChatMessage.session_id == session_id, ChatMessage.id != turn_id)
+            .count()
+        )
         db_session = db.query(ChatSession).filter(ChatSession.id == session_id).first()
         eff_site_id = db_session.site_id if db_session else None
 
@@ -1852,26 +1992,67 @@ class ChatService:
         from agentic.guardrails import validate_output_guardrail
         _, _, assistant_content = validate_output_guardrail(assistant_content)
 
-        turn_msg = ChatMessage(
-            id=turn_id,
-            session_id=session_id,
-            user_id=user.id,
-            site_id=eff_site_id,
-            user_message=user_prompt_text,
-            assistant_response=assistant_content,
-            memory_used=mem_used,
-            memory_type=mem_type,
-            rag_used=rag_used,
-            confidence_score=conf_score,
-            intent_label=intent_label,
-            risk_level=risk,
-            risk_score={"high": 0.9, "medium": 0.5, "low": 0.1}.get(risk),
-            safety_action=safety_action,
-            started_at=turn_started_dt,
-            attached_media_id=resolved_media_uuid,
-            citations=citations,
-        )
-        db.add(turn_msg)
+        turn_msg = db.query(ChatMessage).filter(ChatMessage.id == turn_id).first()
+        if turn_msg is None:
+            turn_msg = ChatMessage(
+                id=turn_id,
+                session_id=session_id,
+                user_id=user.id,
+                site_id=eff_site_id,
+                user_message=user_prompt_text,
+                assistant_response=assistant_content,
+                memory_used=mem_used,
+                memory_type=mem_type,
+                rag_used=rag_used,
+                confidence_score=conf_score,
+                intent_label=intent_label,
+                risk_level=risk,
+                risk_score={"high": 0.9, "medium": 0.5, "low": 0.1}.get(risk),
+                safety_action=safety_action,
+                started_at=turn_started_dt,
+                attached_media_id=resolved_media_uuid,
+                citations=citations,
+            )
+            db.add(turn_msg)
+        else:
+            turn_msg.site_id = eff_site_id
+            turn_msg.user_message = user_prompt_text
+            turn_msg.assistant_response = assistant_content
+            turn_msg.memory_used = mem_used
+            turn_msg.memory_type = mem_type
+            turn_msg.rag_used = rag_used
+            turn_msg.confidence_score = conf_score
+            turn_msg.intent_label = intent_label
+            turn_msg.risk_level = risk
+            turn_msg.risk_score = {"high": 0.9, "medium": 0.5, "low": 0.1}.get(risk)
+            turn_msg.safety_action = safety_action
+            turn_msg.attached_media_id = resolved_media_uuid
+            turn_msg.citations = citations
+        db.flush()
+
+        # Bind media.chat_message_id FK for every file uploaded/attached in this turn
+        chat_media_to_link: List[uuid.UUID] = list(turn_chat_media_ids)
+        for cand_mid in [resolved_media_uuid, *(payload.attached_media_ids or [])]:
+            if cand_mid and cand_mid not in chat_media_to_link:
+                chat_media_to_link.append(cand_mid)
+        if chat_media_to_link:
+            from app.models.computer_vision import Detection
+            from app.models.inspections_media import Media
+
+            linked_rows = db.query(Media).filter(Media.id.in_(chat_media_to_link)).all()
+            for med_row in linked_rows:
+                if med_row.source == "chat_messages" or (med_row.path or "").startswith("chat/"):
+                    med_row.source = "chat_messages"
+                    med_row.chat_message_id = turn_msg.id
+                    if med_row.uploaded_by is None:
+                        med_row.uploaded_by = user.id
+
+            linked_dets = db.query(Detection).filter(Detection.media_id.in_(chat_media_to_link)).all()
+            for det_row in linked_dets:
+                if det_row.message_id is None:
+                    det_row.message_id = turn_msg.id
+                if det_row.user_id is None:
+                    det_row.user_id = user.id
 
         # 4. Record agent run audit + child tool calls
         tools_called_audit = []
@@ -2004,8 +2185,10 @@ class ChatService:
 
         db.flush()
 
-        # Sync current session summary via TOON & 5-session batches into chat_analysis
-        if db_session and prior_count >= 1:
+        from app.services.chat_summary_service import ChatSummaryService
+
+        # Sync current session summary via TOON (including detection summaries) & 5-session batches into chat_analysis
+        if db_session and (prior_count >= 1 or bool(chat_media_to_link)):
             try:
                 from agentic.toon import summarize_session_with_toon
 
@@ -2016,24 +2199,17 @@ class ChatService:
                     .all()
                 )
                 if all_turns:
-                    toon_res = summarize_session_with_toon(
-                        [
-                            {
-                                "user_message": m.user_message,
-                                "assistant_response": m.assistant_response,
-                                "route": m.route,
-                                "risk_level": m.risk_level,
-                            }
-                            for m in all_turns
-                        ],
-                        session_title=db_session.title,
-                    )
-                    if toon_res.get("summary") and not db_session.summary:
-                        db_session.summary = str(toon_res["summary"])
+                    turn_dicts = ChatSummaryService.build_turn_dicts_with_detections(db, all_turns)
+                    has_det_summary = any(t.get("detection_summary") for t in turn_dicts)
+                    if prior_count >= 1 or has_det_summary:
+                        toon_res = summarize_session_with_toon(
+                            turn_dicts,
+                            session_title=db_session.title,
+                        )
+                        if toon_res.get("summary"):
+                            db_session.summary = str(toon_res["summary"])
             except Exception:
                 pass
-
-        from app.services.chat_summary_service import ChatSummaryService
 
         ChatSummaryService.sync_user_chat_analysis_batches(db, user.id)
 

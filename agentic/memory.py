@@ -14,7 +14,11 @@ from typing import Any, Dict, List, Optional, Tuple
 import psycopg2
 from psycopg2.extras import RealDictCursor
 
-from agentic.toon import summarize_session_with_toon
+from agentic.toon import (
+    ensure_long_term_summary_prefix,
+    ensure_short_term_summary_prefix,
+    summarize_session_with_toon,
+)
 from agentic.tools.query_database import get_db_url
 
 _FOLLOWUP_STARTERS = (
@@ -590,10 +594,27 @@ class ConversationMemory:
             if not summary_txt:
                 cur.execute(
                     """
-                    SELECT user_message, assistant_response, route, risk_level
-                    FROM public.chat_messages
-                    WHERE session_id::text = %s
-                    ORDER BY started_at ASC, serial_no ASC
+                    SELECT cm.user_message,
+                           cm.assistant_response,
+                           cm.route,
+                           cm.risk_level,
+                           COALESCE(
+                               (
+                                   SELECT MAX(d.summary)
+                                   FROM public.detections d
+                                   WHERE d.message_id = cm.chat_message_id
+                                      OR (cm.attached_media_id IS NOT NULL AND d.media_id = cm.attached_media_id)
+                               ),
+                               (
+                                   SELECT m.metadata->>'detection_summary_text'
+                                   FROM public.media m
+                                   WHERE m.media_id = cm.attached_media_id
+                                   LIMIT 1
+                               )
+                           ) AS detection_summary
+                    FROM public.chat_messages cm
+                    WHERE cm.session_id::text = %s
+                    ORDER BY cm.started_at ASC, cm.serial_no ASC
                     LIMIT 20;
                     """,
                     (str(prev_row["id"]),),
@@ -610,7 +631,7 @@ class ConversationMemory:
             return {
                 "session_id": str(prev_row["id"]),
                 "title": str(prev_row.get("title") or "Previous Session"),
-                "summary": summary_txt,
+                "summary": ensure_short_term_summary_prefix(summary_txt),
             }
         except Exception:
             return None
@@ -670,10 +691,11 @@ class ConversationMemory:
         long_term_rows = self.get_user_long_term_memory(user_id)
         long_term_lines: List[str] = []
         for row in reversed(long_term_rows):
-            summary_body = " ".join(str(row.get("user_summary") or "").split())[:500]
+            summary_body = " ".join(str(row.get("user_summary") or "").split())
             if summary_body:
+                normalized_long_term = ensure_long_term_summary_prefix(summary_body)[:520]
                 batch_no = row.get("batch_index") or 1
-                long_term_lines.append(f"- Batch {batch_no} summary: {summary_body}")
+                long_term_lines.append(f"- Batch {batch_no} summary: {normalized_long_term}")
         long_term_block = ""
         if long_term_lines:
             long_term_block = (
@@ -689,9 +711,10 @@ class ConversationMemory:
         if not history:
             prior_session_info = self.get_previous_session_summary(user_id, session_id)
             if prior_session_info:
+                normalized_prior = ensure_short_term_summary_prefix(prior_session_info["summary"])[:480]
                 short_term_parts.append(
                     f"- Previous session summary ({prior_session_info['title']}): "
-                    f"{prior_session_info['summary'][:450]}"
+                    f"{normalized_prior}"
                 )
         else:
             turns = self._history_to_turns(history)
@@ -700,7 +723,9 @@ class ConversationMemory:
                 toon_summary_text = str(toon_res.get("summary") or "").strip() or None
                 toon_payload = str(toon_res.get("toon") or "").strip()
                 if toon_summary_text:
-                    short_term_parts.append(f"- Current session summary (TOON): {toon_summary_text[:450]}")
+                    normalized_short = ensure_short_term_summary_prefix(toon_summary_text)[:480]
+                    toon_summary_text = normalized_short
+                    short_term_parts.append(f"- Current session summary (TOON): {normalized_short}")
                 elif toon_payload:
                     short_term_parts.append(f"- Current session TOON context:\n{toon_payload[:500]}")
 

@@ -58,6 +58,8 @@ class MediaService:
         return MediaResponse(
             id=media.id,
             inspection_id=media.inspection_id,
+            chat_message_id=getattr(media, "chat_message_id", None),
+            source=getattr(media, "source", None) or "inspections",
             site_id=site_val,
             uploaded_by=media.uploaded_by,
             type=media.type,
@@ -209,10 +211,12 @@ class MediaService:
         # 4. Save Media + Job in ONE database commit when enqueue_async=True (returns <2s)
         media_id = uuid.uuid4()
         now_utc = datetime.now(timezone.utc)
+        saved_file["metadata"]["source"] = "inspections"
         media = Media(
             id=media_id,
             inspection_id=inspection_id,
             site_id=inspection.site_id,
+            source="inspections",
             type=saved_file["media_type"],
             path=saved_file["relative_path"],
             filename=saved_file["filename"],
@@ -463,10 +467,12 @@ class MediaService:
                 ):
                     batch_seen_hashes[file_sha256] = (str(media_id), str(saved_file["filename"] or media_id))
 
+                saved_file["metadata"]["source"] = "inspections"
                 media = Media(
                     id=media_id,
                     inspection_id=inspection_id,
                     site_id=site_id,
+                    source="inspections",
                     type=saved_file["media_type"],
                     path=saved_file["relative_path"],
                     filename=saved_file["filename"],
@@ -579,7 +585,9 @@ class MediaService:
         if target_site_id is not None:
             verify_site_access(target_site_id, current_user, db)
             return target_site_id
-        if (current_user.role or "").lower() not in ("admin", "manager", "supervisor"):
+        if media.uploaded_by == current_user.id:
+            return None
+        if (current_user.role or "").lower() not in ("admin", "manager", "supervisor", "super_admin"):
             raise ForbiddenError(
                 message="Access denied: you are not authorized to access this media record.",
                 detail={"media_id": str(media.id), "user_id": str(current_user.id)},
@@ -721,16 +729,19 @@ class MediaService:
             query = query.filter(or_(Media.site_id == site_id, Inspection.site_id == site_id))
         else:
             user_role = (current_user.role or "").lower()
-            if user_role not in ("admin", "manager", "supervisor"):
+            if user_role not in ("admin", "manager", "supervisor", "super_admin"):
                 allowed_site_ids = get_accessible_site_ids(db, current_user) or []
+                own_chat_media = (Media.source == "chat_messages") & (Media.uploaded_by == current_user.id)
                 if not allowed_site_ids:
-                    return [], 0
-                query = query.filter(
-                    or_(
-                        Media.site_id.in_(allowed_site_ids),
-                        Inspection.site_id.in_(allowed_site_ids),
+                    query = query.filter(own_chat_media)
+                else:
+                    query = query.filter(
+                        or_(
+                            Media.site_id.in_(allowed_site_ids),
+                            Inspection.site_id.in_(allowed_site_ids),
+                            own_chat_media,
+                        )
                     )
-                )
 
         if inspection_id is not None:
             query = query.filter(Media.inspection_id == inspection_id)

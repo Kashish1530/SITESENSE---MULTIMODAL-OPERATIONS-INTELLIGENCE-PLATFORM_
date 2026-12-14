@@ -161,6 +161,14 @@ class Media(Base):
         index=True,
         doc="Media type: image | video | doc",
     )
+    source: Mapped[str] = mapped_column(
+        String(50),
+        default="inspections",
+        server_default="inspections",
+        nullable=False,
+        index=True,
+        doc="Upload origin: inspections | chat_messages",
+    )
     mime_type: Mapped[Optional[str]] = mapped_column(
         String(100), nullable=True, default="image/jpeg", doc="MIME type"
     )
@@ -181,11 +189,18 @@ class Media(Base):
         doc="Upload timestamp in UTC",
     )
     # Foreign keys at end of table
-    inspection_id: Mapped[uuid.UUID] = mapped_column(
+    inspection_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("inspections.inspection_id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
         index=True,
+    )
+    chat_message_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("chat_messages.chat_message_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        doc="Originating chat_messages turn UUID when uploaded via chat",
     )
     site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         Uuid(as_uuid=True),
@@ -218,6 +233,14 @@ class Media(Base):
             kwargs["file_size_bytes"] = kwargs.pop("file_size")
         if "metadata" in kwargs and "metadata_json" not in kwargs:
             kwargs["metadata_json"] = kwargs.pop("metadata")
+        if "source" not in kwargs or not kwargs.get("source"):
+            meta_obj = kwargs.get("metadata_json") if isinstance(kwargs.get("metadata_json"), dict) else {}
+            meta_src = str(meta_obj.get("source") or "").strip().lower()
+            path_str = str(kwargs.get("path") or "").replace("\\", "/").lower()
+            if kwargs.get("chat_message_id") is not None or meta_src in ("chat_messages", "intelligence_chat") or path_str.startswith("chat/"):
+                kwargs["source"] = "chat_messages"
+            else:
+                kwargs["source"] = "inspections"
         self._transient_annotated_path = kwargs.pop("annotated_path", None)
         self._transient_is_annotated = kwargs.pop("is_annotated", None)
         self._transient_quality_flag = kwargs.pop("quality_flag", None)
@@ -305,7 +328,10 @@ class Media(Base):
         self.metadata_json = meta
 
     # Relationships
-    inspection: Mapped["Inspection"] = relationship("Inspection", back_populates="media_items")
+    inspection: Mapped[Optional["Inspection"]] = relationship("Inspection", back_populates="media_items")
+    chat_message: Mapped[Optional["ChatMessage"]] = relationship(
+        "ChatMessage", foreign_keys=[chat_message_id]
+    )
     site: Mapped[Optional["Site"]] = relationship(
         "Site", back_populates="media_items", foreign_keys=[site_id]
     )

@@ -266,3 +266,142 @@ def test_chat_message_persists_attached_media_id_on_pipeline_error_and_list(tmp_
         assert msg_b is not None
         assert msg_b.attached_media_id is not None
         assert resp_att.user_message.attached_media_id == msg_b.attached_media_id
+        linked_b = db.query(Media).filter(Media.id == msg_b.attached_media_id).first()
+        assert linked_b is not None
+        assert linked_b.source == "chat_messages"
+        assert linked_b.chat_message_id == msg_b.id
+        assert linked_b.uploaded_by == usr.id
+
+
+def test_multiple_chat_uploads_create_distinct_media_rows_and_link_foreign_keys(tmp_path, monkeypatch):
+    from io import BytesIO
+    import uuid
+    from fastapi.testclient import TestClient
+    from PIL import Image
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+    from app.db.session import get_db
+    from app.services.login_rate_limiter import LoginRateLimiter, get_login_rate_limiter
+    from app.core.security import hash_password
+    from app.db.base import Base
+    from app.main import create_application
+    from app.models.agent_review import ChatMessage, ChatSession
+    from app.models.inspections_media import Media
+    from app.models.users_sites import User
+    from app.services.storage_service import storage_service
+
+    monkeypatch.setattr(storage_service, "base_dir", tmp_path)
+
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    Base.metadata.create_all(bind=engine)
+
+    with TestingSessionLocal() as db:
+        user = User(
+            first_name="Multi",
+            last_name="Uploader",
+            email="multi.media@example.com",
+            role="reviewer",
+            password_hash=hash_password("MultiMedia123"),
+            is_active=True,
+        )
+        db.add(user)
+        db.flush()
+        sess = ChatSession(title="Multi Photo Session", user_id=user.id)
+        db.add(sess)
+        db.commit()
+        sess_id = str(sess.id)
+        uid = user.id
+
+    app = create_application()
+
+    def override_get_db():
+        db = TestingSessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    limiter = LoginRateLimiter(
+        None,
+        max_ip_attempts=1000,
+        max_account_attempts=1000,
+        window_seconds=60,
+        allow_dev_fallback=True,
+    )
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_login_rate_limiter] = lambda: limiter
+
+    def _png_bytes(color):
+        buf = BytesIO()
+        Image.new("RGB", (48, 48), color=color).save(buf, format="PNG")
+        return buf.getvalue()
+
+    with TestClient(app) as client:
+        token = client.post(
+            "/api/v1/auth/login",
+            json={"identifier": "multi.media@example.com", "password": "MultiMedia123"},
+        ).json()["access_token"]
+        headers = {"Authorization": f"Bearer {token}"}
+
+        up1 = client.post(
+            "/api/v1/chat/upload-attachment",
+            headers=headers,
+            data={"session_id": sess_id},
+            files={"file": ("bay1.png", _png_bytes((200, 40, 40)), "image/png")},
+        )
+        up2 = client.post(
+            "/api/v1/chat/upload-attachment",
+            headers=headers,
+            data={"session_id": sess_id},
+            files={"file": ("bay2.png", _png_bytes((40, 200, 40)), "image/png")},
+        )
+        assert up1.status_code == 201, up1.text
+        assert up2.status_code == 201, up2.text
+        m1_id = uuid.UUID(up1.json()["id"])
+        m2_id = uuid.UUID(up2.json()["id"])
+        assert m1_id != m2_id
+
+        with TestingSessionLocal() as db:
+            rows = db.query(Media).filter(Media.id.in_([m1_id, m2_id])).all()
+            assert len(rows) == 2
+            assert all(r.source == "chat_messages" for r in rows)
+            assert all(r.uploaded_by == uid for r in rows)
+            assert all((r.metadata_json or {}).get("minio_object_key") for r in rows)
+
+        msg_resp = client.post(
+            f"/api/v1/chat/sessions/{sess_id}/messages",
+            headers=headers,
+            json={
+                "content": "Check both uploaded bays",
+                "attached_media_id": str(m1_id),
+                "attachments": [
+                    {"id": str(m1_id), "name": "bay1.png", "type": "image"},
+                    {"id": str(m2_id), "name": "bay2.png", "type": "image"},
+                ],
+            },
+        )
+        assert msg_resp.status_code == 201, msg_resp.text
+        assert msg_resp.json()["user_message"]["attached_media_id"] == str(m1_id)
+
+        with TestingSessionLocal() as db:
+            turn = db.query(ChatMessage).filter(ChatMessage.user_message == "Check both uploaded bays").first()
+            assert turn is not None
+            assert turn.attached_media_id == m1_id
+            linked_rows = db.query(Media).filter(Media.id.in_([m1_id, m2_id])).all()
+            assert len(linked_rows) == 2
+            assert all(r.chat_message_id == turn.id for r in linked_rows)
+            assert all(r.source == "chat_messages" for r in linked_rows)
+
+        hist_resp = client.get(f"/api/v1/chat/sessions/{sess_id}/messages", headers=headers)
+        assert hist_resp.status_code == 200
+        user_hist = [m for m in hist_resp.json()["items"] if m["role"] == "user"]
+        assert user_hist
+        assert user_hist[0]["attached_media_id"] == str(m1_id)
+        assert len(user_hist[0]["attachment_metadata"]) == 2
+        assert {a["id"] for a in user_hist[0]["attachment_metadata"]} == {str(m1_id), str(m2_id)}

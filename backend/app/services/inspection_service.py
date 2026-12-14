@@ -171,15 +171,25 @@ class InspectionService:
         # 2. Fetch Detections
         detections: List[DetectionItem] = []
         if media_ids:
-            det_records = db.query(Detection).filter(Detection.media_id.in_(media_ids)).all()
+            det_records = (
+                db.query(Detection)
+                .filter(Detection.media_id.in_(media_ids))
+                .order_by(Detection.serial_no.asc(), Detection.created_at.asc())
+                .all()
+            )
             detections = [
                 DetectionItem(
                     id=d.id,
                     media_id=d.media_id,
+                    site_id=d.site_id,
+                    message_id=d.message_id,
+                    user_id=d.user_id,
                     class_name=d.class_name,
+                    bbox=d.bounding_box,
                     confidence=d.confidence,
                     zone=d.zone,
                     frame_no=d.frame_no,
+                    summary=d.summary,
                 )
                 for d in det_records
             ]

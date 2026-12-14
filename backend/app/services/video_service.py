@@ -404,11 +404,15 @@ class VideoService:
                                 if z_meta["polygon"].contains(g_pt):
                                     matched_zone_name = z_meta["name"]
                                     break
+                            bbox_coords = [round(float(v), 2) for v in (trk_obj.get("bbox") or [])]
                             det_rec = Detection(
                                 media_id=media.id,
                                 site_id=media.site_id or inspection.site_id,
+                                message_id=getattr(media, "chat_message_id", None),
+                                user_id=media.uploaded_by or (inspection.user_id if inspection else (current_user.id if current_user else None)),
                                 class_name=cname,
                                 confidence=trk_obj["confidence"],
+                                bounding_box=bbox_coords,
                                 zone=matched_zone_name,
                                 frame_no=frame_idx,
                                 track_id=tid,
@@ -416,7 +420,7 @@ class VideoService:
                                 metadata_json={
                                     "source": "video_tracking",
                                     "class_id": trk_obj.get("class_id"),
-                                    "bbox": [round(float(v), 2) for v in (trk_obj.get("bbox") or [])],
+                                    "bbox": bbox_coords,
                                     "timestamp_sec": round(float(timestamp), 2),
                                     "zone_matched": matched_zone_name,
                                 },
@@ -708,15 +712,26 @@ class VideoService:
                 commit=False,
             )
 
+        video_single_summary = DetectionService.build_detection_summary(
+            persisted_video_detections,
+            obstacle_classification=video_cls_summary,
+            violations_count=len(violations_list),
+            is_video=True,
+            frames_processed=frame_idx,
+            tracks_count=len(all_tracks_history),
+        )
+
         meta = dict(media.metadata_json) if isinstance(media.metadata_json, dict) else {}
         meta["evidence_snapshots"] = [s["relative_path"] for s in evidence_snapshots]
         meta["ocr_report_ids"] = [r["report_id"] for r in ocr_reports if r.get("report_id")]
+        meta["detection_summary_text"] = video_single_summary
         meta["detection_json_path"] = detection_json_path
         meta["classification_json_path"] = classification_json_path
         meta["obstacle_classification"] = video_cls_summary
         media.metadata_json = meta
 
         for det_rec in persisted_video_detections:
+            det_rec.summary = video_single_summary
             det_meta = dict(det_rec.metadata_json) if isinstance(det_rec.metadata_json, dict) else {}
             if detection_json_path:
                 det_meta["detection_json_path"] = detection_json_path

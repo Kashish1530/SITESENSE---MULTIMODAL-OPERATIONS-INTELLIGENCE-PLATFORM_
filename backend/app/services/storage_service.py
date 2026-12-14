@@ -655,6 +655,7 @@ class StorageService:
             )
 
         minio_key = f"chat/{sess_folder}/{unique_filename}"
+        minio_synced = False
         if getattr(settings, "STORAGE_BACKEND", "local").lower() == "minio":
             try:
                 self._run_minio_op(
@@ -665,6 +666,7 @@ class StorageService:
                         content_type=mime_type,
                     )
                 )
+                minio_synced = True
             except Exception as exc:
                 logger.warning(f"Failed to sync chat attachment '{minio_key}' to MinIO: {exc}")
 
@@ -709,6 +711,8 @@ class StorageService:
             "file_size_bytes": total_size,
             "path": relative_path,
             "minio_key": minio_key,
+            "minio_bucket": self.minio_bucket,
+            "storage_backend": "minio" if minio_synced else "local",
             "sha256": sha256_hex,
         }
 

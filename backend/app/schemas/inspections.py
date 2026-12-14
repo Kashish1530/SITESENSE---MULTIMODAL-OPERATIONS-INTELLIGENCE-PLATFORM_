@@ -13,6 +13,9 @@ class DetectionItem(BaseModel):
     confidence: float
     zone: Optional[str] = None
     frame_no: Optional[int] = None
+    message_id: Optional[uuid.UUID] = None
+    user_id: Optional[uuid.UUID] = None
+    summary: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -31,7 +34,7 @@ class ExtractionItem(BaseModel):
 
 class MediaItem(BaseModel):
     id: uuid.UUID
-    inspection_id: uuid.UUID
+    inspection_id: Optional[uuid.UUID] = None
     type: str
     path: str
     filename: Optional[str] = None
@@ -47,7 +50,7 @@ class MediaItem(BaseModel):
 
 class FindingItem(BaseModel):
     id: uuid.UUID
-    inspection_id: uuid.UUID
+    inspection_id: Optional[uuid.UUID] = None
     site_id: Optional[uuid.UUID] = None
     rule_id: uuid.UUID
     rule_name: Optional[str] = None

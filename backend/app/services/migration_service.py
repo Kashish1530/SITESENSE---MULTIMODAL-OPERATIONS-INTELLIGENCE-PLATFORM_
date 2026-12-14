@@ -502,7 +502,7 @@ class MultiSiteMigrationService:
                     SET site_id = d.site_id
                     FROM detections d
                     WHERE r.item_type = 'detection'
-                      AND r.item_id = d.id
+                      AND r.item_id = d.detection_id
                       AND r.site_id IS NULL
                       AND d.site_id IS NOT NULL
                     """
@@ -510,7 +510,7 @@ class MultiSiteMigrationService:
                     else """
                     UPDATE reviews
                     SET site_id = (
-                        SELECT d.site_id FROM detections d WHERE d.id = reviews.item_id
+                        SELECT d.site_id FROM detections d WHERE d.detection_id = reviews.item_id
                     )
                     WHERE item_type = 'detection' AND site_id IS NULL
                     """

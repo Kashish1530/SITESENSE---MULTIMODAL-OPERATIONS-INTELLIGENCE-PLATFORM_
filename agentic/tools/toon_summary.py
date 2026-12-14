@@ -58,10 +58,27 @@ def _fetch_session_turns_pg(session_id: str, ctx: Any = None) -> Dict[str, Any]:
 
         cur.execute(
             """
-            SELECT user_message, assistant_response, route, risk_level
-            FROM public.chat_messages
-            WHERE session_id::text = %s
-            ORDER BY started_at ASC, serial_no ASC
+            SELECT cm.user_message,
+                   cm.assistant_response,
+                   cm.route,
+                   cm.risk_level,
+                   COALESCE(
+                       (
+                           SELECT MAX(d.summary)
+                           FROM public.detections d
+                           WHERE d.message_id = cm.chat_message_id
+                              OR (cm.attached_media_id IS NOT NULL AND d.media_id = cm.attached_media_id)
+                       ),
+                       (
+                           SELECT m.metadata->>'detection_summary_text'
+                           FROM public.media m
+                           WHERE m.media_id = cm.attached_media_id
+                           LIMIT 1
+                       )
+                   ) AS detection_summary
+            FROM public.chat_messages cm
+            WHERE cm.session_id::text = %s
+            ORDER BY cm.started_at ASC, cm.serial_no ASC
             LIMIT 40
             """,
             (str(session_id),),

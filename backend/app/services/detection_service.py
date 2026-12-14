@@ -2,7 +2,7 @@ import logging
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 import uuid
 from PIL import Image, ImageDraw, ImageFont
 from sqlalchemy.orm import Session
@@ -876,7 +876,10 @@ class DetectionService:
 
             # 5. Persist detections into `detections` table and classification into `obstacle_classifications` table
             created_items: List[DetectionItem] = []
+            created_records: List[Detection] = []
             class_counts: Dict[str, int] = {}
+            resolved_uploader_id = media.uploaded_by or (inspection.user_id if inspection else (current_user.id if current_user else None))
+            resolved_msg_id = getattr(media, "chat_message_id", None)
 
             for det in evaluated_dets:
                 cname = det["class_name"]
@@ -885,22 +888,29 @@ class DetectionService:
                 record = Detection(
                     media_id=media.id,
                     site_id=media.site_id or inspection.site_id,
+                    message_id=resolved_msg_id,
+                    user_id=resolved_uploader_id,
                     class_name=cname,
                     confidence=det["confidence"],
+                    bounding_box=det.get("bbox"),
                     zone=det["zone"],
+                    frame_no=int(det.get("frame_no", 0) or 0),
                     model_version="yolo11s_sitesense_best3",
                     metadata_json={"detection_json_path": detection_json_path} if detection_json_path else None,
                 )
                 db.add(record)
                 db.flush()
                 det["id"] = str(record.id)
+                created_records.append(record)
 
                 created_items.append(DetectionItem(
                     id=record.id,
                     media_id=record.media_id,
                     site_id=record.site_id,
+                    message_id=record.message_id,
+                    user_id=record.user_id,
                     class_name=record.class_name,
-                    bbox=det.get("bbox"),
+                    bbox=record.bounding_box or det.get("bbox"),
                     confidence=record.confidence,
                     zone=record.zone,
                     frame_no=record.frame_no,
@@ -966,8 +976,19 @@ class DetectionService:
             "gps": existing_meta.get("gps"),
         }
         violations_count = sum(1 for f in findings if f.status == "fail")
+        single_detection_summary = cls.build_detection_summary(
+            evaluated_dets,
+            obstacle_classification=obstacle_classification_out,
+            violations_count=violations_count,
+        )
+        for rec in created_records:
+            rec.summary = single_detection_summary
+        for item in created_items:
+            item.summary = single_detection_summary
+
         existing_meta["total_detections"] = len(created_items)
         existing_meta["violations_detected"] = violations_count
+        existing_meta["detection_summary_text"] = single_detection_summary
         existing_meta["detection_json_path"] = detection_json_path
         existing_meta["classification_json_path"] = classification_json_path
         existing_meta["obstacle_classification"] = obstacle_classification_out
@@ -997,6 +1018,7 @@ class DetectionService:
             "total_detections": len(created_items),
             "detections": created_items,
             "class_counts": class_counts,
+            "detection_summary_text": single_detection_summary,
             "violations_detected": violations_count,
             "annotated_media_url": annotated_url,
             "annotated_abs_path": annotated_abs_path,
@@ -1006,6 +1028,78 @@ class DetectionService:
             "classification_json_path": classification_json_path,
             "media_metadata": media_provenance,
         }
+
+    @staticmethod
+    def build_detection_summary(
+        detections: Sequence[Any],
+        *,
+        obstacle_classification: Optional[Dict[str, Any]] = None,
+        violations_count: Optional[int] = None,
+        is_video: bool = False,
+        frames_processed: Optional[int] = None,
+        tracks_count: Optional[int] = None,
+    ) -> str:
+        """Build one consolidated human-readable summary across all detections for a media item."""
+        stats: Dict[str, Dict[str, Any]] = {}
+        zones: List[str] = []
+        seen_zones: set[str] = set()
+        total = 0
+
+        for det in detections or []:
+            total += 1
+            if isinstance(det, dict):
+                cname = str(det.get("class_name") or "object")
+                conf = float(det.get("confidence") or 0.0)
+                zone = str(det.get("zone") or "").strip()
+            else:
+                cname = str(getattr(det, "class_name", None) or "object")
+                conf = float(getattr(det, "confidence", None) or 0.0)
+                zone = str(getattr(det, "zone", None) or "").strip()
+            entry = stats.setdefault(cname, {"count": 0, "min_c": conf, "max_c": conf})
+            entry["count"] += 1
+            entry["min_c"] = min(entry["min_c"], conf)
+            entry["max_c"] = max(entry["max_c"], conf)
+            if zone and zone not in seen_zones:
+                seen_zones.add(zone)
+                zones.append(zone)
+
+        subject = "video frames" if is_video else "image"
+        if total == 0:
+            base = f"No safety objects detected in {subject}"
+        else:
+            breakdown = ", ".join(
+                (
+                    f"{info['count']} {cname.replace('_', ' ')} "
+                    f"(conf {info['min_c']:.2f})"
+                    if round(info["min_c"], 2) == round(info["max_c"], 2)
+                    else f"{info['count']} {cname.replace('_', ' ')} (conf {info['min_c']:.2f}-{info['max_c']:.2f})"
+                )
+                for cname, info in sorted(stats.items(), key=lambda kv: (-kv[1]["count"], kv[0]))
+            )
+            obj_word = "object" if total == 1 else "objects"
+            base = f"Detected {total} {obj_word} ({breakdown})"
+            if zones:
+                base += f" in {', '.join(zones)}"
+
+        extras: List[str] = []
+        if is_video and (frames_processed or tracks_count):
+            v_bits = []
+            if frames_processed:
+                v_bits.append(f"{frames_processed} frames")
+            if tracks_count is not None:
+                v_bits.append(f"{tracks_count} tracked objects")
+            if v_bits:
+                extras.append(", ".join(v_bits))
+        if violations_count is not None and violations_count > 0:
+            extras.append(f"{violations_count} violation{'s' if violations_count != 1 else ''} flagged")
+        if obstacle_classification and obstacle_classification.get("available"):
+            pred = str(obstacle_classification.get("predicted_class") or "unknown").replace("_", " ")
+            obs_conf = float(obstacle_classification.get("confidence") or 0.0)
+            extras.append(f"scene classifier: {pred} ({obs_conf:.1%})")
+
+        if extras:
+            return f"{base}; {'; '.join(extras)}."
+        return f"{base}."
 
     @classmethod
     def detect_inspection(

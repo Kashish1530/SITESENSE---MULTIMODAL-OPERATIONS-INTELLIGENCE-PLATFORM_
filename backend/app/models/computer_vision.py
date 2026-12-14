@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from sqlalchemy import (
     Boolean,
     DateTime,
+    FetchedValue,
     Float,
     ForeignKey,
     Integer,
@@ -19,8 +20,9 @@ from app.models.base import Base, ist_now
 JSONVariant = JSON().with_variant(JSONB(), "postgresql")
 
 if TYPE_CHECKING:
+    from app.models.agent_review import ChatMessage
     from app.models.inspections_media import Media
-    from app.models.users_sites import Site
+    from app.models.users_sites import Site, User
 
 
 class Detection(Base):
@@ -28,12 +30,16 @@ class Detection(Base):
 
     __tablename__ = "detections"
 
+    serial_no: Mapped[Optional[int]] = mapped_column(
+        Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
+    )
     id: Mapped[uuid.UUID] = mapped_column(
+        "detection_id",
         Uuid(as_uuid=True),
         primary_key=True,
         default=uuid.uuid4,
         nullable=False,
-        doc="Unique UUID primary key",
+        doc="Primary UUID identifier (detection_id)",
     )
     class_name: Mapped[str] = mapped_column(
         String(100),
@@ -44,17 +50,25 @@ class Detection(Base):
     confidence: Mapped[float] = mapped_column(
         Float, nullable=False, doc="Detector model confidence score (0.0 - 1.0)"
     )
+    bounding_box: Mapped[Optional[List[float]]] = mapped_column(
+        JSONVariant,
+        nullable=True,
+        doc="Bounding box [x1, y1, x2, y2] coordinates",
+    )
     zone: Mapped[Optional[str]] = mapped_column(
         String(100), nullable=True, doc="Name of the spatial zone this detection falls within"
     )
     frame_no: Mapped[Optional[int]] = mapped_column(
-        Integer, nullable=True, doc="Frame index if detected from video media"
+        Integer, default=0, nullable=True, doc="Frame index (0 for images, >=0 for video media)"
     )
     track_id: Mapped[Optional[int]] = mapped_column(
         Integer, nullable=True, doc="Track ID if tracking is active"
     )
     model_version: Mapped[Optional[str]] = mapped_column(
         String(50), nullable=True, doc="Model version string"
+    )
+    summary: Mapped[Optional[str]] = mapped_column(
+        Text, nullable=True, doc="Single consolidated summary of all detections for this media/message"
     )
     metadata_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(
         "metadata", JSON, nullable=True, doc="OCR text or extra detection metadata"
@@ -79,12 +93,59 @@ class Detection(Base):
         index=True,
         doc="Site ownership for multi-site query & isolation",
     )
+    message_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("chat_messages.chat_message_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        doc="Originating chat_messages.chat_message_id when detected from a chat upload",
+    )
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        doc="User who uploaded the media for detection",
+    )
 
     # Relationships
     media: Mapped["Media"] = relationship("Media", back_populates="detections")
     site: Mapped[Optional["Site"]] = relationship(
         "Site", back_populates="detections", foreign_keys=[site_id]
     )
+    chat_message: Mapped[Optional["ChatMessage"]] = relationship(
+        "ChatMessage", foreign_keys=[message_id]
+    )
+    user: Mapped[Optional["User"]] = relationship(
+        "User", foreign_keys=[user_id]
+    )
+
+    def __init__(self, **kwargs: Any) -> None:
+        if "detection_id" in kwargs and "id" not in kwargs:
+            kwargs["id"] = kwargs.pop("detection_id")
+        else:
+            kwargs.pop("detection_id", None)
+        if "detections_id" in kwargs and "id" not in kwargs:
+            kwargs["id"] = kwargs.pop("detections_id")
+        else:
+            kwargs.pop("detections_id", None)
+        if "bbox" in kwargs and "bounding_box" not in kwargs:
+            kwargs["bounding_box"] = kwargs.pop("bbox")
+        else:
+            kwargs.pop("bbox", None)
+        super().__init__(**kwargs)
+
+    @property
+    def detection_id(self) -> uuid.UUID:
+        return self.id
+
+    @property
+    def bbox(self) -> Optional[List[float]]:
+        return self.bounding_box
+
+    @bbox.setter
+    def bbox(self, value: Optional[List[float]]) -> None:
+        self.bounding_box = value
 
 
 class TrackingResult(Base):

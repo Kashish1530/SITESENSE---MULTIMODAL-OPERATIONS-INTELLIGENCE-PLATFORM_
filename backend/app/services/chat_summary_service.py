@@ -12,7 +12,12 @@ from sqlalchemy import exists, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Session
 
-from agentic.toon import encode_toon, summarize_session_with_toon
+from agentic.toon import (
+    encode_toon,
+    ensure_long_term_summary_prefix,
+    ensure_short_term_summary_prefix,
+    summarize_session_with_toon,
+)
 from app.config.settings import get_settings
 from app.db.session import engine
 from app.models.agent_review import ChatAnalysis, ChatMessage, ChatSession
@@ -69,7 +74,7 @@ class ChatSummaryService:
             try:
                 turns = cls._load_turns(session_id)
                 if not turns:
-                    summary = "No chat messages were recorded for this session."
+                    summary = ensure_short_term_summary_prefix("")
                 else:
                     summary = cls._summarize(turns)
                 cls._save_summary(session_id, source_updated_at, summary)
@@ -97,15 +102,94 @@ class ChatSummaryService:
         with engine.connect() as conn:
             rows = conn.execute(
                 text("""
-                    SELECT user_message, assistant_response, started_at, attached_media_id,
-                           route, intent_label, risk_level, safety_action, citations
-                    FROM public.chat_messages
-                    WHERE session_id = :session_id
-                    ORDER BY started_at ASC, serial_no ASC
+                    SELECT cm.user_message,
+                           cm.assistant_response,
+                           cm.started_at,
+                           cm.attached_media_id,
+                           cm.route,
+                           cm.intent_label,
+                           cm.risk_level,
+                           cm.safety_action,
+                           cm.citations,
+                           COALESCE(
+                               (
+                                   SELECT MAX(d.summary)
+                                   FROM public.detections d
+                                   WHERE d.message_id = cm.chat_message_id
+                                      OR (cm.attached_media_id IS NOT NULL AND d.media_id = cm.attached_media_id)
+                               ),
+                               (
+                                   SELECT m.metadata->>'detection_summary_text'
+                                   FROM public.media m
+                                   WHERE m.media_id = cm.attached_media_id
+                                   LIMIT 1
+                               )
+                           ) AS detection_summary
+                    FROM public.chat_messages cm
+                    WHERE cm.session_id = :session_id
+                    ORDER BY cm.started_at ASC, cm.serial_no ASC
                 """),
                 {"session_id": session_id},
             ).mappings().all()
         return [dict(row) for row in rows]
+
+    @staticmethod
+    def build_turn_dicts_with_detections(
+        db: Session, messages: Sequence[ChatMessage]
+    ) -> List[Dict[str, Any]]:
+        """Serialize ChatMessage turns enriched with single consolidated Detection.summary values."""
+        from sqlalchemy import or_
+        from app.models.computer_vision import Detection
+        from app.models.inspections_media import Media
+
+        msg_ids = [m.id for m in messages if m.id]
+        media_ids = [m.attached_media_id for m in messages if m.attached_media_id]
+        det_by_msg: Dict[uuid.UUID, str] = {}
+        det_by_media: Dict[uuid.UUID, str] = {}
+
+        if msg_ids or media_ids:
+            conds = []
+            if msg_ids:
+                conds.append(Detection.message_id.in_(msg_ids))
+            if media_ids:
+                conds.append(Detection.media_id.in_(media_ids))
+            det_rows = (
+                db.query(Detection.message_id, Detection.media_id, Detection.summary)
+                .filter(or_(*conds), Detection.summary.isnot(None))
+                .all()
+            )
+            for mid, med_id, summary_txt in det_rows:
+                if not summary_txt:
+                    continue
+                if mid and mid not in det_by_msg:
+                    det_by_msg[mid] = summary_txt
+                if med_id and med_id not in det_by_media:
+                    det_by_media[med_id] = summary_txt
+
+            if media_ids:
+                missing_media_ids = [uid for uid in media_ids if uid not in det_by_media]
+                if missing_media_ids:
+                    for med in db.query(Media).filter(Media.id.in_(missing_media_ids)).all():
+                        meta = med.metadata_json if isinstance(med.metadata_json, dict) else {}
+                        txt = str(meta.get("detection_summary_text") or "").strip()
+                        if txt:
+                            det_by_media[med.id] = txt
+
+        turns: List[Dict[str, Any]] = []
+        for m in messages:
+            det_summary = det_by_msg.get(m.id) or (
+                det_by_media.get(m.attached_media_id) if m.attached_media_id else None
+            )
+            turn: Dict[str, Any] = {
+                "user_message": m.user_message,
+                "assistant_response": m.assistant_response,
+                "route": m.route,
+                "risk_level": m.risk_level,
+            }
+            if det_summary:
+                turn["detection_summary"] = det_summary
+            turns.append(turn)
+        return turns
 
     @classmethod
     def _summarize(cls, turns: Sequence[Dict[str, Any]]) -> str:
@@ -116,7 +200,7 @@ class ChatSummaryService:
             groq_api_key=api_key,
             model=settings.AGENT_MODEL or settings.GROQ_MODEL,
         )
-        return str(toon_res.get("summary") or "").strip()
+        return ensure_short_term_summary_prefix(str(toon_res.get("summary") or "").strip())
 
     @classmethod
     def _synthesize_user_batch_summary(
@@ -158,33 +242,47 @@ class ChatSummaryService:
                             "role": "system",
                             "content": (
                                 "You are building a user's long-term conversational memory for SiteSense "
-                                "from 5 consecutive chat sessions encoded in TOON format. Summarize recurring "
-                                "sites, frequent safety/compliance interests, unresolved follow-ups, key findings, "
-                                "and the user's preferred conversational style/tone so future replies feel warm, "
-                                "friendly, and naturally personalized. Do not invent facts."
+                                "from 5 consecutive chat sessions encoded in TOON format. Write ONE cohesive "
+                                "warm plain-text paragraph of 3 to 5 natural sentences. STRICTLY DO NOT use "
+                                "Markdown tables, pipes, bold text, headings, bullet points, or numbered labels. "
+                                "Start immediately with the exact words 'In previous Session the user has discussed about ' "
+                                "and weave together recurring sites, frequent safety/compliance interests, key visual "
+                                "findings, unresolved follow-ups, and preferred conversational tone so future replies "
+                                "feel continuous, warm, and naturally personalized. Do not invent facts."
                             ),
                         },
                         {
                             "role": "user",
-                            "content": f"Create a cohesive long-term user_summary from this 5-session batch:\n\n{toon_block}",
+                            "content": f"Create a single plain-text long-term user_summary paragraph from this 5-session batch:\n\n{toon_block}",
                         },
                     ],
                 )
                 text_out = (response.choices[0].message.content or "").strip()
                 if text_out:
-                    return text_out
+                    return ensure_long_term_summary_prefix(text_out)
             except Exception:
                 logger.warning("Groq batch synthesis unavailable; falling back to structured TOON user summary")
 
-        titles = [str(item.get("title") or "Session") for item in batch_sessions]
-        highlights = [
-            f"[{i}] {str(item.get('title') or 'Session')}: {' '.join(str(item.get('summary') or '').split())[:180]}"
-            for i, item in enumerate(batch_sessions, start=1)
-        ]
-        return (
-            f"User Long-Term Memory (Sessions Batch {batch_index}, covering {len(batch_sessions)} chats: "
-            f"{', '.join(titles)}): " + " | ".join(highlights)
+        session_clauses: List[str] = []
+        for item in batch_sessions:
+            title_txt = " ".join(str(item.get("title") or "Session").split()).strip(" .:-")
+            raw_sum = ensure_short_term_summary_prefix(str(item.get("summary") or ""))
+            prefix_low = "the user has discussed about "
+            if raw_sum.lower().startswith(prefix_low):
+                raw_sum = raw_sum[len(prefix_low) :].strip()
+            snippet = raw_sum[:160].rstrip(" .,;:-")
+            if snippet and title_txt.lower() not in snippet.lower():
+                session_clauses.append(f"{title_txt} ({snippet})")
+            elif snippet:
+                session_clauses.append(snippet)
+            else:
+                session_clauses.append(title_txt)
+
+        fallback_body = (
+            ", ".join(session_clauses)
+            + f" across {len(batch_sessions)} sessions in Batch {batch_index}."
         )
+        return ensure_long_term_summary_prefix(fallback_body)
 
     @classmethod
     def sync_user_chat_analysis_batches(
@@ -252,15 +350,7 @@ class ChatSummaryService:
                 )
                 session_summary = (cs.summary or "").strip()
                 if not session_summary and msgs:
-                    turns = [
-                        {
-                            "user_message": m.user_message,
-                            "assistant_response": m.assistant_response,
-                            "route": m.route,
-                            "risk_level": m.risk_level,
-                        }
-                        for m in msgs
-                    ]
+                    turns = cls.build_turn_dicts_with_detections(sess, msgs)
                     toon_res = summarize_session_with_toon(turns, session_title=cs.title)
                     session_summary = str(toon_res.get("summary") or "").strip()
                     if session_summary:

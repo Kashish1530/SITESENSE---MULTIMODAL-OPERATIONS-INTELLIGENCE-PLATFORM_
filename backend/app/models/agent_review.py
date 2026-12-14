@@ -243,7 +243,7 @@ class ChatMessage(Base):
 
     # Relationships
     session: Mapped[Optional["ChatSession"]] = relationship("ChatSession", back_populates="messages")
-    attached_media: Mapped[Optional["Media"]] = relationship("Media")
+    attached_media: Mapped[Optional["Media"]] = relationship("Media", foreign_keys=[attached_media_id])
 
 
 class Review(Base):

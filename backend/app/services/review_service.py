@@ -3,12 +3,13 @@ import os
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
 from sqlalchemy.orm import Session
+from app.api.deps import get_accessible_site_ids
 from app.core.exceptions import BadRequestError, ConflictError, NotFoundError
 from app.models.agent_review import Review
 from app.models.computer_vision import Detection
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Extraction, Finding
-from app.models.users_sites import Site, SiteMembership, User
+from app.models.users_sites import Site, User
 from app.schemas.reviews import ReviewCreate, ReviewQueueItem, ReviewResponse
 
 VALID_REVIEW_ACTIONS = {"accepted", "corrected", "rejected"}
@@ -118,25 +119,8 @@ class ReviewService:
         (pre-provisioning accounts). Company-linked privileged users are
         scoped to their company's sites; everyone else to their memberships.
         """
-        if current_user is None:
-            return None
-        role = (current_user.role or "").lower()
-        if role == "super_admin":
-            return None
-        if role in ("admin", "manager", "supervisor"):
-            company_id = getattr(current_user, "company_id", None)
-            if company_id is None:
-                return None
-            return {
-                row[0]
-                for row in db.query(Site.id).filter(Site.company_id == company_id).all()
-            }
-        return {
-            row[0]
-            for row in db.query(SiteMembership.site_id)
-            .filter(SiteMembership.user_id == current_user.id)
-            .all()
-        }
+        site_ids = get_accessible_site_ids(db, current_user)
+        return set(site_ids) if site_ids is not None else None
 
     @classmethod
     def get_queue(

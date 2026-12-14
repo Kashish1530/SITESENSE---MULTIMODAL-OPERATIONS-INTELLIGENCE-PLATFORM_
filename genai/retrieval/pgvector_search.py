@@ -73,7 +73,8 @@ def generate_query_embedding(query: str):
 def semantic_search(
     query: str,
     top_k: int | None = None,
-    document_type: str | None = None
+    document_type: str | None = None,
+    company_id: str | None = None,
 ):
     """
     Search vector embeddings across permanent `policy_chunks` and active (<30 days)
@@ -109,13 +110,19 @@ def semantic_search(
             pc.section_heading AS section_heading,
             pc.content AS content,
             (pc.embeddings <=> %s::vector) AS distance,
-            1 - (pc.embeddings <=> %s::vector) AS similarity
+            1 - (pc.embeddings <=> %s::vector) AS similarity,
+            p.company_id::text AS company_id,
+            NULL::text AS site_id
         FROM policy_chunks pc
         JOIN policies p ON pc.policy_id = p.policy_id
         WHERE pc.embeddings IS NOT NULL
           AND COALESCE(p.status, 'active') = 'active'
           AND COALESCE(p.is_active, true) = true
     """
+    policy_params: List[Any] = [vector_string, vector_string]
+    if company_id is not None and str(company_id).strip():
+        policy_select += "          AND p.company_id::text = %s\n"
+        policy_params.append(str(company_id).strip())
 
     document_select = """
         SELECT
@@ -131,27 +138,34 @@ def semantic_search(
             dc.section_heading AS section_heading,
             dc.content AS content,
             (dc.embeddings <=> %s::vector) AS distance,
-            1 - (dc.embeddings <=> %s::vector) AS similarity
+            1 - (dc.embeddings <=> %s::vector) AS similarity,
+            s.company_id::text AS company_id,
+            d.site_id::text AS site_id
         FROM document_chunks dc
         LEFT JOIN document d ON dc.doc_id = d.doc_id
+        LEFT JOIN sites s ON d.site_id = s.site_id
         WHERE dc.embeddings IS NOT NULL
           AND COALESCE(dc.is_active, true) = true
           AND COALESCE(d.is_active, true) = true
           AND dc.created_at >= NOW() - INTERVAL '30 days'
     """
+    document_params: List[Any] = [vector_string, vector_string]
+    if company_id is not None and str(company_id).strip():
+        document_select += "          AND s.company_id::text = %s\n"
+        document_params.append(str(company_id).strip())
 
     if document_type == "policy":
         inner_sql = policy_select
-        params = [vector_string, vector_string, top_k]
+        params = [*policy_params, top_k]
     elif document_type == "document":
         inner_sql = document_select
-        params = [vector_string, vector_string, top_k]
+        params = [*document_params, top_k]
     elif document_type == "handbook":
         inner_sql = document_select + " AND dc.doc_id ILIKE 'SHB-%%'"
-        params = [vector_string, vector_string, top_k]
+        params = [*document_params, top_k]
     else:
         inner_sql = f"{policy_select}\n        UNION ALL\n        {document_select}"
-        params = [vector_string, vector_string, vector_string, vector_string, top_k]
+        params = [*policy_params, *document_params, top_k]
 
     sql = f"""
         SELECT
@@ -166,7 +180,9 @@ def semantic_search(
             chunk_index,
             section_heading,
             content,
-            similarity
+            similarity,
+            company_id,
+            site_id
         FROM (
             {inner_sql}
         ) combined
@@ -203,6 +219,8 @@ def semantic_search(
                 "section_heading": row[9],
                 "text": row[10],
                 "similarity": float(row[11]),
+                "company_id": row[12],
+                "site_id": row[13],
             })
 
         return results

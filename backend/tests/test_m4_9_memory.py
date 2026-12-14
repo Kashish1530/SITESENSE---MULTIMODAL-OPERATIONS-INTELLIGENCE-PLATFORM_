@@ -20,8 +20,6 @@ from app.models.users_sites import Site, User
 
 def _build_persistent_memory_pg_fake(*, site_id: str, site_name: str, user_id: str, session_id: str):
     """Simulates PostgreSQL persistence across ConversationMemory restarts."""
-    site_memory_rows = {}
-    user_memory_rows = {}
     chat_messages_rows = [
         {
             "session_id": session_id,
@@ -59,50 +57,12 @@ def _build_persistent_memory_pg_fake(*, site_id: str, site_name: str, user_id: s
             self._all = []
             self.rowcount = 0
 
-            if "create table if not exists" in s:
-                return
             if "from sites" in s and "site_id::text" in s:
                 ident = str(params[0]).lower()
                 like_pat = str(params[1]).strip("%").lower()
                 if ident == site_id.lower() or like_pat in site_name.lower() or site_name.lower() in ident:
                     row = {"site_id": site_id, "name": site_name}
                     self._one = row
-                return
-            if "insert into site_memory" in s:
-                if "values (null," in s:
-                    sname, key, val = params
-                    site_memory_rows[(None, sname.lower(), key)] = {"site_id": None, "site_name": sname, "key": key, "value": val}
-                else:
-                    sid, sname, key, val = params
-                    site_memory_rows[(str(sid), key)] = {"site_id": str(sid), "site_name": sname, "key": key, "value": val}
-                return
-            if "update site_memory" in s:
-                val, sname, key = params
-                k = (None, sname.lower(), key)
-                if k in site_memory_rows:
-                    site_memory_rows[k]["value"] = val
-                    self.rowcount = 1
-                return
-            if "from site_memory" in s:
-                sid = str(params[0]).lower()
-                like_pat = str(params[1]).strip("%").lower()
-                self._all = [
-                    {"key": r["key"], "value": r["value"]}
-                    for r in site_memory_rows.values()
-                    if (r["site_id"] and r["site_id"].lower() == sid) or (like_pat in (r["site_name"] or "").lower())
-                ]
-                return
-            if "insert into user_memory" in s:
-                uid, key, val = params
-                user_memory_rows[(str(uid), key)] = {"user_id": str(uid), "key": key, "value": val}
-                return
-            if "from user_memory" in s:
-                uid = str(params[0]).lower()
-                self._all = [
-                    {"key": r["key"], "value": r["value"]}
-                    for (u, _k), r in user_memory_rows.items()
-                    if u.lower() == uid
-                ]
                 return
             if "from inspections" in s:
                 sid = str(params[0]).lower()
@@ -117,9 +77,6 @@ def _build_persistent_memory_pg_fake(*, site_id: str, site_name: str, user_id: s
                 return
             if "from chat_analysis" in s:
                 self._all = [{"summary": f"{site_name}: prior walkway clearance review", "risk_level": "high"}]
-                return
-            if "from site_memberships" in s:
-                self._all = [{"site_id": site_id, "name": site_name}]
                 return
 
         def fetchone(self):
@@ -140,7 +97,7 @@ def _build_persistent_memory_pg_fake(*, site_id: str, site_name: str, user_id: s
         def close(self):
             pass
 
-    return _FakeConn, site_memory_rows, user_memory_rows, chat_messages_rows
+    return _FakeConn, chat_messages_rows
 
 
 def test_followup_routing_and_agent_short_term_memory_resolution(monkeypatch):
@@ -237,7 +194,7 @@ def test_per_site_and_per_user_context_survives_restart(monkeypatch):
     user_id = str(uuid.uuid4())
     session_id = str(uuid.uuid4())
 
-    fake_conn_cls, site_mem_rows, user_mem_rows, _ = _build_persistent_memory_pg_fake(
+    fake_conn_cls, _ = _build_persistent_memory_pg_fake(
         site_id=site_id,
         site_name=site_name,
         user_id=user_id,
@@ -246,9 +203,8 @@ def test_per_site_and_per_user_context_survives_restart(monkeypatch):
     monkeypatch.setattr("agentic.memory.get_db_url", lambda: "postgresql://fake/sitesense")
     monkeypatch.setattr("agentic.memory.psycopg2.connect", lambda _url: fake_conn_cls())
 
-    # Before restart: write persistent site context & record turn context
+    # Before restart: record turn context in session window
     mem_before = ConversationMemory(max_turns=10)
-    assert mem_before.set_site_context(site_name, "supervisor_note", "Forklift lane bollards scheduled Tuesday.") is True
     mem_before.record_turn_context(
         session_id=session_id,
         user_id=user_id,
@@ -257,8 +213,6 @@ def test_per_site_and_per_user_context_survives_restart(monkeypatch):
         answer=f"{site_name} failed mandatory helmet check in Bay A.",
         tools_called=[{"tool": "analyse_media"}],
     )
-    assert len(site_mem_rows) >= 2
-    assert len(user_mem_rows) >= 1
 
     # Simulate process restart: create a brand-new ConversationMemory with empty RAM dict
     mem_after = ConversationMemory(max_turns=10)
@@ -269,21 +223,15 @@ def test_per_site_and_per_user_context_survives_restart(monkeypatch):
     assert len(reloaded_history) == 2
     assert site_name in reloaded_history[0]["content"]
 
-    # 2. Per-site context survives restart
-    restored_site = mem_after.get_site_context(site_name)
-    assert restored_site["supervisor_note"] == "Forklift lane bollards scheduled Tuesday."
-    assert "last_discussed_issue" in restored_site
-
-    # 3. Combined per-user & per-site context block includes recent inspections, failed findings, & stored notes
+    # 2. Site context block is derived strictly from live inspections & failed findings
     ctx_block = mem_after.build_memory_context_block(
         session_id=session_id,
         user_id=user_id,
         site_id=site_id,
         question="and what about recent inspections?",
     )
-    assert "Per-User Long-Term Context" in ctx_block
-    assert "Per-Site Long-Term Context (Apex Central)" in ctx_block
-    assert "Forklift lane bollards scheduled Tuesday." in ctx_block
+    assert "Site Inspection Context" in ctx_block
+    assert site_name in ctx_block
     assert "Monthly forklift lane and PPE audit" in ctx_block
     assert "Worker without safety helmet observed in Bay A." in ctx_block
 

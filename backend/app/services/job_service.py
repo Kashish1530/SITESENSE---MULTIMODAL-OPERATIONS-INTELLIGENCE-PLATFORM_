@@ -1,10 +1,10 @@
 from typing import List, Optional, Tuple
 import uuid
 from sqlalchemy.orm import Session
-from app.api.deps import verify_site_access
+from app.api.deps import get_accessible_site_ids, verify_site_access
 from app.core.exceptions import ForbiddenError, NotFoundError
 from app.models.inspections_media import Inspection, Job
-from app.models.users_sites import SiteMembership, User
+from app.models.users_sites import User
 from app.schemas.jobs import JobCreate, JobResponse
 
 
@@ -61,17 +61,13 @@ class JobService:
 
         query = db.query(Job)
         if current_user is not None and not cls._is_privileged(current_user):
-            site_ids = [
-                row[0]
-                for row in db.query(SiteMembership.site_id)
-                .filter(SiteMembership.user_id == current_user.id)
-                .all()
-            ]
-            if not site_ids:
-                return [], 0
-            query = query.join(Inspection, Job.inspection_id == Inspection.id).filter(
-                Inspection.site_id.in_(site_ids)
-            )
+            site_ids = get_accessible_site_ids(db, current_user)
+            if site_ids is not None:
+                if not site_ids:
+                    return [], 0
+                query = query.join(Inspection, Job.inspection_id == Inspection.id).filter(
+                    Inspection.site_id.in_(site_ids)
+                )
 
         if inspection_id:
             query = query.filter(Job.inspection_id == inspection_id)

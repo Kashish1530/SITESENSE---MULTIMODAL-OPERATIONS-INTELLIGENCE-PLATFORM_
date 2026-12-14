@@ -103,8 +103,28 @@ class TraceService:
             db.close()
 
     @staticmethod
+    def _is_super_admin(user: User) -> bool:
+        return (user.role or "").lower() == "super_admin"
+
+    @staticmethod
     def _is_privileged(user: User) -> bool:
         return (user.role or "").lower() in ("admin", "super_admin", "supervisor", "manager")
+
+    @classmethod
+    def _company_user_ids(cls, db: Session, user: User) -> Optional[set[uuid.UUID]]:
+        if cls._is_super_admin(user):
+            return None
+        if not cls._is_privileged(user):
+            return {user.id}
+        from app.api.deps import _resolve_user_company_id
+
+        company_id = _resolve_user_company_id(db, user)
+        if company_id is None:
+            return {user.id}
+        rows = db.query(User.id).filter(User.company_id == company_id).all()
+        ids = {row[0] for row in rows}
+        ids.add(user.id)
+        return ids
 
     @staticmethod
     def _to_summary(row: RequestTraceRecord) -> RequestTraceSummary:
@@ -182,8 +202,9 @@ class TraceService:
     ) -> Tuple[List[RequestTraceSummary], int]:
         _ensure_trace_table(db.get_bind())
         query = db.query(RequestTraceRecord)
-        if not cls._is_privileged(current_user):
-            query = query.filter(RequestTraceRecord.user_id == current_user.id)
+        allowed_user_ids = cls._company_user_ids(db, current_user)
+        if allowed_user_ids is not None:
+            query = query.filter(RequestTraceRecord.user_id.in_(allowed_user_ids))
         if status:
             query = query.filter(RequestTraceRecord.status == status.strip().lower())
         if path_contains:
@@ -203,10 +224,11 @@ class TraceService:
             return [cls._to_summary(r) for r in rows], total
 
         # Fallback to in-memory buffer if DB has not flushed yet
+        allowed_str_ids = {str(uid) for uid in allowed_user_ids} if allowed_user_ids is not None else None
         mem = list_memory_traces()
         filtered = []
         for item in mem:
-            if not cls._is_privileged(current_user) and item.get("user_id") != str(current_user.id):
+            if allowed_str_ids is not None and item.get("user_id") not in allowed_str_ids:
                 continue
             if status and item.get("status") != status.strip().lower():
                 continue
@@ -230,17 +252,19 @@ class TraceService:
             .filter(RequestTraceRecord.trace_id == trace_id.strip())
             .first()
         )
+        allowed_user_ids = cls._company_user_ids(db, current_user)
         if row:
-            if not cls._is_privileged(current_user) and row.user_id and row.user_id != current_user.id:
+            if allowed_user_ids is not None and row.user_id and row.user_id not in allowed_user_ids:
                 raise ForbiddenError(message="You do not have permission to view this trace.")
             return cls._row_to_detail(row)
 
         mem_item = get_memory_trace(trace_id.strip())
         if mem_item:
+            allowed_str_ids = {str(uid) for uid in allowed_user_ids} if allowed_user_ids is not None else None
             if (
-                not cls._is_privileged(current_user)
+                allowed_str_ids is not None
                 and mem_item.get("user_id")
-                and mem_item.get("user_id") != str(current_user.id)
+                and mem_item.get("user_id") not in allowed_str_ids
             ):
                 raise ForbiddenError(message="You do not have permission to view this trace.")
             return cls._dict_to_detail(mem_item)
@@ -261,18 +285,20 @@ class TraceService:
             .order_by(RequestTraceRecord.created_at.desc())
             .first()
         )
+        allowed_user_ids = cls._company_user_ids(db, current_user)
         if row:
-            if not cls._is_privileged(current_user) and row.user_id and row.user_id != current_user.id:
+            if allowed_user_ids is not None and row.user_id and row.user_id not in allowed_user_ids:
                 raise ForbiddenError(message="You do not have permission to view this trace.")
             return cls._row_to_detail(row)
 
         target_id = str(agent_run_id)
+        allowed_str_ids = {str(uid) for uid in allowed_user_ids} if allowed_user_ids is not None else None
         for item in list_memory_traces():
             if item.get("agent_run_id") == target_id:
                 if (
-                    not cls._is_privileged(current_user)
+                    allowed_str_ids is not None
                     and item.get("user_id")
-                    and item.get("user_id") != str(current_user.id)
+                    and item.get("user_id") not in allowed_str_ids
                 ):
                     raise ForbiddenError(message="You do not have permission to view this trace.")
                 return cls._dict_to_detail(item)

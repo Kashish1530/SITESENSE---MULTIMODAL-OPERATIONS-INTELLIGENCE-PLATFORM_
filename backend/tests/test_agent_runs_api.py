@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.core.security import create_access_token, hash_password
 from app.db.session import SessionLocal
 from app.models.agent_review import AgentRun, AgentToolCall, ChatSession
-from app.models.users_sites import Site, SiteMembership, User
+from app.models.users_sites import Site, User
 from app.services.admin_service import AdminService
 
 
@@ -35,12 +35,8 @@ def trace_setup():
     site = Site(name="Trace Warehouse", type="warehouse", location="Depot 7")
     session.add(site)
     session.flush()
-    session.add_all(
-        [
-            SiteMembership(user_id=field_member.id, site_id=site.id),
-            SiteMembership(user_id=reviewer.id, site_id=site.id),
-        ]
-    )
+    field_member.site_id = site.id
+    reviewer.site_id = site.id
 
     field_session = ChatSession(user_id=field_member.id, site_id=site.id, title="Field session")
     outsider_session = ChatSession(user_id=outsider.id, site_id=site.id, title="Outsider session")
@@ -139,7 +135,7 @@ def trace_setup():
         cleanup.query(AgentToolCall).filter(AgentToolCall.agent_run_id.in_(run_ids)).delete(synchronize_session=False)
         cleanup.query(AgentRun).filter(AgentRun.id.in_(run_ids)).delete(synchronize_session=False)
         cleanup.query(ChatSession).filter(ChatSession.user_id.in_(user_ids)).delete(synchronize_session=False)
-        cleanup.query(SiteMembership).filter(SiteMembership.user_id.in_(user_ids)).delete(synchronize_session=False)
+        cleanup.query(User).filter(User.id.in_(user_ids)).update({User.site_id: None}, synchronize_session=False)
         cleanup.query(Site).filter(Site.id == site.id).delete(synchronize_session=False)
         cleanup.query(User).filter(User.id.in_(user_ids)).delete(synchronize_session=False)
         cleanup.commit()

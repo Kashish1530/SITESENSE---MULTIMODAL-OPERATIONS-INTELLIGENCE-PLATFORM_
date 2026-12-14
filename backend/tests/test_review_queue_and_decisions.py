@@ -13,7 +13,7 @@ from app.models.agent_review import Review
 from app.models.computer_vision import Detection
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Extraction, Finding, Rule
-from app.models.users_sites import Site, SiteMembership, User
+from app.models.users_sites import Site, User
 from app.services.review_service import ReviewService
 
 QUEUE_URL = "/api/v1/reviews/queue"
@@ -84,8 +84,8 @@ def review_setup():
     )
     session.flush()
 
-    session.add(SiteMembership(user_id=reviewer_a.id, site_id=site_a.id))
-    session.add(SiteMembership(user_id=reviewer_b.id, site_id=site_b.id))
+    reviewer_a.site_id = site_a.id
+    reviewer_b.site_id = site_b.id
 
     rule = Rule(
         name=f"Review Flow Rule {suffix}",
@@ -309,9 +309,9 @@ def review_setup():
             Inspection.id.in_(inspection_ids)
         ).delete(synchronize_session=False)
         cleanup.query(Rule).filter(Rule.id == rule.id).delete(synchronize_session=False)
-        cleanup.query(SiteMembership).filter(
-            SiteMembership.site_id.in_(site_ids)
-        ).delete(synchronize_session=False)
+        cleanup.query(User).filter(User.id.in_(user_ids)).update(
+            {User.site_id: None}, synchronize_session=False
+        )
         cleanup.query(Site).filter(Site.id.in_(site_ids)).delete(
             synchronize_session=False
         )

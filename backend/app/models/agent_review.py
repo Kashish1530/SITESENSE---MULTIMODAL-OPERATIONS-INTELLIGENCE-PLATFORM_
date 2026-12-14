@@ -11,6 +11,7 @@ from sqlalchemy import (
     JSON,
     String,
     Text,
+    UniqueConstraint,
     Uuid,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -58,11 +59,6 @@ class ChatSession(Base):
     summary_status: Mapped[str] = mapped_column(
         String(20), default="pending", server_default="pending", nullable=False
     )
-    summary_generated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    summary_source_updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    summary_generation_started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    summary_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
-    summary_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     # Foreign keys at end of table
     user_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
@@ -110,6 +106,11 @@ class ChatMessage(Base):
     memory_used: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False
     )
+    memory_type: Mapped[Optional[str]] = mapped_column(
+        String(50),
+        nullable=True,
+        doc="Memory tier used: long_term_memory | short_term_memory | long_term_memory,short_term_memory",
+    )
     rag_used: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False
     )
@@ -130,7 +131,6 @@ class ChatMessage(Base):
         DateTime(timezone=True), default=ist_now, server_default="CURRENT_TIMESTAMP", nullable=True
     )
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     route: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     tool_name: Mapped[Optional[List[str]]] = mapped_column(JSON, nullable=True)
     argument: Mapped[Optional[List[Dict[str, Any]]]] = mapped_column(JSON, nullable=True)
@@ -182,6 +182,12 @@ class ChatMessage(Base):
             kwargs["id"] = kwargs.pop("chat_message_id")
         else:
             kwargs.pop("chat_message_id", None)
+        if "created_at" in kwargs:
+            created_arg = kwargs.pop("created_at")
+            if "started_at" not in kwargs and created_arg is not None:
+                kwargs["started_at"] = created_arg
+        kwargs.pop("error", None)
+        kwargs.pop("is_active", None)
         role_arg = kwargs.pop("role", None)
         content_arg = kwargs.pop("content", None)
         self._transient_role = role_arg
@@ -198,10 +204,14 @@ class ChatMessage(Base):
         return self.id
 
     @property
+    def created_at(self) -> Optional[datetime]:
+        return self.started_at
+
+    @property
     def status(self) -> str:
         if (self.route or "").lower() == "blocked":
             return "blocked"
-        return "failed" if self.error else "completed"
+        return "completed"
 
     @property
     def role(self) -> str:
@@ -433,3 +443,66 @@ class Ticket(Base):
     finding: Mapped["Finding"] = relationship("Finding", back_populates="tickets")
     creator: Mapped[Optional["User"]] = relationship("User", foreign_keys=[created_by])
     approver: Mapped[Optional["User"]] = relationship("User", foreign_keys=[approved_by])
+
+
+class ChatAnalysis(Base):
+    """Long-term user conversation summary generated after every 5 active sessions."""
+
+    __tablename__ = "chat_analysis"
+    __table_args__ = (
+        UniqueConstraint("user_id", "batch_index", name="uq_chat_analysis_user_batch"),
+    )
+
+    serial_no: Mapped[Optional[int]] = mapped_column(
+        Integer, server_default=FetchedValue(), nullable=True
+    )
+    id: Mapped[uuid.UUID] = mapped_column(
+        "analysis_id",
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        nullable=False,
+    )
+    batch_index: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1", nullable=False,
+        doc="1-based 5-session batch number per user (1=sessions 1..5, 2=sessions 6..10, etc.)",
+    )
+    session_count: Mapped[int] = mapped_column(
+        Integer, default=5, server_default="5", nullable=False,
+        doc="Number of user chat sessions aggregated into this row",
+    )
+    session_ids: Mapped[Optional[List[str]]] = mapped_column(
+        JSON, nullable=True, doc="List of chat_session UUIDs summarized in this 5-session batch"
+    )
+    user_summary: Mapped[Optional[str]] = mapped_column(
+        Text, nullable=True, doc="Friendly cross-session long-term user memory summary"
+    )
+    risk_level: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    safety_action: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    recommanded_followups: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=ist_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=ist_now, onupdate=ist_now, nullable=False
+    )
+    session_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("chat_sessions.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+
+    @property
+    def summary(self) -> Optional[str]:
+        return self.user_summary
+
+    @summary.setter
+    def summary(self, value: Optional[str]) -> None:
+        self.user_summary = value

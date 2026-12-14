@@ -4,7 +4,7 @@ import uuid
 
 from app.core.security import create_access_token, hash_password
 from app.db.session import SessionLocal
-from app.models import Inspection, Site, SiteMembership, User
+from app.models import Inspection, Site, User
 from app.workers import image_tasks
 
 
@@ -32,7 +32,7 @@ def _setup_two_sites():
         db.add_all([admin, field_a, site_a, site_b])
         db.flush()
 
-        db.add(SiteMembership(user_id=field_a.id, site_id=site_a.id))
+        field_a.site_id = site_a.id
         insp_a = Inspection(site_id=site_a.id, user_id=field_a.id, status="pending", summary="Site A Audit")
         insp_b = Inspection(site_id=site_b.id, user_id=admin.id, status="pending", summary="Site B Audit")
         db.add_all([insp_a, insp_b])

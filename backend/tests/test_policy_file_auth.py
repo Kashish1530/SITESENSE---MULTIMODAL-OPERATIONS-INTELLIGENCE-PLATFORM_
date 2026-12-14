@@ -11,7 +11,7 @@ from app.config.settings import get_settings
 from app.core.security import create_access_token, hash_password
 from app.db.session import SessionLocal
 from app.models.knowledge_compliance import Policy
-from app.models.users_sites import Site, SiteMembership, User
+from app.models.users_sites import Site, User
 
 POLICY_BYTES = b"%PDF-1.4 test policy content"
 
@@ -57,7 +57,7 @@ def policy_file_env():
     session.add_all([member, outsider, manager])
     session.flush()
 
-    session.add(SiteMembership(user_id=member.id, site_id=site.id))
+    member.site_id = site.id
 
     site_relative = f"policies/{site.id}/site-policy.pdf"
     _write_policy_file(site_relative)
@@ -140,7 +140,9 @@ def policy_file_env():
     cleanup.query(Policy).filter(
         Policy.id.in_(list(env.policy_ids.values()))
     ).delete(synchronize_session=False)
-    cleanup.query(SiteMembership).filter(SiteMembership.user_id == env.member_id).delete()
+    cleanup.query(User).filter(
+        User.id.in_([env.member_id, env.outsider_id, env.manager_id])
+    ).update({User.site_id: None}, synchronize_session=False)
     cleanup.query(Site).filter(Site.id.in_([env.site_id, env.other_site_id])).delete(
         synchronize_session=False
     )

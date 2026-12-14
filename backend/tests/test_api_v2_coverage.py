@@ -6,7 +6,7 @@ from app.core.security import create_access_token, hash_password
 from app.db.session import SessionLocal
 from app.models.inspections_media import Inspection, Job
 from app.models.knowledge_compliance import Finding, Rule
-from app.models.users_sites import Site, SiteMembership, User
+from app.models.users_sites import Site, User
 
 
 @pytest.fixture(scope="module")
@@ -29,9 +29,9 @@ def full_api_setup():
     session.add(site)
     session.flush()
 
-    # Membership
-    session.add(SiteMembership(user_id=field_user.id, site_id=site.id))
-    session.add(SiteMembership(user_id=reviewer.id, site_id=site.id))
+    # Site assignment
+    field_user.site_id = site.id
+    reviewer.site_id = site.id
 
     # Rule
     rule = Rule(

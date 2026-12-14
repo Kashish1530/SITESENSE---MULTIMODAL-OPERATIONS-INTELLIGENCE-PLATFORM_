@@ -14,6 +14,7 @@ class SiteBase(BaseModel):
     pincode: Optional[str] = Field(default="E1 6AN", description="Postal/PIN code")
     company_id: Optional[uuid.UUID] = Field(default=None, description="Owning company UUID")
     user_id: Optional[uuid.UUID] = Field(default=None, description="Assigned site manager / lead user ID")
+    supervisor_name: Optional[str] = Field(default=None, max_length=255, description="Name of person supervising this site")
     active: bool = Field(default=True, description="Whether site is currently active")
     is_active: bool = Field(default=True, description="Whether site is currently active (mirrors active)")
     metadata_json: Optional[Dict[str, Any]] = Field(default=None, description="Optional metadata (GPS, hours)")
@@ -33,6 +34,7 @@ class SiteUpdate(BaseModel):
     pincode: Optional[str] = None
     company_id: Optional[uuid.UUID] = None
     user_id: Optional[uuid.UUID] = None
+    supervisor_name: Optional[str] = Field(default=None, max_length=255)
     active: Optional[bool] = None
     is_active: Optional[bool] = None
     metadata_json: Optional[Dict[str, Any]] = None

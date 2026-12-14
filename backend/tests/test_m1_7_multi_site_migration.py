@@ -18,7 +18,7 @@ from app.models.computer_vision import Detection
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Extraction, Finding, Rule
 from app.models.system import Report
-from app.models.users_sites import Company, Site, SiteMembership, User
+from app.models.users_sites import Company, Site, User
 from app.schemas.findings import FindingCreate
 from app.schemas.reports import ReportGenerateRequest
 from app.schemas.reviews import ReviewCreate
@@ -64,7 +64,7 @@ def test_two_sites_store_and_isolate_all_site_owned_records(monkeypatch):
         )
         session.add_all([admin, sup_a, site_a, site_b])
         session.flush()
-        session.add(SiteMembership(user_id=sup_a.id, site_id=site_a.id))
+        sup_a.site_id = site_a.id
 
         insp_a = Inspection(site_id=site_a.id, user_id=sup_a.id, status="pending", summary="Alpha Audit")
         insp_b = Inspection(site_id=site_b.id, user_id=admin.id, status="pending", summary="Beta Audit")

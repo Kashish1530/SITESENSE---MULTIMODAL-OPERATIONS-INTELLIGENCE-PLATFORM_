@@ -16,7 +16,7 @@ from app.config import settings as settings_mod
 from app.core.security import create_access_token, hash_password
 from app.db.session import SessionLocal
 from app.models.inspections_media import Inspection
-from app.models.users_sites import Site, SiteMembership, User
+from app.models.users_sites import Site, User
 from app.services.rate_limit_service import RateLimitService
 
 
@@ -121,7 +121,7 @@ def test_upload_rate_limit_batch_limit_and_daily_quota(client: TestClient, monke
         )
         db.add_all([site, user])
         db.flush()
-        db.add(SiteMembership(user_id=user.id, site_id=site.id))
+        user.site_id = site.id
         insp = Inspection(site_id=site.id, user_id=user.id, status="pending")
         db.add(insp)
         db.commit()

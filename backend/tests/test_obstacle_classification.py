@@ -24,7 +24,7 @@ from app.core.security import hash_password
 from app.db.session import SessionLocal
 from app.models.computer_vision import ObstacleClassification
 from app.models.inspections_media import Inspection
-from app.models.users_sites import Site, SiteMembership, User
+from app.models.users_sites import Site, User
 from app.services.classification_service import ClassificationService
 from app.services.detection_service import DetectionService
 from app.services.storage_service import storage_service
@@ -92,7 +92,7 @@ def test_parallel_detection_and_classification_saves_json_and_db_table(client: T
     db.add(site)
     db.flush()
 
-    db.add(SiteMembership(user_id=manager.id, site_id=site.id))
+    manager.site_id = site.id
     insp = Inspection(site_id=site.id, user_id=manager.id, status="pending", summary="Parallel CV test")
     db.add(insp)
     db.commit()

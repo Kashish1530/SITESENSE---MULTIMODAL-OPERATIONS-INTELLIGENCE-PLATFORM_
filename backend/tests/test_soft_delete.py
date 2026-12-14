@@ -13,9 +13,10 @@ from app.core.security import hash_password
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import create_application
+from app.models.agent_review import ChatMessage, ChatSession
 from app.models.knowledge_compliance import Policy, PolicyChunk
 from app.models.password_reset import PasswordResetToken
-from app.models.users_sites import Company, RefreshToken, Site, SiteMembership, User
+from app.models.users_sites import Company, RefreshToken, Site, User
 from app.services.email_service import EmailDeliveryResult
 from app.services.login_rate_limiter import LoginRateLimiter, get_login_rate_limiter
 
@@ -83,8 +84,21 @@ def soft_delete_client():
         db.add_all([super_admin_primary, super_admin_secondary, admin, manager])
         db.flush()
 
-        db.add(SiteMembership(user_id=admin.id, site_id=site.id))
-        db.add(SiteMembership(user_id=manager.id, site_id=site.id))
+        manager.site_id = site.id
+        site.supervisor_name = manager.name
+
+        mgr_session = ChatSession(title="Manager Session", user_id=manager.id, site_id=site.id)
+        db.add(mgr_session)
+        db.flush()
+        db.add(
+            ChatMessage(
+                session_id=mgr_session.id,
+                user_id=manager.id,
+                site_id=site.id,
+                user_message="Check exit clearance",
+                assistant_response="Exit clearance verified.",
+            )
+        )
 
         policy = Policy(
             title="Walkway Safety SOP",
@@ -93,7 +107,6 @@ def soft_delete_client():
             description="Keep aisles unobstructed",
             status="active",
             is_active=True,
-            site_id=site.id,
             company_id=company.id,
         )
         db.add(policy)
@@ -168,12 +181,19 @@ def test_user_soft_delete_blocks_access_hides_listing_and_reserves_email(soft_de
     )
     assert del_res.status_code == 200
 
-    # DB retains user + email with is_active=False and revoked refresh tokens
+    # DB retains user + email + related records with is_active=False and revoked refresh tokens
     with SessionLocal() as db:
         mgr = db.query(User).filter(User.id == ids["manager_id"]).first()
         assert mgr is not None
         assert mgr.email == "manager@softdelete.io"
         assert mgr.is_active is False
+        sessions = (
+            db.query(ChatSession)
+            .execution_options(include_inactive=True)
+            .filter(ChatSession.user_id == ids["manager_id"])
+            .all()
+        )
+        assert sessions and all(s.is_active is False for s in sessions)
         active_tokens = (
             db.query(RefreshToken)
             .filter(RefreshToken.user_id == ids["manager_id"], RefreshToken.revoked.is_(False))

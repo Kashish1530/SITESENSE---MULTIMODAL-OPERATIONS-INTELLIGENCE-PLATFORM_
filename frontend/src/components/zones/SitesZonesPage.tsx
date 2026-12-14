@@ -18,9 +18,12 @@ import {
     deleteZoneApi,
     getSitesApi,
     getStoredAccessToken,
+    getUsersDirectoryApi,
     getZonesApi,
     saveZoneApi,
+    updateSiteApi,
     updateZoneApi,
+    type BackendUserRecord,
 } from '../../api/client'
 import BackgroundAssetEditor from './BackgroundAssetEditor'
 import ZoneDrawingEditor from './ZoneDrawingEditor'
@@ -121,6 +124,8 @@ export default function SitesZonesPage({ currentUser }: Props) {
     const canEdit = isAdmin
 
     const [loadedSites, setLoadedSites] = useState<DemoSite[]>([])
+    const [siteUsers, setSiteUsers] = useState<DemoUser[]>([])
+    const [isUpdatingSupervisor, setIsUpdatingSupervisor] = useState(false)
     const [showAddSiteModal, setShowAddSiteModal] = useState(false)
     const [customCamerasBySite, setCustomCamerasBySite] = useState<Record<string, DemoCamera[]>>({})
     const [showAddCameraForm, setShowAddCameraForm] = useState(false)
@@ -145,6 +150,7 @@ export default function SitesZonesPage({ currentUser }: Props) {
                         region: s.region || 'Default Region',
                         type: s.type,
                         location: s.location,
+                        supervisorName: s.supervisorName ?? null,
                         active: s.active !== false,
                     }))
                     setLoadedSites(mappedSites)
@@ -167,7 +173,35 @@ export default function SitesZonesPage({ currentUser }: Props) {
                     ),
                 )
             })
-    }, [retryNonce])
+        if (canEdit) {
+            getUsersDirectoryApi()
+                .then((res: BackendUserRecord[]) => {
+                    if (Array.isArray(res)) {
+                        setSiteUsers(
+                            res.map((u): DemoUser => ({
+                                id: u.id,
+                                employeeId: u.serial_no ? `USR-${String(u.serial_no).padStart(3, '0')}` : u.id.slice(0, 8),
+                                serialNo: u.serial_no ?? null,
+                                name: u.name,
+                                email: u.email,
+                                password: '',
+                                role: (u.role as DemoUser['role']) || 'field',
+                                supervision: u.supervision ?? null,
+                                companyId: u.company_id ?? null,
+                                companyName: u.company_name ?? null,
+                                siteId: u.site_id ?? null,
+                                siteIds: u.site_ids ?? [],
+                                siteNames: u.site_names ?? [],
+                                supervisorId: null,
+                                managerId: null,
+                                isActive: u.is_active !== false,
+                            })),
+                        )
+                    }
+                })
+                .catch(() => {})
+        }
+    }, [retryNonce, canEdit])
 
     const availableSites = useMemo(() => {
         const sites = loadedSites.length > 0 ? loadedSites : DEMO_SITES
@@ -814,6 +848,55 @@ export default function SitesZonesPage({ currentUser }: Props) {
                         </select>
                         <ChevronDown className="pointer-events-none absolute right-3 top-3 h-4 w-4 text-slate-400" />
                     </span>
+                    {(() => {
+                        const selectedSite = availableSites.find(s => s.id === selectedSiteId)
+                        if (!selectedSite) return null
+                        const supervisorCandidates = siteUsers.filter(
+                            u => u.isActive !== false && ['manager', 'supervisor', 'reviewer', 'admin'].includes(String(u.role || '').toLowerCase()),
+                        )
+                        if (!canEdit || supervisorCandidates.length === 0) {
+                            return selectedSite.supervisorName ? (
+                                <span className="mt-2 inline-block text-xs font-medium text-slate-500">
+                                    Site Supervisor: <strong className="text-slate-700">{selectedSite.supervisorName}</strong>
+                                </span>
+                            ) : null
+                        }
+                        return (
+                            <div className="mt-2 flex items-center gap-2">
+                                <span className="text-xs font-medium text-slate-500">Site Supervisor:</span>
+                                <select
+                                    aria-label="Site Supervisor"
+                                    disabled={isUpdatingSupervisor}
+                                    value={selectedSite.supervisorName || ''}
+                                    onChange={async (e) => {
+                                        const nextName = e.target.value.trim() || null
+                                        setIsUpdatingSupervisor(true)
+                                        try {
+                                            const updated = await updateSiteApi(selectedSite.id, { supervisor_name: nextName })
+                                            setLoadedSites(prev => prev.map(s => (s.id === updated.id ? { ...s, supervisorName: updated.supervisorName ?? null } : s)))
+                                            setSaveMessage(`Site supervisor updated to ${updated.supervisorName || 'Unassigned'}.`)
+                                        } catch {
+                                            setSaveError('Failed to update site supervisor.')
+                                        } finally {
+                                            setIsUpdatingSupervisor(false)
+                                        }
+                                    }}
+                                    className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-700 outline-none focus:border-indigo-500"
+                                >
+                                    <option value="">Unassigned</option>
+                                    {selectedSite.supervisorName &&
+                                        !supervisorCandidates.some(u => u.name.toLowerCase() === selectedSite.supervisorName?.toLowerCase()) && (
+                                        <option value={selectedSite.supervisorName}>{selectedSite.supervisorName}</option>
+                                    )}
+                                    {supervisorCandidates.map(u => (
+                                        <option key={u.id} value={u.name}>
+                                            {u.name} ({u.role})
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+                        )
+                    })()}
                 </label>
 
                 <div>
@@ -1098,6 +1181,7 @@ export default function SitesZonesPage({ currentUser }: Props) {
             <AddSiteModal
                 isOpen={showAddSiteModal}
                 onClose={() => setShowAddSiteModal(false)}
+                users={siteUsers}
                 onCreated={(created) => {
                     setLoadedSites(prev => [created, ...prev.filter(s => s.id !== created.id)])
                     setConfigurations(prev => {

@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Building2, CheckCircle2, Loader2, X } from 'lucide-react'
 import {
   createSiteApi,
   getStoredAccessToken,
+  getUsersDirectoryApi,
+  type BackendUserRecord,
 } from '../../api/client'
 import type { DemoSite, DemoUser } from '../../data/users'
 import LocationFields from '../common/LocationFields'
@@ -18,9 +20,12 @@ export default function AddSiteModal({
   isOpen,
   onClose,
   onCreated,
+  users = [],
 }: AddSiteModalProps) {
   const [name, setName] = useState('')
   const [type, setType] = useState<'warehouse' | 'construction'>('warehouse')
+  const [supervisorName, setSupervisorName] = useState('')
+  const [fetchedUsers, setFetchedUsers] = useState<Array<{ id: string; name: string; role: string; isActive: boolean }>>([])
   const [city, setCity] = useState('')
   const [state, setState] = useState('')
   const [country, setCountry] = useState('')
@@ -35,13 +40,55 @@ export default function AddSiteModal({
     if (!isOpen) return
     setErrorMessage('')
     setSuccessMessage('')
-  }, [isOpen])
+    if (users.length === 0 && getStoredAccessToken()) {
+      let active = true
+      getUsersDirectoryApi()
+        .then((res: BackendUserRecord[]) => {
+          if (active) {
+            setFetchedUsers(
+              res.map((u) => ({
+                id: u.id,
+                name: u.name,
+                role: String(u.role || 'field'),
+                isActive: u.is_active !== false,
+              })),
+            )
+          }
+        })
+        .catch(() => {})
+      return () => {
+        active = false
+      }
+    }
+  }, [isOpen, users.length])
+
+  const supervisorOptions = useMemo(() => {
+    const source = users.length > 0 ? users : fetchedUsers
+    const seen = new Set<string>()
+    return source
+      .filter((u) => {
+        const r = String(u.role || '').toLowerCase()
+        return u.isActive !== false && ['manager', 'supervisor', 'admin', 'reviewer'].includes(r)
+      })
+      .sort((a, b) => {
+        const rank = (role: string) =>
+          role === 'manager' ? 0 : role === 'supervisor' ? 1 : role === 'reviewer' ? 2 : 3
+        return rank(String(a.role || '').toLowerCase()) - rank(String(b.role || '').toLowerCase())
+      })
+      .filter((u) => {
+        const n = (u.name || '').trim()
+        if (!n || seen.has(n.toLowerCase())) return false
+        seen.add(n.toLowerCase())
+        return true
+      })
+  }, [users, fetchedUsers])
 
   if (!isOpen) return null
 
   const resetForm = () => {
     setName('')
     setType('warehouse')
+    setSupervisorName('')
     setCity('')
     setState('')
     setCountry('')
@@ -74,6 +121,7 @@ export default function AddSiteModal({
         type,
         company_id: null,
         user_id: null,
+        supervisor_name: supervisorName.trim() || null,
         city: city.trim() || null,
         state: state.trim() || null,
         country: country.trim() || null,
@@ -159,7 +207,7 @@ export default function AddSiteModal({
               />
             </label>
 
-            <label className="block text-xs font-semibold text-slate-700 sm:col-span-2">
+            <label className="block text-xs font-semibold text-slate-700">
               Site Type <span className="text-rose-500">*</span>
               <select
                 value={type}
@@ -169,6 +217,33 @@ export default function AddSiteModal({
                 <option value="warehouse">Warehouse</option>
                 <option value="construction">Construction</option>
               </select>
+            </label>
+
+            <label className="block text-xs font-semibold text-slate-700">
+              Site Supervisor (Person In-Charge)
+              {supervisorOptions.length > 0 ? (
+                <select
+                  value={supervisorName}
+                  onChange={(e) => setSupervisorName(e.target.value)}
+                  className="mt-1.5 block w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:bg-white"
+                >
+                  <option value="">Default to current Admin</option>
+                  {supervisorOptions.map((u) => (
+                    <option key={u.id} value={u.name}>
+                      {u.name} ({u.role})
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  maxLength={255}
+                  value={supervisorName}
+                  onChange={(e) => setSupervisorName(e.target.value)}
+                  placeholder="Supervisor / Manager full name"
+                  className="mt-1.5 block w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:bg-white"
+                />
+              )}
             </label>
 
             <LocationFields

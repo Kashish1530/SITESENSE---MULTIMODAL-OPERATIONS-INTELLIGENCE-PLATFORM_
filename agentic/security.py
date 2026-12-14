@@ -51,6 +51,10 @@ class ToolContext:
         if self.company_id is not None:
             object.__setattr__(self, "company_id", str(self.company_id))
 
+    @property
+    def is_super_admin(self) -> bool:
+        return self.role == "super_admin"
+
     @classmethod
     def create(
         cls,
@@ -71,12 +75,13 @@ class ToolContext:
             if all_sites is None
             else bool(all_sites)
         )
+        effective_company_id = None if normalized_role == "super_admin" else company_id
         return cls(
             user_id=str(user_id),
             role=normalized_role,
             site_ids=resolved_sites,
             all_sites=resolved_all_sites,
-            company_id=company_id,
+            company_id=effective_company_id,
         )
 
     @classmethod
@@ -85,37 +90,61 @@ class ToolContext:
         user: Any,
         session_site_id: Optional[Any] = None,
         site_ids: Optional[Iterable[Any]] = None,
+        company_id: Optional[Any] = None,
     ) -> Optional["ToolContext"]:
         """Derive a context from an authenticated ORM user object.
 
         Site scope is read from the user's primary site and explicit site
         memberships. ``session_site_id`` can only confirm a site the user
-        already belongs to; it can never widen scope.
+        already belongs to; it can never widen scope. Non-super-admin users
+        are always bound to their resolved ``company_id``.
         """
         user_id = getattr(user, "id", None)
         if not user_id:
             return None
 
         role = (getattr(user, "role", None) or "field").lower().strip()
-        if role in ALL_SITES_ROLES:
-            resolved_sites: FrozenSet[str] = frozenset()
-            all_sites = True
-        else:
-            sites: Set[str] = set()
-            if site_ids is not None:
-                sites.update(str(site_id) for site_id in site_ids if site_id)
-            else:
-                try:
-                    memberships = getattr(user, "site_memberships", None) or ()
-                except Exception:
-                    memberships = ()
-                for membership in memberships:
-                    membership_site = getattr(membership, "site_id", None)
-                    if membership_site:
-                        sites.add(str(membership_site))
+        resolved_company_id = (
+            None
+            if role == "super_admin"
+            else (company_id or getattr(user, "company_id", None))
+        )
+        if resolved_company_id is None and role != "super_admin":
+            try:
+                assigned_site = getattr(user, "assigned_site", None)
+                if assigned_site is not None:
+                    resolved_company_id = getattr(assigned_site, "company_id", None)
+            except Exception:
+                pass
 
+        sites: Set[str] = set()
+        if site_ids is not None:
+            sites.update(str(site_id) for site_id in site_ids if site_id)
+        else:
+            direct_site_id = getattr(user, "site_id", None)
+            if direct_site_id:
+                sites.add(str(direct_site_id))
+            try:
+                assigned_site = getattr(user, "assigned_site", None)
+                if assigned_site is not None:
+                    sid = getattr(assigned_site, "id", None) or getattr(assigned_site, "site_id", None)
+                    if sid:
+                        sites.add(str(sid))
+            except Exception:
+                pass
+
+        if role in ALL_SITES_ROLES:
+            if role == "super_admin" or resolved_company_id is not None:
+                resolved_sites: FrozenSet[str] = frozenset(sites)
+                all_sites = True
+            else:
+                # Fail closed: a non-super_admin account whose company cannot
+                # be proven must never receive cross-company all_sites=True.
+                resolved_sites = frozenset(sites)
+                all_sites = False
+        else:
             # A chat session's site context is accepted only when the user is
-            # already a member of that site. It never widens scope.
+            # already assigned to that site. It never widens scope.
             if session_site_id and str(session_site_id) in sites:
                 sites.add(str(session_site_id))
 
@@ -127,10 +156,22 @@ class ToolContext:
             role=role,
             site_ids=resolved_sites,
             all_sites=all_sites,
-            company_id=getattr(user, "company_id", None),
+            company_id=str(resolved_company_id) if resolved_company_id is not None else None,
         )
 
-    def can_access_site(self, site_id: Any) -> bool:
+    def can_access_company(self, company_id: Any) -> bool:
+        if self.is_super_admin:
+            return True
+        if not self.company_id:
+            return False
+        if company_id is None or not str(company_id).strip():
+            return False
+        return str(company_id).strip() == self.company_id
+
+    def can_access_site(self, site_id: Any, *, site_company_id: Any = None) -> bool:
+        if not self.is_super_admin and self.company_id is not None:
+            if site_company_id is not None and not self.can_access_company(site_company_id):
+                return False
         if self.all_sites:
             return True
         return str(site_id) in self.site_ids
@@ -207,6 +248,8 @@ TOOL_POLICIES: Dict[str, ToolPolicy] = {
     "generate_report": ToolPolicy(allowed_roles=frozenset(REPORT_ROLES)),
     "raise_ticket": ToolPolicy(allowed_roles=frozenset(TICKET_ROLES)),
     "review_extractions": ToolPolicy(allowed_roles=frozenset(REVIEW_ROLES)),
+    "summarize_cross_site": ToolPolicy(allowed_roles=frozenset(DB_ROLES)),
+    "summarize_session_toon": ToolPolicy(),
 }
 
 DEFAULT_TOOL_POLICY = ToolPolicy()

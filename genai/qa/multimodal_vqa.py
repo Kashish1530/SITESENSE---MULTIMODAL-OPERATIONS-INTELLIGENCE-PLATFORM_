@@ -113,6 +113,7 @@ class MultimodalVQA:
         visual_detections: List[Dict[str, Any]],
         ocr_text: Optional[str] = None,
         top_k: Optional[int] = None,
+        tool_context: Optional[Any] = None,
     ) -> List[Dict[str, Any]]:
         """Retrieve relevant policy clauses using the question plus visual evidence terms."""
         s = _get_settings()
@@ -123,37 +124,70 @@ class MultimodalVQA:
         )
 
         # 1. Try agentic search_policies tool (Hybrid RRF + Cross-Encoder Reranker)
+        search_ran = False
         try:
+            from agentic.security import get_tool_context, reset_tool_context, set_tool_context
             from agentic.tools.search_policies import search_policies
 
-            res = search_policies(query=combined_query)
+            active_ctx = tool_context if tool_context is not None else get_tool_context()
+            ctx_token = set_tool_context(tool_context) if tool_context is not None else None
+            try:
+                res = search_policies(query=combined_query)
+            finally:
+                if ctx_token is not None:
+                    reset_tool_context(ctx_token)
+            search_ran = True
             if isinstance(res, dict) and res.get("found") and res.get("results"):
                 return [
                     {
                         "source_file": item.get("source_file") or item.get("policy_document") or "Safety Policy",
+                        "document_title": item.get("document_title") or item.get("source_file") or "Safety Policy",
                         "page_number": int(item.get("page_number") or 1),
                         "section_heading": item.get("section_heading") or item.get("clause_id") or "Policy Clause",
                         "summary": (item.get("summary") or item.get("excerpt") or "").strip(),
+                        "source_type": item.get("source_type") or "policy",
+                        "source_id": item.get("source_id"),
+                        "file_url": item.get("file_url"),
                     }
                     for item in res["results"][:limit]
                 ]
+            return []
         except Exception:
-            pass
+            if search_ran:
+                return []
 
-        # 2. Fallback to GroundedPolicyQA / HybridSearch directly
+        # 2. Fallback to HybridSearch directly with explicit tenant/site scope
         try:
+            from agentic.security import get_tool_context
             from genai.retrieval.hybrid_search import HybridSearch
+            from genai.retrieval.policy_scope import filter_authorized_chunks, scope_for_context
 
+            active_ctx = tool_context if tool_context is not None else get_tool_context()
+            scope = scope_for_context(active_ctx)
             engine = HybridSearch()
-            hits = engine.search(query=combined_query, top_k=limit)
+            try:
+                hits = engine.search(query=combined_query, top_k=limit, **scope)
+            except TypeError:
+                hits = engine.search(query=combined_query, top_k=limit)
+            hits = filter_authorized_chunks(
+                hits,
+                all_sites=scope.get("all_sites", False),
+                allowed_site_ids=scope.get("allowed_site_ids"),
+                require_explicit_site=scope.get("require_explicit_site", False),
+                company_id=scope.get("company_id"),
+                require_explicit_company=scope.get("require_explicit_company", False),
+            )
             valid = [h for h in hits if float(h.get("rerank_score", 0.0)) >= s.RETRIEVAL_MIN_RERANK_SCORE]
             if valid:
                 return [
                     {
                         "source_file": h.get("source_file") or h.get("document_id") or "Safety Policy",
+                        "document_title": h.get("document_title") or h.get("source_file") or "Safety Policy",
                         "page_number": int(h.get("page_number") or 1),
                         "section_heading": h.get("section_heading") or f"Page {h.get('page_number', 1)}",
                         "summary": (h.get("text") or h.get("content") or "").strip()[:320],
+                        "source_type": h.get("source_type") or "policy",
+                        "source_id": h.get("document_id"),
                     }
                     for h in valid[:limit]
                 ]
@@ -433,6 +467,7 @@ class MultimodalVQA:
         ocr_text: Optional[str] = None,
         policy_clauses: Optional[List[Dict[str, Any]]] = None,
         vlm_fn: Optional[Callable[[str, str, str], str]] = None,
+        tool_context: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """Answer a visual question about an image, optionally combining retrieved policy text."""
         if not question or not question.strip():
@@ -475,6 +510,7 @@ class MultimodalVQA:
                 visual_detections=detections,
                 ocr_text=safe_ocr_text,
                 top_k=top_k,
+                tool_context=tool_context,
             )
         else:
             clauses = list(policy_clauses or [])

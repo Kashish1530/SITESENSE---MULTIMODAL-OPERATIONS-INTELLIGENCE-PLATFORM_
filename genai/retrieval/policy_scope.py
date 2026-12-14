@@ -94,6 +94,7 @@ def is_chunk_authorized(
     # Company isolation applies even to all-sites callers: a chunk declared
     # for another company never passes for a company-scoped caller. Callers
     # without a company (super admins / public) are unrestricted here.
+    declared_company: Optional[str] = None
     if company_id is not None and str(company_id).strip():
         declared_company = chunk_company_id(result)
         if declared_company is None:
@@ -112,6 +113,18 @@ def is_chunk_authorized(
             return False
         allowed = normalize_site_ids(allowed_site_ids)
         return bool(declared_sites & allowed)
+
+    # Company-wide policies live in `policies` (company-owned, site_id=NULL).
+    # Once company ownership is proven, site-scoped company employees may read
+    # their own company's policies without failing closed on missing site_id.
+    source_kind = str(result.get("source_type") or result.get("document_type") or "").strip().lower()
+    if (
+        company_id is not None
+        and str(company_id).strip()
+        and declared_company == str(company_id).strip()
+        and source_kind == "policy"
+    ):
+        return True
 
     # No trustworthy site metadata. Public/global search may use these chunks,
     # but a site-scoped caller must fail closed.

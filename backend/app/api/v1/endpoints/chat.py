@@ -348,6 +348,7 @@ async def answer_visual_question(
     question: str = Form(..., min_length=2, description="Question about the image (e.g. 'Is this acceptable under our policy?')"),
     include_policy: bool = Form(True, description="Whether to retrieve and cite policy clauses when answering"),
     _current_user: User = Depends(limit_agent_requests),
+    db: Session = Depends(get_db),
 ) -> MultimodalVQAResponse:
     """Direct multimodal visual Q&A endpoint combining photo inspection and policy retrieval."""
     from pathlib import Path
@@ -375,6 +376,7 @@ async def answer_visual_question(
 
     from genai.qa.multimodal_vqa import MultimodalVQA
 
+    tool_ctx = ChatService._build_tool_context(db, _current_user, None)
     vqa = MultimodalVQA()
     res = vqa.answer_image_question(
         question=question,
@@ -382,6 +384,7 @@ async def answer_visual_question(
         include_policy=include_policy,
         visual_detections=detections,
         obstacle_classification=obstacle_classification,
+        tool_context=tool_ctx,
     )
     res["trace_id"] = get_current_trace_id()
     return MultimodalVQAResponse(**res)

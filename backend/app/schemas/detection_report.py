@@ -50,6 +50,8 @@ class DetectionReportResponse(BaseModel):
     confidence: float
     zone: Optional[str] = None
     frame_no: Optional[int] = None
+    track_id: Optional[int] = None
+    timestamp_seconds: Optional[float] = None
     bbox: List[float] = Field(default_factory=list)
     model_version: Optional[str] = None
     created_at: datetime

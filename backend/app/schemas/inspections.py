@@ -9,10 +9,13 @@ class DetectionItem(BaseModel):
     media_id: uuid.UUID
     site_id: Optional[uuid.UUID] = None
     class_name: str
-    bbox: Optional[List[float]] = Field(default=None, description="Optional [x1, y1, x2, y2] pixel coordinates (in-memory inference only)")
+    bbox: Optional[List[float]] = Field(default=None, description="Optional [x1, y1, x2, y2] pixel coordinates (None when unavailable)")
     confidence: float
     zone: Optional[str] = None
-    frame_no: Optional[int] = None
+    frame_no: int = 0
+    track_id: int = 0
+    timestamp_seconds: float = 0.0
+    created_at: Optional[datetime] = None
     message_id: Optional[uuid.UUID] = None
     user_id: Optional[uuid.UUID] = None
     summary: Optional[str] = None

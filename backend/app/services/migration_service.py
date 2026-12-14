@@ -758,9 +758,11 @@ class MultiSiteMigrationService:
                         site_id=resolved_site,
                         class_name=str(d.get("class_name") or "object"),
                         confidence=float(d.get("confidence") or 0.5),
+                        bounding_box=_parse_json_val(d.get("bounding_box") or d.get("bbox"), None),
+                        timestamp_seconds=round(float(d.get("timestamp_seconds") or d.get("timestamp_sec") or 0.0), 2),
                         zone=d.get("zone"),
-                        frame_no=d.get("frame_no"),
-                        track_id=d.get("track_id"),
+                        frame_no=int(d.get("frame_no") or 0),
+                        track_id=int(d.get("track_id") or 0),
                         model_version=d.get("model_version"),
                         metadata_json=_parse_json_val(d.get("metadata") or d.get("metadata_json"), None),
                         created_at=_parse_dt(d.get("created_at")),
@@ -1044,9 +1046,13 @@ class MultiSiteMigrationService:
                     det = Detection(
                         media_id=med.id,
                         site_id=site.id,
+                        user_id=site_user.id,
                         class_name="person",
                         confidence=0.92,
+                        timestamp_seconds=0.0,
                         zone="Primary Operations Floor",
+                        frame_no=0,
+                        track_id=1,
                         model_version="yolo11s_sitesense_best3",
                     )
                     db.add(det)

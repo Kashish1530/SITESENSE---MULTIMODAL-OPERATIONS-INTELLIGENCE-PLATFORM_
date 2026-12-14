@@ -89,6 +89,8 @@ class DetectionReportService:
             confidence=detection.confidence,
             zone=detection.zone,
             frame_no=detection.frame_no,
+            track_id=detection.track_id,
+            timestamp_seconds=detection.timestamp_seconds,
             bbox=list(detection.bbox or []),
             model_version=detection.model_version,
             created_at=detection.created_at,

@@ -11,15 +11,22 @@ from app.api.deps import (
     get_download_user,
     limit_report_requests,
     require_manager,
+    require_report_generator,
     verify_site_access,
 )
 from app.config.settings import get_settings
 from app.core.exceptions import NotFoundError, UnauthorizedError
 from app.core.security import decode_token
 from app.models.inspections_media import Inspection
+from app.models.system import Report
 from app.models.users_sites import User
 from app.schemas.common import PaginatedResponse
-from app.schemas.reports import CrossSiteSummaryResponse, ReportGenerateRequest, ReportResponse
+from app.schemas.reports import (
+    CrossSiteSummaryResponse,
+    PeriodReportGenerateRequest,
+    ReportGenerateRequest,
+    ReportResponse,
+)
 from app.services.report_service import ReportService
 
 router = APIRouter()
@@ -84,16 +91,33 @@ def list_reports(
     response_model=ReportResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Generate Inspection Report",
-    description="Compiles compliance findings, pass rate, and media evidence into an official report (Manager or Admin).",
+    description="Compiles compliance findings, rules, detections, media, and tickets into an official report (Admin, Manager, or Supervisor).",
 )
 def generate_report(
     payload: ReportGenerateRequest,
-    current_user: User = Depends(require_manager),
+    current_user: User = Depends(require_report_generator),
     _rate_limit: User = Depends(limit_report_requests),
     db: Session = Depends(get_db),
 ) -> ReportResponse:
     """Generate a new inspection compliance report."""
     return ReportService.generate_report(db, current_user, payload)
+
+
+@router.post(
+    "/generate-period",
+    response_model=ReportResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Generate Period Compliance PDF Report",
+    description="Compiles findings, rules, detections, media, tickets, and unified executive summary for 1d, 7d, 15d, 30d, or 90d (Admin, Manager, or Supervisor).",
+)
+def generate_period_report(
+    payload: PeriodReportGenerateRequest,
+    current_user: User = Depends(require_report_generator),
+    _rate_limit: User = Depends(limit_report_requests),
+    db: Session = Depends(get_db),
+) -> ReportResponse:
+    """Generate a consolidated period-based compliance report."""
+    return ReportService.generate_period_report(db, current_user, payload)
 
 
 @router.get(
@@ -157,19 +181,14 @@ def download_report(
     db: Session = Depends(get_db),
 ):
     """Download the generated report artifact."""
-    report = ReportService.get_report(db, report_id)
+    report_row = db.query(Report).filter(Report.id == report_id).first()
+    if not report_row:
+        raise NotFoundError(message=f"Report '{report_id}' not found.")
+    ReportService.verify_report_access(db, report_row, current_user)
 
-    inspection_id = getattr(report, "inspection_id", None)
-    if inspection_id is None:
-        raise NotFoundError(message=f"Report '{report_id}' is not associated with an inspection.")
-    inspection = db.query(Inspection).filter(Inspection.id == inspection_id).first()
-    if not inspection:
-        raise NotFoundError(message=f"Inspection for report '{report_id}' not found.")
-    verify_site_access(inspection.site_id, current_user, db)
-
-    file_path = resolve_stored_report_path(report.file_path)
+    file_path = resolve_stored_report_path(report_row.file_path)
     if file_path is None:
-        raise NotFoundError(message=f"Report file '{Path(report.file_path).name}' not found on storage disk.")
+        raise NotFoundError(message=f"Report file '{Path(report_row.file_path).name}' not found on storage disk.")
 
     suffix = file_path.suffix.lower()
     if suffix == ".pdf":

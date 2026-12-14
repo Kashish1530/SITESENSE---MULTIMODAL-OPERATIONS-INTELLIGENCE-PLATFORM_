@@ -97,7 +97,22 @@ class ChatService:
         """Resolve an attachment only when persisted ownership permits access."""
         record = storage_service.load_chat_attachment_record(attachment_id)
         if not record:
-            raise NotFoundError(message="Chat attachment not found.")
+            from app.models.inspections_media import Media
+
+            media_row = db.query(Media).filter(Media.id == attachment_id, Media.is_active.is_(True)).first()
+            if not media_row:
+                raise NotFoundError(message="Chat attachment not found.")
+            meta = dict(media_row.metadata_json) if isinstance(media_row.metadata_json, dict) else {}
+            record = {
+                "id": str(media_row.id),
+                "owner_id": str(media_row.uploaded_by) if media_row.uploaded_by else None,
+                "session_id": meta.get("chat_session_id"),
+                "filename": media_row.filename,
+                "type": media_row.type,
+                "size": media_row.file_size_bytes or 0,
+                "path": media_row.path,
+                "mime_type": media_row.mime_type,
+            }
 
         if str(record.get("owner_id")) != str(user.id):
             raise NotFoundError(message="Chat attachment not found.")
@@ -616,6 +631,7 @@ class ChatService:
         inspection_id: Optional[uuid.UUID] = None,
         site_id: Optional[uuid.UUID] = None,
         media_type: Optional[str] = None,
+        chat_message_id: Optional[uuid.UUID] = None,
     ) -> Optional[Any]:
         """Ensure a single canonical Media row (source='chat_messages') exists and is MinIO-synced."""
         from app.models.inspections_media import Media
@@ -656,11 +672,7 @@ class ChatService:
         if att_uuid is not None:
             existing = db.query(Media).filter(Media.id == att_uuid).first()
         if existing is None:
-            existing = (
-                db.query(Media)
-                .filter(Media.path == att_path, Media.source == "chat_messages")
-                .first()
-            )
+            existing = db.query(Media).filter(Media.path == att_path).first()
 
         resolved_site = site_id or getattr(session_obj, "site_id", None)
         meta_update = {
@@ -677,6 +689,8 @@ class ChatService:
             existing.source = "chat_messages"
             if existing.uploaded_by is None:
                 existing.uploaded_by = user.id
+            if chat_message_id is not None and existing.chat_message_id is None:
+                existing.chat_message_id = chat_message_id
             if inspection_id is not None and existing.inspection_id is None:
                 existing.inspection_id = inspection_id
             if resolved_site is not None and existing.site_id is None:
@@ -698,6 +712,7 @@ class ChatService:
         media_record = Media(
             id=att_uuid or uuid.uuid4(),
             inspection_id=inspection_id,
+            chat_message_id=chat_message_id,
             site_id=resolved_site,
             uploaded_by=user.id,
             source="chat_messages",
@@ -727,6 +742,7 @@ class ChatService:
         att_path: str,
         att_name: str,
         media_type: str = "image",
+        chat_message_id: Optional[uuid.UUID] = None,
     ) -> Optional[Dict[str, Any]]:
         """
         Execute the full Inspection upload pipeline (Media DB -> YOLO/Video Detection -> Annotated media
@@ -745,6 +761,7 @@ class ChatService:
             inspection_id=chat_inspection.id if chat_inspection is not None else None,
             site_id=chat_inspection.site_id if chat_inspection is not None else session_obj.site_id,
             media_type=media_type,
+            chat_message_id=chat_message_id,
         )
         if media_record is None or chat_inspection is None:
             return None
@@ -784,6 +801,7 @@ class ChatService:
         att: Dict[str, Any],
         att_path: str,
         att_name: str,
+        chat_message_id: Optional[uuid.UUID] = None,
     ) -> Optional[Dict[str, Any]]:
         """Backwards-compatible helper for image chat attachments."""
         return cls._run_inspection_pipeline_for_chat_media(
@@ -794,6 +812,7 @@ class ChatService:
             att_path=att_path,
             att_name=att_name,
             media_type="image",
+            chat_message_id=chat_message_id,
         )
 
     @classmethod
@@ -853,16 +872,15 @@ class ChatService:
         payload: ChatMessageCreate,
         event_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> ChatQueryResponse:
-        """Inner execution of send_message wrapped by distributed trace span."""
+        """Inner execution of send_message wrapped by distributed trace span and Job tracking."""
         session_obj = cls.get_session(db, session_id, user)
-        tokens_emitted = False
+        _stream_state = {"tokens_emitted": False}
 
         def _emit(evt: Dict[str, Any]) -> None:
-            nonlocal tokens_emitted
             if event_callback is None:
                 return
             if evt.get("type") == "token":
-                tokens_emitted = True
+                _stream_state["tokens_emitted"] = True
             try:
                 event_callback(evt)
             except Exception:
@@ -876,6 +894,76 @@ class ChatService:
             db, user, session_id, payload
         )
 
+        from app.services.job_service import JobService
+
+        agent_job = None
+        active_job_token = None
+        if not JobService.has_active_job():
+            agent_job = JobService.start_job(
+                db,
+                job_type="agent_genai_execution",
+                site_id=session_obj.site_id,
+                user_id=user.id,
+                stage="agent_genai_processing",
+                progress=10,
+                result_payload={
+                    "session_id": str(session_id),
+                    "has_attachment": bool(
+                        payload.attached_media_id is not None
+                        or payload.attached_media_ids
+                        or attachments_meta
+                    ),
+                },
+                commit=False,
+            )
+            active_job_token = JobService.set_active_job_id(agent_job.id)
+
+        try:
+            return cls._execute_send_message_inner(
+                db=db,
+                session_id=session_id,
+                user=user,
+                payload=payload,
+                event_callback=event_callback,
+                session_obj=session_obj,
+                attachments_meta=attachments_meta,
+                _stream_state=_stream_state,
+                _emit=_emit,
+                agent_job=agent_job,
+            )
+        except Exception as exc:
+            db.rollback()
+            if agent_job is not None:
+                try:
+                    JobService.fail_job(
+                        db,
+                        agent_job,
+                        error_message=str(exc),
+                        stage="agent_genai_failed",
+                        commit=True,
+                    )
+                except Exception:
+                    pass
+            raise
+        finally:
+            if active_job_token is not None:
+                JobService.reset_active_job_id(active_job_token)
+
+    @classmethod
+    def _execute_send_message_inner(
+        cls,
+        *,
+        db: Session,
+        session_id: uuid.UUID,
+        user: User,
+        payload: ChatMessageCreate,
+        event_callback: Optional[Callable[[Dict[str, Any]], None]],
+        session_obj: ChatSession,
+        attachments_meta: List[Dict[str, Any]],
+        _stream_state: Dict[str, bool],
+        _emit: Callable[[Dict[str, Any]], None],
+        agent_job: Optional[Any] = None,
+    ) -> ChatQueryResponse:
         user_prompt_text = payload.content or (
             "Review attachments" if attachments_meta or payload.attached_media_id else ""
         )
@@ -908,6 +996,8 @@ class ChatService:
         user_pdf_findings: List[str] = []
         user_pdf_citations: List[Dict[str, Any]] = []
         proposed_ticket: Optional[Dict[str, Any]] = None
+        pipeline_tools_audit: List[Dict[str, Any]] = []
+        resolved_chat_inspection_id: Optional[uuid.UUID] = None
 
         # Multimodal media analysis workflow (CV + Policy Reasoning)
         violation_snapshots_meta: List[Dict[str, Any]] = []
@@ -916,6 +1006,8 @@ class ChatService:
             # Pre-register/link Media rows & commit initial ChatMessage turn before CV runs
             # so Detection rows always receive message_id + user_id at insert time.
             pre_insp = cls._get_or_create_chat_inspection(db, session_obj, user)
+            if pre_insp is not None:
+                resolved_chat_inspection_id = pre_insp.id
             for att in attachments_meta:
                 att_path_pre = att.get("storage_path") or att.get("path")
                 if att_path_pre:
@@ -958,7 +1050,8 @@ class ChatService:
                 from app.models.inspections_media import Media as _PreMedia
 
                 for _m in db.query(_PreMedia).filter(_PreMedia.id.in_(turn_chat_media_ids)).all():
-                    if _m.source == "chat_messages" or (_m.path or "").startswith("chat/"):
+                    _m_meta_src = str((_m.metadata_json or {}).get("source") or "").lower() if isinstance(_m.metadata_json, dict) else ""
+                    if _m.source in ("chat_messages", "intelligence_chat") or _m_meta_src in ("chat_messages", "intelligence_chat") or (_m.path or "").startswith("chat/"):
                         _m.source = "chat_messages"
                         _m.chat_message_id = pre_turn.id
                         if _m.uploaded_by is None:
@@ -1004,6 +1097,7 @@ class ChatService:
                                         att=att,
                                         att_path=att_path,
                                         att_name=att_name,
+                                        chat_message_id=pre_turn.id,
                                     )
                                 except Exception as pipe_err:
                                     logger.warning(f"Full inspection pipeline fallback on chat image: {pipe_err}")
@@ -1183,6 +1277,36 @@ class ChatService:
                                     f"Visual & Obstacle Classification Analysis for '{att_name}':\n"
                                     f"Scene Assessment: {obs_status}.{cls_line}{ocr_line}"
                                 )
+                            if pipe or dets or (obstacle_cls and obstacle_cls.get("available")):
+                                pipeline_tools_audit.append({
+                                    "name": "cv_image_detection",
+                                    "arguments": {
+                                        "media_id": str(att.get("media_id") or resolved_media_uuid or ""),
+                                        "filename": att_name,
+                                    },
+                                    "result": {
+                                        "total_detections": len(dets or []),
+                                        "violations_detected": int((pipe_det_sum or {}).get("violations_detected") or 0),
+                                        "obstacle_detected": cls_is_obstacle,
+                                    },
+                                    "status": "success",
+                                    "latency_ms": float((pipe_det_sum or {}).get("inference_time_ms") or 0.0),
+                                })
+                            pipe_ocr_obj = (pipe or {}).get("ocr_summary") or {}
+                            if pipe_ocr_obj.get("full_text") or pipe_ocr_obj.get("report_id"):
+                                pipeline_tools_audit.append({
+                                    "name": "ocr_text_extraction",
+                                    "arguments": {
+                                        "media_id": str(att.get("media_id") or resolved_media_uuid or ""),
+                                        "filename": att_name,
+                                    },
+                                    "result": {
+                                        "report_id": pipe_ocr_obj.get("report_id"),
+                                        "extracted_chars": len(str(pipe_ocr_obj.get("full_text") or "")),
+                                    },
+                                    "status": "success",
+                                    "latency_ms": 0.0,
+                                })
                     except Exception as det_err:
                         logger.warning(f"Error running CV/OCR pipeline on chat image attachment: {det_err}")
 
@@ -1207,6 +1331,7 @@ class ChatService:
                                         att_path=att_path,
                                         att_name=att_name,
                                         media_type="video",
+                                        chat_message_id=pre_turn.id,
                                     )
                                 except Exception as pipe_err:
                                     logger.warning(f"Full inspection video pipeline fallback on chat video: {pipe_err}")
@@ -1301,6 +1426,34 @@ class ChatService:
                                     f"- Total Alerts / Violations Detected: {v_viol_count}.\n"
                                     f"- Video Ground Truth: {v_status}.{cls_section}{snap_section}{ocr_section}"
                                 )
+                                pipeline_tools_audit.append({
+                                    "name": "cv_video_tracking",
+                                    "arguments": {
+                                        "media_id": str(pipe.get("media_id") or ""),
+                                        "filename": att_name,
+                                    },
+                                    "result": {
+                                        "frames_processed": vres.get("frames_processed", 0),
+                                        "unique_tracks": vres.get("unique_tracks", 0),
+                                        "total_detections": vres.get("total_detections", 0),
+                                        "violations_detected": v_viol_count,
+                                    },
+                                    "status": "success",
+                                    "latency_ms": float(vres.get("processing_time_ms") or 0.0),
+                                })
+                                if v_ocrs:
+                                    pipeline_tools_audit.append({
+                                        "name": "ocr_text_extraction",
+                                        "arguments": {
+                                            "media_id": str(pipe.get("media_id") or ""),
+                                            "filename": att_name,
+                                        },
+                                        "result": {
+                                            "ocr_reports_count": len(v_ocrs),
+                                        },
+                                        "status": "success",
+                                        "latency_ms": 0.0,
+                                    })
 
                             if not pipe:
                                 from app.services.preprocessing_service import PreprocessingService
@@ -1390,6 +1543,20 @@ class ChatService:
                                     f"{timeline_table}\n"
                                     f"- Video Ground Truth: {overall_status}."
                                 )
+                                pipeline_tools_audit.append({
+                                    "name": "cv_video_tracking",
+                                    "arguments": {
+                                        "filename": att_name,
+                                        "sampled_frames": len(sample_indices),
+                                    },
+                                    "result": {
+                                        "classes_detected": sorted(all_classes),
+                                        "missing_helmets": total_missing_helmets,
+                                        "missing_vests": total_missing_vests,
+                                    },
+                                    "status": "success",
+                                    "latency_ms": 0.0,
+                                })
                     except Exception as vid_err:
                         logger.warning(f"Error running CV inference on chat video attachment: {vid_err}")
 
@@ -1451,6 +1618,19 @@ class ChatService:
                                         "source_type": "chat_attachment",
                                         "file_url": att.get("preview_url"),
                                     })
+                            pipeline_tools_audit.append({
+                                "name": "pdf_clause_extraction",
+                                "arguments": {
+                                    "filename": att_name,
+                                    "query": (payload.content or "")[:200],
+                                },
+                                "result": {
+                                    "chunks_extracted": len(extracted_chunks),
+                                    "matched_clauses": len(relevant_pdf_clauses),
+                                },
+                                "status": "success",
+                                "latency_ms": 0.0,
+                            })
                     except Exception as pdf_err:
                         logger.warning(f"Error running ingestion and retrieval on chat PDF attachment: {pdf_err}")
 
@@ -1571,6 +1751,7 @@ class ChatService:
                         if user_pdf_citations
                         else None
                     )
+                    vqa_t0 = datetime.now(timezone.utc)
                     vqa_res = vqa.answer_image_question(
                         question=user_query,
                         image_path=image_local_paths[0],
@@ -1580,6 +1761,20 @@ class ChatService:
                         ocr_text=" | ".join(vqa_ocr_texts) if vqa_ocr_texts else None,
                         policy_clauses=explicit_clauses,
                     )
+                    vqa_ms = round(max(0.0, (datetime.now(timezone.utc) - vqa_t0).total_seconds() * 1000.0), 2)
+                    pipeline_tools_audit.append({
+                        "name": "multimodal_vqa_genai",
+                        "arguments": {
+                            "question": user_query[:200],
+                            "image": image_local_paths[0].name,
+                        },
+                        "result": {
+                            "vlm_used": bool(vqa_res.get("vlm_used")),
+                            "citations_count": len(vqa_res.get("policy_citations") or []),
+                        },
+                        "status": "success",
+                        "latency_ms": vqa_ms,
+                    })
                     if vqa_res.get("vlm_used") or os.getenv("PYTEST_CURRENT_TEST"):
                         assistant_content = vqa_res["answer"]
                         if vqa_res.get("policy_citations") and not citations:
@@ -1681,6 +1876,16 @@ class ChatService:
                         )
                         if str(new_ticket.id) not in assistant_content:
                             assistant_content += tck_banner
+                        pipeline_tools_audit.append({
+                            "name": "auto_propose_ticket",
+                            "arguments": {
+                                "finding_id": str(f_row.id),
+                                "priority": "high",
+                            },
+                            "result": proposed_ticket,
+                            "status": "success",
+                            "latency_ms": 0.0,
+                        })
                 except Exception as tck_err:
                     logger.warning(f"Could not auto-propose ticket: {tck_err}")
 
@@ -2041,7 +2246,8 @@ class ChatService:
 
             linked_rows = db.query(Media).filter(Media.id.in_(chat_media_to_link)).all()
             for med_row in linked_rows:
-                if med_row.source == "chat_messages" or (med_row.path or "").startswith("chat/"):
+                med_meta_src = str((med_row.metadata_json or {}).get("source") or "").lower() if isinstance(med_row.metadata_json, dict) else ""
+                if med_row.source in ("chat_messages", "intelligence_chat") or med_meta_src in ("chat_messages", "intelligence_chat") or (med_row.path or "").startswith("chat/"):
                     med_row.source = "chat_messages"
                     med_row.chat_message_id = turn_msg.id
                     if med_row.uploaded_by is None:
@@ -2055,14 +2261,14 @@ class ChatService:
                     det_row.user_id = user.id
 
         # 4. Record agent run audit + child tool calls
-        tools_called_audit = []
-        latency_val = 0.0
+        tools_called_audit = list(pipeline_tools_audit)
+        latency_val = max(0.001, round((datetime.now(timezone.utc) - turn_started_dt).total_seconds(), 3))
         tokens_val = 0
         cost_val = 0.0
         run_status = "blocked" if route == "blocked" else "completed"
         if agent_result:
             if agent_result.get("tools_called"):
-                tools_called_audit = [
+                tools_called_audit.extend([
                     {
                         "name": t.get("tool") or t.get("name") or "tool",
                         "arguments": t.get("arguments") or {},
@@ -2071,8 +2277,8 @@ class ChatService:
                         "latency_ms": float(t.get("latency_ms") or 0.0),
                     }
                     for t in agent_result.get("tools_called", [])
-                ]
-            latency_val = round(float(agent_result.get("latency", 0.084)), 3)
+                ])
+            latency_val = round(float(agent_result.get("latency", latency_val)), 3)
             tokens_val = int(agent_result.get("tokens") or 0)
             cost_val = float(agent_result.get("cost") or 0.0)
             if agent_result.get("stop_reason") in ("timeout", "cost_ceiling", "iteration_cap"):
@@ -2213,6 +2419,26 @@ class ChatService:
 
         ChatSummaryService.sync_user_chat_analysis_batches(db, user.id)
 
+        if agent_job is not None:
+            from app.services.job_service import JobService
+
+            if resolved_chat_inspection_id is not None and agent_job.inspection_id is None:
+                agent_job.inspection_id = resolved_chat_inspection_id
+            JobService.complete_job(
+                db,
+                agent_job,
+                result_payload={
+                    "session_id": str(session_id),
+                    "message_id": str(turn_msg.id),
+                    "route": route,
+                    "tools_called": [c["tool_name"] for c in detailed_tool_calls],
+                    "total_tokens": usage_breakdown["total_tokens"],
+                    "cost_usd": usage_breakdown["cost_usd"],
+                },
+                stage="agent_genai_completed",
+                commit=False,
+            )
+
         db.commit()
         db.refresh(turn_msg)
 
@@ -2248,7 +2474,7 @@ class ChatService:
             trace_id=trace_id_val,
             trace_spans=trace_spans_val,
         )
-        if os.getenv("PYTEST_CURRENT_TEST") and not tokens_emitted:
+        if os.getenv("PYTEST_CURRENT_TEST") and not _stream_state["tokens_emitted"]:
             _emit({"type": "route", "route": route})
             if citations:
                 _emit({
@@ -2269,7 +2495,7 @@ class ChatService:
                     "label": "Completed search_policies (12 ms)",
                 })
 
-        if event_callback is not None and not tokens_emitted and assistant_content:
+        if event_callback is not None and not _stream_state["tokens_emitted"] and assistant_content:
             words = re.findall(r'\S+\s*|\n+', assistant_content)
             for idx in range(0, len(words), 2):
                 chunk = "".join(words[idx : idx + 2])

@@ -646,10 +646,13 @@ export interface BackendDetectionItem {
   media_id: string
   site_id?: string | null
   class_name: string
-  bbox: number[]
+  bbox?: number[] | null
   confidence: number
   zone?: string | null
   frame_no?: number | null
+  track_id?: number | null
+  timestamp_seconds?: number | null
+  created_at?: string | null
 }
 
 export interface BackendMediaItem {
@@ -1449,6 +1452,25 @@ export async function generateReportApi(
       inspection_id: inspectionId,
       format,
       summary,
+    }),
+  })
+}
+
+export type ReportPeriodCode = '1d' | '7d' | '15d' | '30d' | '90d'
+
+export async function generatePeriodReportApi(payload: {
+  period: ReportPeriodCode
+  siteId?: string | null
+  format?: 'pdf' | 'json'
+  summary?: string
+}): Promise<any> {
+  return await apiFetch<any>('/reports/generate-period', {
+    method: 'POST',
+    body: JSON.stringify({
+      period: payload.period,
+      site_id: payload.siteId || undefined,
+      format: payload.format || 'pdf',
+      summary: payload.summary,
     }),
   })
 }

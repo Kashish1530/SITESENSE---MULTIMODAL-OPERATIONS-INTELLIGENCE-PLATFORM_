@@ -185,10 +185,13 @@ class InspectionService:
                     message_id=d.message_id,
                     user_id=d.user_id,
                     class_name=d.class_name,
-                    bbox=d.bounding_box,
+                    bbox=d.bounding_box if (isinstance(d.bounding_box, list) and len(d.bounding_box) == 4) else None,
                     confidence=d.confidence,
                     zone=d.zone,
-                    frame_no=d.frame_no,
+                    frame_no=int(d.frame_no) if d.frame_no is not None else 0,
+                    track_id=int(d.track_id) if d.track_id is not None else 0,
+                    timestamp_seconds=round(float(d.timestamp_seconds), 2) if d.timestamp_seconds is not None else 0.0,
+                    created_at=d.created_at,
                     summary=d.summary,
                 )
                 for d in det_records
@@ -311,6 +314,23 @@ class InspectionService:
             "message": f"Inspection '{inspection_id}' was archived; its records and files were preserved.",
         }
 
+    @staticmethod
+    def recompute_pass_rate(
+        db: Session,
+        inspection: Inspection,
+        *,
+        default_clean_rate: Optional[float] = None,
+    ) -> Optional[float]:
+        """Recompute inspection.pass_rate from all persisted Finding rows for the inspection."""
+        db.flush()
+        findings = db.query(Finding).filter(Finding.inspection_id == inspection.id).all()
+        if findings:
+            failed = sum(1 for f in findings if (f.status or "").lower() == "fail")
+            inspection.pass_rate = round(((len(findings) - failed) / len(findings)) * 100.0, 1)
+        elif default_clean_rate is not None:
+            inspection.pass_rate = float(default_clean_rate)
+        return inspection.pass_rate
+
     @classmethod
     def complete_inspection(
         cls,
@@ -332,10 +352,7 @@ class InspectionService:
         verify_site_access(inspection.site_id, current_user, db)
 
         if inspection.pass_rate is None:
-            findings = db.query(Finding).filter(Finding.inspection_id == inspection_id).all()
-            if findings:
-                failed = sum(1 for f in findings if (f.status or "").lower() == "fail")
-                inspection.pass_rate = round(((len(findings) - failed) / len(findings)) * 100.0, 1)
+            cls.recompute_pass_rate(db, inspection)
 
         inspection.status = "completed"
         db.commit()

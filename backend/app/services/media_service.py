@@ -107,10 +107,17 @@ class MediaService:
         if not media_ids:
             return None
 
+        inspection = db.query(Inspection).filter(Inspection.id == inspection_id).first()
         job_id = uuid.uuid4()
+        try:
+            parsed_user_id = uuid.UUID(str(user_id)) if user_id else None
+        except Exception:
+            parsed_user_id = None
         job = Job(
             id=job_id,
             inspection_id=inspection_id,
+            site_id=inspection.site_id if inspection else None,
+            user_id=parsed_user_id,
             job_type="vision_ocr_batch",
             status="queued",
             progress=0,
@@ -119,6 +126,8 @@ class MediaService:
         setattr(job, "_cached_id", str(job_id))
         setattr(job, "_cached_status", "queued")
         db.add(job)
+        if inspection:
+            inspection.job_id = str(job_id)
         db.commit()
 
         try:

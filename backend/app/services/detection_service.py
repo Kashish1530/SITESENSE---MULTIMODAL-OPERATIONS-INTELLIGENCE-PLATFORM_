@@ -506,7 +506,13 @@ class DetectionService:
         from app.services.zone_service import ZoneService
 
         for det in detections:
-            x1, y1, x2, y2 = det["bbox"]
+            raw_bbox = det.get("bbox")
+            if not isinstance(raw_bbox, (list, tuple)) or len(raw_bbox) < 4:
+                det["zone"] = det.get("zone") or "General Site Area"
+                det.pop("zone_config_id", None)
+                det.pop("zone_rules", None)
+                continue
+            x1, y1, x2, y2 = raw_bbox[:4]
             cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
             det["zone"] = None
             det.pop("zone_config_id", None)
@@ -595,13 +601,17 @@ class DetectionService:
         if persons:
             unhelmeted_persons = 0
             for p in persons:
-                px1, py1, px2, py2 = p["bbox"]
+                p_bbox = p.get("bbox")
+                if not isinstance(p_bbox, (list, tuple)) or len(p_bbox) < 4:
+                    continue
+                px1, py1, px2, py2 = p_bbox[:4]
                 head_top = py1
                 head_bottom = py1 + (py2 - py1) * 0.35
                 has_helmet = any(
                     (hx1 < px2 and hx2 > px1 and hy2 >= head_top and hy1 <= head_bottom)
                     for h in helmets
-                    for hx1, hy1, hx2, hy2 in [h["bbox"]]
+                    if isinstance(h.get("bbox"), (list, tuple)) and len(h["bbox"]) >= 4
+                    for hx1, hy1, hx2, hy2 in [h["bbox"][:4]]
                 )
                 if not has_helmet:
                     unhelmeted_persons += 1
@@ -802,6 +812,60 @@ class DetectionService:
             }
 
         # Resolve storage path (supports MinIO retrieval if missing locally)
+        from app.services.job_service import JobService
+
+        cv_job = None
+        if not JobService.has_active_job():
+            cv_job = JobService.start_job(
+                db,
+                job_type="cv_image_detection",
+                inspection_id=inspection.id,
+                site_id=inspection.site_id,
+                user_id=media.uploaded_by or getattr(current_user, "id", None),
+                stage="yolo_resnet_inference",
+                progress=10,
+                result_payload={"media_id": str(media.id)},
+            )
+            inspection.job_id = str(cv_job.id)
+            db.flush()
+
+        try:
+            return cls._execute_detect_media(
+                db=db,
+                media=media,
+                inspection=inspection,
+                current_user=current_user,
+                conf_threshold=conf_threshold,
+                iou_threshold=iou_threshold,
+                save_annotated=save_annotated,
+                cv_job=cv_job,
+            )
+        except Exception as exc:
+            if cv_job is not None:
+                db.rollback()
+                JobService.fail_job(
+                    db,
+                    cv_job,
+                    error_message=str(exc),
+                    stage="cv_inference_failed",
+                    commit=True,
+                )
+            raise
+
+    @classmethod
+    def _execute_detect_media(
+        cls,
+        *,
+        db: Session,
+        media: Media,
+        inspection: Inspection,
+        current_user: User,
+        conf_threshold: float,
+        iou_threshold: float,
+        save_annotated: bool,
+        cv_job: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        # Resolve storage path (supports MinIO retrieval if missing locally)
         from app.services.preprocessing_service import PreprocessingService
         from app.services.storage_service import storage_service
         abs_media_path = str(storage_service.get_absolute_path(media.path))
@@ -836,12 +900,23 @@ class DetectionService:
                 raw_detections, zones, image_width=infer_w, image_height=infer_h
             )
 
-            # 3. Save BOTH outputs as JSON files (detection JSON + classification JSON)
+            # 3. Enrich detections with deterministic tracking, frame, and timestamp fields & save JSON artifacts
             artifact_dir = os.path.dirname(abs_media_path) if os.path.dirname(abs_media_path) else storage_root
             pre_class_counts: Dict[str, int] = {}
-            for det in evaluated_dets:
+            for det_idx, det in enumerate(evaluated_dets, start=1):
                 cname = det["class_name"]
                 pre_class_counts[cname] = pre_class_counts.get(cname, 0) + 1
+                raw_bbox = det.get("bbox")
+                if isinstance(raw_bbox, (list, tuple)) and len(raw_bbox) == 4:
+                    det["bbox"] = [round(float(v), 2) for v in raw_bbox]
+                else:
+                    det["bbox"] = None
+                det["frame_no"] = int(det.get("frame_no")) if det.get("frame_no") is not None else 0
+                det["track_id"] = int(det.get("track_id")) if det.get("track_id") is not None else det_idx
+                raw_ts = det.get("timestamp_seconds")
+                if raw_ts is None:
+                    raw_ts = det.get("timestamp_sec")
+                det["timestamp_seconds"] = round(float(raw_ts), 2) if raw_ts is not None else 0.0
 
             detection_json_payload = {
                 "media_id": str(media.id),
@@ -872,18 +947,38 @@ class DetectionService:
             )
 
             # 4. Clean up existing detections & classifications for idempotency
-            db.query(Detection).filter(Detection.media_id == media_id).delete()
+            db.query(Detection).filter(Detection.media_id == media.id).delete()
 
             # 5. Persist detections into `detections` table and classification into `obstacle_classifications` table
             created_items: List[DetectionItem] = []
             created_records: List[Detection] = []
             class_counts: Dict[str, int] = {}
             resolved_uploader_id = media.uploaded_by or (inspection.user_id if inspection else (current_user.id if current_user else None))
-            resolved_msg_id = getattr(media, "chat_message_id", None)
+            resolved_msg_id = cls.resolve_chat_message_id(db, media)
 
-            for det in evaluated_dets:
+            for det_idx, det in enumerate(evaluated_dets, start=1):
                 cname = det["class_name"]
                 class_counts[cname] = class_counts.get(cname, 0) + 1
+                det_bbox = det.get("bbox")
+                det_frame_no = int(det.get("frame_no")) if det.get("frame_no") is not None else 0
+                det_track_id = int(det.get("track_id")) if det.get("track_id") is not None else det_idx
+                det_ts = round(float(det.get("timestamp_seconds") or 0.0), 2)
+                det_meta = {
+                    "source": "image_detection",
+                    "file_name": media.filename,
+                    "class_id": det.get("class_id"),
+                    "model_source": det.get("model_source"),
+                    "frame_no": det_frame_no,
+                    "track_id": det_track_id,
+                    "timestamp_sec": det_ts,
+                    "zone_matched": det.get("zone") or "General Site Area",
+                }
+                if det_bbox is not None:
+                    det_meta["bbox"] = det_bbox
+                if detection_json_path:
+                    det_meta["detection_json_path"] = detection_json_path
+                if classification_json_path:
+                    det_meta["classification_json_path"] = classification_json_path
 
                 record = Detection(
                     media_id=media.id,
@@ -892,11 +987,13 @@ class DetectionService:
                     user_id=resolved_uploader_id,
                     class_name=cname,
                     confidence=det["confidence"],
-                    bounding_box=det.get("bbox"),
+                    bounding_box=det_bbox,
+                    timestamp_seconds=det_ts,
                     zone=det["zone"],
-                    frame_no=int(det.get("frame_no", 0) or 0),
+                    frame_no=det_frame_no,
+                    track_id=det_track_id,
                     model_version="yolo11s_sitesense_best3",
-                    metadata_json={"detection_json_path": detection_json_path} if detection_json_path else None,
+                    metadata_json=det_meta,
                 )
                 db.add(record)
                 db.flush()
@@ -910,10 +1007,13 @@ class DetectionService:
                     message_id=record.message_id,
                     user_id=record.user_id,
                     class_name=record.class_name,
-                    bbox=record.bounding_box or det.get("bbox"),
+                    bbox=record.bounding_box,
                     confidence=record.confidence,
                     zone=record.zone,
                     frame_no=record.frame_no,
+                    track_id=record.track_id,
+                    timestamp_seconds=record.timestamp_seconds,
+                    created_at=record.created_at,
                 ))
 
             cls_record = ClassificationService.persist_classification_record(
@@ -994,11 +1094,24 @@ class DetectionService:
         existing_meta["obstacle_classification"] = obstacle_classification_out
         media.metadata_json = existing_meta
 
-        total_evals = len(findings)
-        if total_evals > 0:
-            pass_rate = round(((total_evals - violations_count) / total_evals) * 100.0, 1)
-            inspection.pass_rate = pass_rate
+        from app.services.inspection_service import InspectionService
+        from app.services.job_service import JobService
+
+        InspectionService.recompute_pass_rate(db, inspection, default_clean_rate=100.0)
         inspection.status = "completed"
+        JobService.complete_job(
+            db,
+            cv_job,
+            result_payload={
+                "media_id": str(media.id),
+                "inspection_id": str(inspection.id),
+                "total_detections": len(created_items),
+                "violations_detected": violations_count,
+                "class_counts": class_counts,
+            },
+            stage="cv_inference_completed",
+            commit=False,
+        )
 
         db.commit()
 
@@ -1027,7 +1140,46 @@ class DetectionService:
             "detection_json_path": detection_json_path,
             "classification_json_path": classification_json_path,
             "media_metadata": media_provenance,
+            "job_id": str(cv_job.id) if cv_job is not None else inspection.job_id,
         }
+
+    @staticmethod
+    def resolve_chat_message_id(db: Session, media: Media) -> Optional[uuid.UUID]:
+        """Resolve owning ChatMessage UUID for chat-originated media and sync media.chat_message_id."""
+        if getattr(media, "chat_message_id", None) is not None:
+            return media.chat_message_id
+        try:
+            from app.models.agent_review import ChatMessage
+
+            direct = (
+                db.query(ChatMessage.id)
+                .filter(ChatMessage.attached_media_id == media.id)
+                .order_by(ChatMessage.started_at.desc())
+                .first()
+            )
+            if direct is not None and direct[0] is not None:
+                media.chat_message_id = direct[0]
+                return direct[0]
+
+            raw_path = (getattr(media, "path", None) or "").replace("\\", "/").lstrip("/")
+            if raw_path.startswith("chat/"):
+                parts = raw_path.split("/")
+                if len(parts) >= 2:
+                    try:
+                        sess_uuid = uuid.UUID(parts[1])
+                    except (ValueError, TypeError):
+                        sess_uuid = None
+                    if sess_uuid is not None:
+                        q = db.query(ChatMessage.id).filter(ChatMessage.session_id == sess_uuid)
+                        if getattr(media, "uploaded_by", None) is not None:
+                            q = q.filter(ChatMessage.user_id == media.uploaded_by)
+                        in_sess = q.order_by(ChatMessage.started_at.desc()).first()
+                        if in_sess is not None and in_sess[0] is not None:
+                            media.chat_message_id = in_sess[0]
+                            return in_sess[0]
+        except Exception:
+            pass
+        return None
 
     @staticmethod
     def build_detection_summary(

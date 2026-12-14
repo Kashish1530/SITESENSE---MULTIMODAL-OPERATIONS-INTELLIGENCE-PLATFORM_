@@ -211,6 +211,71 @@ class VideoService:
         if not inspection:
             raise NotFoundError(message=f"Inspection {media.inspection_id} not found.")
 
+        from app.services.job_service import JobService
+
+        vid_job = None
+        if not JobService.has_active_job():
+            vid_job = JobService.start_job(
+                db,
+                job_type="cv_video_tracking",
+                inspection_id=inspection.id,
+                site_id=inspection.site_id,
+                user_id=media.uploaded_by or getattr(current_user, "id", None),
+                stage="video_tracking_started",
+                progress=5,
+                result_payload={"media_id": str(media.id)},
+            )
+            inspection.job_id = str(vid_job.id)
+            db.flush()
+
+        try:
+            return cls._execute_process_video(
+                db=db,
+                media=media,
+                inspection=inspection,
+                current_user=current_user,
+                active_settings=active_settings,
+                t0=t0,
+                conf_threshold=conf_threshold,
+                iou_threshold=iou_threshold,
+                sample_stride=sample_stride,
+                max_ocr_snapshots=max_ocr_snapshots,
+                progress_callback=progress_callback,
+                vid_job=vid_job,
+            )
+        except Exception as exc:
+            if vid_job is not None:
+                db.rollback()
+                JobService.fail_job(
+                    db,
+                    vid_job,
+                    error_message=str(exc),
+                    stage="video_tracking_failed",
+                    commit=True,
+                )
+            raise
+
+    @classmethod
+    def _execute_process_video(
+        cls,
+        *,
+        db: Session,
+        media: Media,
+        inspection: Inspection,
+        current_user: User,
+        active_settings: Any,
+        t0: float,
+        conf_threshold: float,
+        iou_threshold: float,
+        sample_stride: Optional[int],
+        max_ocr_snapshots: int,
+        progress_callback=None,
+        vid_job: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        import torch
+        from annotator import VisualAnnotator
+        from zone_engine import ZoneEngine
+
         abs_video_path = str(storage_service.get_absolute_path(media.path))
         storage_root = str(storage_service.base_dir)
         models = DetectionService.load_models()
@@ -297,7 +362,7 @@ class VideoService:
         _vid_cm = trace_span(
             "cv",
             "cv.yolo_video_inference",
-            {"media_id": str(media_id), "sampled_frames": len(sampled_indices), "imgsz": infer_imgsz},
+            {"media_id": str(media.id), "sampled_frames": len(sampled_indices), "imgsz": infer_imgsz},
         )
         vid_span = _vid_cm.__enter__()
         try:
@@ -404,26 +469,39 @@ class VideoService:
                                 if z_meta["polygon"].contains(g_pt):
                                     matched_zone_name = z_meta["name"]
                                     break
-                            bbox_coords = [round(float(v), 2) for v in (trk_obj.get("bbox") or [])]
+                            raw_bbox = trk_obj.get("bbox")
+                            bbox_coords = (
+                                [round(float(v), 2) for v in raw_bbox]
+                                if isinstance(raw_bbox, (list, tuple)) and len(raw_bbox) == 4
+                                else None
+                            )
+                            det_ts = round(float(timestamp), 2)
+                            resolved_vid_msg_id = DetectionService.resolve_chat_message_id(db, media)
+                            det_meta = {
+                                "source": "video_tracking",
+                                "file_name": media.filename,
+                                "class_id": trk_obj.get("class_id"),
+                                "timestamp_sec": det_ts,
+                                "frame_no": int(frame_idx),
+                                "track_id": int(tid) if tid is not None else 0,
+                                "zone_matched": matched_zone_name,
+                            }
+                            if bbox_coords is not None:
+                                det_meta["bbox"] = bbox_coords
                             det_rec = Detection(
                                 media_id=media.id,
                                 site_id=media.site_id or inspection.site_id,
-                                message_id=getattr(media, "chat_message_id", None),
+                                message_id=resolved_vid_msg_id,
                                 user_id=media.uploaded_by or (inspection.user_id if inspection else (current_user.id if current_user else None)),
                                 class_name=cname,
                                 confidence=trk_obj["confidence"],
                                 bounding_box=bbox_coords,
+                                timestamp_seconds=det_ts,
                                 zone=matched_zone_name,
-                                frame_no=frame_idx,
-                                track_id=tid,
+                                frame_no=int(frame_idx),
+                                track_id=int(tid) if tid is not None else 0,
                                 model_version="yolo_best3_best2_ensemble",
-                                metadata_json={
-                                    "source": "video_tracking",
-                                    "class_id": trk_obj.get("class_id"),
-                                    "bbox": bbox_coords,
-                                    "timestamp_sec": round(float(timestamp), 2),
-                                    "zone_matched": matched_zone_name,
-                                },
+                                metadata_json=det_meta,
                             )
                             db.add(det_rec)
                             persisted_video_detections.append(det_rec)
@@ -739,7 +817,25 @@ class VideoService:
                 det_meta["classification_json_path"] = classification_json_path
             det_rec.metadata_json = det_meta
 
+        from app.services.inspection_service import InspectionService
+        from app.services.job_service import JobService
+
+        InspectionService.recompute_pass_rate(db, inspection, default_clean_rate=100.0)
         inspection.status = "completed"
+        JobService.complete_job(
+            db,
+            vid_job,
+            result_payload={
+                "media_id": str(media.id),
+                "inspection_id": str(inspection.id),
+                "frames_processed": frame_idx,
+                "unique_tracks": len(all_tracks_history),
+                "total_detections": total_detections_count,
+                "violations_detected": len(violations_list),
+            },
+            stage="video_tracking_completed",
+            commit=False,
+        )
         db.commit()
         db.refresh(media)
 
@@ -797,4 +893,5 @@ class VideoService:
             "detection_json_path": detection_json_path,
             "classification_json_path": classification_json_path,
             "processing_time_ms": elapsed_ms,
+            "job_id": str(vid_job.id) if vid_job is not None else inspection.job_id,
         }

@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.security import create_access_token, hash_password
 from app.db.session import SessionLocal
 from app.models.agent_review import ChatSession
-from app.models.users_sites import Site, SiteMembership, User
+from app.models.users_sites import Site, User
 
 
 @pytest.fixture(scope="module")
@@ -44,7 +44,7 @@ def chat_site_setup():
     session.add(site)
     session.flush()
 
-    session.add(SiteMembership(user_id=field_member.id, site_id=site.id))
+    field_member.site_id = site.id
     session.commit()
 
     tokens = {
@@ -66,9 +66,9 @@ def chat_site_setup():
         cleanup.query(ChatSession).filter(
             ChatSession.user_id.in_([admin.id, field_member.id, outsider.id])
         ).delete(synchronize_session=False)
-        cleanup.query(SiteMembership).filter(
-            SiteMembership.user_id.in_([admin.id, field_member.id, outsider.id])
-        ).delete(synchronize_session=False)
+        cleanup.query(User).filter(
+            User.id.in_([admin.id, field_member.id, outsider.id])
+        ).update({User.site_id: None}, synchronize_session=False)
         cleanup.query(Site).filter(Site.id == site.id).delete(synchronize_session=False)
         cleanup.query(User).filter(User.id.in_([admin.id, field_member.id, outsider.id])).delete(
             synchronize_session=False

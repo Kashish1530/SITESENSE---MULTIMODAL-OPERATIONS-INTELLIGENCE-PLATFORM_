@@ -157,7 +157,7 @@ def get_user(
     "/users/{user_id}",
     response_model=AdminUserResponse,
     summary="Update User Profile, Role, or Sites (Admin Only)",
-    description="Updates user attributes (first_name, last_name, email, password, role, supervision, company_id, site_id, site_ids, gender, country, state, city, pincode). Automatically syncs site_memberships, linked companies, and audit trail.",
+    description="Updates user attributes (first_name, last_name, email, password, role, supervision, company_id, site_id, site_ids, gender, country, state, city, pincode). Automatically syncs site supervision links, linked companies, and audit trail.",
 )
 def update_user(
     user_id: uuid.UUID,

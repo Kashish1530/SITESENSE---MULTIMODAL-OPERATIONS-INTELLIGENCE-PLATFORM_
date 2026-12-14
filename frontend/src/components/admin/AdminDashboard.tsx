@@ -524,6 +524,11 @@ export default function AdminDashboard({
                       {site.type}
                     </span>
                   )}
+                  {site.supervisorName && (
+                    <span className="rounded-md bg-white px-2 py-0.5 font-medium text-slate-700 ring-1 ring-slate-200">
+                      Supervisor: {site.supervisorName}
+                    </span>
+                  )}
                   {site.companyName && (
                     <span className="truncate text-slate-500">
                       {site.companyName}

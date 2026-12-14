@@ -5,14 +5,14 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 import uuid
 from sqlalchemy.orm import Session
-from app.api.deps import verify_site_access
+from app.api.deps import get_accessible_site_ids, verify_site_access
 from app.config.settings import get_settings
 from app.core.exceptions import NotFoundError
 from app.models.agent_review import Ticket
 from app.models.inspections_media import Inspection
 from app.models.knowledge_compliance import Extraction, Finding, Rule
 from app.models.system import Report
-from app.models.users_sites import Site, SiteMembership, User
+from app.models.users_sites import Site, User
 from app.schemas.reports import CrossSiteSummaryResponse, ReportGenerateRequest, ReportResponse
 
 settings = get_settings()
@@ -309,12 +309,7 @@ class ReportService:
         query = db.query(Report)
         joined_insp = False
         if current_user is not None and (current_user.role or "").lower() not in ("admin", "manager", "supervisor"):
-            member_site_ids = [
-                row[0]
-                for row in db.query(SiteMembership.site_id)
-                .filter(SiteMembership.user_id == current_user.id)
-                .all()
-            ]
+            member_site_ids = get_accessible_site_ids(db, current_user) or []
             query = query.join(Inspection, Report.inspection_id == Inspection.id)
             joined_insp = True
             from sqlalchemy import func
@@ -373,12 +368,7 @@ class ReportService:
 
         insp_q = db.query(Inspection, Site.name).join(Site, Inspection.site_id == Site.id)
         if current_user is not None and (current_user.role or "").lower() not in ("admin", "manager", "supervisor"):
-            member_site_ids = [
-                row[0]
-                for row in db.query(SiteMembership.site_id)
-                .filter(SiteMembership.user_id == current_user.id)
-                .all()
-            ]
+            member_site_ids = get_accessible_site_ids(db, current_user) or []
             insp_q = insp_q.filter(Inspection.site_id.in_(member_site_ids) if member_site_ids else False)
 
         insp_rows = insp_q.order_by(Inspection.created_at.desc()).limit(limit_inspections).all()

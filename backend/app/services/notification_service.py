@@ -27,7 +27,7 @@ from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Extraction, Finding
 from app.models.site_text_intelligence import SiteTextEntity, SiteTextReport
 from app.models.system import Notification
-from app.models.users_sites import SiteMembership, User
+from app.models.users_sites import Site, User
 
 logger = logging.getLogger("app.services.notification")
 
@@ -98,16 +98,36 @@ class NotificationService:
             return []
 
         if site_id is not None:
-            member_ids = {
-                row[0]
-                for row in db.query(SiteMembership.user_id)
-                .filter(SiteMembership.site_id == site_id)
-                .all()
-            }
+            site = db.query(Site).filter(Site.id == site_id).first()
+            sup_norm = (
+                " ".join((site.supervisor_name or "").strip().lower().split())
+                if site is not None
+                else ""
+            )
             scoped = [
                 u
                 for u in matching
-                if u.id in member_ids or (u.role or "").strip().lower() in ("admin", "manager", "supervisor", "reviewer")
+                if getattr(u, "site_id", None) == site_id
+                or (site is not None and site.user_id == u.id)
+                or (
+                    sup_norm
+                    and " ".join((getattr(u, "supervision", None) or "").strip().lower().split()) == sup_norm
+                    and (
+                        site is None
+                        or site.company_id is None
+                        or u.company_id is None
+                        or u.company_id == site.company_id
+                    )
+                )
+                or (
+                    (u.role or "").strip().lower() in ("admin", "manager", "supervisor", "reviewer")
+                    and (
+                        site is None
+                        or site.company_id is None
+                        or u.company_id is None
+                        or u.company_id == site.company_id
+                    )
+                )
             ]
             if scoped:
                 return scoped

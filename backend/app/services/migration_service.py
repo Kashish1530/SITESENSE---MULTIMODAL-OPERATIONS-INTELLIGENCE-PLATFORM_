@@ -15,7 +15,7 @@ from app.models.computer_vision import Detection, ZoneConfig
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Finding, Rule
 from app.models.system import Report
-from app.models.users_sites import Company, Site, SiteMembership, User
+from app.models.users_sites import Company, Site, User
 
 MULTI_SITE_OWNED_TABLES = (
     "media",
@@ -277,6 +277,12 @@ class MultiSiteMigrationService:
                         )
                     )
                     added_columns.append("users.is_active")
+                if "user_context_archive" in usr_cols:
+                    if is_pg:
+                        conn.execute(text("ALTER TABLE public.users DROP COLUMN IF EXISTS user_context_archive"))
+                    else:
+                        conn.execute(text("ALTER TABLE users DROP COLUMN user_context_archive"))
+                    added_columns.append("users.user_context_archive (removed)")
 
             counts = cls.backfill_site_ids_in_connection(
                 conn, existing_tables=existing_tables, is_pg=is_pg
@@ -616,17 +622,8 @@ class MultiSiteMigrationService:
             user_id_map[raw_uid] = target_user.id
 
             assign_site = mapped_usite or default_site_uuid
-            if assign_site:
-                has_mem = (
-                    target_db.query(SiteMembership)
-                    .filter(
-                        SiteMembership.user_id == target_user.id,
-                        SiteMembership.site_id == assign_site,
-                    )
-                    .first()
-                )
-                if not has_mem:
-                    target_db.add(SiteMembership(user_id=target_user.id, site_id=assign_site))
+            if assign_site and getattr(target_user, "site_id", None) is None:
+                target_user.site_id = assign_site
 
         # 3. Rules (dedup by rule_name)
         for r in _fetch_rows("rules"):
@@ -958,20 +955,13 @@ class MultiSiteMigrationService:
                         role="field",
                         company_id=company.id,
                         company_name=company.name,
+                        site_id=site.id,
                         is_active=True,
                     )
                     db.add(site_user)
                     db.flush()
-                has_mem = (
-                    db.query(SiteMembership)
-                    .filter(
-                        SiteMembership.user_id == site_user.id,
-                        SiteMembership.site_id == site.id,
-                    )
-                    .first()
-                )
-                if not has_mem:
-                    db.add(SiteMembership(user_id=site_user.id, site_id=site.id))
+                elif getattr(site_user, "site_id", None) is None:
+                    site_user.site_id = site.id
 
                 if not create_sample_records:
                     continue

@@ -1,26 +1,31 @@
-"""Generate and persist summaries for chat sessions idle for 15 minutes."""
+"""Generate and persist TOON idle session summaries and 5-session user long-term summaries."""
 
 from __future__ import annotations
 
 import logging
+import os
 from datetime import datetime
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 import uuid
 
-from sqlalchemy import text
+from sqlalchemy import exists, text
+from sqlalchemy.engine import Connection
+from sqlalchemy.orm import Session
 
+from agentic.toon import encode_toon, summarize_session_with_toon
 from app.config.settings import get_settings
 from app.db.session import engine
+from app.models.agent_review import ChatAnalysis, ChatMessage, ChatSession
 
 logger = logging.getLogger("app.chat_summary")
 IDLE_MINUTES = 15
-CLAIM_LEASE_MINUTES = 10
 SUMMARY_BATCH_SIZE = 10
+USER_ANALYSIS_BATCH_SIZE = 5
 CHUNK_CHAR_LIMIT = 12000
 
 
 class ChatSummaryService:
-    """Claim idle sessions, summarize their full turn history, and update chat tables."""
+    """Claim idle sessions, summarize via TOON, and consolidate 5-session user_summary rows."""
 
     @classmethod
     def process_idle_sessions(cls, batch_size: int = SUMMARY_BATCH_SIZE) -> int:
@@ -38,19 +43,13 @@ class ChatSummaryService:
                           WHERE cm.session_id = chat_sessions.id
                       )
                       AND updated_at <= CURRENT_TIMESTAMP - (:idle_minutes * INTERVAL '1 minute')
-                      AND (summary_source_updated_at IS NULL OR summary_source_updated_at < updated_at)
-                      AND (
-                          summary_status IN ('pending', 'failed')
-                          OR (summary_status = 'generating' AND
-                              summary_generation_started_at < CURRENT_TIMESTAMP - (:lease_minutes * INTERVAL '1 minute'))
-                      )
+                      AND summary_status IN ('pending', 'failed')
                     ORDER BY updated_at ASC
                     LIMIT :batch_size
                     FOR UPDATE SKIP LOCKED
                 """),
                 {
                     "idle_minutes": IDLE_MINUTES,
-                    "lease_minutes": CLAIM_LEASE_MINUTES,
                     "batch_size": batch_size,
                 },
             ).all()
@@ -58,10 +57,7 @@ class ChatSummaryService:
                 conn.execute(
                     text("""
                         UPDATE public.chat_sessions
-                        SET summary_status = 'generating',
-                            summary_generation_started_at = CURRENT_TIMESTAMP,
-                            summary_attempts = summary_attempts + 1,
-                            summary_error = NULL
+                        SET summary_status = 'generating'
                         WHERE id = :session_id
                     """),
                     {"session_id": session_id},
@@ -78,15 +74,13 @@ class ChatSummaryService:
                     summary = cls._summarize(turns)
                 cls._save_summary(session_id, source_updated_at, summary)
                 processed += 1
-            except Exception as exc:
+            except Exception:
                 logger.exception("Unable to summarize idle chat session %s", session_id)
                 with engine.begin() as conn:
                     conn.execute(
                         text("""
                             UPDATE public.chat_sessions
-                            SET summary_status = 'failed',
-                                summary_generation_started_at = NULL,
-                                summary_error = :error
+                            SET summary_status = 'failed'
                             WHERE id = :session_id
                               AND summary_status = 'generating'
                               AND updated_at = :source_updated_at
@@ -94,7 +88,6 @@ class ChatSummaryService:
                         {
                             "session_id": session_id,
                             "source_updated_at": source_updated_at,
-                            "error": str(exc)[:1000],
                         },
                     )
         return processed
@@ -118,85 +111,224 @@ class ChatSummaryService:
     def _summarize(cls, turns: Sequence[Dict[str, Any]]) -> str:
         settings = get_settings()
         api_key = settings.GROQ_API_KEY
-        if not api_key:
-            lines = ["Session overview (extractive; no summary model is configured):"]
-            for idx, turn in enumerate(turns, start=1):
-                question = " ".join(str(turn.get("user_message") or "").split())
-                answer = " ".join(str(turn.get("assistant_response") or "").split())
-                line = f"{idx}. User: {question}"
-                if answer:
-                    line += f" | Assistant: {answer}"
-                if turn.get("attached_media_id"):
-                    line += f" | Attachment: {turn['attached_media_id']}"
-                lines.append(line)
-            return "\n".join(lines)
+        toon_res = summarize_session_with_toon(
+            turns,
+            groq_api_key=api_key,
+            model=settings.AGENT_MODEL or settings.GROQ_MODEL,
+        )
+        return str(toon_res.get("summary") or "").strip()
 
-        from groq import Groq
-
-        transcript = []
-        for turn in turns:
-            transcript.append(
-                f"User: {turn.get('user_message') or ''}\n"
-                f"Assistant: {turn.get('assistant_response') or ''}"
-                + (f"\nRoute: {turn['route']}" if turn.get("route") else "")
-                + (f"\nRisk: {turn['risk_level']}" if turn.get("risk_level") else "")
-                + (f"\nSafety action: {turn['safety_action']}" if turn.get("safety_action") else "")
-                + (f"\nAttachment: {turn['attached_media_id']}" if turn.get("attached_media_id") else "")
-            )
-        chunks: List[str] = []
-        current = ""
-        for item in transcript:
-            if current and len(current) + len(item) + 2 > CHUNK_CHAR_LIMIT:
-                chunks.append(current)
-                current = ""
-            current = f"{current}\n\n{item}" if current else item
-        if current:
-            chunks.append(current)
-
-        client = Groq(api_key=api_key, timeout=45, max_retries=1)
-        model = settings.AGENT_MODEL or settings.GROQ_MODEL
-
-        def summarize_block(block: str, *, final: bool = False) -> str:
-            task = (
-                "Combine the following chronological session notes into one complete summary."
-                if final
-                else "Summarize every substantive point in this chronological chat segment."
-            )
-            response = client.chat.completions.create(
-                model=model,
-                temperature=0.2,
-                max_tokens=900 if final else 650,
-                messages=[
+    @classmethod
+    def _synthesize_user_batch_summary(
+        cls,
+        batch_sessions: Sequence[Dict[str, Any]],
+        *,
+        batch_index: int,
+    ) -> str:
+        """Compile 5 session summaries into one friendly long-term user_summary row."""
+        toon_block = encode_toon(
+            {
+                "batch_index": batch_index,
+                "session_count": len(batch_sessions),
+                "sessions": [
                     {
-                        "role": "system",
-                        "content": (
-                            "Write a factual SiteSense conversation summary. Preserve user goals, sites, "
-                            "findings, decisions, policy citations, unresolved questions, safety risks, "
-                            "and follow-up actions. Do not invent facts. Use concise headings."
-                        ),
-                    },
-                    {"role": "user", "content": f"{task}\n\n{block}"},
+                        "index": i,
+                        "title": str(item.get("title") or "Session")[:90],
+                        "risk": str(item.get("risk_level") or "low")[:20],
+                        "summary": " ".join(str(item.get("summary") or "").split())[:320],
+                    }
+                    for i, item in enumerate(batch_sessions, start=1)
                 ],
+            }
+        )
+        settings = get_settings()
+        api_key = settings.GROQ_API_KEY
+        if api_key and not os.getenv("PYTEST_CURRENT_TEST"):
+            try:
+                from groq import Groq
+
+                client = Groq(api_key=api_key, timeout=45, max_retries=1)
+                model = settings.AGENT_MODEL or settings.GROQ_MODEL
+                response = client.chat.completions.create(
+                    model=model,
+                    temperature=0.25,
+                    max_tokens=700,
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": (
+                                "You are building a user's long-term conversational memory for SiteSense "
+                                "from 5 consecutive chat sessions encoded in TOON format. Summarize recurring "
+                                "sites, frequent safety/compliance interests, unresolved follow-ups, key findings, "
+                                "and the user's preferred conversational style/tone so future replies feel warm, "
+                                "friendly, and naturally personalized. Do not invent facts."
+                            ),
+                        },
+                        {
+                            "role": "user",
+                            "content": f"Create a cohesive long-term user_summary from this 5-session batch:\n\n{toon_block}",
+                        },
+                    ],
+                )
+                text_out = (response.choices[0].message.content or "").strip()
+                if text_out:
+                    return text_out
+            except Exception:
+                logger.warning("Groq batch synthesis unavailable; falling back to structured TOON user summary")
+
+        titles = [str(item.get("title") or "Session") for item in batch_sessions]
+        highlights = [
+            f"[{i}] {str(item.get('title') or 'Session')}: {' '.join(str(item.get('summary') or '').split())[:180]}"
+            for i, item in enumerate(batch_sessions, start=1)
+        ]
+        return (
+            f"User Long-Term Memory (Sessions Batch {batch_index}, covering {len(batch_sessions)} chats: "
+            f"{', '.join(titles)}): " + " | ".join(highlights)
+        )
+
+    @classmethod
+    def sync_user_chat_analysis_batches(
+        cls,
+        db_or_conn: Union[Session, Connection],
+        user_id: Optional[uuid.UUID],
+    ) -> int:
+        """Ensure 1 chat_analysis row exists for every complete batch of 5 user sessions."""
+        if user_id is None:
+            return 0
+
+        if isinstance(db_or_conn, Session):
+            sess = db_or_conn
+        else:
+            sess = Session(bind=db_or_conn)
+
+        bind = sess.get_bind()
+        if bind is not None and bind.dialect.name == "postgresql":
+            sess.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext(CAST(:lock_key AS text))::bigint)"),
+                {"lock_key": f"user-analysis:{user_id}"},
             )
-            return (response.choices[0].message.content or "").strip()
 
-        block_summaries = [summarize_block(block) for block in chunks]
-        if len(block_summaries) == 1:
-            return block_summaries[0]
-        return summarize_block("\n\n".join(block_summaries), final=True)
+        has_messages_sq = exists().where(ChatMessage.session_id == ChatSession.id)
+        user_sessions = (
+            sess.query(ChatSession)
+            .filter(
+                ChatSession.user_id == user_id,
+                ChatSession.is_active.is_(True),
+                has_messages_sq,
+            )
+            .order_by(ChatSession.created_at.asc(), ChatSession.id.asc())
+            .all()
+        )
 
-    @staticmethod
-    def _save_summary(session_id: uuid.UUID, source_updated_at: datetime, summary: str) -> None:
+        complete_batches = len(user_sessions) // USER_ANALYSIS_BATCH_SIZE
+        if complete_batches <= 0:
+            return 0
+
+        existing_batches = {
+            int(row[0])
+            for row in sess.query(ChatAnalysis.batch_index)
+            .filter(ChatAnalysis.user_id == user_id)
+            .all()
+            if row[0] is not None
+        }
+
+        created_count = 0
+        for batch_idx in range(1, complete_batches + 1):
+            if batch_idx in existing_batches:
+                continue
+
+            start_idx = (batch_idx - 1) * USER_ANALYSIS_BATCH_SIZE
+            chunk = user_sessions[start_idx : start_idx + USER_ANALYSIS_BATCH_SIZE]
+            chunk_payload: List[Dict[str, Any]] = []
+            risks: List[str] = []
+            safety_actions: List[str] = []
+
+            for cs in chunk:
+                msgs = (
+                    sess.query(ChatMessage)
+                    .filter(ChatMessage.session_id == cs.id)
+                    .order_by(ChatMessage.started_at.asc(), ChatMessage.serial_no.asc())
+                    .all()
+                )
+                session_summary = (cs.summary or "").strip()
+                if not session_summary and msgs:
+                    turns = [
+                        {
+                            "user_message": m.user_message,
+                            "assistant_response": m.assistant_response,
+                            "route": m.route,
+                            "risk_level": m.risk_level,
+                        }
+                        for m in msgs
+                    ]
+                    toon_res = summarize_session_with_toon(turns, session_title=cs.title)
+                    session_summary = str(toon_res.get("summary") or "").strip()
+                    if session_summary:
+                        cs.summary = session_summary
+                        if not cs.summary_status or cs.summary_status == "pending":
+                            cs.summary_status = "completed"
+
+                row_risks = [str(m.risk_level or "").lower() for m in msgs if m.risk_level]
+                session_risk = (
+                    "high"
+                    if "high" in row_risks
+                    else ("medium" if "medium" in row_risks else "low")
+                )
+                risks.append(session_risk)
+                for m in reversed(msgs):
+                    if m.safety_action:
+                        safety_actions.append(m.safety_action)
+                        break
+
+                chunk_payload.append(
+                    {
+                        "session_id": str(cs.id),
+                        "title": cs.title,
+                        "summary": session_summary or cs.title,
+                        "risk_level": session_risk,
+                    }
+                )
+
+            agg_risk = "high" if "high" in risks else ("medium" if "medium" in risks else "low")
+            agg_action = safety_actions[-1] if safety_actions else (
+                "Immediate supervisor verification and corrective action required."
+                if agg_risk == "high"
+                else "Continue standard operational monitoring."
+            )
+            user_summary = cls._synthesize_user_batch_summary(chunk_payload, batch_index=batch_idx)
+
+            sess.add(
+                ChatAnalysis(
+                    user_id=user_id,
+                    session_id=chunk[-1].id,
+                    batch_index=batch_idx,
+                    session_count=len(chunk),
+                    session_ids=[str(cs.id) for cs in chunk],
+                    user_summary=user_summary,
+                    risk_level=agg_risk,
+                    safety_action=agg_action,
+                    recommanded_followups={
+                        "batch_index": batch_idx,
+                        "session_count": len(chunk),
+                        "session_titles": [cs.title for cs in chunk],
+                        "summary_generated": True,
+                    },
+                )
+            )
+            created_count += 1
+
+        if created_count:
+            sess.flush()
+        return created_count
+
+    @classmethod
+    def _save_summary(cls, session_id: uuid.UUID, source_updated_at: datetime, summary: str) -> None:
         with engine.begin() as conn:
             session_row = conn.execute(
                 text("""
                     UPDATE public.chat_sessions
                     SET summary = :summary,
-                        summary_status = 'completed',
-                        summary_generated_at = CURRENT_TIMESTAMP,
-                        summary_source_updated_at = :source_updated_at,
-                        summary_generation_started_at = NULL,
-                        summary_error = NULL
+                        summary_status = 'completed'
                     WHERE id = :session_id
                       AND summary_status = 'generating'
                       AND updated_at = :source_updated_at
@@ -209,55 +341,14 @@ class ChatSummaryService:
                 },
             ).first()
             if session_row is None:
-                # New activity arrived while the summary model was running.
                 conn.execute(
                     text("""
                         UPDATE public.chat_sessions
-                        SET summary_status = 'pending', summary_generation_started_at = NULL
+                        SET summary_status = 'pending'
                         WHERE id = :session_id AND summary_status = 'generating'
                     """),
                     {"session_id": session_id},
                 )
                 return
 
-            risk = conn.execute(
-                text("""
-                    SELECT risk_level, safety_action
-                    FROM public.chat_messages
-                    WHERE session_id = :session_id
-                    ORDER BY started_at DESC, serial_no DESC
-                    LIMIT 1
-                """),
-                {"session_id": session_id},
-            ).first()
-            params = {
-                "session_id": session_id,
-                "user_id": session_row.user_id,
-                "summary": summary,
-                "risk_level": risk[0] if risk else None,
-                "safety_action": risk[1] if risk else None,
-                "followups": '{"summary_generated": true}',
-            }
-            conn.execute(
-                text("SELECT pg_advisory_xact_lock(hashtext(CAST(:session_id AS text))::bigint)"),
-                {"session_id": session_id},
-            )
-            updated = conn.execute(
-                text("""
-                    UPDATE public.chat_analysis
-                    SET user_id = :user_id, summary = :summary, risk_level = :risk_level,
-                        safety_action = :safety_action,
-                        recommanded_followups = CAST(:followups AS jsonb),
-                        updated_at = CURRENT_TIMESTAMP
-                    WHERE session_id = :session_id
-                """), params,
-            )
-            if not updated.rowcount:
-                conn.execute(
-                    text("""
-                        INSERT INTO public.chat_analysis
-                            (session_id, user_id, summary, risk_level, safety_action, recommanded_followups)
-                        VALUES (:session_id, :user_id, :summary, :risk_level, :safety_action,
-                                CAST(:followups AS jsonb))
-                    """), params,
-                )
+            cls.sync_user_chat_analysis_batches(conn, session_row.user_id)

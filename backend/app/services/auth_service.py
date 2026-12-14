@@ -23,7 +23,7 @@ from app.core.security import (
     verify_password,
 )
 from app.models.password_reset import PasswordResetToken
-from app.models.users_sites import RefreshToken, SiteMembership, User
+from app.models.users_sites import RefreshToken, User
 from app.schemas.auth import (
     TokenRefreshResponse,
     TokenResponse,
@@ -43,11 +43,26 @@ class AuthService:
         return identifier.strip().lower()
 
     @classmethod
-    def _build_user_summary(cls, user: User, requires_onboarding: bool = False) -> UserSummary:
+    def _build_user_summary(
+        cls,
+        user: User,
+        requires_onboarding: bool = False,
+        db: Optional[Session] = None,
+    ) -> UserSummary:
         ordered_sites: list[uuid.UUID] = []
-        for mem in getattr(user, "site_memberships", None) or []:
-            if mem.site_id not in ordered_sites:
-                ordered_sites.append(mem.site_id)
+        direct_site_id = getattr(user, "site_id", None)
+        if direct_site_id is not None:
+            ordered_sites.append(direct_site_id)
+        if db is not None:
+            from app.api.deps import get_accessible_site_ids, get_user_assigned_sites
+
+            for site in get_user_assigned_sites(db, user):
+                if site.id not in ordered_sites:
+                    ordered_sites.append(site.id)
+            if (user.role or "").strip().lower() in ("admin", "manager", "supervisor"):
+                for sid in get_accessible_site_ids(db, user) or []:
+                    if sid not in ordered_sites:
+                        ordered_sites.append(sid)
 
         role_low = (user.role or "").strip().lower()
         multi_site = role_low in ("admin", "super_admin", "supervisor", "reviewer")
@@ -164,7 +179,7 @@ class AuthService:
             token_type="bearer",
             expires_in_minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES,
             requires_onboarding=is_first_login,
-            user=cls._build_user_summary(user, requires_onboarding=is_first_login),
+            user=cls._build_user_summary(user, requires_onboarding=is_first_login, db=db),
         )
 
     @classmethod
@@ -233,7 +248,7 @@ class AuthService:
             token_type="bearer",
             expires_in_minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES,
             requires_onboarding=False,
-            user=cls._build_user_summary(user, requires_onboarding=False),
+            user=cls._build_user_summary(user, requires_onboarding=False, db=db),
         )
 
     @classmethod

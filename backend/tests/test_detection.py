@@ -11,7 +11,7 @@ from app.db.session import SessionLocal
 from app.models.computer_vision import Detection, ZoneConfig
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Finding, Rule
-from app.models.users_sites import Site, SiteMembership, User
+from app.models.users_sites import Site, User
 from app.services.detection_service import DetectionService, MODEL_CLASSES, point_in_polygon
 
 settings = get_settings()
@@ -85,7 +85,7 @@ def test_api_media_detect_and_annotated_endpoints(client: TestClient):
     session.add(site)
     session.flush()
 
-    session.add(SiteMembership(user_id=manager.id, site_id=site.id))
+    manager.site_id = site.id
     insp = Inspection(
         site_id=site.id,
         user_id=manager.id,

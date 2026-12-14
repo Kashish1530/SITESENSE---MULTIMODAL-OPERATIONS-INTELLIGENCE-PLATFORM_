@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import re
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import uuid
 from sqlalchemy import case, func, text
 from sqlalchemy.orm import Session
@@ -16,8 +16,8 @@ from app.core.tracing import (
     link_agent_run,
     trace_span,
 )
-from app.models.agent_review import ChatMessage, ChatSession
-from app.models.users_sites import Site, SiteMembership, User
+from app.models.agent_review import ChatAnalysis, ChatMessage, ChatSession
+from app.models.users_sites import Site, User
 from app.schemas.chat import (
     AgentRunAuditResponse,
     AgentToolCallAuditItem,
@@ -58,21 +58,9 @@ class ChatService:
             if not site:
                 raise NotFoundError(message=f"Site '{payload.site_id}' not found.")
 
-            user_role = (user.role or "").lower()
-            unrestricted = user_role in ("admin", "super_admin", "manager", "supervisor")
-            permitted = unrestricted or (
-                db.query(SiteMembership)
-                .filter(
-                    SiteMembership.site_id == payload.site_id,
-                    SiteMembership.user_id == user.id,
-                )
-                .first()
-                is not None
-            )
-            if not permitted:
-                raise ForbiddenError(
-                    message=f"You do not have access to site '{payload.site_id}'."
-                )
+            from app.api.deps import verify_site_access
+
+            verify_site_access(payload.site_id, user, db)
 
         session = ChatSession(
             user_id=user.id,
@@ -221,47 +209,95 @@ class ChatService:
         )
         return formatted
 
+    _TITLE_STOPWORDS = frozenset({
+        "hi", "hii", "hiii", "hello", "hey", "ji", "greetings", "thanks", "thank", "ok", "okay",
+        "please", "pls", "can", "could", "would", "will", "should", "shall", "may", "might",
+        "tell", "show", "give", "get", "find", "list", "compare", "check", "verify",
+        "explain", "describe", "help", "make", "want", "need", "know", "look", "see", "use", "say",
+        "about", "with", "from", "into", "onto", "upon", "for", "of", "on", "in", "at", "to", "by",
+        "as", "or", "and", "nor", "not", "no", "the", "a", "an", "is", "are", "was", "were", "be",
+        "been", "being", "am", "do", "does", "did", "have", "has", "had", "my", "our", "your",
+        "their", "his", "her", "its", "me", "us", "you", "we", "i", "they", "it", "this", "that",
+        "these", "those", "what", "which", "who", "whom", "whose", "where", "when", "why", "how",
+        "there", "here", "all", "any", "some", "many", "much", "more", "most", "other", "such",
+        "very", "just", "also", "only", "even", "recent", "recently", "latest", "current",
+        "currently", "now", "new", "up", "there", "attached",
+    })
+    _UPPER_ACRONYMS = frozenset({"ppe", "sop", "osha", "iso", "cctv", "vqa", "pdf", "csv", "xlsx", "xls", "id", "sql", "db", "ai", "kpi"})
+    _DEFAULT_GREETING_TITLES = frozenset({
+        "", "new conversation", "operations assistant", "field supervisor assistant",
+        "sitesense agent greeting", "operations inquiry", "hi", "hii", "hello", "hey",
+    })
+
+    @classmethod
+    def _extract_keyword_title(cls, texts: Sequence[str], *, max_keywords: int = 6) -> str:
+        """Build a concise Title-Case keyword summary from non-empty text turns."""
+        from collections import Counter
+
+        ordered_tokens: List[str] = []
+        counts: Counter[str] = Counter()
+        display_for_norm: Dict[str, str] = {}
+
+        for raw in texts:
+            cleaned = (raw or "").strip()
+            if not cleaned:
+                continue
+            cleaned = re.sub(r"\bvoilation(s?)\b", r"violation\1", cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r"\bviolation\s+s\b", "violations", cleaned, flags=re.IGNORECASE)
+            tokens = re.findall(r"[A-Za-z0-9]+(?:[-'][A-Za-z0-9]+)*", cleaned)
+            seen_in_turn = set()
+            for tok in tokens:
+                low = tok.lower()
+                if low in cls._TITLE_STOPWORDS or (len(low) < 2 and not low.isdigit()):
+                    continue
+                if low not in counts:
+                    ordered_tokens.append(low)
+                    display_for_norm[low] = (
+                        tok.upper()
+                        if (low in cls._UPPER_ACRONYMS or (len(tok) <= 4 and tok.isupper()))
+                        else tok.capitalize()
+                    )
+                if low not in seen_in_turn:
+                    counts[low] += 1
+                    seen_in_turn.add(low)
+
+        if not ordered_tokens:
+            return ""
+
+        # Keep natural phrasing order when single turn, or boost recurring topic keywords across multiple turns
+        position_map = {kw: idx for idx, kw in enumerate(ordered_tokens)}
+        ranked = sorted(
+            ordered_tokens,
+            key=lambda kw: (-counts[kw] if len(texts) > 1 else 0, position_map[kw]),
+        )
+        chosen_set = set(ranked[:max_keywords])
+        selected = [display_for_norm[kw] for kw in ordered_tokens if kw in chosen_set][:max_keywords]
+
+        title = " ".join(selected).strip()
+        if len(title) > 48:
+            trimmed: List[str] = []
+            for word in selected:
+                candidate = " ".join(trimmed + [word])
+                if len(candidate) <= 48 or not trimmed:
+                    trimmed.append(word)
+                else:
+                    break
+            title = " ".join(trimmed)[:48].rstrip()
+        return title
+
     @classmethod
     def derive_conversation_title(
         cls,
-        user_messages: List[str],
-        assistant_messages: Optional[List[str]] = None,
+        user_messages: Sequence[str],
+        assistant_messages: Optional[Sequence[str]] = None,
         attachments_meta: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
-        """Synthesize a concise, topic-based Chat History title from conversation turns."""
-        u_joined = " ".join((m or "").strip() for m in user_messages if (m or "").strip())
+        """Synthesize a concise keyword-based Chat History title from the current chat turns."""
+        non_empty_users = [(m or "").strip() for m in user_messages if (m or "").strip()]
+        substantive_users = [
+            m for m in non_empty_users if not re.fullmatch(r"(hi+|hello|hey|ji|thanks|thank you|ok|okay)[!.\s]*", m.lower())
+        ]
         a_joined = " ".join((m or "").strip() for m in (assistant_messages or []) if (m or "").strip())
-        u_low = u_joined.lower()
-        a_low = a_joined.lower()
-
-        if "revenue" in u_low and "review" in u_low:
-            return "Monthly Review & Revenue Query"
-        if "last month review" in u_low:
-            return "Last Month Review Inquiry"
-        if "how many sites" in u_low or ("registered" in u_low and "site" in u_low):
-            return "Registered Sites Count"
-        if "spill" in u_low or "blocked fire exit" in u_low:
-            return "Spill & Fire Exit Logging"
-        if "emergency walkway" in u_low or "walkway clearance" in u_low:
-            return "Emergency Walkway Clearance Policy"
-        if "what can you do" in u_low and "audit log" in u_low:
-            return "Agent Capabilities & Audit Log"
-        if "audit log" in u_low:
-            if "upto today" in u_low or "up to today" in u_low:
-                return "Audit Log Summary Report"
-            return "Today Audit Log Query"
-        if ("what are you" in u_low or "what can you do" in u_low) and len(user_messages) <= 4:
-            return "Agent Capabilities Overview"
-        if "help me review inspection" in u_low:
-            return "Inspection Review: Apex Central" if "apex central" in a_low else "Inspection Compliance Review"
-        if "chat messages of today" in u_low and "video" in u_low:
-            return "Video Violations & Today Chat Logs"
-        if "cost of this id" in u_low and "violation" in u_low:
-            return "Record ID & Image Violations"
-        if "safety permit" in u_low and "scaffolding" in u_low:
-            return "Permit & Scaffolding Audit"
-        if "ticket could not be automatically linked" in a_low:
-            return "Safety Ticket Link Check"
 
         # Detect user-uploaded attachments (ignore generated violation snapshot thumbnails)
         att_names: List[Tuple[str, bool]] = []
@@ -285,42 +321,38 @@ class ChatService:
                     seen_labels.add(lbl.lower())
                     att_names.append((match, is_v))
 
+        keyword_title = cls._extract_keyword_title(substantive_users)
+        if keyword_title:
+            if att_names and len(keyword_title) < 28:
+                primary_label = cls._clean_media_label(att_names[0][0], is_video=att_names[0][1])
+                if primary_label and primary_label.lower() not in keyword_title.lower():
+                    combined = f"{primary_label}: {keyword_title}"
+                    if len(combined) <= 48:
+                        return combined
+            return keyword_title
+
         if att_names:
             primary_name, is_vid = att_names[0]
             label = cls._clean_media_label(primary_name, is_video=is_vid)
-            if "fire extinguisher" in label.lower():
-                return "Fire Extinguisher Tag: Apex Central" if "apex central" in a_low else f"{label} Info"
-            ppe_match = re.search(r"\b(\d+)\s+ppe\s+violations?\b", a_low)
+            ppe_match = re.search(r"\b(\d+)\s+ppe\s+violations?\b", a_joined.lower())
             if ppe_match:
-                return f"{label} ({ppe_match.group(1)} PPE Violations)"[:45]
+                return f"{label} ({ppe_match.group(1)} PPE Violations)"[:48]
             if len(att_names) > 1 and is_vid:
                 second_label = cls._clean_media_label(att_names[1][0], is_video=att_names[1][1])
-                combined = f"{label} & {second_label} Audit"
-                return combined[:45].rstrip()
+                return f"{label} & {second_label} Audit"[:48].rstrip()
             if is_vid:
-                return (f"{label} Video Audit" if "video" not in label.lower() else f"{label} Audit")[:45]
-            return (f"{label} Audit" if "safety" in label.lower() else f"{label} Safety Audit")[:45]
+                return (f"{label} Video Audit" if "video" not in label.lower() else f"{label} Audit")[:48]
+            return (f"{label} Audit" if "safety" in label.lower() else f"{label} Safety Audit")[:48]
 
-        first_u = next((m.strip() for m in user_messages if (m or "").strip()), "")
-        if re.fullmatch(r"(hi|hello|hey|ji)[!.\s]*", first_u.lower()):
+        # Fall back to assistant keywords if the user only typed a generic prompt or greeting
+        assistant_keywords = cls._extract_keyword_title(list(assistant_messages or []), max_keywords=4) if substantive_users else ""
+        if assistant_keywords:
+            return assistant_keywords
+
+        if non_empty_users and not substantive_users:
             return "SiteSense Agent Greeting"
 
-        cleaned = first_u
-        cleaned = re.sub(r"\bvoilation(s?)\b", r"violation\1", cleaned, flags=re.IGNORECASE)
-        cleaned = re.sub(r"\bviolation\s+s\b", "violations", cleaned, flags=re.IGNORECASE)
-        cleaned = re.sub(
-            r"^(please|can you|could you|tell me about|tell me|give me data of|give me|what is the|what is|is there any|are there any|any|how should i|list)\s+",
-            "",
-            cleaned,
-            flags=re.IGNORECASE,
-        ).strip(" ?.!:,")
-        if not cleaned:
-            cleaned = "Operations Inquiry"
-        words = cleaned.split()
-        title = " ".join(words[:6])
-        if title == title.lower() or len(words) <= 6:
-            title = title[0].upper() + title[1:]
-        return title[:45] + ("..." if len(title) > 45 else "")
+        return "Operations Inquiry"
 
     @classmethod
     def list_sessions(
@@ -362,7 +394,7 @@ class ChatService:
 
     @classmethod
     def delete_session(cls, db: Session, session_id: uuid.UUID, user: User) -> None:
-        """Soft-delete a chat session while retaining its messages and agent runs."""
+        """Soft-delete a chat session and its messages while retaining history in PostgreSQL."""
         cls.get_session(db, session_id, user)
         db.query(ChatSession).filter(ChatSession.id == session_id).update(
             {ChatSession.is_active: False}, synchronize_session=False
@@ -371,11 +403,30 @@ class ChatService:
 
     @classmethod
     def get_session(cls, db: Session, session_id: uuid.UUID, user: User) -> ChatSessionResponse:
-        """Get session metadata, ensuring user access."""
+        """Get session metadata, ensuring company/user access."""
+        from sqlalchemy import or_
+        from app.api.deps import _resolve_user_company_id, get_accessible_site_ids
+
         query = db.query(ChatSession).filter(
             ChatSession.id == session_id, ChatSession.is_active.is_(True)
         )
-        if (user.role or "").lower() != "admin":
+        role_low = (user.role or "").lower()
+        if role_low == "super_admin":
+            pass
+        elif role_low == "admin":
+            company_id = _resolve_user_company_id(db, user)
+            site_ids = get_accessible_site_ids(db, user) or []
+            if company_id is not None:
+                company_users = db.query(User.id).filter(User.company_id == company_id)
+                conditions = [ChatSession.user_id.in_(company_users)]
+                if site_ids:
+                    conditions.append(ChatSession.site_id.in_(site_ids))
+                query = query.filter(or_(*conditions))
+            elif site_ids:
+                query = query.filter(or_(ChatSession.user_id == user.id, ChatSession.site_id.in_(site_ids)))
+            else:
+                query = query.filter(ChatSession.user_id == user.id)
+        else:
             query = query.filter(ChatSession.user_id == user.id)
         session = query.first()
         if not session:
@@ -430,6 +481,8 @@ class ChatService:
                         attachment_metadata=att_meta,
                         citations=None,
                         created_at=m.started_at,
+                        memory_used=bool(m.memory_used),
+                        memory_type=m.memory_type,
                     )
                 )
             if a_text:
@@ -460,6 +513,8 @@ class ChatService:
                         total_tokens=m.total_tokens,
                         estimated_cost_usd=m.estimated_cost_usd,
                         latency_ms=m.total_latency_ms or m.agent_run_latency_ms,
+                        memory_used=bool(m.memory_used),
+                        memory_type=m.memory_type,
                         tools_called=run_tools,
                     )
                 )
@@ -475,8 +530,9 @@ class ChatService:
         user: User,
     ):
         """Find or create a chat-scoped Inspection record respecting the user's site membership."""
+        from app.api.deps import get_user_assigned_sites
         from app.models.inspections_media import Inspection
-        from app.models.users_sites import Site, SiteMembership
+        from app.models.users_sites import Site
 
         marker = f"Chat Session {session_obj.id}"
         existing = (
@@ -489,16 +545,24 @@ class ChatService:
 
         resolved_site_id = session_obj.site_id
         if not resolved_site_id:
-            membership = (
-                db.query(SiteMembership)
-                .filter(SiteMembership.user_id == user.id)
-                .first()
-            )
-            if membership:
-                resolved_site_id = membership.site_id
+            assigned = get_user_assigned_sites(db, user)
+            if assigned:
+                resolved_site_id = assigned[0].id
 
         if not resolved_site_id:
-            site_row = db.query(Site).first()
+            from app.api.deps import get_accessible_site_ids
+
+            accessible_ids = get_accessible_site_ids(db, user)
+            if accessible_ids is None:
+                site_row = db.query(Site).filter(Site.active.is_(True)).first()
+            elif accessible_ids:
+                site_row = (
+                    db.query(Site)
+                    .filter(Site.id.in_(accessible_ids), Site.active.is_(True))
+                    .first()
+                )
+            else:
+                site_row = None
             if site_row:
                 resolved_site_id = site_row.id
 
@@ -623,8 +687,9 @@ class ChatService:
         user: User,
     ):
         """Find or create a chat-scoped Inspection record respecting the user's site membership."""
+        from app.api.deps import get_user_assigned_sites
         from app.models.inspections_media import Inspection
-        from app.models.users_sites import Site, SiteMembership
+        from app.models.users_sites import Site
 
         marker = f"Chat Session {session_obj.id}"
         existing = (
@@ -637,16 +702,24 @@ class ChatService:
 
         resolved_site_id = session_obj.site_id
         if not resolved_site_id:
-            membership = (
-                db.query(SiteMembership)
-                .filter(SiteMembership.user_id == user.id)
-                .first()
-            )
-            if membership:
-                resolved_site_id = membership.site_id
+            assigned = get_user_assigned_sites(db, user)
+            if assigned:
+                resolved_site_id = assigned[0].id
 
         if not resolved_site_id:
-            site_row = db.query(Site).first()
+            from app.api.deps import get_accessible_site_ids
+
+            accessible_ids = get_accessible_site_ids(db, user)
+            if accessible_ids is None:
+                site_row = db.query(Site).filter(Site.active.is_(True)).first()
+            elif accessible_ids:
+                site_row = (
+                    db.query(Site)
+                    .filter(Site.id.in_(accessible_ids), Site.active.is_(True))
+                    .first()
+                )
+            else:
+                site_row = None
             if site_row:
                 resolved_site_id = site_row.id
 
@@ -1471,7 +1544,6 @@ class ChatService:
                         sys.path.insert(0, str(ROOT_DIR))
                     from agentic.core import SiteSenseAgent
                     cls._hydrate_agent_memory(db, session_id)
-                    from agentic.security import ToolContext
                     agent = SiteSenseAgent()
                     agent_result = agent.run(
                         question=multimodal_agent_prompt,
@@ -1479,7 +1551,7 @@ class ChatService:
                         user_id=str(user.id),
                         site_id=str(session_obj.site_id) if session_obj.site_id else None,
                         user_role=user.role,
-                        tool_context=ToolContext.from_user(user, session_obj.site_id),
+                        tool_context=cls._build_tool_context(db, user, session_obj.site_id),
                         has_image=True,
                         use_cache=False,
                         log_run=False,
@@ -1583,7 +1655,6 @@ class ChatService:
                     sys.path.insert(0, str(ROOT_DIR))
                 from agentic.core import SiteSenseAgent
                 cls._hydrate_agent_memory(db, session_id)
-                from agentic.security import ToolContext
                 agent = SiteSenseAgent()
                 agent_result = agent.run(
                     question=payload.content or "",
@@ -1591,7 +1662,7 @@ class ChatService:
                     user_id=str(user.id),
                     site_id=str(session_obj.site_id) if session_obj.site_id else None,
                     user_role=user.role,
-                    tool_context=ToolContext.from_user(user, session_obj.site_id),
+                    tool_context=cls._build_tool_context(db, user, session_obj.site_id),
                     log_run=False,
                     event_callback=_emit,
                 )
@@ -1809,9 +1880,47 @@ class ChatService:
         )
         conf_score = 0.94 if rag_used else 0.91
         prior_count = db.query(ChatMessage).filter(ChatMessage.session_id == session_id).count()
-        mem_used = (prior_count > 0) or bool(agent_result and agent_result.get("memory_used"))
         db_session = db.query(ChatSession).filter(ChatSession.id == session_id).first()
         eff_site_id = db_session.site_id if db_session else None
+
+        has_long_term = (
+            db.query(ChatAnalysis.id)
+            .filter(ChatAnalysis.user_id == user.id, ChatAnalysis.user_summary.isnot(None))
+            .first()
+            is not None
+        )
+        has_prev_session_summary = False
+        if prior_count == 0:
+            has_prev_session_summary = (
+                db.query(ChatSession.id)
+                .filter(
+                    ChatSession.user_id == user.id,
+                    ChatSession.id != session_id,
+                    ChatSession.is_active.is_(True),
+                    ChatSession.summary.isnot(None),
+                )
+                .first()
+                is not None
+            )
+        has_short_term = (prior_count > 0) or has_prev_session_summary
+        if agent_result and "memory_type" in agent_result:
+            mem_used = bool(agent_result.get("memory_used")) or has_long_term or has_short_term
+            agent_mt = str(agent_result.get("memory_type") or "")
+            lt_active = has_long_term or ("long_term_memory" in agent_mt)
+            st_active = has_short_term or ("short_term_memory" in agent_mt)
+        else:
+            lt_active = has_long_term
+            st_active = has_short_term or bool(agent_result and agent_result.get("memory_used"))
+            mem_used = lt_active or st_active
+
+        if lt_active and st_active:
+            mem_type: Optional[str] = "long_term_memory,short_term_memory"
+        elif lt_active:
+            mem_type = "long_term_memory"
+        elif st_active:
+            mem_type = "short_term_memory"
+        else:
+            mem_type = None
 
         from agentic.guardrails import validate_output_guardrail
         _, _, assistant_content = validate_output_guardrail(assistant_content)
@@ -1824,13 +1933,14 @@ class ChatService:
             user_message=user_prompt_text,
             assistant_response=assistant_content,
             memory_used=mem_used,
+            memory_type=mem_type,
             rag_used=rag_used,
             confidence_score=conf_score,
             intent_label=intent_label,
             risk_level=risk,
             risk_score={"high": 0.9, "medium": 0.5, "low": 0.1}.get(risk),
             safety_action=safety_action,
-            created_at=turn_started_dt,
+            started_at=turn_started_dt,
             attached_media_id=resolved_media_uuid,
             citations=citations,
         )
@@ -1884,21 +1994,36 @@ class ChatService:
         turn_msg.started_at = turn_started_dt
         turn_msg.completed_at = completed_dt
         turn_msg.route = route
-        turn_msg.error = (agent_result or {}).get("error")
         turn_msg.tool_name = [call["tool_name"] for call in detailed_tool_calls]
         turn_msg.argument = [call["arguments"] for call in detailed_tool_calls]
         turn_msg.result = [call["result"] for call in detailed_tool_calls]
         turn_msg.tool_calls = detailed_tool_calls
-        turn_msg.total_tokens = tokens_val
-        turn_msg.estimated_cost_usd = cost_val
+        import sys as _sys
+        from pathlib import Path as _Path
+        _root_dir = _Path(__file__).resolve().parent.parent.parent.parent
+        if str(_root_dir) not in _sys.path:
+            _sys.path.insert(0, str(_root_dir))
+        from agentic.core import resolve_token_cost_breakdown
+
+        usage_breakdown = resolve_token_cost_breakdown(
+            prompt_text=user_prompt_text,
+            output_text=assistant_content,
+            prompt_tokens=(agent_result or {}).get("prompt_tokens"),
+            completion_tokens=(agent_result or {}).get("completion_tokens"),
+            total_tokens=tokens_val if (agent_result and "tokens" in agent_result) else None,
+            cost_usd=cost_val if (agent_result and "cost" in agent_result) else None,
+            provider_usage_seen=((agent_result or {}).get("token_source") == "provider"),
+        )
+        turn_msg.total_tokens = usage_breakdown["total_tokens"]
+        turn_msg.estimated_cost_usd = usage_breakdown["cost_usd"]
         turn_msg.agent_run_latency_ms = latency_ms_val
         turn_msg.agent_tool_calls_latency_ms = tool_latency_ms
         turn_msg.total_latency_ms = latency_ms_val
-        turn_msg.prompt_tokens = (agent_result or {}).get("prompt_tokens")
-        turn_msg.completion_tokens = (agent_result or {}).get("completion_tokens")
-        turn_msg.token_source = (agent_result or {}).get("token_source") or ("estimated" if tokens_val else None)
-        turn_msg.cost_usd = cost_val if cost_val else None
-        turn_msg.cost_source = (agent_result or {}).get("cost_source") or ("estimated" if cost_val else None)
+        turn_msg.prompt_tokens = usage_breakdown["prompt_tokens"]
+        turn_msg.completion_tokens = usage_breakdown["completion_tokens"]
+        turn_msg.token_source = (agent_result or {}).get("token_source") or usage_breakdown["token_source"]
+        turn_msg.cost_usd = usage_breakdown["cost_usd"]
+        turn_msg.cost_source = (agent_result or {}).get("cost_source") or usage_breakdown["cost_source"]
         link_agent_run(str(chat_message_id))
 
         from app.services.audit_service import AuditService
@@ -1924,52 +2049,66 @@ class ChatService:
             },
         )
 
-        # Update session title from the conversation when created with a default title
+        # Derive session title from keywords across the current chat turns
         if db_session:
-            if (db_session.title or "").strip() in ("", "New Conversation", "Operations Assistant", "Field Supervisor Assistant"):
-                db_session.title = cls.derive_conversation_title(
-                    user_messages=[user_prompt_text],
-                    assistant_messages=[assistant_content],
-                    attachments_meta=attachments_meta,
+            session_turns = (
+                db.query(ChatMessage.user_message, ChatMessage.assistant_response)
+                .filter(
+                    ChatMessage.session_id == session_id,
                 )
+                .order_by(ChatMessage.started_at.asc(), ChatMessage.serial_no.asc())
+                .all()
+            )
+            session_user_msgs = [row[0] for row in session_turns if row[0]]
+            session_asst_msgs = [row[1] for row in session_turns if row[1]]
+            derived_title = cls.derive_conversation_title(
+                user_messages=session_user_msgs or [user_prompt_text],
+                assistant_messages=session_asst_msgs or [assistant_content],
+                attachments_meta=attachments_meta,
+            )
+            current_title_low = (db_session.title or "").strip().lower()
+            if (
+                current_title_low in cls._DEFAULT_GREETING_TITLES
+                or derived_title.lower() not in cls._DEFAULT_GREETING_TITLES
+            ):
+                db_session.title = derived_title
             db_session.updated_at = completed_dt
             db_session.summary_status = "pending"
-            db_session.summary_generation_started_at = None
-            db_session.summary_error = None
 
         db.flush()
 
-        # Sync chat_analysis summary when running on PostgreSQL
-        if db.bind is not None and db.bind.dialect.name == "postgresql":
-            import json as _json
-            summary_text = f"{(db_session.title if db_session else 'Session')}: {assistant_content.replace(chr(10), ' ').strip()[:220]}"
-            followups_json = _json.dumps({
-                "intent": intent_label,
-                "actions": ["Review cited safety clauses", safety_action],
-            })
-            params = {"sid": session_id, "uid": user.id, "sum": summary_text,
-                      "risk": risk, "sact": safety_action, "fups": followups_json}
-            db.execute(
-                text("SELECT pg_advisory_xact_lock(hashtext(CAST(:sid AS text))::bigint)"),
-                {"sid": session_id},
-            )
-            updated = db.execute(
-                text("""
-                    UPDATE chat_analysis
-                    SET user_id = :uid, summary = :sum, risk_level = :risk,
-                        safety_action = :sact, recommanded_followups = CAST(:fups AS jsonb),
-                        updated_at = CURRENT_TIMESTAMP
-                    WHERE session_id = :sid
-                """), params,
-            )
-            if not updated.rowcount:
-                db.execute(
-                    text("""
-                        INSERT INTO chat_analysis
-                            (session_id, user_id, summary, risk_level, safety_action, recommanded_followups)
-                        VALUES (:sid, :uid, :sum, :risk, :sact, CAST(:fups AS jsonb))
-                    """), params,
+        # Sync current session summary via TOON & 5-session batches into chat_analysis
+        if db_session and prior_count >= 1:
+            try:
+                from agentic.toon import summarize_session_with_toon
+
+                all_turns = (
+                    db.query(ChatMessage)
+                    .filter(ChatMessage.session_id == session_id)
+                    .order_by(ChatMessage.started_at.asc(), ChatMessage.serial_no.asc())
+                    .all()
                 )
+                if all_turns:
+                    toon_res = summarize_session_with_toon(
+                        [
+                            {
+                                "user_message": m.user_message,
+                                "assistant_response": m.assistant_response,
+                                "route": m.route,
+                                "risk_level": m.risk_level,
+                            }
+                            for m in all_turns
+                        ],
+                        session_title=db_session.title,
+                    )
+                    if toon_res.get("summary") and not db_session.summary:
+                        db_session.summary = str(toon_res["summary"])
+            except Exception:
+                pass
+
+        from app.services.chat_summary_service import ChatSummaryService
+
+        ChatSummaryService.sync_user_chat_analysis_batches(db, user.id)
 
         db.commit()
         db.refresh(turn_msg)
@@ -1997,9 +2136,11 @@ class ChatService:
             created_at=turn_msg.started_at,
             audit_run_id=chat_message_id,
             route=route,
-            total_tokens=tokens_val,
-            estimated_cost_usd=cost_val,
+            total_tokens=usage_breakdown["total_tokens"],
+            estimated_cost_usd=usage_breakdown["cost_usd"],
             latency_ms=latency_ms_val,
+            memory_used=mem_used,
+            memory_type=mem_type,
             tools_called=tools_called_audit,
             trace_id=trace_id_val,
             trace_spans=trace_spans_val,
@@ -2039,8 +2180,8 @@ class ChatService:
             route=route,
             citations=citations,
             audit_run_id=chat_message_id,
-            total_tokens=tokens_val,
-            estimated_cost_usd=cost_val,
+            total_tokens=usage_breakdown["total_tokens"],
+            estimated_cost_usd=usage_breakdown["cost_usd"],
             latency_ms=latency_ms_val,
             tools_called=tools_called_audit,
             trace_id=trace_id_val,
@@ -2085,11 +2226,33 @@ class ChatService:
             total_tokens=run.total_tokens,
             estimated_cost_usd=run.estimated_cost_usd,
             latency_ms=run.total_latency_ms or run.agent_run_latency_ms,
-            error=run.error,
+            memory_used=bool(run.memory_used),
+            memory_type=run.memory_type,
+            error=None,
             started_at=run.started_at,
             completed_at=run.completed_at,
             tool_count=len(call_items),
             tool_calls=call_items,
+        )
+
+    @staticmethod
+    def _build_tool_context(db: Session, user: User, session_site_id: Optional[uuid.UUID]):
+        from agentic.security import ALL_SITES_ROLES, ToolContext
+        from app.api.deps import _resolve_user_company_id, get_accessible_site_ids, get_user_assigned_sites
+
+        role_low = (user.role or "field").strip().lower()
+        if role_low == "super_admin":
+            return ToolContext.from_user(user, session_site_id, company_id=None)
+        company_id = _resolve_user_company_id(db, user)
+        if role_low in ALL_SITES_ROLES:
+            site_ids = get_accessible_site_ids(db, user) or []
+        else:
+            site_ids = [s.id for s in get_user_assigned_sites(db, user)]
+        return ToolContext.from_user(
+            user,
+            session_site_id,
+            site_ids=site_ids,
+            company_id=company_id,
         )
 
     @classmethod
@@ -2103,10 +2266,28 @@ class ChatService:
         limit: int = 50,
         offset: int = 0,
     ) -> Tuple[List[AgentRunAuditResponse], int]:
-        """List recorded agent audit runs with full tool traces (privileged roles see all runs)."""
-        query = db.query(ChatMessage)
+        """List recorded agent audit runs scoped strictly to the caller's company (except super_admin)."""
+        from sqlalchemy import or_
+        from app.api.deps import _resolve_user_company_id, get_accessible_site_ids
+
+        query = db.query(ChatMessage).outerjoin(ChatSession, ChatMessage.session_id == ChatSession.id)
         role_low = (current_user.role or "").lower()
-        if role_low not in ("admin", "super_admin", "supervisor", "manager"):
+        if role_low == "super_admin":
+            pass
+        elif role_low in ("admin", "supervisor", "manager"):
+            company_id = _resolve_user_company_id(db, current_user)
+            site_ids = get_accessible_site_ids(db, current_user) or []
+            if company_id is not None:
+                company_users = db.query(User.id).filter(User.company_id == company_id)
+                conditions = [ChatMessage.user_id.in_(company_users)]
+                if site_ids:
+                    conditions.append(ChatSession.site_id.in_(site_ids))
+                query = query.filter(or_(*conditions))
+            elif site_ids:
+                query = query.filter(or_(ChatMessage.user_id == current_user.id, ChatSession.site_id.in_(site_ids)))
+            else:
+                query = query.filter(ChatMessage.user_id == current_user.id)
+        else:
             query = query.filter(ChatMessage.user_id == current_user.id)
         if session_id is not None:
             query = query.filter(ChatMessage.session_id == session_id)
@@ -2115,7 +2296,6 @@ class ChatService:
         if status:
             status_expr = case(
                 (ChatMessage.route == "blocked", "blocked"),
-                (ChatMessage.error.is_not(None), "failed"),
                 else_="completed",
             )
             query = query.filter(status_expr == status.strip().lower())
@@ -2136,7 +2316,7 @@ class ChatService:
         run_id: uuid.UUID,
         current_user: User,
     ) -> AgentRunAuditResponse:
-        """Retrieve a single agent run and its ordered tool calls + distributed trace spans."""
+        """Retrieve a single agent run scoped strictly to the caller's company (except super_admin)."""
         run = (
             db.query(ChatMessage)
             .filter(ChatMessage.id == run_id)
@@ -2145,15 +2325,30 @@ class ChatService:
         if not run:
             raise NotFoundError(message=f"Agent audit run {run_id} not found.")
         role_low = (current_user.role or "").lower()
-        if (
-            role_low not in ("admin", "super_admin", "supervisor", "manager")
-            and run.user_id is not None
-            and run.user_id != current_user.id
-        ):
-            raise ForbiddenError(message="You do not have permission to view this agent run.")
-        role_low = (current_user.role or "").lower()
-        if (role_low not in ("admin", "super_admin", "supervisor", "manager")
-                and run.user_id is not None and run.user_id != current_user.id):
+        if role_low == "super_admin":
+            pass
+        elif role_low in ("admin", "supervisor", "manager"):
+            from app.api.deps import _resolve_user_company_id
+
+            actor_company_id = _resolve_user_company_id(db, current_user)
+            run_company_id = None
+            if run.user_id is not None:
+                run_company_id = db.query(User.company_id).filter(User.id == run.user_id).scalar()
+            if run_company_id is None and run.site_id is not None:
+                run_company_id = db.query(Site.company_id).filter(Site.id == run.site_id).scalar()
+            if run_company_id is None and run.session_id is not None:
+                sess_site_id = db.query(ChatSession.site_id).filter(ChatSession.id == run.session_id).scalar()
+                if sess_site_id is not None:
+                    run_company_id = db.query(Site.company_id).filter(Site.id == sess_site_id).scalar()
+
+            if actor_company_id is None:
+                if run.user_id != current_user.id:
+                    raise ForbiddenError(message="You do not have permission to view this agent run.")
+            elif run_company_id is not None and run_company_id != actor_company_id:
+                raise ForbiddenError(message="You do not have permission to view this agent run.")
+            elif run_company_id is None and run.user_id != current_user.id:
+                raise ForbiddenError(message="You do not have permission to view this agent run.")
+        elif run.user_id is not None and run.user_id != current_user.id:
             raise ForbiddenError(message="You do not have permission to view this agent run.")
         serialized = cls._serialize_agent_run(run)
         try:

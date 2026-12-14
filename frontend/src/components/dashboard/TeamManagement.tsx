@@ -124,7 +124,7 @@ export default function TeamManagement({
     const isAdminActor = actorRole === 'admin'
     const isManagerActor = actorRole === 'manager'
 
-    // Create User Form state (covers users columns, company_id & site_memberships)
+    // Create User Form state (covers users columns, company_id & assigned site)
     const [firstName, setFirstName] = useState('')
     const [lastName, setLastName] = useState('')
     const [email, setEmail] = useState('')
@@ -762,7 +762,7 @@ export default function TeamManagement({
                             {isMultiSiteRole(role) ? (
                                 <div className="block md:col-span-3">
                                     <span className="mb-1.5 block text-xs font-semibold text-slate-700">
-                                        Assigned Sites via <code>site_memberships</code> (company-linked multi-site access)
+                                        Assigned Sites & Supervision Scope (company-linked access)
                                     </span>
                                     <div className="flex flex-wrap gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
                                         {liveSites.map(site => {
@@ -1011,7 +1011,7 @@ export default function TeamManagement({
                                                 )}
                                             </div>
                                             {isMultiSiteRole(user.role) && (
-                                                <p className="mt-1 font-mono text-[10px] text-slate-400">site_memberships ({(user.siteIds ?? []).length})</p>
+                                                <p className="mt-1 font-mono text-[10px] text-slate-400">assigned sites ({(user.siteIds ?? []).length})</p>
                                             )}
                                         </td>
                                         <td className="px-4 py-3.5 text-xs text-slate-600">{user.address?.city || '—'}</td>
@@ -1169,7 +1169,7 @@ export default function TeamManagement({
                             )}
                             {isMultiSiteRole(editing.role) ? (
                                 <div className="block text-xs font-semibold text-slate-700 sm:col-span-2">
-                                    Assigned Sites via <code>site_memberships</code> (company-linked multi-site access)
+                                    Assigned Sites & Supervision Scope (company-linked access)
                                     <div className="mt-1.5 flex flex-wrap gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5 font-normal">
                                         {liveSites.map(site => {
                                             const checked = editing.siteIds.includes(site.id)

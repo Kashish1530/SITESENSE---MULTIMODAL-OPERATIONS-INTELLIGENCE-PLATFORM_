@@ -9,7 +9,7 @@ from app.config.settings import get_settings
 from app.core.security import hash_password
 from app.db.session import SessionLocal
 from app.models.inspections_media import Inspection, Media
-from app.models.users_sites import Site, SiteMembership, User
+from app.models.users_sites import Site, User
 from app.services.storage_service import storage_service
 
 settings = get_settings()
@@ -62,8 +62,8 @@ def media_test_setup():
     session.add(site)
     session.flush()
 
-    # Membership for authorized field user
-    session.add(SiteMembership(user_id=field_user.id, site_id=site.id))
+    # Direct site assignment for authorized field user
+    field_user.site_id = site.id
 
     # 3. Main Inspection
     inspection = Inspection(

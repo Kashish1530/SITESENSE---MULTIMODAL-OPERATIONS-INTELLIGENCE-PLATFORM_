@@ -75,7 +75,9 @@ def load_live_db_chunks() -> List[Dict]:
                     p.file_path,
                     pc.page_number,
                     pc.section_heading,
-                    pc.content
+                    pc.content,
+                    p.company_id::text AS company_id,
+                    NULL::text AS site_id
                 FROM policy_chunks pc
                 JOIN policies p ON pc.policy_id = p.policy_id
                 WHERE COALESCE(p.status, 'active') = 'active'
@@ -91,9 +93,12 @@ def load_live_db_chunks() -> List[Dict]:
                     d.file_path,
                     COALESCE(dc.page_number, 1),
                     dc.section_heading,
-                    dc.content
+                    dc.content,
+                    s.company_id::text AS company_id,
+                    d.site_id::text AS site_id
                 FROM document_chunks dc
                 LEFT JOIN document d ON dc.doc_id = d.doc_id
+                LEFT JOIN sites s ON d.site_id = s.site_id
                 WHERE dc.created_at >= NOW() - INTERVAL '30 days'
                   AND COALESCE(dc.is_active, true) = true
                   AND COALESCE(d.is_active, true) = true
@@ -112,6 +117,8 @@ def load_live_db_chunks() -> List[Dict]:
                     "page_number": row[6],
                     "section_heading": row[7],
                     "text": row[8],
+                    "company_id": row[9],
+                    "site_id": row[10],
                 })
         return chunks
     except Exception as exc:

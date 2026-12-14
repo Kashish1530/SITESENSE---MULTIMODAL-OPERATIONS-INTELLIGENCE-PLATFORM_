@@ -10,6 +10,7 @@ import agentic.tools.query_database
 import agentic.tools.generate_report
 import agentic.tools.raise_ticket
 import agentic.tools.review_extractions
+import agentic.tools.toon_summary
 
 __all__ = ["registry"]
 

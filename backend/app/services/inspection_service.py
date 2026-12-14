@@ -3,12 +3,12 @@ from typing import List, Optional, Tuple
 import uuid
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
-from app.api.deps import verify_site_access
+from app.api.deps import get_accessible_site_ids, verify_site_access
 from app.core.exceptions import NotFoundError
 from app.models.computer_vision import Detection
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Extraction, Finding, Rule
-from app.models.users_sites import Site, SiteMembership, User
+from app.models.users_sites import Site, User
 from app.schemas.inspections import (
     DetectionItem,
     ExtractionItem,
@@ -47,10 +47,9 @@ class InspectionService:
             if user_company_id is not None:
                 query = query.filter(Site.company_id == user_company_id)
         else:
-            member_site_subquery = db.query(SiteMembership.site_id).filter(
-                SiteMembership.user_id == current_user.id
-            )
-            query = query.filter(Inspection.site_id.in_(member_site_subquery))
+            accessible_ids = get_accessible_site_ids(db, current_user)
+            if accessible_ids is not None:
+                query = query.filter(Inspection.site_id.in_(accessible_ids) if accessible_ids else False)
 
         if site_id:
             query = query.filter(Inspection.site_id == site_id)

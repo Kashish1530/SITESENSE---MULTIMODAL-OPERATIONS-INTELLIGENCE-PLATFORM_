@@ -83,7 +83,7 @@ def test_runtime_error_shapes_uniform_across_all_status_codes(client: TestClient
     from app.core.security import create_access_token, hash_password
     from app.db.session import SessionLocal
     from app.models.inspections_media import Inspection
-    from app.models.users_sites import Site, SiteMembership, User
+    from app.models.users_sites import Site, User
 
     session = SessionLocal()
     try:
@@ -97,7 +97,7 @@ def test_runtime_error_shapes_uniform_across_all_status_codes(client: TestClient
         site = Site(name=f"M51 Site {suffix}", type="warehouse", location="Dock 1")
         session.add_all([field_user, site])
         session.flush()
-        session.add(SiteMembership(user_id=field_user.id, site_id=site.id))
+        field_user.site_id = site.id
         inspection = Inspection(site_id=site.id, user_id=field_user.id, status="pending")
         session.add(inspection)
         session.commit()

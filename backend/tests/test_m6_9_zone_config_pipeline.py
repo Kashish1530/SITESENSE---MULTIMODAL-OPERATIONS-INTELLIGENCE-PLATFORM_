@@ -15,7 +15,7 @@ from app.models.system import AuditLog
 from app.models.computer_vision import Detection, ZoneConfig
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Finding
-from app.models.users_sites import Site, SiteMembership, User
+from app.models.users_sites import Site, User
 from app.services.detection_service import DetectionService
 from app.services.storage_service import storage_service
 from app.services.video_service import VideoService
@@ -55,10 +55,7 @@ def _seed_site_users_and_media(camera_id: str):
         )
         session.add_all([admin, reviewer, site])
         session.flush()
-        session.add_all([
-            SiteMembership(user_id=admin.id, site_id=site.id),
-            SiteMembership(user_id=reviewer.id, site_id=site.id),
-        ])
+        reviewer.site_id = site.id
         insp = Inspection(
             site_id=site.id,
             user_id=admin.id,

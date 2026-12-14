@@ -511,6 +511,7 @@ export interface ApiSite {
   company_id?: string | null
   company_name?: string | null
   user_id?: string | null
+  supervisor_name?: string | null
   total_inspections?: number
 }
 
@@ -540,6 +541,7 @@ export async function getSitesApi(): Promise<DemoSite[]> {
     companyId: s.company_id ?? null,
     companyName: s.company_name ?? null,
     userId: s.user_id ?? null,
+    supervisorName: s.supervisor_name ?? null,
   }))
 }
 
@@ -553,6 +555,7 @@ export async function createSiteApi(payload: {
   pincode?: string | null
   company_id?: string | null
   user_id?: string | null
+  supervisor_name?: string | null
   active?: boolean
   is_active?: boolean
 }): Promise<DemoSite> {
@@ -577,6 +580,38 @@ export async function createSiteApi(payload: {
     companyId: s.company_id ?? null,
     companyName: s.company_name ?? null,
     userId: s.user_id ?? null,
+    supervisorName: s.supervisor_name ?? null,
+  }
+}
+
+export async function updateSiteApi(
+  siteId: string,
+  payload: {
+    name?: string
+    type?: string
+    city?: string | null
+    state?: string | null
+    country?: string | null
+    pincode?: string | null
+    supervisor_name?: string | null
+    active?: boolean
+  },
+): Promise<DemoSite> {
+  const s = await apiFetch<ApiSite>(`/sites/${siteId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+  return {
+    id: s.id,
+    name: s.name,
+    region: s.location || [s.city, s.state, s.country].filter(Boolean).join(', '),
+    type: s.type,
+    location: s.location || [s.city, s.state, s.country].filter(Boolean).join(', ') || 'Operational Zone',
+    active: s.active,
+    companyId: s.company_id ?? null,
+    companyName: s.company_name ?? null,
+    userId: s.user_id ?? null,
+    supervisorName: s.supervisor_name ?? null,
   }
 }
 
@@ -956,7 +991,6 @@ export interface ChatSessionSummary {
   updated_at?: string | null
   summary?: string | null
   summary_status?: 'pending' | 'generating' | 'completed' | 'failed' | string
-  summary_generated_at?: string | null
 }
 
 export interface ChatMessageDto {

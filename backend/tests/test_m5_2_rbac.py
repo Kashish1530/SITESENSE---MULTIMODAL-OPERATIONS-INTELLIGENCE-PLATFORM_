@@ -9,7 +9,7 @@ from app.db.session import SessionLocal
 from app.models.inspections_media import Inspection
 from app.models.knowledge_compliance import Finding, Rule
 from app.models.system import Report
-from app.models.users_sites import Site, SiteMembership, User
+from app.models.users_sites import Site, User
 
 
 def _login(client: TestClient, email: str, password: str = "SiteSense@2026") -> dict:
@@ -35,8 +35,8 @@ def test_four_role_rbac_and_site_scoping_enforced_at_api(client: TestClient, tmp
         db.add_all([admin, manager, reviewer, field_a, site_a, site_b])
         db.flush()
 
-        db.add(SiteMembership(user_id=field_a.id, site_id=site_a.id))
-        db.add(SiteMembership(user_id=reviewer.id, site_id=site_a.id))
+        field_a.site_id = site_a.id
+        reviewer.site_id = site_a.id
 
         rule = Rule(
             name=f"Helmet Rule {suffix}",

@@ -92,12 +92,15 @@ def raise_ticket(
             conn.autocommit = True
             cur = conn.cursor(cursor_factory=RealDictCursor)
 
-            # Check if finding exists, verify site scope, and verify failed / non-compliant status
+            # Check if finding exists, verify company & site scope, and verify failed / non-compliant status
             cur.execute(
                 """
-                SELECT f.findings_id AS id, f.inspection_id, f.status, f.rule_id, f.severity, i.site_id
+                SELECT f.findings_id AS id, f.inspection_id, f.status, f.rule_id, f.severity,
+                       COALESCE(f.site_id, i.site_id) AS site_id,
+                       s.company_id::text AS site_company_id
                 FROM findings f
                 LEFT JOIN inspections i ON f.inspection_id = i.inspection_id
+                LEFT JOIN sites s ON COALESCE(f.site_id, i.site_id) = s.site_id
                 WHERE f.findings_id::text = %s;
                 """,
                 (str(finding_id).strip(),),
@@ -106,13 +109,24 @@ def raise_ticket(
             if not finding:
                 return {"success": False, "error": f"Finding with ID '{finding_id}' not found."}
 
-            if not ctx.can_access_site(finding.get("site_id")):
+            finding_company_id = finding.get("site_company_id")
+            if (
+                ctx.company_id
+                and ctx.role != "super_admin"
+                and (not finding_company_id or str(finding_company_id).strip() != str(ctx.company_id).strip())
+            ):
+                return {
+                    "success": False,
+                    "authorization_denied": True,
+                    "error": "Access denied: finding belongs to a company outside your authorized scope.",
+                }
+
+            if not ctx.can_access_site(finding.get("site_id"), site_company_id=finding_company_id):
                 return {
                     "success": False,
                     "authorization_denied": True,
                     "error": "Access denied: finding belongs to a site outside your authorized scope.",
                 }
-                return {"success": False, "error": f"Finding with ID '{finding_id}' not found."}
 
             finding_status = str(finding.get("status") or "").strip().lower()
             if finding_status not in _FAILED_FINDING_STATUSES:

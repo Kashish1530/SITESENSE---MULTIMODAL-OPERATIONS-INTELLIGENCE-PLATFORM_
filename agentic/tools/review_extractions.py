@@ -67,10 +67,14 @@ def review_extractions(media_id: str = None, low_confidence_only: bool = False) 
             FROM extractions e
             JOIN media m ON e.media_id = m.media_id
             JOIN inspections i ON m.inspection_id = i.inspection_id
+            JOIN sites s ON i.site_id = s.site_id
             WHERE 1=1
         """
         threshold = float(_get_settings().EXTRACTION_REVIEW_THRESHOLD)
         params = []
+        if ctx.company_id and ctx.role != "super_admin":
+            query += " AND s.company_id::text = %s"
+            params.append(str(ctx.company_id))
         if not ctx.all_sites:
             query += " AND i.site_id::text = ANY(%s)"
             params.append(sorted(ctx.site_ids))

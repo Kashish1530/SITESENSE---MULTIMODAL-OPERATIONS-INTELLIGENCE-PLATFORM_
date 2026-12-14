@@ -204,19 +204,11 @@ def run_full_agentic_audit():
     assert len(history) == 2
     print(f"  - Session multi-turn history retrieved: {len(history)} turns.")
 
-    # 2. Persistent Per-Site Context stored in Neon DB
-    site_key = "recent_safety_notice"
-    site_val = "Mandatory hard hat audit underway following crane assembly."
-    save_ok = memory.set_site_context("Site 12", site_key, site_val)
-    assert save_ok is True
-
-    # Simulate fresh restart: instantiate completely new memory instance
-    fresh_memory_instance = ConversationMemory()
-    retrieved_ctx = fresh_memory_instance.get_site_context("Site 12")
-    assert site_key in retrieved_ctx
-    assert retrieved_ctx[site_key] == site_val
-    print(f"  - Persistent Site Context survived process restart! Loaded: '{retrieved_ctx[site_key]}'")
-    print("  -> PASSED: Feature 4.9 (Multi-turn session + persistent per-site context survives restart)")
+    # 2. Inspection-backed Site Context loaded from PostgreSQL inspections/findings
+    site_summary = memory.get_site_long_term_summary("Site 12")
+    assert isinstance(site_summary, dict)
+    print(f"  - Inspection-backed site summary loaded for: '{site_summary.get('site_name') or 'Site 12'}'")
+    print("  -> PASSED: Feature 4.9 (Multi-turn session + inspection-backed site context)")
 
     # --------------------------------------------------------------------------
     # FEATURE 4.10: Guardrails & Injection Defense

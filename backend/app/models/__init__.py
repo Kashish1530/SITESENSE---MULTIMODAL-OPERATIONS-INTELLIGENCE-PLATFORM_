@@ -1,6 +1,6 @@
 """SiteSense unified ORM models.
 Organized into 6 core operational groups:
-A. User and site management (User, Site, SiteMembership, RefreshToken)
+A. User and site management (User, Site, RefreshToken)
 B. Inspection and media (Inspection, Media, Job)
 C. Computer Vision (Detection, TrackingResult, ZoneConfig)
 D. Knowledge and compliance (Policy, PolicyChunk, Extraction, Rule, Finding)
@@ -18,7 +18,6 @@ from app.models.users_sites import (
     Company,
     RefreshToken,
     Site,
-    SiteMembership,
     User,
 )
 
@@ -48,6 +47,7 @@ from app.models.knowledge_compliance import (
 
 # Group E: Agent and human review
 from app.models.agent_review import (
+    ChatAnalysis,
     ChatMessage,
     ChatSession,
     Review,
@@ -76,7 +76,6 @@ __all__ = [
     "Company",
     "User",
     "Site",
-    "SiteMembership",
     "RefreshToken",
     "AccountSetupToken",
     "PasswordResetToken",
@@ -96,6 +95,7 @@ __all__ = [
     "Rule",
     "Finding",
     # Group E
+    "ChatAnalysis",
     "ChatSession",
     "ChatMessage",
     "Review",

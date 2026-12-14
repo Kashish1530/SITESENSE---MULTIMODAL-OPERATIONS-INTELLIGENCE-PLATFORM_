@@ -116,6 +116,7 @@ describe('AdminDashboard & Overview integration', () => {
     fireEvent.change(screen.getByLabelText(/Pincode/i), {
       target: { value: '411001' },
     })
+    expect(screen.getByLabelText(/Site Supervisor/i)).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: /Save Site/i }))
 
@@ -125,6 +126,7 @@ describe('AdminDashboard & Overview integration', () => {
         type: 'warehouse',
         company_id: null,
         user_id: null,
+        supervisor_name: null,
         city: 'Pune',
         state: 'Maharashtra',
         country: 'India',

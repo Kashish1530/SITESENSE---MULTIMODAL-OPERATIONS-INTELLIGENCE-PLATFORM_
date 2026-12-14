@@ -250,6 +250,7 @@ def search_policies(query: str, clause_id: Optional[str] = None, policy_type: Op
                     allowed_site_ids=scope.get("allowed_site_ids"),
                     require_explicit_site=scope.get("require_explicit_site", False),
                     company_id=scope.get("company_id"),
+                    require_explicit_company=scope.get("require_explicit_company", False),
                 )
                 for r in results or []:
                     rerank_score = r.get("rerank_score")
@@ -271,13 +272,21 @@ def search_policies(query: str, clause_id: Optional[str] = None, policy_type: Op
                     {"query": query[:120], "min_cosine": min_cosine},
                 ) as ret_span:
                     scope = scope_for_context(ctx)
-                    results = cosine_search_fn(query=query, top_k=max(10, s.RETRIEVAL_TOP_K * 2))
+                    try:
+                        results = cosine_search_fn(
+                            query=query,
+                            top_k=max(10, s.RETRIEVAL_TOP_K * 2),
+                            company_id=scope.get("company_id"),
+                        )
+                    except TypeError:
+                        results = cosine_search_fn(query=query, top_k=max(10, s.RETRIEVAL_TOP_K * 2))
                     results = filter_authorized_chunks(
                         results,
                         all_sites=scope.get("all_sites", False),
                         allowed_site_ids=scope.get("allowed_site_ids"),
                         require_explicit_site=scope.get("require_explicit_site", False),
                         company_id=scope.get("company_id"),
+                        require_explicit_company=scope.get("require_explicit_company", False),
                     )
                     results = sorted(
                         results or [],

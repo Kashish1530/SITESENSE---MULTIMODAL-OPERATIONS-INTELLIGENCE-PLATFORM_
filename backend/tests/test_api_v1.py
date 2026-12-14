@@ -7,7 +7,7 @@ from app.db.session import SessionLocal
 from app.models.computer_vision import Detection
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Finding, Rule
-from app.models.users_sites import Site, SiteMembership, User
+from app.models.users_sites import Site, User
 
 
 @pytest.fixture(scope="module")
@@ -37,9 +37,8 @@ def api_test_setup():
     session.add(site)
     session.flush()
 
-    # 3. Membership for field user
-    membership = SiteMembership(user_id=field_user.id, site_id=site.id)
-    session.add(membership)
+    # 3. Assign site directly for field user
+    field_user.site_id = site.id
 
     # 4. Rule
     rule = Rule(

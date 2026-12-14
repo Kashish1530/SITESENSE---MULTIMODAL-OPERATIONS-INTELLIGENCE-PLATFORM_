@@ -206,6 +206,7 @@ def summarize_inspection_records(
 def generate_cross_site_summary(
     limit_inspections: int = 20,
     site_ids: Optional[List[str]] = None,
+    company_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Extract empirical figures across the latest `limit_inspections` inspections
@@ -226,31 +227,28 @@ def generate_cross_site_summary(
             conn = psycopg2.connect(db_url)
             cur = conn.cursor(cursor_factory=RealDictCursor)
 
+            where_clauses: List[str] = []
+            query_params: List[Any] = []
+            if company_id:
+                where_clauses.append("s.company_id::text = %s")
+                query_params.append(str(company_id).strip())
             if site_ids:
-                cur.execute(
-                    """
-                    SELECT i.inspection_id::text AS id, i.created_at, i.status,
-                           s.site_id::text AS site_id, s.name AS site_name
-                    FROM inspections i
-                    JOIN sites s ON i.site_id = s.site_id
-                    WHERE i.site_id::text = ANY(%s)
-                    ORDER BY i.created_at DESC
-                    LIMIT %s;
-                    """,
-                    (list(site_ids), int(limit_inspections)),
-                )
-            else:
-                cur.execute(
-                    """
-                    SELECT i.inspection_id::text AS id, i.created_at, i.status,
-                           s.site_id::text AS site_id, s.name AS site_name
-                    FROM inspections i
-                    JOIN sites s ON i.site_id = s.site_id
-                    ORDER BY i.created_at DESC
-                    LIMIT %s;
-                    """,
-                    (int(limit_inspections),),
-                )
+                where_clauses.append("i.site_id::text = ANY(%s)")
+                query_params.append(list(site_ids))
+            where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+            query_params.append(int(limit_inspections))
+            cur.execute(
+                f"""
+                SELECT i.inspection_id::text AS id, i.created_at, i.status,
+                       s.site_id::text AS site_id, s.name AS site_name
+                FROM inspections i
+                JOIN sites s ON i.site_id = s.site_id
+                {where_sql}
+                ORDER BY i.created_at DESC
+                LIMIT %s;
+                """,
+                tuple(query_params),
+            )
             inspections = [dict(row) for row in cur.fetchall()]
             if not inspections:
                 return {"success": False, "error": "No inspections found in database."}

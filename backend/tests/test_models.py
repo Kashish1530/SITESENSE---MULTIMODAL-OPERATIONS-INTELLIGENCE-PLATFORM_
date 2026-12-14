@@ -28,7 +28,6 @@ from app.models import (
     Review,
     Rule,
     Site,
-    SiteMembership,
     Ticket,
     TrackingResult,
     User,
@@ -48,14 +47,14 @@ def db_session():
         session.close()
 
 
-def test_all_24_tables_registered_and_created():
-    """Verify all 24 required database tables exist in the schema."""
+def test_all_23_tables_registered_and_created():
+    """Verify all 23 required database tables exist in the schema."""
     inspector = inspect(engine)
     table_names = set(inspector.get_table_names())
 
     expected_tables = {
         # Group A
-        "users", "sites", "site_memberships", "refresh_tokens",
+        "users", "sites", "refresh_tokens",
         # Group B
         "inspections", "media", "jobs",
         # Group C
@@ -74,7 +73,7 @@ def test_all_24_tables_registered_and_created():
 
 
 def test_group_a_users_and_sites(db_session: Session):
-    """Verify Group A: users, sites, site_memberships, refresh_tokens."""
+    """Verify Group A: users, sites, refresh_tokens."""
 
     # 1. Create User
     user = User(
@@ -90,11 +89,12 @@ def test_group_a_users_and_sites(db_session: Session):
     assert isinstance(user.id, uuid.UUID)
     assert user.created_at is not None
 
-    # 2. Create Site
+    # 2. Create Site with supervisor_name
     site = Site(
         name="London Central Depot 04",
         type="warehouse",
         location="Zone 4 Industrial Park, London",
+        supervisor_name="Site Supervisor One",
         metadata_json={
             "gps": {"lat": 51.5074, "lng": -0.1278},
             "operating_hours": "24/7",
@@ -104,18 +104,12 @@ def test_group_a_users_and_sites(db_session: Session):
     db_session.flush()
 
     assert isinstance(site.id, uuid.UUID)
+    assert site.supervisor_name == "Site Supervisor One"
 
-    # 3. Create SiteMembership
-    membership = SiteMembership(
-        user_id=user.id,
-        site_id=site.id,
-        role_override="lead_inspector",
-    )
-    db_session.add(membership)
+    # 3. Assign User.site_id cleanly
+    user.site_id = site.id
     db_session.flush()
-
-    assert membership.user.email == user.email
-    assert membership.site.name == site.name
+    assert user.site_id == site.id
 
     # 4. Create RefreshToken
     token = RefreshToken(

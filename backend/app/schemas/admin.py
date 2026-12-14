@@ -12,8 +12,8 @@ class AdminUserCreate(BaseModel):
     password: str = Field(..., min_length=6, description="Initial password")
     role: str = Field(default="field", description="User role: admin | manager | field | reviewer")
     company_id: Optional[uuid.UUID] = Field(default=None, description="Owning tenant company ID")
-    site_id: Optional[uuid.UUID] = Field(default=None, description="Primary single site assignment (for manager/field; NULL for admin/supervisor)")
-    site_ids: Optional[List[uuid.UUID]] = Field(default=None, description="Multi-site membership assignments via site_memberships")
+    site_id: Optional[uuid.UUID] = Field(default=None, description="Primary single site assignment (for field/manager/reviewer)")
+    site_ids: Optional[List[uuid.UUID]] = Field(default=None, description="Assigned site IDs")
     supervision: Optional[str] = Field(default=None, max_length=255, description="Manager/supervisor assignment")
     gender: Optional[str] = Field(default=None, max_length=20, description="Gender identity")
     is_active: bool = Field(default=True, description="User active state (False when soft-deleted)")
@@ -43,7 +43,7 @@ class AdminUserUpdate(BaseModel):
     is_active: Optional[bool] = Field(default=None, description="Updated user active flag (True/False)")
     company_id: Optional[uuid.UUID] = Field(default=None, description="Updated company ID")
     site_id: Optional[uuid.UUID] = Field(default=None, description="Assign or clear primary single site")
-    site_ids: Optional[List[uuid.UUID]] = Field(default=None, description="Replace multi-site memberships")
+    site_ids: Optional[List[uuid.UUID]] = Field(default=None, description="Assigned site IDs")
     supervision: Optional[str] = Field(default=None, max_length=255, description="Manager/supervisor assignment")
     gender: Optional[str] = Field(default=None, max_length=20, description="Gender identity")
     address: Optional[Dict[str, Any]] = Field(default=None, description="Address object {country, state, city, pincode}")
@@ -67,7 +67,7 @@ class AdminUserResponse(BaseModel):
     company_id: Optional[uuid.UUID] = None
     company_name: Optional[str] = None
     site_id: Optional[uuid.UUID] = None
-    site_ids: List[uuid.UUID] = Field(default_factory=list, description="Assigned site IDs from site_memberships")
+    site_ids: List[uuid.UUID] = Field(default_factory=list, description="Accessible site IDs resolved from user/site supervision")
     site_names: List[str] = Field(default_factory=list, description="Assigned site names")
     country: Optional[str] = None
     state: Optional[str] = None

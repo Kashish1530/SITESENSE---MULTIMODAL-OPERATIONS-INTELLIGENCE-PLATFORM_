@@ -37,7 +37,7 @@ from app.models.site_text_intelligence import (
     SiteTextReport,
 )
 from app.models.system import AuditLog, Notification, Report
-from app.models.users_sites import Company, RefreshToken, Site, SiteMembership, User
+from app.models.users_sites import Company, RefreshToken, Site, User
 from app.schemas.admin import (
     AdminCompanyResponse,
     AdminPlatformGovernanceSummary,
@@ -213,18 +213,6 @@ def sync_company_and_admin_user(
     admin_user.company_id = company.id
     admin_user.company_name = company.name
     db.flush()
-
-    for c_site in db.query(Site).filter(Site.company_id == company.id).all():
-        has_mem = (
-            db.query(SiteMembership)
-            .execution_options(include_inactive=True)
-            .filter(SiteMembership.user_id == admin_user.id, SiteMembership.site_id == c_site.id)
-            .first()
-        )
-        if not has_mem:
-            db.add(SiteMembership(user_id=admin_user.id, site_id=c_site.id))
-        elif not has_mem.is_active:
-            has_mem.is_active = True
 
 
 def _generate_temporary_password(length: int = 14) -> str:
@@ -1086,10 +1074,6 @@ class PlatformService:
         for user in users:
             user.is_active = False
         site_ids = [site.id for site in sites]
-        if site_ids:
-            db.query(SiteMembership).filter(SiteMembership.site_id.in_(site_ids)).update(
-                {SiteMembership.is_active: False}, synchronize_session=False
-            )
         inspection_ids = [row[0] for row in db.query(Inspection.id).filter(Inspection.site_id.in_(site_ids)).all()] if site_ids else []
         media_query = db.query(Media.id)
         if site_ids:
@@ -1570,6 +1554,16 @@ class PlatformService:
         target_name = target.name
         target_email = target.email
         target.is_active = False
+        session_ids = [
+            row[0]
+            for row in db.query(ChatSession.id)
+            .filter(ChatSession.user_id == target.id, ChatSession.is_active.is_(True))
+            .all()
+        ]
+        if session_ids:
+            db.query(ChatSession).filter(ChatSession.id.in_(session_ids)).update(
+                {ChatSession.is_active: False}, synchronize_session=False
+            )
         db.query(RefreshToken).filter(
             RefreshToken.user_id == target.id,
             RefreshToken.revoked.is_(False),

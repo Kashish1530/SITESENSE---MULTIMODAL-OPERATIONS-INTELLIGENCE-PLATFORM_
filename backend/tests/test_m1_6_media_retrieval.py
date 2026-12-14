@@ -5,7 +5,7 @@ import numpy as np
 
 from app.core.security import create_access_token, hash_password
 from app.db.session import SessionLocal
-from app.models import Inspection, Site, SiteMembership, User
+from app.models import Inspection, Site, User
 from app.services.detection_service import DetectionService
 from app.services.media_service import MediaService
 
@@ -36,9 +36,9 @@ def test_m1_6_original_and_annotated_retrieval_with_cross_site_rbac(client, monk
         db.add_all([admin, field_a, field_b, reviewer_b, site_a, site_b])
         db.flush()
 
-        db.add(SiteMembership(user_id=field_a.id, site_id=site_a.id))
-        db.add(SiteMembership(user_id=field_b.id, site_id=site_b.id))
-        db.add(SiteMembership(user_id=reviewer_b.id, site_id=site_b.id))
+        field_a.site_id = site_a.id
+        field_b.site_id = site_b.id
+        reviewer_b.site_id = site_b.id
 
         insp_a = Inspection(site_id=site_a.id, user_id=field_a.id, status="pending", summary="Site A Evidence")
         insp_b = Inspection(site_id=site_b.id, user_id=field_b.id, status="pending", summary="Site B Evidence")

@@ -117,9 +117,10 @@ def logout(
 )
 def get_me(
     current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> UserSummary:
     """Return authenticated caller identity."""
-    return AuthService._build_user_summary(current_user)
+    return AuthService._build_user_summary(current_user, db=db)
 
 
 @router.post(

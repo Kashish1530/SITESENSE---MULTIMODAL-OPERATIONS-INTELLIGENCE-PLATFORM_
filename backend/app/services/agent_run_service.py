@@ -10,9 +10,10 @@ from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import case
 from sqlalchemy.orm import Session
 
+from app.api.deps import get_accessible_site_ids
 from app.core.exceptions import NotFoundError
 from app.models.agent_review import ChatMessage, ChatSession
-from app.models.users_sites import Site, SiteMembership, User
+from app.models.users_sites import Site, User
 from app.schemas.agent_runs import AgentRunDetail, AgentRunStats, AgentRunSummary, AgentToolCallItem
 
 _ALL_SITES_ROLES = {"admin", "super_admin", "manager", "supervisor"}
@@ -81,16 +82,30 @@ class AgentRunService:
 
     @classmethod
     def _query(cls, db: Session, user: User):
+        from sqlalchemy import or_
+        from app.api.deps import _resolve_user_company_id, get_accessible_site_ids
+
         query = db.query(ChatMessage).outerjoin(ChatSession, ChatMessage.session_id == ChatSession.id)
         role = (user.role or "").lower()
-        if role in {"admin", "super_admin"} | _ALL_SITES_ROLES:
+        if role == "super_admin":
             return query
+        if role in _ALL_SITES_ROLES:
+            company_id = _resolve_user_company_id(db, user)
+            site_ids = get_accessible_site_ids(db, user) or []
+            if company_id is not None:
+                author_subq = db.query(User.id).filter(User.company_id == company_id)
+                conditions = [ChatMessage.user_id.in_(author_subq)]
+                if site_ids:
+                    conditions.append(ChatSession.site_id.in_(site_ids))
+                return query.filter(or_(*conditions))
+            if site_ids:
+                return query.filter(or_(ChatMessage.user_id == user.id, ChatSession.site_id.in_(site_ids)))
+            return query.filter(ChatMessage.user_id == user.id)
         if role == "reviewer":
-            site_ids = [r[0] for r in db.query(SiteMembership.site_id).filter(SiteMembership.user_id == user.id).all()]
+            site_ids = get_accessible_site_ids(db, user) or []
             conditions = [ChatMessage.user_id == user.id]
             if site_ids:
                 conditions.append(ChatSession.site_id.in_(site_ids))
-            from sqlalchemy import or_
             return query.filter(or_(*conditions))
         return query.filter(ChatMessage.user_id == user.id)
 
@@ -125,8 +140,10 @@ class AgentRunService:
             token_source=row.token_source,
             cost_usd=row.cost_usd if row.cost_source == "calculated" else None,
             cost_source=row.cost_source,
+            memory_used=bool(row.memory_used),
+            memory_type=row.memory_type,
             tool_call_count=len(_calls(row)),
-            error=row.error,
+            error=None,
         )
 
     @classmethod
@@ -140,7 +157,6 @@ class AgentRunService:
         if status:
             status_expr = case(
                 (ChatMessage.route == "blocked", "blocked"),
-                (ChatMessage.error.is_not(None), "failed"),
                 else_="completed",
             )
             query = query.filter(status_expr == status.strip().lower())
@@ -156,8 +172,8 @@ class AgentRunService:
             query = query.filter(ChatMessage.started_at >= date_from)
         if date_to:
             query = query.filter(ChatMessage.started_at <= date_to)
-        total = query.with_entities(func.count(ChatMessage.serial_no)).scalar() or 0
-        rows = query.order_by(ChatMessage.started_at.desc(), ChatMessage.serial_no.desc()).offset(offset).limit(limit).all()
+        total = query.with_entities(func.count(ChatMessage.id)).scalar() or 0
+        rows = query.order_by(ChatMessage.started_at.desc(), ChatMessage.id.desc()).offset(offset).limit(limit).all()
         return [cls._summary(db, row) for row in rows], total
 
     @classmethod

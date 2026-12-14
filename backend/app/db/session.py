@@ -44,14 +44,13 @@ def _exclude_soft_deleted_rows(execute_state: Any) -> None:
         return
     from app.models.agent_review import ChatSession
     from app.models.inspections_media import Inspection, Media
-    from app.models.users_sites import Company, SiteMembership
+    from app.models.users_sites import Company
 
     execute_state.statement = execute_state.statement.options(
         with_loader_criteria(Company, lambda row: row.is_active.is_(True), include_aliases=True),
         with_loader_criteria(Inspection, lambda row: row.is_active.is_(True), include_aliases=True),
         with_loader_criteria(Media, lambda row: row.is_active.is_(True), include_aliases=True),
         with_loader_criteria(ChatSession, lambda row: row.is_active.is_(True), include_aliases=True),
-        with_loader_criteria(SiteMembership, lambda row: row.is_active.is_(True), include_aliases=True),
     )
 
 

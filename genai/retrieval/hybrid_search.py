@@ -287,6 +287,8 @@ class HybridSearch:
         all_sites: bool = False,
         allowed_site_ids=None,
         require_explicit_site: bool = False,
+        company_id: str | None = None,
+        require_explicit_company: bool = False,
     ) -> List[Tuple[str, list]]:
         """Execute both Dense pgvector and BM25 keyword retrieval for one query."""
 
@@ -295,10 +297,17 @@ class HybridSearch:
             "retrieval.dense_pgvector",
             {"candidate_count": candidate_count, "prefix": source_prefix or "primary"},
         ) as dense_span:
-            dense_results = semantic_search(
-                query=query,
-                top_k=candidate_count,
-            )
+            try:
+                dense_results = semantic_search(
+                    query=query,
+                    top_k=candidate_count,
+                    company_id=company_id,
+                )
+            except TypeError:
+                dense_results = semantic_search(
+                    query=query,
+                    top_k=candidate_count,
+                )
             if dense_span is not None:
                 dense_span.set_attribute("hits", len(dense_results))
 
@@ -322,6 +331,8 @@ class HybridSearch:
             "all_sites": all_sites,
             "allowed_site_ids": allowed_site_ids,
             "require_explicit_site": require_explicit_site,
+            "company_id": company_id,
+            "require_explicit_company": require_explicit_company,
         }
         dense_results = filter_authorized_chunks(dense_results, **scope_kwargs)
         bm25_results = filter_authorized_chunks(bm25_results, **scope_kwargs)
@@ -351,6 +362,8 @@ class HybridSearch:
         all_sites: bool = False,
         allowed_site_ids=None,
         require_explicit_site: bool = False,
+        company_id: str | None = None,
+        require_explicit_company: bool = False,
     ) -> List[Dict]:
         s = _get_settings()
         if top_k is None:
@@ -415,6 +428,8 @@ class HybridSearch:
                     all_sites=all_sites,
                     allowed_site_ids=allowed_site_ids,
                     require_explicit_site=require_explicit_site,
+                    company_id=company_id,
+                    require_explicit_company=require_explicit_company,
                 )
             )
 
@@ -432,6 +447,8 @@ class HybridSearch:
                     all_sites=all_sites,
                     allowed_site_ids=allowed_site_ids,
                     require_explicit_site=require_explicit_site,
+                    company_id=company_id,
+                    require_explicit_company=require_explicit_company,
                 )
             )
 
@@ -465,6 +482,8 @@ class HybridSearch:
                         all_sites=all_sites,
                         allowed_site_ids=allowed_site_ids,
                         require_explicit_site=require_explicit_site,
+                        company_id=company_id,
+                        require_explicit_company=require_explicit_company,
                     )
                 )
 
@@ -523,6 +542,8 @@ class HybridSearch:
             all_sites=all_sites,
             allowed_site_ids=allowed_site_ids,
             require_explicit_site=require_explicit_site,
+            company_id=company_id,
+            require_explicit_company=require_explicit_company,
         )
 
         elapsed_ms = (

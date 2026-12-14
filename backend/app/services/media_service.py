@@ -9,11 +9,11 @@ from fastapi import UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
-from app.api.deps import verify_site_access
+from app.api.deps import get_accessible_site_ids, verify_site_access
 from app.config.settings import get_settings
 from app.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
 from app.models.inspections_media import Inspection, Job, Media
-from app.models.users_sites import Site, SiteMembership, User
+from app.models.users_sites import Site, User
 from app.schemas.media import MediaBatchUploadResponse, MediaResponse
 from app.services.quality_gate_service import FLAGGED_QUALITY_STATES, QualityGateService
 from app.services.storage_service import storage_service
@@ -722,12 +722,7 @@ class MediaService:
         else:
             user_role = (current_user.role or "").lower()
             if user_role not in ("admin", "manager", "supervisor"):
-                allowed_site_ids = [
-                    row.site_id
-                    for row in db.query(SiteMembership.site_id)
-                    .filter(SiteMembership.user_id == current_user.id)
-                    .all()
-                ]
+                allowed_site_ids = get_accessible_site_ids(db, current_user) or []
                 if not allowed_site_ids:
                     return [], 0
                 query = query.filter(

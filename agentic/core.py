@@ -954,6 +954,14 @@ class SiteSenseAgent:
         system_prompt = AGENT_PROMPT
         if long_term_block:
             system_prompt += f"\n\n{long_term_block}"
+        if is_followup and session_history:
+            followup_hint = memory.resolve_followup_hint(question, session_history)
+            system_prompt += (
+                "\n\nFollow-up Resolution Directive:\n"
+                f"- {followup_hint}\n"
+                "- Resolve elliptical time periods ('last month', 'yesterday', 'earlier'), site references ('there', 'that site'), "
+                "and filters from prior turns, and execute fresh tools (`query_database`, `analyse_media`, `search_policies`) for the updated scope."
+            )
         if not pdfs_available:
             schemas = [s for s in schemas if s.get("function", {}).get("name") != "search_policies"]
             system_prompt += (

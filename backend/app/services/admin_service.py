@@ -729,7 +729,7 @@ class AdminService:
                     message="Managers can only delete team members they supervise."
                 )
 
-        from app.models.account_setup import AccountSetupToken
+        # from app.models.account_setup import AccountSetupToken  # Disabled with account_setup_tokens removal
         from app.models.agent_review import ChatSession
         from app.models.password_reset import PasswordResetToken
 
@@ -751,10 +751,10 @@ class AdminService:
             RefreshToken.user_id == user_id,
             RefreshToken.revoked.is_(False),
         ).update({"revoked": True}, synchronize_session=False)
-        db.query(AccountSetupToken).filter(
-            AccountSetupToken.user_id == user_id,
-            AccountSetupToken.used_at.is_(None),
-        ).delete(synchronize_session=False)
+        # db.query(AccountSetupToken).filter(
+        #     AccountSetupToken.user_id == user_id,
+        #     AccountSetupToken.used_at.is_(None),
+        # ).delete(synchronize_session=False)
         db.query(PasswordResetToken).filter(
             PasswordResetToken.user_id == user_id,
             PasswordResetToken.used_at.is_(None),

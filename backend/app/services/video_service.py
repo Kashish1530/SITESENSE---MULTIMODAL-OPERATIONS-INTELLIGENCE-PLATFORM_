@@ -284,6 +284,7 @@ class VideoService:
         captured_snapshot_frames = set()
         violations_list: List[Dict[str, Any]] = []
         sampled_detections_log: List[Dict[str, Any]] = []
+        persisted_video_detections: List[Detection] = []
         frame_classifications_log: List[Dict[str, Any]] = []
         line_crossings_count = 0
         total_detections_count = 0
@@ -403,18 +404,25 @@ class VideoService:
                                 if z_meta["polygon"].contains(g_pt):
                                     matched_zone_name = z_meta["name"]
                                     break
-                            db.add(
-                                Detection(
-                                    media_id=media.id,
-                                    site_id=media.site_id or inspection.site_id,
-                                    class_name=cname,
-                                    confidence=trk_obj["confidence"],
-                                    zone=matched_zone_name,
-                                    frame_no=frame_idx,
-                                    track_id=tid,
-                                    model_version="yolo_best3_best2_ensemble",
-                                )
+                            det_rec = Detection(
+                                media_id=media.id,
+                                site_id=media.site_id or inspection.site_id,
+                                class_name=cname,
+                                confidence=trk_obj["confidence"],
+                                zone=matched_zone_name,
+                                frame_no=frame_idx,
+                                track_id=tid,
+                                model_version="yolo_best3_best2_ensemble",
+                                metadata_json={
+                                    "source": "video_tracking",
+                                    "class_id": trk_obj.get("class_id"),
+                                    "bbox": [round(float(v), 2) for v in (trk_obj.get("bbox") or [])],
+                                    "timestamp_sec": round(float(timestamp), 2),
+                                    "zone_matched": matched_zone_name,
+                                },
                             )
+                            db.add(det_rec)
+                            persisted_video_detections.append(det_rec)
 
                     violations, crossings = zone_engine.evaluate_tracks(tracked, timestamp)
                     prox_alerts, _ = zone_engine.evaluate_dynamic_machinery_danger_zones(tracked, timestamp)
@@ -707,6 +715,14 @@ class VideoService:
         meta["classification_json_path"] = classification_json_path
         meta["obstacle_classification"] = video_cls_summary
         media.metadata_json = meta
+
+        for det_rec in persisted_video_detections:
+            det_meta = dict(det_rec.metadata_json) if isinstance(det_rec.metadata_json, dict) else {}
+            if detection_json_path:
+                det_meta["detection_json_path"] = detection_json_path
+            if classification_json_path:
+                det_meta["classification_json_path"] = classification_json_path
+            det_rec.metadata_json = det_meta
 
         inspection.status = "completed"
         db.commit()

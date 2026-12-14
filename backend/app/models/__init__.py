@@ -9,7 +9,7 @@ F. System management (Report, Notification, AuditLog)
 """
 
 from app.models.base import Base, TimestampMixin, UUIDMixin
-from app.models.account_setup import AccountSetupToken
+# from app.models.account_setup import AccountSetupToken  # Disabled while direct SMTP credentials flow is active
 from app.models.password_reset import PasswordResetToken
 from app.models.platform import PlatformCompanyRequest, PlatformSetting
 
@@ -77,7 +77,7 @@ __all__ = [
     "User",
     "Site",
     "RefreshToken",
-    "AccountSetupToken",
+    # "AccountSetupToken",
     "PasswordResetToken",
     # Group B
     "Inspection",

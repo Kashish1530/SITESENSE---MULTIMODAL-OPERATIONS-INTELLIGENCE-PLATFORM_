@@ -21,7 +21,7 @@ from app.core.exceptions import (
 )
 from app.core.logging import get_logger
 from app.core.security import hash_password, verify_password
-from app.models.account_setup import AccountSetupToken
+# from app.models.account_setup import AccountSetupToken  # Disabled while direct SMTP credentials flow is active
 from app.models.password_reset import PasswordResetToken
 from app.models.agent_review import ChatMessage, ChatSession, Review, Ticket
 from app.models.computer_vision import Detection, ObstacleClassification, TrackingResult, ZoneConfig
@@ -442,27 +442,28 @@ class PlatformService:
                             )
                             conn.execute(text(stmt))
 
-                if "account_setup_tokens" in existing_tables:
-                    tok_cols = {c["name"] for c in insp.get_columns("account_setup_tokens")}
-                    extra_tok_cols = (
-                        ("company_id", "UUID" if is_pg else "CHAR(36)"),
-                        ("company_name", "VARCHAR(255)"),
-                        ("invitee_name", "VARCHAR(255)"),
-                        ("delivery_status", "VARCHAR(50)"),
-                        ("resend_count", "INTEGER NOT NULL DEFAULT 0"),
-                        (
-                            "last_resent_at",
-                            "TIMESTAMPTZ" if is_pg else "DATETIME",
-                        ),
-                    )
-                    for col_name, col_def in extra_tok_cols:
-                        if col_name not in tok_cols:
-                            stmt = (
-                                f"ALTER TABLE account_setup_tokens ADD COLUMN IF NOT EXISTS {col_name} {col_def}"
-                                if is_pg
-                                else f"ALTER TABLE account_setup_tokens ADD COLUMN {col_name} {col_def}"
-                            )
-                            conn.execute(text(stmt))
+                # Disabled while direct SMTP credentials flow is active (account_setup_tokens removed).
+                # if "account_setup_tokens" in existing_tables:
+                #     tok_cols = {c["name"] for c in insp.get_columns("account_setup_tokens")}
+                #     extra_tok_cols = (
+                #         ("company_id", "UUID" if is_pg else "CHAR(36)"),
+                #         ("company_name", "VARCHAR(255)"),
+                #         ("invitee_name", "VARCHAR(255)"),
+                #         ("delivery_status", "VARCHAR(50)"),
+                #         ("resend_count", "INTEGER NOT NULL DEFAULT 0"),
+                #         (
+                #             "last_resent_at",
+                #             "TIMESTAMPTZ" if is_pg else "DATETIME",
+                #         ),
+                #     )
+                #     for col_name, col_def in extra_tok_cols:
+                #         if col_name not in tok_cols:
+                #             stmt = (
+                #                 f"ALTER TABLE account_setup_tokens ADD COLUMN IF NOT EXISTS {col_name} {col_def}"
+                #                 if is_pg
+                #                 else f"ALTER TABLE account_setup_tokens ADD COLUMN {col_name} {col_def}"
+                #             )
+                #             conn.execute(text(stmt))
 
             PlatformSetting.__table__.create(bind=target_engine, checkfirst=True)
             PlatformCompanyRequest.__table__.create(bind=target_engine, checkfirst=True)
@@ -1148,46 +1149,15 @@ class PlatformService:
 
     @classmethod
     def list_invitations(cls, db: Session) -> List[PlatformInvitationItemResponse]:
-        cls._ensure_ready(db)
-        tokens = (
-            db.query(AccountSetupToken)
-            .order_by(AccountSetupToken.created_at.desc())
-            .all()
-        )
-        users_by_id = {u.id: u for u in db.query(User).all()}
-        now = _utcnow()
-        items: List[PlatformInvitationItemResponse] = []
-        for tok in tokens:
-            usr = users_by_id.get(tok.user_id)
-            exp = tok.expires_at
-            if exp.tzinfo is None:
-                exp = exp.replace(tzinfo=timezone.utc)
-            if tok.used_at is not None:
-                inv_status = "Accepted"
-            elif exp < now:
-                inv_status = "Expired"
-            elif tok.delivery_status == "delivery_failed":
-                inv_status = "DeliveryFailed"
-            elif (tok.resend_count or 0) > 0:
-                inv_status = "Resent"
-            else:
-                inv_status = "Sent"
-
-            items.append(
-                PlatformInvitationItemResponse(
-                    id=str(tok.id),
-                    companyId=str(tok.company_id) if tok.company_id else "",
-                    companyName=tok.company_name or "Company Workspace",
-                    inviteeName=tok.invitee_name or (usr.name if usr else "Invited Admin"),
-                    inviteeEmail=usr.email if usr else "",
-                    createdAt=_iso_dt(tok.created_at),
-                    expiresAt=_iso_dt(exp),
-                    lastResentAt=_iso_dt(tok.last_resent_at) if tok.last_resent_at else None,
-                    resendCount=int(tok.resend_count or 0),
-                    status=inv_status,  # type: ignore[arg-type]
-                )
-            )
-        return items
+        # Disabled while direct SMTP credentials flow is active (account_setup_tokens removed).
+        # cls._ensure_ready(db)
+        # tokens = (
+        #     db.query(AccountSetupToken)
+        #     .order_by(AccountSetupToken.created_at.desc())
+        #     .all()
+        # )
+        # ...
+        return []
 
     # ------------------------------------------------------------------
     # Company Requests
@@ -1568,10 +1538,10 @@ class PlatformService:
             RefreshToken.user_id == target.id,
             RefreshToken.revoked.is_(False),
         ).update({"revoked": True}, synchronize_session=False)
-        db.query(AccountSetupToken).filter(
-            AccountSetupToken.user_id == target.id,
-            AccountSetupToken.used_at.is_(None),
-        ).delete(synchronize_session=False)
+        # db.query(AccountSetupToken).filter(
+        #     AccountSetupToken.user_id == target.id,
+        #     AccountSetupToken.used_at.is_(None),
+        # ).delete(synchronize_session=False)
         db.query(PasswordResetToken).filter(
             PasswordResetToken.user_id == target.id,
             PasswordResetToken.used_at.is_(None),

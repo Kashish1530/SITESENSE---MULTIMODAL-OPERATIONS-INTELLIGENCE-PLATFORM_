@@ -284,6 +284,34 @@ class MultiSiteMigrationService:
                         conn.execute(text("ALTER TABLE users DROP COLUMN user_context_archive"))
                     added_columns.append("users.user_context_archive (removed)")
 
+            existing_views = set(inspector.get_view_names())
+            for legacy_tbl in (
+                "agent_tool_calls",
+                "agent_runs",
+                "account_setup_tokens",
+                "user_memory",
+                "site_memory",
+                "site_memberships",
+            ):
+                if legacy_tbl in existing_views:
+                    conn.execute(
+                        text(
+                            f"DROP VIEW IF EXISTS public.{legacy_tbl} CASCADE"
+                            if is_pg
+                            else f"DROP VIEW IF EXISTS {legacy_tbl}"
+                        )
+                    )
+                    added_columns.append(f"{legacy_tbl} view (removed)")
+                elif legacy_tbl in existing_tables:
+                    conn.execute(
+                        text(
+                            f"DROP TABLE IF EXISTS public.{legacy_tbl} CASCADE"
+                            if is_pg
+                            else f"DROP TABLE IF EXISTS {legacy_tbl}"
+                        )
+                    )
+                    added_columns.append(f"{legacy_tbl} (removed)")
+
             counts = cls.backfill_site_ids_in_connection(
                 conn, existing_tables=existing_tables, is_pg=is_pg
             )

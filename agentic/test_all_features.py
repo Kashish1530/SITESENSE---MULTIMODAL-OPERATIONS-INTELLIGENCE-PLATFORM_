@@ -233,27 +233,26 @@ def run_full_agentic_audit():
     print(f"  - Total Tokens   : {agent_run['tokens']} | Latency: {agent_run['latency']}s")
     print(f"  - Audit Run ID   : {agent_run['audit_run_id']}")
 
-    # FEATURE 4.11 Verification: Reconstruct entire past run from Neon DB record alone
+    # FEATURE 4.11 Verification: Reconstruct entire past run from Neon DB chat_messages record alone
     run_id = agent_run["audit_run_id"]
     if run_id:
         conn = psycopg2.connect(db_url)
         cur = conn.cursor(cursor_factory=RealDictCursor)
-        cur.execute("SELECT * FROM agent_runs WHERE agent_runs_id::text = %s;", (run_id,))
+        cur.execute("SELECT * FROM chat_messages WHERE chat_message_id::text = %s;", (run_id,))
         audit_record = cur.fetchone()
-        cur.execute(
-            "SELECT * FROM agent_tool_calls WHERE agent_run_id::text = %s ORDER BY created_at ASC;",
-            (run_id,),
-        )
-        reconstructed_tools = cur.fetchall()
         cur.close()
         conn.close()
 
         assert audit_record is not None
-        print(f"  - Reconstructed Question   : {audit_record['input']}")
+        reconstructed_tools = audit_record.get("tool_calls") or []
+        print(f"  - Reconstructed Question   : {audit_record['user_message']}")
         print(f"  - Reconstructed Route      : {audit_record['route']}")
         print(f"  - Reconstructed Tool Trace : {len(reconstructed_tools)} tool steps logged with full args/results")
-        print(f"  - Reconstructed Latency    : {audit_record['latency_ms']}ms | Tokens: {audit_record['total_tokens']} | Cost: ${audit_record['estimated_cost_usd']}")
-        print("  -> PASSED: Feature 4.11 (Past answer and reasoning fully reconstructable from audit record)")
+        print(
+            f"  - Reconstructed Latency    : {audit_record.get('total_latency_ms')}ms | "
+            f"Tokens: {audit_record.get('total_tokens')} | Cost: ${audit_record.get('estimated_cost_usd')}"
+        )
+        print("  -> PASSED: Feature 4.11 (Past answer and reasoning fully reconstructable from chat_messages)")
 
     print("\n" + "=" * 85)
     print("ALL 11 AGENTIC LAYER (MODULE 4) FEATURES VERIFIED AND PASSING WITH 100% SUCCESS!")

@@ -634,162 +634,10 @@ class ChatService:
         db.commit()
         db.refresh(media_record)
 
-        pipeline_res = run_single_media_pipeline(db, media_record.id, user)
-        db.refresh(media_record)
-        det_sum = pipeline_res.get("detection_summary", {})
-        if effective_type == "video":
-            obs_cls = pipeline_res.get("obstacle_classification")
-            det_json_path = pipeline_res.get("detection_json_path")
-            cls_json_path = pipeline_res.get("classification_json_path")
-        else:
-            obs_cls = det_sum.get("obstacle_classification")
-            det_json_path = det_sum.get("detection_json_path")
-            cls_json_path = det_sum.get("classification_json_path")
-        return {
-            "inspection_id": str(chat_inspection.id),
-            "media_id": str(media_record.id),
-            "annotated_path": media_record.annotated_path,
-            "detection_summary": det_sum,
-            "ocr_summary": pipeline_res.get("ocr_summary", {}),
-            "obstacle_classification": obs_cls,
-            "detection_json_path": det_json_path,
-            "classification_json_path": cls_json_path,
-            "video_result": pipeline_res if effective_type == "video" else None,
-            "local_path": str(local_path),
-        }
-
-    @classmethod
-    def _run_inspection_pipeline_for_chat_image(
-        cls,
-        db: Session,
-        session_obj: ChatSessionResponse,
-        user: User,
-        att: Dict[str, Any],
-        att_path: str,
-        att_name: str,
-    ) -> Optional[Dict[str, Any]]:
-        """Backwards-compatible helper for image chat attachments."""
-        return cls._run_inspection_pipeline_for_chat_media(
-            db=db,
-            session_obj=session_obj,
-            user=user,
-            att=att,
-            att_path=att_path,
-            att_name=att_name,
-            media_type="image",
-        )
-
-    @classmethod
-    def _get_or_create_chat_inspection(
-        cls,
-        db: Session,
-        session_obj: ChatSessionResponse,
-        user: User,
-    ):
-        """Find or create a chat-scoped Inspection record respecting the user's site membership."""
-        from app.api.deps import get_user_assigned_sites
-        from app.models.inspections_media import Inspection
-        from app.models.users_sites import Site
-
-        marker = f"Chat Session {session_obj.id}"
-        existing = (
-            db.query(Inspection)
-            .filter(Inspection.summary == marker, Inspection.user_id == user.id)
-            .first()
-        )
-        if existing:
-            return existing
-
-        resolved_site_id = session_obj.site_id
-        if not resolved_site_id:
-            assigned = get_user_assigned_sites(db, user)
-            if assigned:
-                resolved_site_id = assigned[0].id
-
-        if not resolved_site_id:
-            from app.api.deps import get_accessible_site_ids
-
-            accessible_ids = get_accessible_site_ids(db, user)
-            if accessible_ids is None:
-                site_row = db.query(Site).filter(Site.active.is_(True)).first()
-            elif accessible_ids:
-                site_row = (
-                    db.query(Site)
-                    .filter(Site.id.in_(accessible_ids), Site.active.is_(True))
-                    .first()
-                )
-            else:
-                site_row = None
-            if site_row:
-                resolved_site_id = site_row.id
-
-        if not resolved_site_id:
-            return None
-
-        insp = Inspection(
-            site_id=resolved_site_id,
-            user_id=user.id,
-            status="processing",
-            summary=marker,
-        )
-        db.add(insp)
-        db.flush()
-        return insp
-
-    @classmethod
-    def _run_inspection_pipeline_for_chat_media(
-        cls,
-        db: Session,
-        session_obj: ChatSessionResponse,
-        user: User,
-        att: Dict[str, Any],
-        att_path: str,
-        att_name: str,
-        media_type: str = "image",
-    ) -> Optional[Dict[str, Any]]:
-        """
-        Execute the full Inspection upload pipeline (Media DB -> YOLO/Video Detection -> Annotated media
-        & violation snapshots in MinIO chat/ -> PaddleOCR + SiteIntelligence -> OCR JSON in MinIO chat/ + 5 Neon OCR tables).
-        """
-        from app.models.inspections_media import Media
-        from app.workers.image_tasks import run_single_media_pipeline
-
-        local_path = storage_service.get_absolute_path(att_path)
-        if not local_path.exists():
-            return None
-
-        # Ensure raw file is also stored under chat/ in MinIO
-        minio_key = storage_service._to_minio_key(att_path)
-        detected_media_type, mime_type = storage_service.validate_file_metadata(local_path.name)
-        effective_type = media_type or detected_media_type
-        storage_service.upload_local_file(local_path, att_path, content_type=mime_type)
-
-        chat_inspection = cls._get_or_create_chat_inspection(db, session_obj, user)
-        if chat_inspection is None:
-            return None
-
-        file_size = local_path.stat().st_size
-        media_record = Media(
-            inspection_id=chat_inspection.id,
-            site_id=chat_inspection.site_id,
-            type=effective_type,
-            path=att_path,
-            filename=att_name,
-            mime_type=mime_type,
-            file_size_bytes=file_size,
-            metadata_json={
-                "storage_backend": "minio" if storage_service._get_minio_client() else "local",
-                "minio_bucket": storage_service.minio_bucket,
-                "minio_object_key": minio_key,
-                "original_filename": att_name,
-                "source": "intelligence_chat",
-                "chat_session_id": str(session_obj.id),
-            },
-            is_annotated=False,
-        )
-        db.add(media_record)
-        db.commit()
-        db.refresh(media_record)
+        # Bind media_id immediately after commit so chat_messages.attached_media_id
+        # persists even if a downstream CV/OCR stage encounters an error.
+        att["media_id"] = str(media_record.id)
+        att["inspection_id"] = str(chat_inspection.id)
 
         pipeline_res = run_single_media_pipeline(db, media_record.id, user)
         db.refresh(media_record)
@@ -921,13 +769,16 @@ class ChatService:
         )
         turn_id = uuid.uuid4()
         turn_started_dt = datetime.now(timezone.utc)
-        resolved_media_uuid: Optional[uuid.UUID] = payload.attached_media_id
+        resolved_media_uuid: Optional[uuid.UUID] = (
+            payload.attached_media_id
+            or (payload.attached_media_ids[0] if payload.attached_media_ids else None)
+        )
         user_msg_resp = ChatMessageResponse(
             id=turn_id,
             session_id=session_id,
             role="user",
             content=user_prompt_text,
-            attached_media_id=payload.attached_media_id,
+            attached_media_id=resolved_media_uuid,
             attachment_metadata=attachments_meta if attachments_meta else None,
             started_at=turn_started_dt,
         )
@@ -993,6 +844,11 @@ class ChatService:
                                 except Exception as pipe_err:
                                     logger.warning(f"Full inspection pipeline fallback on chat image: {pipe_err}")
                                     db.rollback()
+                                    if resolved_media_uuid is None and att.get("media_id"):
+                                        try:
+                                            resolved_media_uuid = uuid.UUID(str(att["media_id"]))
+                                        except (ValueError, TypeError):
+                                            pass
 
                             if pipe:
                                 chat_inspection_id = uuid.UUID(pipe["inspection_id"])
@@ -1191,6 +1047,11 @@ class ChatService:
                                 except Exception as pipe_err:
                                     logger.warning(f"Full inspection video pipeline fallback on chat video: {pipe_err}")
                                     db.rollback()
+                                    if resolved_media_uuid is None and att.get("media_id"):
+                                        try:
+                                            resolved_media_uuid = uuid.UUID(str(att["media_id"]))
+                                        except (ValueError, TypeError):
+                                            pass
 
                             if pipe:
                                 chat_inspection_id = uuid.UUID(pipe["inspection_id"])
@@ -1428,6 +1289,72 @@ class ChatService:
                                     })
                     except Exception as pdf_err:
                         logger.warning(f"Error running ingestion and retrieval on chat PDF attachment: {pdf_err}")
+
+            if resolved_media_uuid is None and attachments_meta:
+                for att in attachments_meta:
+                    if att.get("media_id"):
+                        try:
+                            resolved_media_uuid = uuid.UUID(str(att["media_id"]))
+                            break
+                        except (ValueError, TypeError):
+                            pass
+            if resolved_media_uuid is None and attachments_meta:
+                # Register non-CV attachments (PDF/Excel/fallback media) in Media so chat_messages.attached_media_id is populated
+                for att in attachments_meta:
+                    att_path = att.get("storage_path") or att.get("path")
+                    if not att_path:
+                        continue
+                    try:
+                        from app.models.inspections_media import Media
+
+                        local_att_path = storage.get_absolute_path(att_path)
+                        if not local_att_path.exists():
+                            continue
+                        chat_insp = cls._get_or_create_chat_inspection(db, session_obj, user)
+                        if chat_insp is None:
+                            continue
+                        existing_media = (
+                            db.query(Media)
+                            .filter(Media.inspection_id == chat_insp.id, Media.path == att_path)
+                            .first()
+                        )
+                        if existing_media is not None:
+                            att["media_id"] = str(existing_media.id)
+                            att["inspection_id"] = str(chat_insp.id)
+                            resolved_media_uuid = existing_media.id
+                            break
+                        det_mtype, det_mime = storage_service.validate_file_metadata(local_att_path.name)
+                        ext_low = local_att_path.suffix.lower()
+                        eff_mtype = (
+                            "image" if ext_low in (".jpg", ".jpeg", ".png", ".webp", ".bmp")
+                            else ("video" if ext_low in (".mp4", ".mov", ".avi", ".webm", ".mkv")
+                                  else (det_mtype or "document"))
+                        )
+                        media_rec = Media(
+                            inspection_id=chat_insp.id,
+                            site_id=chat_insp.site_id,
+                            type=eff_mtype,
+                            path=att_path,
+                            filename=att.get("name") or local_att_path.name,
+                            mime_type=att.get("mime_type") or det_mime,
+                            file_size_bytes=local_att_path.stat().st_size,
+                            metadata_json={
+                                "source": "intelligence_chat",
+                                "chat_session_id": str(session_id),
+                                "attachment_id": att.get("id"),
+                            },
+                            is_annotated=False,
+                        )
+                        db.add(media_rec)
+                        db.commit()
+                        db.refresh(media_rec)
+                        att["media_id"] = str(media_rec.id)
+                        att["inspection_id"] = str(chat_insp.id)
+                        resolved_media_uuid = media_rec.id
+                        break
+                    except Exception:
+                        db.rollback()
+                        continue
 
             if attachments_meta:
                 user_msg_resp.attachment_metadata = attachments_meta

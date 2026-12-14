@@ -308,3 +308,132 @@ def test_chat_service_hydrates_session_memory_and_passes_site_context(monkeypatc
         assert "Last month North Hub had 1 walkway violation" in resp2.assistant_message.content
     finally:
         db.close()
+
+
+def test_memory_sql_columns_and_previously_discussed_site_issues(monkeypatch):
+    """Verify PG queries use started_at/r.rule_name, match real site names, and include previously discussed issues."""
+    from agentic import core as ac
+    from agentic.security import ToolContext, reset_tool_context, set_tool_context
+
+    site_id = str(uuid.uuid4())
+    company_id = str(uuid.uuid4())
+    session_id = str(uuid.uuid4())
+    user_id = str(uuid.uuid4())
+    executed_sqls = []
+
+    class _StrictPgFakeCursor:
+        def __init__(self):
+            self._one = None
+            self._all = []
+
+        def execute(self, sql, params=None):
+            s = " ".join(str(sql).split())
+            sl = s.lower()
+            executed_sqls.append((s, params))
+            self._one = None
+            self._all = []
+            # Guard against old broken column names
+            assert "order by created_at desc" not in sl or "from inspections" in sl
+            assert "r.name " not in sl
+
+            if "select user_message, assistant_response from chat_messages" in sl:
+                self._all = [
+                    {
+                        "user_message": "What violations were observed this month at Urban Rise?",
+                        "assistant_response": "Urban Rise had 11 high-severity walkway violations this month.",
+                    }
+                ]
+            elif "from sites where" in sl and "coalesce(is_active, true)" in sl:
+                self._all = [{"site_id": site_id, "name": "Urban Rise"}]
+            elif "from sites" in sl and "site_id::text" in sl:
+                self._one = {"site_id": site_id, "name": "Urban Rise"}
+            elif "from inspections" in sl:
+                self._all = [{"id": str(uuid.uuid4()), "status": "completed", "summary": "Walkway audit #12"}]
+            elif "from findings f" in sl:
+                self._all = [
+                    {
+                        "finding_id": str(uuid.uuid4()),
+                        "rule_name": "Emergency Walkway Clearance",
+                        "severity": "high",
+                        "description": "Blocked emergency exit aisle in Bay 2.",
+                    }
+                ]
+            elif "from chat_messages cm" in sl:
+                self._all = [
+                    {
+                        "user_message": "Did forklifts block exit aisle C yesterday?",
+                        "assistant_summary": "Confirmed temporary pallet blockage near exit C.",
+                        "started_at": None,
+                    }
+                ]
+
+        def fetchone(self):
+            return self._one
+
+        def fetchall(self):
+            return list(self._all)
+
+        def close(self):
+            pass
+
+    class _StrictPgFakeConn:
+        def cursor(self, cursor_factory=None):
+            return _StrictPgFakeCursor()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("agentic.memory.get_db_url", lambda: "postgresql://fake/sitesense")
+    monkeypatch.setattr("agentic.memory.psycopg2.connect", lambda _url: _StrictPgFakeConn())
+
+    mem = ConversationMemory(max_turns=10)
+    ctx = ToolContext.create(user_id=user_id, role="admin", all_sites=True, company_id=company_id)
+    tok = set_tool_context(ctx)
+    try:
+        # 1. Hydrate from DB using started_at ordering
+        restored = mem.get_history(session_id)
+        assert len(restored) == 2
+        assert "Urban Rise" in restored[0]["content"]
+
+        # 2. Resolve dynamic site name ("Urban Rise") without hardcoded suffix and inject discussed issues
+        ctx_block = mem.build_memory_context_block(
+            session_id=session_id,
+            user_id=user_id,
+            question="and what about last month at Urban Rise?",
+        )
+        assert "Urban Rise" in ctx_block
+        assert "Walkway audit #12" in ctx_block
+        assert "Emergency Walkway Clearance" in ctx_block
+        assert "Previously discussed issue: Did forklifts block exit aisle C yesterday?" in ctx_block
+
+        # 3. Follow-up router + directive injection inside SiteSenseAgent
+        route_res = route_query("and what about last month?", history=restored)
+        assert route_res["route"] == "database"
+
+        seen_system_prompts = []
+
+        class _CaptureCompletions:
+            def create(self, **kwargs):
+                seen_system_prompts.append(kwargs["messages"][0]["content"])
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=SimpleNamespace(content="Last month Urban Rise had 3 violations.", tool_calls=None))],
+                    usage=SimpleNamespace(total_tokens=80),
+                )
+
+        monkeypatch.setattr(ac, "memory", mem)
+        monkeypatch.setattr(ac, "has_indexed_knowledge_pdfs", lambda: True)
+        agent = SiteSenseAgent(llm_client=SimpleNamespace(chat=SimpleNamespace(completions=_CaptureCompletions())))
+        out = agent.run(
+            question="and what about last month?",
+            session_id=session_id,
+            user_id=user_id,
+            user_role="admin",
+            tool_context=ctx,
+            log_run=False,
+        )
+        assert out["memory_used"] is True
+        assert "Follow-up Resolution Directive" in seen_system_prompts[0]
+        assert "What violations were observed this month at Urban Rise?" in seen_system_prompts[0]
+    finally:
+        reset_tool_context(tok)
+

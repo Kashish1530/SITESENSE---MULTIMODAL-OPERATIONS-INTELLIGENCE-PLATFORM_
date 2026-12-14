@@ -5,6 +5,7 @@ import {
   getStoredAccessToken,
 } from '../../api/client'
 import type { DemoSite, DemoUser } from '../../data/users'
+import LocationFields from '../common/LocationFields'
 
 type AddSiteModalProps = {
   isOpen: boolean
@@ -170,53 +171,27 @@ export default function AddSiteModal({
               </select>
             </label>
 
-            <label className="block text-xs font-semibold text-slate-700">
-              City
-              <input
-                type="text"
-                maxLength={100}
-                value={city}
-                onChange={(e) => setCity(e.target.value)}
-                placeholder="e.g., Mumbai"
-                className="mt-1.5 block w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:bg-white"
-              />
-            </label>
-
-            <label className="block text-xs font-semibold text-slate-700">
-              State / Province
-              <input
-                type="text"
-                maxLength={100}
-                value={state}
-                onChange={(e) => setState(e.target.value)}
-                placeholder="e.g., Maharashtra"
-                className="mt-1.5 block w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:bg-white"
-              />
-            </label>
-
-            <label className="block text-xs font-semibold text-slate-700">
-              Country
-              <input
-                type="text"
-                maxLength={100}
-                value={country}
-                onChange={(e) => setCountry(e.target.value)}
-                placeholder="e.g., India"
-                className="mt-1.5 block w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:bg-white"
-              />
-            </label>
-
-            <label className="block text-xs font-semibold text-slate-700">
-              Pincode / Postal Code
-              <input
-                type="text"
-                maxLength={20}
-                value={pincode}
-                onChange={(e) => setPincode(e.target.value)}
-                placeholder="e.g., 400001"
-                className="mt-1.5 block w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:bg-white"
-              />
-            </label>
+            <LocationFields
+              layout="city-first"
+              city={city}
+              state={state}
+              country={country}
+              pincode={pincode}
+              cityLabel="City"
+              stateLabel="State / Province"
+              countryLabel="Country"
+              pincodeLabel="Pincode / Postal Code"
+              cityPlaceholder="Select city"
+              statePlaceholder="Select state / province"
+              countryPlaceholder="Select country"
+              pincodePlaceholder="e.g., 400001 (auto-fills)"
+              onChange={(next) => {
+                setCity(next.city)
+                setState(next.state)
+                setCountry(next.country)
+                setPincode(next.pincode)
+              }}
+            />
 
             <label className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-800 sm:col-span-2">
               <input

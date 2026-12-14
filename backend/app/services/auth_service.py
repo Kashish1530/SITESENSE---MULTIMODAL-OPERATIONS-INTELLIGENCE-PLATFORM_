@@ -112,6 +112,13 @@ class AuthService:
                 detail={"field": "credentials"},
             )
 
+        if not user.is_active:
+            logger.warning(f"Failed login attempt: inactive user '{email}'")
+            raise UnauthorizedError(
+                message="User account is inactive.",
+                detail={"field": "credentials"},
+            )
+
         if not verify_password(password, user.password_hash):
             logger.warning(f"Failed login attempt: incorrect password for user '{email}'")
             raise UnauthorizedError(
@@ -270,7 +277,7 @@ class AuthService:
         user = db.query(User).filter(User.id == uuid.UUID(user_id)).first()
         if not user:
             raise UnauthorizedError(message="User associated with token no longer exists.")
-        if not user.password_hash:
+        if not user.is_active or not user.password_hash:
             raise UnauthorizedError(message="User account is inactive.")
 
         # Revoke the used refresh token (Token Rotation Security)
@@ -381,11 +388,19 @@ class AuthService:
         if normalized_portal == "super_admin":
             normalized_email = cls.normalize_login_identifier(clean_identifier)
             user = db.query(User).filter(User.email == normalized_email).first()
-            if not user or (user.role or "").strip().lower() != "super_admin":
+            if (
+                not user
+                or not user.is_active
+                or (user.role or "").strip().lower() != "super_admin"
+            ):
                 return {"success": True, "message": generic_message}
         else:
             user = cls._lookup_user_by_identifier(db, clean_identifier)
-            if not user or (user.role or "").strip().lower() == "super_admin":
+            if (
+                not user
+                or not user.is_active
+                or (user.role or "").strip().lower() == "super_admin"
+            ):
                 return {"success": True, "message": generic_message}
 
         # Supersede outstanding unused reset tokens for the same account & portal
@@ -497,6 +512,8 @@ class AuthService:
         user = db.query(User).filter(User.id == token_row.user_id).first()
         if not user:
             raise NotFoundError(message="User account could not be found.")
+        if not user.is_active:
+            raise UnauthorizedError(message="User account is inactive.")
 
         user.password_hash = hash_password(password)
         token_row.used_at = now_utc

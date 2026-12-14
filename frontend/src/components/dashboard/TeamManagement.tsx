@@ -15,6 +15,7 @@ import {
     type UpdateAdminUserInput,
 } from '../../api/client'
 import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
+import LocationFields from '../common/LocationFields'
 import { useUiState } from '../../contexts/UiStateContext'
 import { formatStandardDateTime } from '../../data/platformSettings'
 
@@ -540,14 +541,14 @@ export default function TeamManagement({
         if (!onDeleteUser) return
         if (currentUser?.id && user.id === currentUser.id) return
         const confirmed = window.confirm(
-            `Permanently delete ${user.name} (${user.email}) from PostgreSQL? This action cannot be undone.`
+            `Remove ${user.name} (${user.email}) and deactivate their access? Their historical records will be preserved.`
         )
         if (!confirmed) return
         setDeletingUserId(user.id)
         setFormError('')
         try {
             await onDeleteUser(user.id)
-            setActionMessage(`Deleted ${user.name} (${user.email}) from PostgreSQL.`)
+            setActionMessage(`Deactivated ${user.name} (${user.email}).`)
         } catch (err: any) {
             setFormError(err?.message || `Unable to delete ${user.name}.`)
         } finally {
@@ -834,23 +835,27 @@ export default function TeamManagement({
                                 </select>
                             </label>
 
-                            <label className="block">
-                                <span className="mb-1.5 block text-xs font-semibold text-slate-700">Country</span>
-                                <input value={country} onChange={e => setCountry(e.target.value)} className={inputClass} placeholder="e.g. United Kingdom" />
-                            </label>
-                            <label className="block">
-                                <span className="mb-1.5 block text-xs font-semibold text-slate-700">State / Region</span>
-                                <input value={stateName} onChange={e => setStateName(e.target.value)} className={inputClass} placeholder="e.g. Greater London" />
-                            </label>
-                            <label className="block">
-                                <span className="mb-1.5 block text-xs font-semibold text-slate-700">City</span>
-                                <input value={city} onChange={e => setCity(e.target.value)} className={inputClass} placeholder="e.g. London" />
-                            </label>
-
-                            <label className="block">
-                                <span className="mb-1.5 block text-xs font-semibold text-slate-700">Pincode / ZIP</span>
-                                <input value={pincode} onChange={e => setPincode(e.target.value)} className={inputClass} placeholder="e.g. EC2A 4NE" />
-                            </label>
+                            <LocationFields
+                                country={country}
+                                state={stateName}
+                                city={city}
+                                pincode={pincode}
+                                countryLabel="Country"
+                                stateLabel="State / Region"
+                                cityLabel="City"
+                                pincodeLabel="Pincode / ZIP"
+                                countryPlaceholder="Select country"
+                                statePlaceholder="Select state / region"
+                                cityPlaceholder="Select city"
+                                pincodePlaceholder="e.g. EC2A 4NE / 400001"
+                                inputClassName={inputClass}
+                                onChange={(next) => {
+                                    setCountry(next.country)
+                                    setStateName(next.state)
+                                    setCity(next.city)
+                                    setPincode(next.pincode)
+                                }}
+                            />
                         </div>
 
                         <div className="flex items-center justify-end gap-3 border-t border-slate-100 pt-4">
@@ -1217,22 +1222,30 @@ export default function TeamManagement({
                                     <option value="Other">Other</option>
                                 </select>
                             </label>
-                            <label className="block text-xs font-semibold text-slate-700">
-                                Country
-                                <input value={editing.country} onChange={e => setEditing({ ...editing, country: e.target.value })} className={`mt-1 ${inputClass}`} />
-                            </label>
-                            <label className="block text-xs font-semibold text-slate-700">
-                                State / Region
-                                <input value={editing.state} onChange={e => setEditing({ ...editing, state: e.target.value })} className={`mt-1 ${inputClass}`} />
-                            </label>
-                            <label className="block text-xs font-semibold text-slate-700">
-                                City
-                                <input value={editing.city} onChange={e => setEditing({ ...editing, city: e.target.value })} className={`mt-1 ${inputClass}`} />
-                            </label>
-                            <label className="block text-xs font-semibold text-slate-700">
-                                Pincode / ZIP
-                                <input value={editing.pincode} onChange={e => setEditing({ ...editing, pincode: e.target.value })} className={`mt-1 ${inputClass}`} />
-                            </label>
+                            <LocationFields
+                                country={editing.country}
+                                state={editing.state}
+                                city={editing.city}
+                                pincode={editing.pincode}
+                                countryLabel="Country"
+                                stateLabel="State / Region"
+                                cityLabel="City"
+                                pincodeLabel="Pincode / ZIP"
+                                countryPlaceholder="Select country"
+                                statePlaceholder="Select state / region"
+                                cityPlaceholder="Select city"
+                                pincodePlaceholder="e.g. EC2A 4NE / 400001"
+                                inputClassName={inputClass}
+                                onChange={(next) =>
+                                    setEditing({
+                                        ...editing,
+                                        country: next.country,
+                                        state: next.state,
+                                        city: next.city,
+                                        pincode: next.pincode,
+                                    })
+                                }
+                            />
                         </div>
 
                         <div className="mt-6 flex justify-end gap-3 border-t border-slate-100 pt-4">

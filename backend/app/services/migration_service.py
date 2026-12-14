@@ -192,12 +192,12 @@ class MultiSiteMigrationService:
                 )
                 if "sites" in existing_tables:
                     needs_policy_backfill = (
-                        conn.execute(
+                        "site_id" in pol_cols
+                        and conn.execute(
                             text(
                                 "SELECT 1 FROM policies WHERE company_id IS NULL AND site_id IS NOT NULL LIMIT 1"
                             )
-                        ).first()
-                        is not None
+                        ).first() is not None
                     )
                     if needs_policy_backfill:
                         if is_pg:
@@ -227,6 +227,56 @@ class MultiSiteMigrationService:
                                     """
                                 )
                             )
+
+                # Policies are company-owned and may cover multiple company
+                # sites. Retire the legacy single-site column after preserving
+                # any company ownership that can be resolved from its site.
+                if is_pg and "site_id" in pol_cols:
+                    unresolved = conn.execute(
+                        text(
+                            "SELECT 1 FROM public.policies "
+                            "WHERE company_id IS NULL AND site_id IS NOT NULL LIMIT 1"
+                        )
+                    ).first()
+                    if unresolved is None:
+                        for fk in inspector.get_foreign_keys("policies", schema="public"):
+                            if "site_id" in (fk.get("constrained_columns") or []):
+                                fk_name = (fk.get("name") or "").replace('"', '""')
+                                if fk_name:
+                                    conn.exec_driver_sql(
+                                        f'ALTER TABLE public.policies DROP CONSTRAINT IF EXISTS "{fk_name}"'
+                                    )
+                        for index in inspector.get_indexes("policies", schema="public"):
+                            if "site_id" in (index.get("column_names") or []):
+                                index_name = (index.get("name") or "").replace('"', '""')
+                                if index_name:
+                                    conn.exec_driver_sql(
+                                        f'DROP INDEX IF EXISTS public."{index_name}"'
+                                    )
+                        conn.execute(text("ALTER TABLE public.policies DROP COLUMN IF EXISTS site_id"))
+                        added_columns.append("policies.site_id (removed)")
+
+                if "is_active" not in pol_cols:
+                    conn.execute(
+                        text(
+                            "ALTER TABLE policies ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT true"
+                            if is_pg
+                            else "ALTER TABLE policies ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT 1"
+                        )
+                    )
+                    added_columns.append("policies.is_active")
+
+            if "users" in existing_tables:
+                usr_cols = {c["name"] for c in inspector.get_columns("users")}
+                if "is_active" not in usr_cols:
+                    conn.execute(
+                        text(
+                            "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT true"
+                            if is_pg
+                            else "ALTER TABLE users ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT 1"
+                        )
+                    )
+                    added_columns.append("users.is_active")
 
             counts = cls.backfill_site_ids_in_connection(
                 conn, existing_tables=existing_tables, is_pg=is_pg

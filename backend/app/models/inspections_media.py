@@ -3,6 +3,7 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from sqlalchemy import (
+    Boolean,
     DateTime,
     FetchedValue,
     Float,
@@ -48,6 +49,10 @@ class Inspection(Base):
         nullable=False,
         index=True,
         doc="Status: pending | processing | completed | failed | under_review",
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False,
+        doc="Soft-delete flag; inactive inspections are excluded from active views",
     )
     job_id: Mapped[Optional[str]] = mapped_column(
         String(255),
@@ -138,6 +143,10 @@ class Media(Base):
         default=uuid.uuid4,
         nullable=False,
         doc="Primary UUID identifier (media_id)",
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False,
+        doc="Soft-delete flag; inactive media is excluded from active views",
     )
     filename: Mapped[Optional[str]] = mapped_column(
         "file_name", String(255), nullable=True, default="", doc="Original uploaded filename"

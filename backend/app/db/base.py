@@ -1,7 +1,5 @@
 from app.models import (
     AccountSetupToken,
-    AgentRun,
-    AgentToolCall,
     AuditLog,
     Base,
     ChatMessage,
@@ -55,8 +53,6 @@ __all__ = [
     "Finding",
     "ChatSession",
     "ChatMessage",
-    "AgentRun",
-    "AgentToolCall",
     "Review",
     "Ticket",
     "Report",

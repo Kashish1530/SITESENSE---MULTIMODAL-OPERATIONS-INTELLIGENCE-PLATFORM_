@@ -4,7 +4,8 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, joinedload
 from app.api.deps import verify_site_access
 from app.core.exceptions import ConflictError, NotFoundError
-from app.models.inspections_media import Inspection
+from app.models.agent_review import ChatSession
+from app.models.inspections_media import Inspection, Media
 from app.models.computer_vision import ZoneConfig
 from app.models.users_sites import Company, Site, SiteMembership, User
 from app.schemas.sites import SiteCreate, SiteDetailResponse, SiteResponse, SiteUpdate
@@ -23,7 +24,7 @@ class SiteService:
         if comp_name:
             row = (
                 db.query(Company.id)
-                .filter(func.lower(Company.name) == comp_name.lower())
+                .filter(func.lower(Company.name) == comp_name.lower(), Company.is_active.is_(True))
                 .first()
             )
             if row:
@@ -110,7 +111,7 @@ class SiteService:
         cls, db: Session, current_user: Optional[User] = None
     ) -> List[Dict[str, Any]]:
         """List parent companies visible to the authenticated user."""
-        query = db.query(Company)
+        query = db.query(Company).filter(Company.is_active.is_(True))
         company_id = cls._resolve_user_company_id(db, current_user)
         if company_id is not None:
             query = query.filter(Company.id == company_id)
@@ -155,7 +156,7 @@ class SiteService:
         )
 
         if effective_company_id is not None:
-            company = db.query(Company).filter(Company.id == effective_company_id).first()
+            company = db.query(Company).filter(Company.id == effective_company_id, Company.is_active.is_(True)).first()
             if not company:
                 raise NotFoundError(message=f"Company '{effective_company_id}' not found.")
 
@@ -288,3 +289,68 @@ class SiteService:
         db.commit()
         db.refresh(site)
         return SiteResponse.model_validate(site)
+
+    @classmethod
+    def delete_site(
+        cls,
+        db: Session,
+        site_id: uuid.UUID,
+        current_user: User,
+    ) -> dict:
+        """Soft-delete a site by marking active=False while preserving historical records."""
+        site = db.query(Site).filter(Site.id == site_id).first()
+        if not site or not site.active:
+            raise NotFoundError(message=f"Site '{site_id}' not found.")
+
+        verify_site_access(site_id, current_user, db)
+        site.active = False
+        inspection_ids = [row[0] for row in db.query(Inspection.id).filter(Inspection.site_id == site_id).all()]
+        media_ids = [row[0] for row in db.query(Media.id).filter(Media.site_id == site_id).all()]
+        db.query(Inspection).filter(Inspection.site_id == site_id).update(
+            {Inspection.is_active: False}, synchronize_session=False
+        )
+        db.query(Media).filter(Media.site_id == site_id).update(
+            {Media.is_active: False}, synchronize_session=False
+        )
+        if inspection_ids:
+            db.query(Media).filter(Media.inspection_id.in_(inspection_ids)).update(
+                {Media.is_active: False}, synchronize_session=False
+            )
+        db.query(ChatSession).filter(ChatSession.site_id == site_id).update(
+            {ChatSession.is_active: False}, synchronize_session=False
+        )
+        db.query(SiteMembership).filter(SiteMembership.site_id == site_id).update(
+            {SiteMembership.is_active: False}, synchronize_session=False
+        )
+        if media_ids:
+            from sqlalchemy import text
+            doc_ids = [str(value) for value in media_ids]
+            db.execute(text("UPDATE document SET is_active = false WHERE doc_id::text = ANY(:ids)"), {"ids": doc_ids})
+            db.execute(text("UPDATE document_chunks SET is_active = false WHERE doc_id::text = ANY(:ids)"), {"ids": doc_ids})
+        db.query(ZoneConfig).filter(ZoneConfig.site_id == site_id).update(
+            {ZoneConfig.is_active: False}, synchronize_session=False
+        )
+
+        from app.services.audit_service import AuditService
+
+        AuditService.record_event(
+            db,
+            action="delete_site",
+            entity_type="site",
+            entity_id=site.id,
+            user_id=current_user.id,
+            details={
+                "name": site.name,
+                "company_id": str(site.company_id) if site.company_id else None,
+                "active": False,
+                "soft_deleted": True,
+            },
+        )
+        db.commit()
+        return {
+            "success": True,
+            "is_active": False,
+            "active": False,
+            "message": f"Site '{site.name}' was deactivated.",
+            "deleted_id": str(site.id),
+        }

@@ -24,6 +24,9 @@ class ChatSessionResponse(BaseModel):
     message_count: int = 0
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
+    summary: Optional[str] = None
+    summary_status: str = "pending"
+    summary_generated_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)
 

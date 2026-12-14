@@ -62,6 +62,10 @@ class User(Base):
         nullable=True,
         doc="Company name synced with companies.name (NULL for platform super_admin)",
     )
+    user_context_archive: Mapped[Optional[Dict[str, str]]] = mapped_column(
+        JSON, nullable=True,
+        doc="Archived legacy user_memory values retained for history; not used as agent prompt memory",
+    )
 
     # 3. Location columns
     country: Mapped[Optional[str]] = mapped_column(
@@ -76,8 +80,14 @@ class User(Base):
     pincode: Mapped[Optional[str]] = mapped_column(
         String(20), default=None, nullable=True, doc="Postal or ZIP code"
     )
-
-    # 4. Activity timestamps
+    # 4. Status & activity timestamps
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        server_default="true",
+        nullable=False,
+        doc="Activation flag; False soft-deletes the user and blocks sign-in",
+    )
     last_login_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True, doc="Timestamp of latest login"
     )
@@ -116,7 +126,11 @@ class User(Base):
         else:
             kwargs.pop("hashed_password", None)
         kwargs.pop("site_id", None)
-        kwargs.pop("is_active", None)
+        if "is_active" in kwargs:
+            if kwargs["is_active"] is None:
+                kwargs.pop("is_active")
+            else:
+                kwargs["is_active"] = bool(kwargs["is_active"])
         display_name = kwargs.pop("name", None)
         if display_name and "first_name" not in kwargs:
             parts = str(display_name).strip().split(None, 1)
@@ -188,11 +202,6 @@ class User(Base):
                 data[key] = str(val).strip()
         return data or None
 
-    @property
-    def is_active(self) -> bool:
-        """Derived activation state (true once password_hash is configured)."""
-        return bool(self.password_hash)
-
     # Relationships
     company: Mapped[Optional["Company"]] = relationship(
         "Company", back_populates="users", foreign_keys=[company_id]
@@ -260,6 +269,10 @@ class Company(Base):
     pincode: Mapped[Optional[str]] = mapped_column(
         String(20), default=None, nullable=True, doc="Postal or ZIP code"
     )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False,
+        doc="Soft-delete flag; inactive companies are excluded from active tenant operations",
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=ist_now,
@@ -287,7 +300,8 @@ class Company(Base):
             kwargs["id"] = kwargs.pop("company_id")
         else:
             kwargs.pop("company_id", None)
-        kwargs.pop("is_active", None)
+        if "is_active" in kwargs and kwargs["is_active"] is None:
+            kwargs.pop("is_active")
         kwargs.pop("contact_phone", None)
         raw_addr = kwargs.pop("address", None)
         if isinstance(raw_addr, dict):
@@ -307,10 +321,6 @@ class Company(Base):
     def address(self) -> Optional[str]:
         parts = [p for p in (self.city, self.state, self.country, self.pincode) if p]
         return ", ".join(parts) if parts else None
-
-    @property
-    def is_active(self) -> bool:
-        return True
 
     admin_user: Mapped[Optional["User"]] = relationship(
         "User", foreign_keys=[user_id]
@@ -488,6 +498,10 @@ class SiteMembership(Base):
         default=uuid.uuid4,
         nullable=False,
         doc="Unique UUID primary key",
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False,
+        doc="Soft-delete flag for retained site assignment history",
     )
     role_override: Mapped[Optional[str]] = mapped_column(
         String(50), nullable=True, doc="Optional site-level role override"

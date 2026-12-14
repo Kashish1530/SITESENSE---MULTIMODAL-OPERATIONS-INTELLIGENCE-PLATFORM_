@@ -114,6 +114,7 @@ def semantic_search(
         JOIN policies p ON pc.policy_id = p.policy_id
         WHERE pc.embeddings IS NOT NULL
           AND COALESCE(p.status, 'active') = 'active'
+          AND COALESCE(p.is_active, true) = true
     """
 
     document_select = """
@@ -134,6 +135,8 @@ def semantic_search(
         FROM document_chunks dc
         LEFT JOIN document d ON dc.doc_id = d.doc_id
         WHERE dc.embeddings IS NOT NULL
+          AND COALESCE(dc.is_active, true) = true
+          AND COALESCE(d.is_active, true) = true
           AND dc.created_at >= NOW() - INTERVAL '30 days'
     """
 

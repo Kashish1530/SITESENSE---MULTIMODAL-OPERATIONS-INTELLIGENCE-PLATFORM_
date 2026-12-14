@@ -106,11 +106,16 @@ def _sync_supervisor_memberships_for_manager(
     if not sup_text:
         return
     sup_lower = sup_text.lower()
-    candidates = db.query(User).filter(User.role.in_(("reviewer", "supervisor"))).all()
+    candidates = (
+        db.query(User)
+        .filter(User.role.in_(("reviewer", "supervisor")), User.is_active.is_(True))
+        .all()
+    )
     for cand in candidates:
         if _format_user_full_name(cand).lower() == sup_lower or (cand.email or "").lower() == sup_lower:
             exists = (
                 db.query(SiteMembership)
+                .execution_options(include_inactive=True)
                 .filter(
                     SiteMembership.user_id == cand.id,
                     SiteMembership.site_id == target_site_id,
@@ -119,6 +124,8 @@ def _sync_supervisor_memberships_for_manager(
             )
             if not exists:
                 db.add(SiteMembership(user_id=cand.id, site_id=target_site_id))
+            elif not exists.is_active:
+                exists.is_active = True
             break
 
 
@@ -192,16 +199,18 @@ def _sync_site_membership(
                 break
 
     existing_rows = (
-        db.query(SiteMembership).filter(SiteMembership.user_id == user.id).all()
+        db.query(SiteMembership)
+        .execution_options(include_inactive=True)
+        .filter(SiteMembership.user_id == user.id)
+        .all()
     )
-    existing_ids = {row.site_id for row in existing_rows}
+    rows_by_site = {row.site_id: row for row in existing_rows}
     desired_set = set(desired_ids)
 
     for row in existing_rows:
-        if row.site_id not in desired_set:
-            db.delete(row)
+        row.is_active = row.site_id in desired_set
     for sid in desired_ids:
-        if sid not in existing_ids:
+        if sid not in rows_by_site:
             db.add(SiteMembership(user_id=user.id, site_id=sid))
 
     db.flush()
@@ -358,7 +367,7 @@ class AdminService:
         query = db.query(User).options(
             joinedload(User.company),
             joinedload(User.site_memberships).joinedload(SiteMembership.site),
-        )
+        ).filter(User.is_active.is_(True))
         if role:
             normalized_role = _ROLE_ALIASES.get(role.strip().lower(), role.strip().lower())
             query = query.filter(User.role == normalized_role)
@@ -392,6 +401,8 @@ class AdminService:
         db: Session,
         user_id: uuid.UUID,
         current_user: Optional[User] = None,
+        *,
+        include_inactive: bool = False,
     ) -> AdminUserResponse:
         """Fetch a single organization user record scoped to the caller's company."""
         query = (
@@ -402,6 +413,8 @@ class AdminService:
             )
             .filter(User.id == user_id, User.role != "super_admin")
         )
+        if not include_inactive:
+            query = query.filter(User.is_active.is_(True))
         company_filter = cls._company_user_filter(db, current_user)
         if company_filter is not None:
             query = query.filter(company_filter)
@@ -488,6 +501,7 @@ class AdminService:
             company_name=resolved_company_name,
             supervision=resolved_supervision,
             gender=(payload.gender or "").strip() or None,
+            is_active=bool(payload.is_active),
             password_hash=hashed_pw,
         )
         _apply_user_address_columns(new_user, address_dict)
@@ -671,6 +685,14 @@ class AdminService:
                 changes["gender"] = {"old": user.gender, "new": new_gender}
                 user.gender = new_gender
 
+        if "is_active" in fields_set and payload.is_active is not None:
+            next_active = bool(payload.is_active)
+            if next_active != bool(user.is_active):
+                changes["is_active"] = {"old": bool(user.is_active), "new": next_active}
+                user.is_active = next_active
+                if not next_active:
+                    invalidate_sessions = True
+
         if any(
             k in fields_set
             for k in ("address", "city", "state", "country", "pincode")
@@ -739,7 +761,7 @@ class AdminService:
             db.add(audit)
 
         db.commit()
-        return cls.get_user(db, user.id)
+        return cls.get_user(db, user.id, include_inactive=True)
 
     @classmethod
     def delete_user(
@@ -748,11 +770,11 @@ class AdminService:
         user_id: uuid.UUID,
         admin_user: User,
     ) -> Dict[str, Any]:
-        """Permanently delete a user account scoped to the caller's company/supervision."""
+        """Soft-delete a user account (is_active=False), revoke active sessions, and preserve historical links."""
         if user_id == admin_user.id:
             raise BadRequestError(message="You cannot delete your own account.")
 
-        user = db.query(User).filter(User.id == user_id).first()
+        user = db.query(User).filter(User.id == user_id, User.is_active.is_(True)).first()
         if not user:
             raise NotFoundError(message=f"User '{user_id}' not found.")
 
@@ -772,83 +794,58 @@ class AdminService:
                 raise ForbiddenError(
                     message="Managers can only delete Reviewer or Field Inspector accounts."
                 )
-            actor_name = cls._format_user_display_name(admin_user).lower()
+            actor_name = _format_user_full_name(admin_user).lower()
             target_sup = (user.supervision or "").strip().lower()
             if actor_name and target_sup != actor_name:
                 raise ForbiddenError(
                     message="Managers can only delete team members they supervise."
                 )
 
-        from app.models.agent_review import AgentRun, ChatMessage, ChatSession, Review
-        from app.models.inspections_media import Media
+        from app.models.account_setup import AccountSetupToken
         from app.models.password_reset import PasswordResetToken
-        from app.models.system import Notification
-        from app.models.users_sites import AccountSetupToken
 
         deleted_email = user.email
-        deleted_name = cls._format_user_display_name(user)
+        deleted_name = _format_user_full_name(user)
 
-        db.query(SiteMembership).filter(SiteMembership.user_id == user_id).delete(
-            synchronize_session=False
-        )
-        db.query(RefreshToken).filter(RefreshToken.user_id == user_id).delete(
-            synchronize_session=False
-        )
-        db.query(AccountSetupToken).filter(AccountSetupToken.user_id == user_id).delete(
-            synchronize_session=False
-        )
-        db.query(PasswordResetToken).filter(PasswordResetToken.user_id == user_id).delete(
-            synchronize_session=False
-        )
-        db.query(Notification).filter(Notification.user_id == user_id).delete(
-            synchronize_session=False
-        )
-        db.query(ChatMessage).filter(ChatMessage.user_id == user_id).update(
-            {ChatMessage.user_id: None}, synchronize_session=False
-        )
-        db.query(ChatSession).filter(ChatSession.user_id == user_id).delete(
-            synchronize_session=False
-        )
-        db.query(AgentRun).filter(AgentRun.user_id == user_id).delete(
-            synchronize_session=False
-        )
+        user.is_active = False
+        db.query(RefreshToken).filter(
+            RefreshToken.user_id == user_id,
+            RefreshToken.revoked.is_(False),
+        ).update({"revoked": True}, synchronize_session=False)
+        db.query(AccountSetupToken).filter(
+            AccountSetupToken.user_id == user_id,
+            AccountSetupToken.used_at.is_(None),
+        ).delete(synchronize_session=False)
+        db.query(PasswordResetToken).filter(
+            PasswordResetToken.user_id == user_id,
+            PasswordResetToken.used_at.is_(None),
+        ).delete(synchronize_session=False)
         db.query(Site).filter(Site.user_id == user_id).update(
             {Site.user_id: None}, synchronize_session=False
         )
-        db.query(Company).filter(Company.user_id == user_id).update(
-            {Company.user_id: None}, synchronize_session=False
-        )
-        db.query(Inspection).filter(Inspection.created_by == user_id).update(
-            {Inspection.created_by: None}, synchronize_session=False
-        )
-        db.query(Media).filter(Media.uploaded_by == user_id).update(
-            {Media.uploaded_by: None}, synchronize_session=False
-        )
-        db.query(Review).filter(Review.reviewer_id == user_id).update(
-            {Review.reviewer_id: None}, synchronize_session=False
-        )
-        db.query(Ticket).filter(Ticket.assigned_to == user_id).update(
-            {Ticket.assigned_to: None}, synchronize_session=False
-        )
-        db.query(Ticket).filter(Ticket.approved_by == user_id).update(
-            {Ticket.approved_by: None}, synchronize_session=False
-        )
-        db.query(AuditLog).filter(AuditLog.user_id == user_id).update(
-            {AuditLog.user_id: None}, synchronize_session=False
-        )
 
-        db.delete(user)
         db.add(
             AuditLog(
                 user_id=admin_user.id,
                 action="delete_user",
                 entity_type="user",
                 entity_id=user_id,
-                details={"email": deleted_email, "name": deleted_name, "role": target_role},
+                details={
+                    "email": deleted_email,
+                    "name": deleted_name,
+                    "role": target_role,
+                    "is_active": False,
+                    "soft_deleted": True,
+                },
             )
         )
         db.commit()
-        return {"deleted": True, "id": str(user_id), "email": deleted_email}
+        return {
+            "deleted": True,
+            "is_active": False,
+            "id": str(user_id),
+            "email": deleted_email,
+        }
 
     @classmethod
     def list_audit_logs(
@@ -887,14 +884,14 @@ class AdminService:
         company_id = cls._resolve_user_company_id(db, current_user)
         company_filter = cls._company_user_filter(db, current_user)
 
-        users_q = db.query(User).filter(User.role != "super_admin")
+        users_q = db.query(User).filter(User.role != "super_admin", User.is_active.is_(True))
         if company_filter is not None:
             users_q = users_q.filter(company_filter)
         total_users = users_q.count()
 
         caller_role = (getattr(current_user, "role", None) or "").strip().lower()
         if caller_role == "admin" and current_user is not None:
-            site_q = db.query(Site.id)
+            site_q = db.query(Site.id).filter(Site.active.is_(True))
             if company_id is not None:
                 site_q = site_q.filter(
                     Site.company_id == company_id,
@@ -905,11 +902,16 @@ class AdminService:
             site_ids = [r[0] for r in site_q.all()]
             total_sites = len(site_ids)
         elif company_id is not None:
-            site_ids = [r[0] for r in db.query(Site.id).filter(Site.company_id == company_id).all()]
+            site_ids = [
+                r[0]
+                for r in db.query(Site.id)
+                .filter(Site.company_id == company_id, Site.active.is_(True))
+                .all()
+            ]
             total_sites = len(site_ids)
         else:
             site_ids = None
-            total_sites = db.query(Site).count()
+            total_sites = db.query(Site).filter(Site.active.is_(True)).count()
 
         if site_ids is not None:
             if site_ids:
@@ -1020,7 +1022,7 @@ class AdminService:
             if s_obj:
                 site_names[s_obj.id] = s_obj.name
         elif not site_id:
-            s_q = db.query(Site)
+            s_q = db.query(Site).filter(Site.active.is_(True))
             if company_id is not None:
                 s_q = s_q.filter(Site.company_id == company_id)
             for s_obj in s_q.all():

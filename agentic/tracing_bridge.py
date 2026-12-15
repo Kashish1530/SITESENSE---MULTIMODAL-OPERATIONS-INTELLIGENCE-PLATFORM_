@@ -18,6 +18,7 @@ try:
         get_current_trace,
         get_current_trace_id,
         link_agent_run,
+        log_flow_step,
         trace_span,
     )
 except Exception:
@@ -45,4 +46,14 @@ except Exception:
         return None
 
     def link_agent_run(agent_run_id: Optional[str]) -> None:
+        return None
+
+    def log_flow_step(
+        stage: str,
+        message: str,
+        *,
+        level: str = "info",
+        trace_id: Optional[str] = None,
+        **fields: Any,
+    ) -> None:
         return None

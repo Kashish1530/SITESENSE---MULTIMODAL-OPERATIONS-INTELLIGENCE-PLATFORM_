@@ -5,11 +5,11 @@ B. Inspection and media (Inspection, Media, Job)
 C. Computer Vision (Detection, TrackingResult, ZoneConfig)
 D. Knowledge and compliance (Policy, PolicyChunk, Extraction, Rule, Finding)
 E. Agent and human review (ChatSession, ChatMessage, Review, Ticket)
-F. System management (Report, Notification, AuditLog)
+F. System management (Report, Notification, RequestTraceRecord)
 """
 
 from app.models.base import Base, TimestampMixin, UUIDMixin
-from app.models.account_setup import AccountSetupToken
+# from app.models.account_setup import AccountSetupToken  # Disabled while direct SMTP credentials flow is active
 from app.models.password_reset import PasswordResetToken
 from app.models.platform import PlatformCompanyRequest, PlatformSetting
 from app.models.subscriptions import Subscription
@@ -57,7 +57,6 @@ from app.models.agent_review import (
 
 # Group F: System management
 from app.models.system import (
-    AuditLog,
     Notification,
     Report,
     RequestTraceRecord,
@@ -78,7 +77,7 @@ __all__ = [
     "User",
     "Site",
     "RefreshToken",
-    "AccountSetupToken",
+    # "AccountSetupToken",
     "PasswordResetToken",
     # Group B
     "Inspection",
@@ -104,7 +103,6 @@ __all__ = [
     # Group F
     "Report",
     "Notification",
-    "AuditLog",
     "RequestTraceRecord",
     "PlatformSetting",
     "PlatformCompanyRequest",

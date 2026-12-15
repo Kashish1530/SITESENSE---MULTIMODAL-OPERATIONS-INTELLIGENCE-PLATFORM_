@@ -56,22 +56,6 @@ class RuleService:
         )
         db.add(rule)
         db.flush()
-        from app.services.audit_service import AuditService
-
-        AuditService.record_event(
-            db,
-            action="create_rule",
-            entity_type="rule",
-            entity_id=rule.id,
-            user_id=actor_user_id,
-            details={
-                "rule_name": rule.name,
-                "rule_type": rule.rule_type,
-                "policy_ref": rule.policy_ref,
-                "severity": rule.severity,
-                "is_active": rule.is_active,
-            },
-        )
         db.commit()
         db.refresh(rule)
         return RuleResponse.model_validate(rule)
@@ -106,19 +90,6 @@ class RuleService:
         if payload.policy_id is not None:
             rule.policy_id = payload.policy_id
 
-        from app.services.audit_service import AuditService
-
-        AuditService.record_event(
-            db,
-            action="update_rule",
-            entity_type="rule",
-            entity_id=rule.id,
-            user_id=actor_user_id,
-            details={
-                "rule_name": rule.name,
-                "updated_fields": payload.model_dump(exclude_unset=True, mode="json"),
-            },
-        )
         db.commit()
         db.refresh(rule)
         return RuleResponse.model_validate(rule)

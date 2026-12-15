@@ -55,12 +55,14 @@ def _context(role="field", user="user-1", site_ids=(), all_sites=None):
 
 def _run(query: str, results, context=None):
     fake = _FakeHybridSearch(results)
+    orig_get_hybrid_search = search_policies_module.get_hybrid_search
     search_policies_module.get_hybrid_search = lambda: fake
     token = set_tool_context(context)
     try:
         return search_policies(query=query), fake
     finally:
         reset_tool_context(token)
+        search_policies_module.get_hybrid_search = orig_get_hybrid_search
 
 
 def test_site_scoped_policy_search_excludes_inaccessible_site_chunks():
@@ -140,3 +142,110 @@ def test_policy_search_result_filtering_helper():
         require_explicit_site=True,
     )
     assert filtered_out == []
+
+
+def test_bm25_search_preserves_and_filters_by_company_id():
+    from genai.retrieval.bm25_search import BM25Search, tokenize
+    from rank_bm25 import BM25Okapi
+
+    engine = BM25Search.__new__(BM25Search)
+    engine.use_live_db = True
+    engine.chunks = [
+        {
+            "chunk_id": "c-other",
+            "document_id": "doc-other",
+            "source_type": "policy",
+            "document_type": "policy",
+            "document_title": "Other Co Policy",
+            "source_file": "WHP-003_Other.pdf",
+            "file_path": "policies/comp-b/WHP-003_Other.pdf",
+            "page_number": 2,
+            "section_heading": "PPE",
+            "text": "Safety helmet and safety vest required in all zones.",
+            "company_id": "comp-b",
+            "site_id": None,
+        },
+        {
+            "chunk_id": "c-mine",
+            "document_id": "doc-mine",
+            "source_type": "policy",
+            "document_type": "policy",
+            "document_title": "KS Global Policy",
+            "source_file": "KS_Safety_Policy.pdf",
+            "file_path": "policies/comp-a/KS_Safety_Policy.pdf",
+            "page_number": 1,
+            "section_heading": "PPE Rules",
+            "text": "Safety helmet and safety vest mandatory for KS Global Ventures workers.",
+            "company_id": "comp-a",
+            "site_id": None,
+        },
+    ]
+    engine.tokenized_corpus = [tokenize(c["text"]) for c in engine.chunks]
+    engine.bm25 = BM25Okapi(engine.tokenized_corpus)
+
+    hits = engine.search("safety helmet vest", top_k=5, company_id="comp-a")
+    assert len(hits) == 1
+    assert hits[0]["chunk_id"] == "c-mine"
+    assert hits[0]["company_id"] == "comp-a"
+    assert hits[0]["site_id"] is None
+
+
+def test_company_policy_search_excludes_other_company_policies():
+    other_co_chunk = _chunk("WHP-003-P02-C01")
+    other_co_chunk["source_type"] = "policy"
+    other_co_chunk["company_id"] = "comp-other"
+
+    own_co_chunk = _chunk("KS-POL-P01-C01")
+    own_co_chunk["source_type"] = "policy"
+    own_co_chunk["source_file"] = "KS_Global_Policy.pdf"
+    own_co_chunk["company_id"] = "comp-ks"
+
+    admin_ctx = ToolContext.create("admin-ks", "admin", company_id="comp-ks")
+    res_admin, _ = _run("helmet safety", [other_co_chunk, own_co_chunk], context=admin_ctx)
+    assert res_admin["found"] is True
+    assert res_admin["count"] == 1
+    assert "KS_Global_Policy.pdf" in res_admin["results"][0]["source_file"]
+
+    field_ctx = ToolContext.create("field-ks", "field", site_ids=["site-ks-1"], company_id="comp-ks")
+    res_field, _ = _run("helmet safety", [other_co_chunk, own_co_chunk], context=field_ctx)
+    assert res_field["found"] is True
+    assert res_field["count"] == 1
+    assert "KS_Global_Policy.pdf" in res_field["results"][0]["source_file"]
+
+
+def test_multimodal_vqa_passes_tool_context_to_policy_retrieval(monkeypatch):
+    from genai.qa.multimodal_vqa import MultimodalVQA
+
+    captured_company_ids = []
+
+    def _fake_search_policies(query, clause_id=None, policy_type=None):
+        from agentic.security import get_tool_context
+
+        ctx = get_tool_context()
+        captured_company_ids.append(ctx.company_id if ctx else None)
+        if ctx and ctx.company_id == "comp-ks":
+            return {
+                "found": True,
+                "results": [
+                    {
+                        "source_file": "KS_Global_Policy.pdf",
+                        "document_title": "KS Global Safety Policy",
+                        "page_number": 3,
+                        "section_heading": "Clause 3.1 - Site PPE",
+                        "summary": "KS Global personnel must wear ANSI helmets and high-visibility vests.",
+                    }
+                ],
+            }
+        return {"found": False, "results": []}
+
+    monkeypatch.setattr(search_policies_module, "search_policies", _fake_search_policies)
+    ks_ctx = ToolContext.create("admin-ks", "admin", company_id="comp-ks")
+    clauses = MultimodalVQA._retrieve_policy_clauses(
+        question="Check PPE compliance",
+        visual_detections=[{"class_name": "person"}],
+        tool_context=ks_ctx,
+    )
+    assert captured_company_ids == ["comp-ks"]
+    assert len(clauses) == 1
+    assert clauses[0]["source_file"] == "KS_Global_Policy.pdf"
+

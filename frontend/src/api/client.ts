@@ -646,10 +646,13 @@ export interface BackendDetectionItem {
   media_id: string
   site_id?: string | null
   class_name: string
-  bbox: number[]
+  bbox?: number[] | null
   confidence: number
   zone?: string | null
   frame_no?: number | null
+  track_id?: number | null
+  timestamp_seconds?: number | null
+  created_at?: string | null
 }
 
 export interface BackendMediaItem {
@@ -1467,6 +1470,25 @@ export async function generateReportApi(
   })
 }
 
+export type ReportPeriodCode = '1d' | '7d' | '15d' | '30d' | '90d'
+
+export async function generatePeriodReportApi(payload: {
+  period: ReportPeriodCode
+  siteId?: string | null
+  format?: 'pdf' | 'json'
+  summary?: string
+}): Promise<any> {
+  return await apiFetch<any>('/reports/generate-period', {
+    method: 'POST',
+    body: JSON.stringify({
+      period: payload.period,
+      site_id: payload.siteId || undefined,
+      format: payload.format || 'pdf',
+      summary: payload.summary,
+    }),
+  })
+}
+
 export function getReportDownloadUrl(reportId: string): string {
   const token = getStoredAccessToken()
   return `${API_BASE_URL}/reports/${reportId}/download?token=${encodeURIComponent(token || '')}`
@@ -2084,17 +2106,6 @@ export interface BackendModuleInfo {
   notes: string
 }
 
-export interface BackendAuditLogEntry {
-  id: string
-  user_id?: string | null
-  user_name?: string | null
-  action: string
-  entity_type: string
-  entity_id?: string | null
-  details?: Record<string, any> | null
-  created_at: string
-}
-
 export async function getHealthApi(): Promise<BackendHealthStatus> {
   return await apiFetch<BackendHealthStatus>('/health')
 }
@@ -2105,25 +2116,6 @@ export async function getModulesApi(): Promise<{
   modules: BackendModuleInfo[]
 }> {
   return await apiFetch<any>('/modules')
-}
-
-export async function getAdminAuditLogsApi(params?: {
-  action?: string
-  entity_type?: string
-  limit?: number
-  offset?: number
-}): Promise<{ items: BackendAuditLogEntry[]; total: number }> {
-  const qs = new URLSearchParams()
-  if (params?.action) qs.set('action', params.action)
-  if (params?.entity_type) qs.set('entity_type', params.entity_type)
-  if (params?.limit) qs.set('limit', String(params.limit))
-  if (params?.offset) qs.set('offset', String(params.offset))
-  const suffix = qs.toString() ? `?${qs.toString()}` : ''
-  const data = await apiFetch<any>(`/admin/audit-logs${suffix}`)
-  return {
-    items: Array.isArray(data?.items) ? data.items : (Array.isArray(data) ? data : []),
-    total: typeof data?.total === 'number' ? data.total : (Array.isArray(data) ? data.length : 0),
-  }
 }
 
 // ==========================================
@@ -2594,11 +2586,6 @@ export async function savePlatformSettingsApi(payload: {
   })
 }
 
-export async function getPlatformAuditLogsApi(limit: number = 100): Promise<any[]> {
-  const data = await apiFetch<any[]>(`/platform/audit-logs?limit=${limit}`)
-  return Array.isArray(data) ? data : []
-}
-
 export async function fetchMediaBlobApi(mediaId: string): Promise<Blob> {
   const token = getStoredAccessToken()
   const res = await fetch(`${API_BASE_URL}/media/${encodeURIComponent(mediaId)}/file`, {
@@ -2707,4 +2694,36 @@ export async function lookupPincodeApi(
   const params = new URLSearchParams({ pincode: cleanPin })
   if (country && country.trim()) params.set('country', country.trim())
   return apiFetch<PincodeLookupResult>(`/locations/lookup-pincode?${params.toString()}`)
+}
+
+export function reportUiEventApi(
+  tabName: string,
+  portal: 'standard' | 'super_admin' = 'standard',
+  eventType = 'nav_click',
+): void {
+  try {
+    const isTestEnv =
+      Boolean((import.meta as any).env?.VITEST) ||
+      (import.meta as any).env?.MODE === 'test' ||
+      Boolean((globalThis as any).process?.env?.VITEST)
+    if (isTestEnv) return
+    const token = getStoredAccessToken()
+    if (!token || !tabName.trim()) return
+    const base = (API_BASE_URL || '/api/v1').replace(/\/+$/, '')
+    void fetch(`${base}/traces/ui-event`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        event_type: eventType,
+        tab_name: tabName.trim(),
+        portal,
+      }),
+      keepalive: true,
+    }).catch(() => {})
+  } catch {
+    // Telemetry is strictly best-effort and must never interrupt navigation.
+  }
 }

@@ -200,12 +200,14 @@ export default function FieldAgentChatWidget({
                         }
                     }
 
+                    const primaryMediaId = uploadedMeta.find(a => a.id)?.id
+
                     let result: Awaited<ReturnType<typeof sendChatMessageApi>>
                     try {
                         result = await sendChatMessageStreamApi(
                             backendSessionId.current,
                             question || 'Review attached site media files',
-                            undefined,
+                            primaryMediaId,
                             uploadedMeta,
                             {
                                 onEvent: evt => {
@@ -260,7 +262,7 @@ export default function FieldAgentChatWidget({
                             result = await sendChatMessageApi(
                                 backendSessionId.current,
                                 question || 'Review attached site media files',
-                                undefined,
+                                primaryMediaId,
                                 uploadedMeta,
                             )
                         } else {

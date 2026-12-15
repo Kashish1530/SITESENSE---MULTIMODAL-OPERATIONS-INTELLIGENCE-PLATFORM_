@@ -29,6 +29,7 @@ class DetectionRunResponse(BaseModel):
     total_detections: int
     detections: List[DetectionItem]
     class_counts: Dict[str, int]
+    detection_summary_text: Optional[str] = None
     violations_detected: int
     annotated_media_url: Optional[str] = None
     inference_time_ms: float

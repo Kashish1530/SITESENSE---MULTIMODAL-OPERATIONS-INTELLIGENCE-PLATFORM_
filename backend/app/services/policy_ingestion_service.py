@@ -46,10 +46,28 @@ class PolicyIngestionService:
         description: str | None = None,
     ):
         saved_path = None
+        policy_job = None
 
         try:
             if company_id is None:
                 raise ValueError("The uploader must belong to a company to upload policies.")
+
+            from app.services.job_service import JobService
+
+            if not JobService.has_active_job():
+                policy_job = JobService.start_job(
+                    db,
+                    job_type="policy_ingestion",
+                    user_id=getattr(current_user, "id", None),
+                    stage="extracting_and_chunking_policy",
+                    progress=15,
+                    result_payload={
+                        "company_id": str(company_id),
+                        "title": title,
+                        "filename": upload.filename or "policy.pdf",
+                    },
+                    commit=False,
+                )
 
             original_name = Path(upload.filename or "policy.pdf").name
             if Path(original_name).suffix.lower() != ".pdf":
@@ -157,10 +175,12 @@ class PolicyIngestionService:
                 pass
 
             admin_name = (
-                getattr(current_user, "full_name", None)
-                or getattr(current_user, "name", None)
+                (getattr(current_user, "full_name", None) or "").strip()
+                or (getattr(current_user, "name", None) or "").strip()
+                or f"{getattr(current_user, 'first_name', '') or ''} {getattr(current_user, 'last_name', '') or ''}".strip()
                 or getattr(current_user, "email", None)
-            )
+            ) if current_user is not None else None
+
             policy = Policy(
                 id=policy_id,
                 company_id=company_id,
@@ -202,21 +222,18 @@ class PolicyIngestionService:
                 )
 
             db.add_all(policy_chunks)
-            from app.services.audit_service import AuditService
-
-            AuditService.record_event(
+            JobService.complete_job(
                 db,
-                action="upload_policy",
-                entity_type="policy",
-                entity_id=policy_id,
-                user_id=current_user.id if current_user else None,
-                details={
-                    "title": title.strip(),
-                    "version": version.strip(),
-                    "source_file": original_name,
+                policy_job,
+                result_payload={
+                    "policy_id": str(policy_id),
                     "company_id": str(company_id),
+                    "filename": original_name,
+                    "pages_extracted": len(pages),
                     "chunks_created": len(policy_chunks),
                 },
+                stage="policy_indexed",
+                commit=False,
             )
             db.commit()
 
@@ -230,6 +247,7 @@ class PolicyIngestionService:
             return {
                 "policy_id": str(policy_id),
                 "company_id": str(company_id),
+                "admin_name": uploader_name,
                 "title": title,
                 "filename": original_name,
                 "pages_extracted": len(pages),
@@ -237,12 +255,26 @@ class PolicyIngestionService:
                 "embedding_dimension": 384,
                 "status": "active",
                 "message": "Policy uploaded and indexed successfully.",
+                "job_id": str(policy_job.id) if policy_job is not None else None,
             }
 
-        except Exception:
+        except Exception as exc:
             db.rollback()
             if saved_path and saved_path.exists():
                 saved_path.unlink(missing_ok=True)
+            if policy_job is not None:
+                try:
+                    from app.services.job_service import JobService
+
+                    JobService.fail_job(
+                        db,
+                        policy_job,
+                        error_message=str(exc),
+                        stage="policy_ingestion_failed",
+                        commit=True,
+                    )
+                except Exception:
+                    pass
             raise
 
         finally:

@@ -185,13 +185,13 @@ class Settings(BaseSettings):
         default="./app/weights/best_3.pt", description="Secondary/fallback YOLO weights file"
     )
     YOLO_CONFIDENCE_THRESHOLD: float = Field(
-        default=0.25, ge=0.05, le=0.95, description="Default YOLO detection confidence threshold"
+        default=0.40, ge=0.05, le=0.95, description="Default YOLO detection confidence threshold"
     )
     YOLO_DIRECT_CONFIDENCE_THRESHOLD: float = Field(
         default=0.15, ge=0.05, le=0.95, description="Default YOLO confidence threshold for /media/detect-direct"
     )
     YOLO_CHAT_CONFIDENCE_THRESHOLD: float = Field(
-        default=0.35, ge=0.05, le=0.95, description="Default YOLO confidence threshold for chat image attachment inspection"
+        default=0.40, ge=0.05, le=0.95, description="Default YOLO confidence threshold for chat image attachment inspection"
     )
     YOLO_IOU_THRESHOLD: float = Field(
         default=0.45, ge=0.1, le=0.9, description="Default YOLO NMS IoU threshold"

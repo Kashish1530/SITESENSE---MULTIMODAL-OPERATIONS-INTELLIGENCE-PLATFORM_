@@ -21,7 +21,7 @@ from app.core.exceptions import (
 )
 from app.core.logging import get_logger
 from app.core.security import hash_password, verify_password
-from app.models.account_setup import AccountSetupToken
+# from app.models.account_setup import AccountSetupToken  # Disabled while direct SMTP credentials flow is active
 from app.models.password_reset import PasswordResetToken
 from app.models.agent_review import ChatMessage, ChatSession, Review, Ticket
 from app.models.computer_vision import Detection, ObstacleClassification, TrackingResult, ZoneConfig
@@ -36,7 +36,7 @@ from app.models.site_text_intelligence import (
     SiteTextEntity,
     SiteTextReport,
 )
-from app.models.system import AuditLog, Notification, Report
+from app.models.system import Notification, Report
 from app.models.users_sites import Company, RefreshToken, Site, User
 from app.schemas.admin import (
     AdminCompanyResponse,
@@ -47,8 +47,6 @@ from app.schemas.admin import (
 from app.schemas.platform import (
     PlatformAdminCandidate,
     PlatformAdminSummary,
-    PlatformAuditActorSchema,
-    PlatformAuditEventResponse,
     PlatformBootstrapResponse,
     PlatformCompanyCreate,
     PlatformCompanyRequestResponse,
@@ -64,7 +62,6 @@ from app.schemas.platform import (
     PlatformSuperAdminUpdate,
 )
 from app.config.settings import get_settings
-from app.services.audit_service import AuditService
 from app.services.auth_service import AuthService
 from app.services.email_service import EmailDeliveryResult, send_email
 
@@ -78,16 +75,6 @@ SEED_SUPER_ADMIN_NAME = "Platform Owner"
 SEED_SUPER_ADMIN_PASSWORD = "PlatformDemo@2026"
 
 INITIAL_COMPANY_REQUESTS: List[Dict[str, Any]] = []
-
-_PLATFORM_AUDIT_ENTITY_TYPES = {
-    "authentication",
-    "company",
-    "company_request",
-    "company_invitation",
-    "super_admin",
-    "platform_settings",
-    "organization_settings",
-}
 
 
 def _utcnow() -> datetime:
@@ -442,27 +429,28 @@ class PlatformService:
                             )
                             conn.execute(text(stmt))
 
-                if "account_setup_tokens" in existing_tables:
-                    tok_cols = {c["name"] for c in insp.get_columns("account_setup_tokens")}
-                    extra_tok_cols = (
-                        ("company_id", "UUID" if is_pg else "CHAR(36)"),
-                        ("company_name", "VARCHAR(255)"),
-                        ("invitee_name", "VARCHAR(255)"),
-                        ("delivery_status", "VARCHAR(50)"),
-                        ("resend_count", "INTEGER NOT NULL DEFAULT 0"),
-                        (
-                            "last_resent_at",
-                            "TIMESTAMPTZ" if is_pg else "DATETIME",
-                        ),
-                    )
-                    for col_name, col_def in extra_tok_cols:
-                        if col_name not in tok_cols:
-                            stmt = (
-                                f"ALTER TABLE account_setup_tokens ADD COLUMN IF NOT EXISTS {col_name} {col_def}"
-                                if is_pg
-                                else f"ALTER TABLE account_setup_tokens ADD COLUMN {col_name} {col_def}"
-                            )
-                            conn.execute(text(stmt))
+                # Disabled while direct SMTP credentials flow is active (account_setup_tokens removed).
+                # if "account_setup_tokens" in existing_tables:
+                #     tok_cols = {c["name"] for c in insp.get_columns("account_setup_tokens")}
+                #     extra_tok_cols = (
+                #         ("company_id", "UUID" if is_pg else "CHAR(36)"),
+                #         ("company_name", "VARCHAR(255)"),
+                #         ("invitee_name", "VARCHAR(255)"),
+                #         ("delivery_status", "VARCHAR(50)"),
+                #         ("resend_count", "INTEGER NOT NULL DEFAULT 0"),
+                #         (
+                #             "last_resent_at",
+                #             "TIMESTAMPTZ" if is_pg else "DATETIME",
+                #         ),
+                #     )
+                #     for col_name, col_def in extra_tok_cols:
+                #         if col_name not in tok_cols:
+                #             stmt = (
+                #                 f"ALTER TABLE account_setup_tokens ADD COLUMN IF NOT EXISTS {col_name} {col_def}"
+                #                 if is_pg
+                #                 else f"ALTER TABLE account_setup_tokens ADD COLUMN {col_name} {col_def}"
+                #             )
+                #             conn.execute(text(stmt))
 
             PlatformSetting.__table__.create(bind=target_engine, checkfirst=True)
             PlatformCompanyRequest.__table__.create(bind=target_engine, checkfirst=True)
@@ -547,40 +535,8 @@ class PlatformService:
         return row
 
     @staticmethod
-    def _record_audit(
-        db: Session,
-        *,
-        category: str,
-        action: str,
-        actor: User,
-        target_type: str,
-        target_id: str,
-        target_name: str,
-        entity_type: str,
-        entity_uuid: Optional[uuid.UUID] = None,
-        details: Optional[Dict[str, Any]] = None,
-    ) -> None:
-        merged_details: Dict[str, Any] = {
-            "category": category,
-            "actorId": str(actor.id),
-            "actorName": actor.name,
-            "actorEmail": actor.email,
-            "targetType": target_type,
-            "targetId": target_id,
-            "targetName": target_name,
-        }
-        if details:
-            merged_details.update(details)
-
-        AuditService.record_event(
-            db,
-            action=action,
-            entity_type=entity_type,
-            entity_id=entity_uuid,
-            user_id=actor.id,
-            details=merged_details,
-            commit=False,
-        )
+    def _record_audit(*_args: Any, **_kwargs: Any) -> None:
+        return None
 
     # ------------------------------------------------------------------
     # Authentication
@@ -596,6 +552,9 @@ class PlatformService:
             or not user.password_hash
             or not verify_password(password, user.password_hash)
         ):
+            from app.core.tracing import log_flow_step
+
+            log_flow_step("ISSUE", f"Super Admin login failed for '{normalized}'", level="warning")
             raise UnauthorizedError(message="Invalid platform admin email or password.")
 
         token_pair = AuthService.create_token_pair(db, user)
@@ -1125,15 +1084,6 @@ class PlatformService:
                     text("UPDATE document_chunks SET is_active = false WHERE doc_id::text = ANY(:doc_ids)"),
                     {"doc_ids": list(doc_ids)},
                 )
-        from app.services.audit_service import AuditService
-        AuditService.record_event(
-            db,
-            action="company_deleted",
-            entity_type="company",
-            entity_id=company.id,
-            user_id=actor.id,
-            details={"name": company.name, "is_active": False, "soft_deleted": True},
-        )
         db.commit()
         return {
             "deleted": True,
@@ -1148,46 +1098,15 @@ class PlatformService:
 
     @classmethod
     def list_invitations(cls, db: Session) -> List[PlatformInvitationItemResponse]:
-        cls._ensure_ready(db)
-        tokens = (
-            db.query(AccountSetupToken)
-            .order_by(AccountSetupToken.created_at.desc())
-            .all()
-        )
-        users_by_id = {u.id: u for u in db.query(User).all()}
-        now = _utcnow()
-        items: List[PlatformInvitationItemResponse] = []
-        for tok in tokens:
-            usr = users_by_id.get(tok.user_id)
-            exp = tok.expires_at
-            if exp.tzinfo is None:
-                exp = exp.replace(tzinfo=timezone.utc)
-            if tok.used_at is not None:
-                inv_status = "Accepted"
-            elif exp < now:
-                inv_status = "Expired"
-            elif tok.delivery_status == "delivery_failed":
-                inv_status = "DeliveryFailed"
-            elif (tok.resend_count or 0) > 0:
-                inv_status = "Resent"
-            else:
-                inv_status = "Sent"
-
-            items.append(
-                PlatformInvitationItemResponse(
-                    id=str(tok.id),
-                    companyId=str(tok.company_id) if tok.company_id else "",
-                    companyName=tok.company_name or "Company Workspace",
-                    inviteeName=tok.invitee_name or (usr.name if usr else "Invited Admin"),
-                    inviteeEmail=usr.email if usr else "",
-                    createdAt=_iso_dt(tok.created_at),
-                    expiresAt=_iso_dt(exp),
-                    lastResentAt=_iso_dt(tok.last_resent_at) if tok.last_resent_at else None,
-                    resendCount=int(tok.resend_count or 0),
-                    status=inv_status,  # type: ignore[arg-type]
-                )
-            )
-        return items
+        # Disabled while direct SMTP credentials flow is active (account_setup_tokens removed).
+        # cls._ensure_ready(db)
+        # tokens = (
+        #     db.query(AccountSetupToken)
+        #     .order_by(AccountSetupToken.created_at.desc())
+        #     .all()
+        # )
+        # ...
+        return []
 
     # ------------------------------------------------------------------
     # Company Requests
@@ -1568,10 +1487,10 @@ class PlatformService:
             RefreshToken.user_id == target.id,
             RefreshToken.revoked.is_(False),
         ).update({"revoked": True}, synchronize_session=False)
-        db.query(AccountSetupToken).filter(
-            AccountSetupToken.user_id == target.id,
-            AccountSetupToken.used_at.is_(None),
-        ).delete(synchronize_session=False)
+        # db.query(AccountSetupToken).filter(
+        #     AccountSetupToken.user_id == target.id,
+        #     AccountSetupToken.used_at.is_(None),
+        # ).delete(synchronize_session=False)
         db.query(PasswordResetToken).filter(
             PasswordResetToken.user_id == target.id,
             PasswordResetToken.used_at.is_(None),
@@ -1732,88 +1651,8 @@ class PlatformService:
         return cls.get_admin_settings_sync(db)
 
     # ------------------------------------------------------------------
-    # Audit Logs & Bootstrap
+    # Bootstrap
     # ------------------------------------------------------------------
-    @classmethod
-    def list_audit_events(
-        cls, db: Session, *, limit: int = 100
-    ) -> List[PlatformAuditEventResponse]:
-        cls._ensure_ready(db)
-        logs = (
-            db.query(AuditLog)
-            .options(joinedload(AuditLog.user))
-            .filter(AuditLog.entity_type.in_(_PLATFORM_AUDIT_ENTITY_TYPES))
-            .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
-            .limit(limit)
-            .all()
-        )
-        events: List[PlatformAuditEventResponse] = []
-        for log in logs:
-            details = dict(log.details or {})
-            category = str(details.get("category") or "")
-            if not category:
-                cat_map = {
-                    "company": "companies",
-                    "company_request": "company_requests",
-                    "company_invitation": "company_invitations",
-                    "super_admin": "super_admins",
-                    "platform_settings": "platform_settings",
-                    "organization_settings": "platform_settings",
-                    "authentication": "authentication",
-                }
-                category = cat_map.get(log.entity_type, "platform_settings")
-
-            actor_id = str(
-                details.get("actorId")
-                or (log.user.id if log.user else None)
-                or log.user_id
-                or "SYSTEM"
-            )
-            actor_name = str(
-                details.get("actorName")
-                or (log.user.name if log.user else None)
-                or "Platform Administrator"
-            )
-            actor_email = str(
-                details.get("actorEmail")
-                or (log.user.email if log.user else None)
-                or ""
-            )
-            target_type = str(
-                details.get("targetType") or log.entity_type.replace("_", " ").title()
-            )
-            target_id = str(
-                details.get("targetId")
-                or (str(log.entity_id) if log.entity_id else None)
-                or log.entity_type
-            )
-            target_name = str(
-                details.get("targetName")
-                or details.get("name")
-                or details.get("email")
-                or target_id
-            )
-
-            reserved = {"category", "actorId", "actorName", "actorEmail", "targetType", "targetId", "targetName"}
-            clean_details = {k: v for k, v in details.items() if k not in reserved}
-
-            events.append(
-                PlatformAuditEventResponse(
-                    id=str(log.id),
-                    category=category,
-                    action=log.action,
-                    actor=PlatformAuditActorSchema(
-                        id=actor_id, name=actor_name, email=actor_email
-                    ),
-                    targetType=target_type,
-                    targetId=target_id,
-                    targetName=target_name,
-                    timestamp=_iso_dt(log.created_at),
-                    details=clean_details,
-                )
-            )
-        return events
-
     @classmethod
     def get_bootstrap(cls, db: Session, actor: User) -> PlatformBootstrapResponse:
         cls._ensure_ready(db)
@@ -1825,5 +1664,4 @@ class PlatformService:
             requests=cls.list_requests(db),
             invitations=cls.list_invitations(db),
             administrators=cls.list_super_admins(db),
-            auditEvents=cls.list_audit_events(db),
         )

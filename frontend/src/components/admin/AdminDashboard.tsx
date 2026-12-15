@@ -14,7 +14,6 @@ import {
   Cpu,
 } from 'lucide-react'
 import {
-  getAdminAuditLogsApi,
   getAdminCompaniesApi,
   getAdminSettingsSyncApi,
   getAdminStatsApi,
@@ -209,8 +208,7 @@ export default function AdminDashboard({
       getHealthApi().catch(() => null),
       getAdminCompaniesApi().catch(() => []),
       getAdminSettingsSyncApi().catch(() => null),
-      getAdminAuditLogsApi({ limit: 5 }).catch(() => ({ items: [], total: 0 })),
-    ]).then(([st, siteList, policies, rules, hlth, companies, settingsSync, auditRes]) => {
+    ]).then(([st, siteList, policies, rules, hlth, companies, settingsSync]) => {
       if (isCancelled?.()) return
       if (st) setStats(st)
       if (Array.isArray(siteList)) {
@@ -227,28 +225,6 @@ export default function AdminDashboard({
       if (Array.isArray(companies)) setSyncCompanies(companies)
       if (settingsSync?.platform_settings) {
         setPlatformGovernance(settingsSync.platform_settings)
-      }
-      if (Array.isArray(auditRes?.items)) {
-        setSyncActivities(
-          auditRes.items.slice(0, 5).map((entry: any) => {
-            const targetName = entry.details?.targetName as string | undefined
-            let title = entry.action as string
-            if (entry.action === 'company_deactivated' && targetName) {
-              title = `Company deactivated: ${targetName}`
-            } else if (entry.action === 'company_activated' && targetName) {
-              title = `Company activated: ${targetName}`
-            } else if (entry.action === 'platform_settings_updated' && targetName) {
-              title = `Platform settings updated: ${targetName}`
-            } else if (targetName) {
-              title = `${String(entry.action).replace(/_/g, ' ')}: ${targetName}`
-            }
-            return {
-              id: String(entry.id),
-              title,
-              time: formatStandardDateTime(entry.created_at),
-            }
-          }),
-        )
       }
     })
   }

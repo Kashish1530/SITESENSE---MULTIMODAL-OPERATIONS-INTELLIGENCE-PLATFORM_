@@ -193,23 +193,6 @@ class ZoneService:
         )
         db.add(zone)
         db.flush()
-        from app.services.audit_service import AuditService
-
-        AuditService.record_event(
-            db,
-            action="create_zone",
-            entity_type="zone_config",
-            entity_id=zone.id,
-            user_id=actor_user_id,
-            details={
-                "site_id": str(zone.site_id),
-                "camera_id": zone.camera_id,
-                "zone_name": zone.name,
-                "zone_type": zone.zone_type,
-                "applicable_classes": zone.applicable_classes,
-                "is_active": zone.is_active,
-            },
-        )
         db.commit()
         db.refresh(zone)
         return ZoneConfigResponse.model_validate(zone)
@@ -234,23 +217,6 @@ class ZoneService:
             setattr(zone, field_name, value)
 
         db.flush()
-        from app.services.audit_service import AuditService
-
-        AuditService.record_event(
-            db,
-            action="update_zone",
-            entity_type="zone_config",
-            entity_id=zone.id,
-            user_id=actor_user_id,
-            details={
-                "site_id": str(zone.site_id),
-                "camera_id": zone.camera_id,
-                "zone_name": zone.name,
-                "zone_type": zone.zone_type,
-                "applicable_classes": zone.applicable_classes,
-                "is_active": zone.is_active,
-            },
-        )
         db.commit()
         db.refresh(zone)
         return ZoneConfigResponse.model_validate(zone)
@@ -272,19 +238,5 @@ class ZoneService:
         camera_id = zone.camera_id
         zone.is_active = False
 
-        from app.services.audit_service import AuditService
-
-        AuditService.record_event(
-            db,
-            action="delete_zone",
-            entity_type="zone_config",
-            entity_id=zone_id,
-            user_id=actor_user_id,
-            details={
-                "site_id": site_id,
-                "camera_id": camera_id,
-                "zone_name": zone_name,
-            },
-        )
         db.commit()
         return ZoneConfigDeleteResponse(status="deleted", id=zone_id)

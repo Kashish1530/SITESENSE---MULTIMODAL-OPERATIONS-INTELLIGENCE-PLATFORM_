@@ -22,7 +22,6 @@ import HelpSupportPage from './components/common/HelpSupportPage'
 import { UiStateProvider } from './contexts/UiStateContext'
 import PlatformLogin from './components/auth/PlatformLogin'
 import PlatformLayout from './components/platform/PlatformLayout'
-import AdminAuditLogs from './components/admin/AdminAuditLogs'
 import AdminSettings from './components/admin/AdminSettings'
 import AgentTraceViewer from './components/agents/AgentTraceViewer'
 import { SubscriptionRequiredScreen } from './components/admin/AdminSubscription'
@@ -53,13 +52,7 @@ import {
 } from './data/platformCompanyRequests'
 import type { SubscriptionApprovalInput, SubscriptionPlanOption } from './components/platform/PlatformCompanyRequests'
 import {
-  createPlatformAuditEvent,
-  type NewPlatformAuditEvent,
-  type PlatformAuditEvent,
-} from './data/platformAuditLogs'
-import {
   arePlatformSettingsEqual,
-  getChangedPlatformSettingFields,
   getDefaultPlatformSettings,
   normalizePlatformSettings,
   validatePlatformSettings,
@@ -97,6 +90,7 @@ import {
   getCurrentUserApi,
   getInspectionsApi,
   listChatSessionsApi,
+  reportUiEventApi,
   batchUploadMediaApi,
   createAdminUserApi,
   deleteAdminUserApi,
@@ -134,7 +128,6 @@ import {
   updatePlatformSuperAdminStatusApi,
   deletePlatformSuperAdminApi,
   savePlatformSettingsApi,
-  getPlatformAuditLogsApi,
   isOnboardingPending,
   clearOnboardingPending,
 } from './api/client'
@@ -250,7 +243,6 @@ function AppContent() {
   // Company users may only use the app with an active subscription.
   // 'unknown' (demo/no-token/preview/backend unreachable) never blocks.
   const [subscriptionAccess, setSubscriptionAccess] = useState<'unknown' | 'active' | 'blocked'>('unknown')
-  const [platformAuditEvents, setPlatformAuditEvents] = useState<PlatformAuditEvent[]>([])
   const [platformSettings, setPlatformSettings] = useState<PlatformSettings>(getDefaultPlatformSettings)
   const [platformCompanyInvitations, setPlatformCompanyInvitations] = useState<PlatformCompanyAdminInvitation[]>([])
   const [backendAuthTick, setBackendAuthTick] = useState(0)
@@ -385,21 +377,6 @@ function AppContent() {
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
   }, [refreshSubscriptionAccess])
-
-  function recordPlatformAuditEvent(event: NewPlatformAuditEvent) {
-    setPlatformAuditEvents(previous => [createPlatformAuditEvent(event), ...previous])
-  }
-
-  async function refreshPlatformAuditLogs() {
-    if (!isPlatformSynced || !getStoredAccessToken()) return
-    try {
-      const logs = await getPlatformAuditLogsApi(100)
-      setPlatformAuditEvents(logs)
-    } catch {
-      // Keep existing logs if background refresh fails
-    }
-  }
-
   async function loadPlatformBootstrap() {
     if (!isPlatformSynced || !getStoredAccessToken()) return
     const data = await getPlatformBootstrapApi()
@@ -438,9 +415,6 @@ function AppContent() {
     }
     if (Array.isArray(data?.administrators)) {
       setPlatformAdministrators(data.administrators)
-    }
-    if (Array.isArray(data?.auditEvents)) {
-      setPlatformAuditEvents(data.auditEvents)
     }
   }
 
@@ -488,21 +462,18 @@ function AppContent() {
 
   async function handleCreatePlatformCompany(input: PlatformCompanyInput): Promise<PlatformCompany> {
     const created = await createPlatformCompanyApi(input)
-    await refreshPlatformAuditLogs()
     void loadPlatformBootstrap().catch(() => {})
     return created
   }
 
   async function handleUpdatePlatformCompany(companyId: string, input: PlatformCompanyInput): Promise<PlatformCompany> {
     const updated = await updatePlatformCompanyApi(companyId, input)
-    await refreshPlatformAuditLogs()
     void loadPlatformBootstrap().catch(() => {})
     return updated
   }
 
   async function handleDeletePlatformCompany(company: PlatformCompany): Promise<void> {
     await deletePlatformCompanyApi(company.id)
-    await refreshPlatformAuditLogs()
     void loadPlatformBootstrap().catch(() => {})
   }
 
@@ -517,7 +488,6 @@ function AppContent() {
       type,
       ...(messageText ? { message: messageText } : {}),
     })
-    await refreshPlatformAuditLogs()
     return updated
   }
 
@@ -526,7 +496,6 @@ function AppContent() {
     days: ReminderMilestoneDays,
   ): Promise<PlatformCompanyRequest> {
     const updated = await recordPlatformCompanyRequestReminderApi(request.id, days)
-    await refreshPlatformAuditLogs()
     return updated
   }
 
@@ -602,7 +571,6 @@ function AppContent() {
       email: input.email,
       password: input.password,
     })
-    await refreshPlatformAuditLogs()
     return created
   }
 
@@ -615,7 +583,6 @@ function AppContent() {
       email: input.email,
       ...(input.password.trim() ? { password: input.password } : {}),
     })
-    await refreshPlatformAuditLogs()
     return updated
   }
 
@@ -624,13 +591,11 @@ function AppContent() {
     nextActive: boolean,
   ): Promise<PlatformAdminAccount> {
     const updated = await updatePlatformSuperAdminStatusApi(targetAdmin.id, nextActive)
-    await refreshPlatformAuditLogs()
     return updated
   }
 
   async function handleDeletePlatformAdministrator(adminId: string): Promise<void> {
     await deletePlatformSuperAdminApi(adminId)
-    await refreshPlatformAuditLogs()
   }
 
   async function handlePlatformLogin(email: string, password: string): Promise<boolean | string | void> {
@@ -648,15 +613,6 @@ function AppContent() {
     savePlatformSession(authenticatedAdmin)
     setPlatformAdmin(authenticatedAdmin)
     setPlatformLoginMode(false)
-    recordPlatformAuditEvent({
-      category: 'authentication',
-      action: 'platform_login',
-      actor: authenticatedAdmin,
-      targetType: 'Platform Workspace',
-      targetId: authenticatedAdmin.id,
-      targetName: platformSettings.platformName,
-      details: {},
-    })
     return true
   }
 
@@ -674,37 +630,13 @@ function AppContent() {
       try {
         const saved = await savePlatformSettingsApi(normalizedSettings)
         setPlatformSettings(saved)
-        await refreshPlatformAuditLogs()
         return true
       } catch {
         return false
       }
     }
 
-    const changedFields = getChangedPlatformSettingFields(platformSettings, normalizedSettings)
-    const details: Record<string, string | boolean> = { changedFields: changedFields.join(', ') }
-    for (const field of changedFields) {
-      if (field === 'platformName') details[field] = `${platformSettings.platformName} -> ${normalizedSettings.platformName}`
-      else if (field === 'companyAdminInvitationValidityDays') {
-        details[field] = `${platformSettings.companyAdminInvitationValidityDays} -> ${normalizedSettings.companyAdminInvitationValidityDays}`
-      }
-      else if (field === 'dateFormat') details[field] = `${platformSettings.dateFormat} -> ${normalizedSettings.dateFormat}`
-      else if (field === 'dashboardDensity') details[field] = `${platformSettings.dashboardDensity} -> ${normalizedSettings.dashboardDensity}`
-      else if (field === 'notifications.platformActivity') details[field] = normalizedSettings.notifications.platformActivity
-      else if (field === 'notifications.companyRequests') details[field] = normalizedSettings.notifications.companyRequests
-      else details[field] = normalizedSettings.notifications.superAdminActivity
-    }
-
     setPlatformSettings(normalizedSettings)
-    recordPlatformAuditEvent({
-      category: 'platform_settings',
-      action: 'platform_settings_updated',
-      actor: platformAdmin,
-      targetType: 'Platform Settings',
-      targetId: 'PLATFORM-SETTINGS',
-      targetName: 'Platform Settings',
-      details,
-    })
     return true
   }
 
@@ -944,6 +876,7 @@ function AppContent() {
       setReviewTargetDetectionId(null)
     }
 
+    reportUiEventApi(page, 'standard')
     setSelectedPage(page)
   }
 
@@ -1480,13 +1413,6 @@ function AppContent() {
       return <AgentTraceViewer currentUser={user} initialRunId={agentTraceRunId} />
     }
     if (
-      activePage === 'Audit Logs' &&
-      currentUser?.role === 'admin' &&
-      !previewUser
-    ) {
-      return <AdminAuditLogs />
-    }
-    if (
       activePage === 'Settings' &&
       currentUser?.role === 'admin' &&
       !previewUser
@@ -1609,8 +1535,6 @@ function AppContent() {
         platformName={platformSettings.platformName}
         administrators={platformAdministrators}
         onAdministratorsChange={handlePlatformAdministratorsChange}
-        auditEvents={platformAuditEvents}
-        onRecordAuditEvent={recordPlatformAuditEvent}
         settings={platformSettings}
         onSaveSettings={handlePlatformSettingsSave}
         invitations={platformCompanyInvitations}
@@ -1642,16 +1566,6 @@ function AppContent() {
         onLogout={() => {
           if (isPlatformSynced) {
             void platformLogoutApi()
-          } else {
-            recordPlatformAuditEvent({
-              category: 'authentication',
-              action: 'platform_logout',
-              actor: platformAdmin,
-              targetType: 'Platform Workspace',
-              targetId: platformAdmin.id,
-              targetName: platformSettings.platformName,
-              details: {},
-            })
           }
           clearPlatformSession()
           setPlatformAdmin(null)

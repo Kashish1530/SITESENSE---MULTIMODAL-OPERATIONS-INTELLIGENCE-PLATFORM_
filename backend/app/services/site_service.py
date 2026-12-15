@@ -3,7 +3,7 @@ import uuid
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, joinedload
 from app.api.deps import get_accessible_site_ids, get_user_assigned_sites, verify_site_access
-from app.core.exceptions import ConflictError, NotFoundError
+from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError
 from app.models.agent_review import ChatSession
 from app.models.inspections_media import Inspection, Media
 from app.models.computer_vision import ZoneConfig
@@ -108,7 +108,23 @@ class SiteService:
     def list_companies(
         cls, db: Session, current_user: Optional[User] = None
     ) -> List[Dict[str, Any]]:
-        """List parent companies visible to the authenticated user."""
+        """List parent companies visible to the authenticated user.
+
+        Fail closed: a non-super_admin caller whose company cannot be
+        resolved sees no companies (previously all companies leaked).
+        """
+        if current_user is not None and (current_user.role or "").strip().lower() != "super_admin":
+            company_id = cls._resolve_user_company_id(db, current_user)
+            if company_id is None:
+                # Fall back to deps resolution (site/supervision-derived company).
+                try:
+                    from app.api.deps import _resolve_user_company_id as _deps_resolve
+
+                    company_id = _deps_resolve(db, current_user)
+                except Exception:
+                    company_id = None
+            if company_id is None:
+                return []
         query = db.query(Company).filter(Company.is_active.is_(True))
         company_id = cls._resolve_user_company_id(db, current_user)
         if company_id is not None:
@@ -145,7 +161,15 @@ class SiteService:
             resolved_actor = db.query(User).filter(User.id == actor_user_id).first()
 
         actor_company_id = cls._resolve_user_company_id(db, resolved_actor)
-        effective_company_id = actor_company_id if actor_company_id is not None else payload.company_id
+        if resolved_actor is not None and (resolved_actor.role or "").strip().lower() == "super_admin":
+            effective_company_id = payload.company_id
+        elif actor_company_id is not None:
+            effective_company_id = actor_company_id
+        elif resolved_actor is not None:
+            # Fail closed: payload company_id honored only by super_admin.
+            effective_company_id = None
+        else:
+            effective_company_id = payload.company_id
         effective_user_id = (
             resolved_actor.id
             if resolved_actor is not None
@@ -207,11 +231,29 @@ class SiteService:
         site_id: uuid.UUID,
         payload: SiteUpdate,
         actor_user_id: Optional[uuid.UUID] = None,
+        actor_user: Optional[User] = None,
     ) -> SiteResponse:
         """Update existing site details."""
         site = db.query(Site).filter(Site.id == site_id).first()
         if not site:
             raise NotFoundError(message=f"Site '{site_id}' not found.")
+
+        resolved_actor = actor_user
+        if resolved_actor is None and actor_user_id is not None:
+            resolved_actor = db.query(User).filter(User.id == actor_user_id).first()
+        if resolved_actor is not None:
+            verify_site_access(site_id, resolved_actor, db)
+            is_super = (resolved_actor.role or "").strip().lower() == "super_admin"
+            if not is_super:
+                fields_set = payload.model_fields_set
+                if "company_id" in fields_set and payload.company_id != site.company_id:
+                    raise ForbiddenError(
+                        message="Only a super admin may change a site's company."
+                    )
+                if "user_id" in fields_set and payload.user_id != site.user_id:
+                    raise ForbiddenError(
+                        message="Only a super admin may change a site's assigned user."
+                    )
 
         if payload.name is not None:
             site.name = payload.name.strip()

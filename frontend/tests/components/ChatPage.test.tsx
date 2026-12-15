@@ -493,7 +493,7 @@ describe('ChatPage Chat History sidebar', () => {
         expect(deleteAttempts).toBe(2)
     })
 
-    it('routes trace actions to the Agent Trace page instead of a drawer', async () => {
+    it('does not render an Agent Trace button in Intelligence Chat', async () => {
         sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
 
         const runSummary = {
@@ -550,16 +550,10 @@ describe('ChatPage Chat History sidebar', () => {
             return new Response(JSON.stringify({}), { status: 404 })
         })
 
-        const onOpenAgentTrace = vi.fn()
-        render(<ChatPage currentUser={admin} onOpenAgentTrace={onOpenAgentTrace} />)
+        render(<ChatPage currentUser={admin} />)
 
-        fireEvent.click(screen.getByRole('button', { name: 'Agent Trace' }))
-
-        expect(onOpenAgentTrace).toHaveBeenCalledTimes(1)
-        expect(onOpenAgentTrace.mock.calls[0]).toHaveLength(0)
-        expect(
-            screen.queryByRole('complementary', { name: 'Agent audit trail' }),
-        ).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /^Agent Trace/ })).not.toBeInTheDocument()
+        expect(screen.queryByText('Agent Trace')).not.toBeInTheDocument()
     })
 
     it('streams intermediate tool steps and tokens progressively over SSE in ChatPage', async () => {
@@ -669,7 +663,7 @@ describe('ChatPage Chat History sidebar', () => {
         controllerRef!.close()
 
         expect(await screen.findByText(/Safety helmets are mandatory\./i)).toBeInTheDocument()
-        expect(await screen.findByRole('button', { name: /Agent Trace · policy/ })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /Agent Trace/i })).not.toBeInTheDocument()
     })
 
     it('submits a question with an attached image, streams an answer citing policy and visual content, shows inline thumbnails, and opens clickable citation', async () => {
@@ -845,7 +839,7 @@ describe('ChatPage Chat History sidebar', () => {
         )
     })
 
-    it('expands any historical or live assistant answer inline to show route, tool arguments, tool results, cost, and latency', async () => {
+    it('shows historical assistant answers without an Agent Trace button or panel', async () => {
         sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
 
         const sessionsPayload = {
@@ -927,23 +921,10 @@ describe('ChatPage Chat History sidebar', () => {
         fireEvent.click(await screen.findByRole('button', { name: /^site 7 walkway check/i }))
         expect(await screen.findByText('Site 7 had one pallet obstruction in Zone B.')).toBeInTheDocument()
 
-        const traceToggle = screen.getByRole('button', { name: /Agent Tracehybrid/ })
-        expect(traceToggle).toHaveAttribute('aria-expanded', 'false')
-
-        fireEvent.click(traceToggle)
-        expect(traceToggle).toHaveAttribute('aria-expanded', 'true')
-
-        const tracePanel = await screen.findByRole('region', { name: 'Agent trace details' })
-        expect(tracePanel).toHaveTextContent('hybrid')
-        expect(tracePanel).toHaveTextContent('$0.0018')
-        expect(tracePanel).toHaveTextContent('1.34s (1340 ms)')
-        expect(tracePanel).toHaveTextContent('512')
-        expect(tracePanel).toHaveTextContent('Step 1: search_policies')
-        expect(tracePanel).toHaveTextContent('walkway clearance')
-        expect(tracePanel).toHaveTextContent('Clause 4.2')
-        expect(tracePanel).toHaveTextContent('Step 2: analyse_media')
-        expect(tracePanel).toHaveTextContent('Site 7')
-        expect(tracePanel).toHaveTextContent('Zone B')
+        expect(screen.queryByRole('button', { name: /Agent Trace/i })).not.toBeInTheDocument()
+        expect(
+            screen.queryByRole('region', { name: 'Agent trace details' }),
+        ).not.toBeInTheDocument()
     })
 })
 

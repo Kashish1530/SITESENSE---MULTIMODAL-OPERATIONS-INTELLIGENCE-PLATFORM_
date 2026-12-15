@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import uuid
 from sqlalchemy.orm import Session
 from app.api.deps import get_accessible_site_ids
-from app.core.exceptions import BadRequestError, ConflictError, NotFoundError
+from app.core.exceptions import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 from app.models.agent_review import Review
 from app.models.computer_vision import Detection
 from app.models.inspections_media import Inspection, Media
@@ -119,6 +119,8 @@ class ReviewService:
         (pre-provisioning accounts). Company-linked privileged users are
         scoped to their company's sites; everyone else to their memberships.
         """
+        if current_user is None:
+            return None
         site_ids = get_accessible_site_ids(db, current_user)
         return set(site_ids) if site_ids is not None else None
 
@@ -452,7 +454,13 @@ class ReviewService:
                 message="inspection_id does not match the review target's inspection."
             )
 
-        if resolved_site_id is not None:
+        if resolved_site_id is None:
+            if (current_user.role or "").strip().lower() != "super_admin":
+                raise ForbiddenError(
+                    message="Access denied: review target is not associated with a site.",
+                    detail={"item_id": str(payload.item_id), "user_id": str(current_user.id)},
+                )
+        else:
             from app.api.deps import verify_site_access
 
             verify_site_access(resolved_site_id, current_user, db)

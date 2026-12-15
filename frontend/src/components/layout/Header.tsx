@@ -28,6 +28,12 @@ type HeaderProps = {
     currentUser: DemoUser
     onLogout: () => void
     onNavigate?: (page: string) => void
+    /**
+     * True while an admin previews another role. Preview keeps the admin's
+     * JWT, so notification data fetched with it belongs to the admin — never
+     * show it under the previewed identity, and never mutate it (mark read).
+     */
+    isPreview?: boolean
 }
 
 function getInitials(name: string) {
@@ -57,6 +63,7 @@ export default function Header({
     currentUser,
     onLogout,
     onNavigate,
+    isPreview = false,
 }: HeaderProps) {
     const { mode: uiStateMode, setMode: setUiStateMode } = useUiState()
     const [profileOpen, setProfileOpen] = useState(false)
@@ -68,6 +75,12 @@ export default function Header({
     const [loadingNotifications, setLoadingNotifications] = useState(false)
     const notifBoxRef = useRef<HTMLDivElement | null>(null)
     const profileBoxRef = useRef<HTMLDivElement | null>(null)
+    // Identity the currently displayed notifications were fetched for. Guards
+    // against a slow response landing after an identity/preview switch.
+    const notificationsIdentityRef = useRef<{ userId: string; isPreview: boolean }>({
+        userId: currentUser.id,
+        isPreview,
+    })
 
     const isAdmin = currentUser.role === 'admin'
     const isReviewer = currentUser.role === 'reviewer'
@@ -93,26 +106,66 @@ export default function Header({
 
 
     const loadNotifications = async () => {
+        // Preview runs on the admin's JWT: fetching here would return the
+        // admin's notifications. Show nothing instead.
+        if (isPreview) {
+            setNotifications([])
+            setUnreadCount(0)
+            setLoadingNotifications(false)
+            return
+        }
         const token = getStoredAccessToken()
-        if (!token) return
+        if (!token) {
+            setNotifications([])
+            setUnreadCount(0)
+            return
+        }
+        const requestedUserId = currentUser.id
         setLoadingNotifications(true)
         try {
             const data = await getNotificationsApi(20)
+            // Identity changed (or preview started) while in flight: drop the
+            // stale response rather than showing it under the new identity.
+            if (
+                notificationsIdentityRef.current.userId !== requestedUserId ||
+                notificationsIdentityRef.current.isPreview
+            ) {
+                return
+            }
             setNotifications(data.items)
             setUnreadCount(data.unread_count)
         } catch {
-            // Leave current notifications empty if offline
+            // Leave current notifications empty if offline. If the identity
+            // changed mid-flight the reset effect already cleared state, so
+            // there is nothing stale to remove here.
         } finally {
-            setLoadingNotifications(false)
+            if (
+                notificationsIdentityRef.current.userId === requestedUserId &&
+                !notificationsIdentityRef.current.isPreview
+            ) {
+                setLoadingNotifications(false)
+            }
         }
     }
 
-    // Load notifications once on login when a session token is present
+    // Identity hygiene: whenever the displayed user changes, preview starts,
+    // or there is no token, drop any notifications fetched under the previous
+    // identity before anything re-renders with them.
+    useEffect(() => {
+        notificationsIdentityRef.current = { userId: currentUser.id, isPreview }
+        setNotifications([])
+        setUnreadCount(0)
+        setLoadingNotifications(false)
+    }, [currentUser.id, isPreview])
+
+    // Load notifications once on login when a session token is present.
+    // Skipped entirely in preview (see loadNotifications).
     useEffect(() => {
         if (getStoredAccessToken()) {
             void loadNotifications()
         }
-    }, [currentUser.id])
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [currentUser.id, isPreview])
 
     // Escape / outside click closes popovers
     useEffect(() => {
@@ -142,7 +195,7 @@ export default function Header({
         const nextOpen = !notificationsOpen
         setProfileOpen(false)
         setNotificationsOpen(nextOpen)
-        if (nextOpen && getStoredAccessToken()) {
+        if (nextOpen && !isPreview && getStoredAccessToken()) {
             void loadNotifications()
         }
     }
@@ -153,7 +206,8 @@ export default function Header({
                 prev.map(item => (item.id === n.id ? { ...item, is_read: true, status: 'read' } : item)),
             )
             setUnreadCount(prev => Math.max(0, prev - 1))
-            if (getStoredAccessToken()) {
+            // In preview the token is the admin's: never mutate their notifications.
+            if (!isPreview && getStoredAccessToken()) {
                 void markNotificationReadApi(n.id).catch(() => {})
             }
         }
@@ -171,6 +225,7 @@ export default function Header({
     }
 
     const handleMarkAllRead = async () => {
+        if (isPreview) return
         setNotifications(prev => prev.map(n => ({ ...n, is_read: true, status: 'read' })))
         setUnreadCount(0)
         if (getStoredAccessToken()) {

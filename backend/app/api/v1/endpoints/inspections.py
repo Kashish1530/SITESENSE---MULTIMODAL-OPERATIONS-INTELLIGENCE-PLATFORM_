@@ -206,11 +206,11 @@ def complete_inspection(
 )
 def delete_inspection(
     inspection_id: uuid.UUID,
-    _admin: User = Depends(require_admin),
+    current_user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> dict:
     """Soft-delete an inspection and hide it from active records (Admin only)."""
-    return InspectionService.delete_inspection(db=db, inspection_id=inspection_id)
+    return InspectionService.delete_inspection(db=db, inspection_id=inspection_id, current_user=current_user)
 
 
 

@@ -247,6 +247,9 @@ function AppContent() {
   const [platformCompanyInvitations, setPlatformCompanyInvitations] = useState<PlatformCompanyAdminInvitation[]>([])
   const [backendAuthTick, setBackendAuthTick] = useState(0)
   const { users, setUsers } = useOrganizationUsers()
+  // Mount-time users list, restored on logout so a subsequent login in the
+  // same tab never sees the previous user's synced directory.
+  const initialUsersRef = useRef(users)
 
   const [inspections, setInspections] =
     useState<InspectionRecord[]>(INSPECTIONS)
@@ -292,7 +295,6 @@ function AppContent() {
   // list, and inspection whose detection reports were opened from a report.
   const [reportInspectionId, setReportInspectionId] = useState<string | null>(null)
   const [reviewTargetDetectionId, setReviewTargetDetectionId] = useState<string | null>(null)
-  const [agentTraceRunId, setAgentTraceRunId] = useState<string | null>(null)
   const [chatMounted, setChatMounted] = useState(false)
   const [uploadMounted, setUploadMounted] = useState(false)
 
@@ -700,7 +702,9 @@ function AppContent() {
 
   // Sync inspections from backend when logged in
   function syncInspectionsFromBackend() {
-    if (platformAdmin || platformLoginMode || !effectiveUser || !getStoredAccessToken()) return
+    // Preview keeps the admin's JWT: syncing here would fetch the admin's
+    // inspections and misattribute them to the previewed user below.
+    if (platformAdmin || platformLoginMode || previewUserId || !effectiveUser || !getStoredAccessToken()) return
     getInspectionsApi()
       .then(remoteItems => {
         if (!Array.isArray(remoteItems)) return
@@ -741,7 +745,7 @@ function AppContent() {
 
   useEffect(() => {
     syncInspectionsFromBackend()
-  }, [effectiveUser?.id, platformAdmin, platformLoginMode, backendAuthTick])
+  }, [effectiveUser?.id, platformAdmin, platformLoginMode, backendAuthTick, previewUserId])
 
   // Prefetch recent chat sessions in background so Chat History opens instantly
   useEffect(() => {
@@ -749,7 +753,12 @@ function AppContent() {
       Boolean((import.meta as any).env?.VITEST) ||
       (import.meta as any).env?.MODE === 'test' ||
       Boolean((globalThis as any).process?.env?.VITEST)
-    if (isTestRuntime || platformAdmin || platformLoginMode || !effectiveUser || !getStoredAccessToken()) return
+    // Preview runs on the admin's JWT: prefetching would cache the admin's
+    // chat sessions under the previewed identity. ChatPage reads the fixed
+    // 'sitesense_chat_sessions_cache' key, so the cache is also cleared on
+    // preview enter/exit (handlePreviewUser/handleExitPreview) rather than
+    // re-keyed per user.
+    if (isTestRuntime || platformAdmin || platformLoginMode || previewUserId || !effectiveUser || !getStoredAccessToken()) return
     listChatSessionsApi(25, 0)
       .then(res => {
         const nonEmpty = (res.items || []).filter(
@@ -761,10 +770,12 @@ function AppContent() {
         } catch {}
       })
       .catch(() => {})
-  }, [effectiveUser?.id, platformAdmin, platformLoginMode])
+  }, [effectiveUser?.id, platformAdmin, platformLoginMode, previewUserId])
 
   async function syncUsersFromBackend(): Promise<DemoUser[]> {
-    if (platformAdmin || platformLoginMode || !effectiveUser || !getStoredAccessToken()) {
+    // Skip in preview: the directory would be fetched with the admin's JWT
+    // while the UI presents the previewed role as the caller.
+    if (platformAdmin || platformLoginMode || previewUserId || !effectiveUser || !getStoredAccessToken()) {
       return []
     }
     const fetchUsers =
@@ -832,11 +843,11 @@ function AppContent() {
 
   // Sync users from backend database
   useEffect(() => {
-    if (platformAdmin || platformLoginMode || !effectiveUser || !getStoredAccessToken()) return
+    if (platformAdmin || platformLoginMode || previewUserId || !effectiveUser || !getStoredAccessToken()) return
     syncUsersFromBackend().catch((err: any) => {
       console.warn('Could not sync users from backend database:', err)
     })
-  }, [effectiveUser?.id, effectiveUser?.role, platformAdmin, platformLoginMode, backendAuthTick])
+  }, [effectiveUser?.id, effectiveUser?.role, platformAdmin, platformLoginMode, backendAuthTick, previewUserId])
 
   useEffect(() => {
     const previewUrls = evidencePreviewUrls.current
@@ -866,7 +877,6 @@ function AppContent() {
     // Drop stale cross-screen targets when navigating elsewhere via menu;
     // the workflow handlers below set the target then navigate, preserving it.
     if (page !== 'Report Viewer') setReportInspectionId(null)
-    if (page !== 'Agent Trace') setAgentTraceRunId(null)
     if (page !== 'Review Queue') {
       setReviewTargetDetectionId(null)
     }
@@ -961,6 +971,14 @@ function AppContent() {
     setApiUser(null)
     setCurrentUserId(null)
     setPreviewUserId(null)
+    // Reset in-memory datasets to their mount-time values so a later login in
+    // this tab never shows data synced (or retained after a failed sync)
+    // under the previous user.
+    setInspections(INSPECTIONS)
+    setFindings(INSPECTION_FINDINGS)
+    setEvidence(INSPECTION_EVIDENCE)
+    setCorrectiveActions(CORRECTIVE_ACTIONS)
+    setUsers(initialUsersRef.current)
     setLoginError('')
     setChatMounted(false)
     setUploadMounted(false)
@@ -977,6 +995,11 @@ function AppContent() {
     }
 
     setPreviewUserId(user.id)
+    // ChatPage reads a fixed cache key: drop the real user's cached sessions
+    // so they cannot surface under the previewed identity.
+    try {
+      sessionStorage.removeItem('sitesense_chat_sessions_cache')
+    } catch {}
     setChatMounted(false)
     setUploadMounted(false)
     setSelectedPage(getDefaultPage(user))
@@ -984,6 +1007,9 @@ function AppContent() {
 
   function handleExitPreview() {
     setPreviewUserId(null)
+    try {
+      sessionStorage.removeItem('sitesense_chat_sessions_cache')
+    } catch {}
     setChatMounted(false)
     setUploadMounted(false)
 
@@ -1387,7 +1413,7 @@ function AppContent() {
       )
     }
     if (activePage === 'Agent Trace') {
-      return <AgentTraceViewer currentUser={user} initialRunId={agentTraceRunId} />
+      return <AgentTraceViewer currentUser={user} />
     }
     if (
       activePage === 'Settings' &&
@@ -1639,13 +1665,7 @@ function AppContent() {
       )}
       {(chatMounted || showChatPage) && canUseChat && (
         <div className={showChatPage ? 'block' : 'hidden'}>
-          <ChatPage
-            currentUser={effectiveUser}
-            onOpenAgentTrace={runId => {
-              setAgentTraceRunId(runId ?? null)
-              handleNavigate('Agent Trace')
-            }}
-          />
+          <ChatPage currentUser={effectiveUser} />
         </div>
       )}
     </AppLayout>

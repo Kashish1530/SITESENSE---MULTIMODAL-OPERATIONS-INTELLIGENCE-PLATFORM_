@@ -12,6 +12,8 @@ from app.services.storage_service import storage_service
 
 
 def _ensure_sqlite_document_tables(db):
+    # Merged document tables carry is_active (soft-delete); include it so the
+    # raw-SQL service queries match the merged schema.
     db.execute(
         text(
             """
@@ -24,6 +26,7 @@ def _ensure_sqlite_document_tables(db):
                 file_path VARCHAR,
                 description TEXT,
                 effective_date DATE,
+                is_active BOOLEAN DEFAULT 1,
                 created_at TIMESTAMP,
                 deleted_at TIMESTAMP
             )
@@ -44,12 +47,18 @@ def _ensure_sqlite_document_tables(db):
                 section_heading VARCHAR,
                 embeddings TEXT,
                 embedding_id VARCHAR,
+                is_active BOOLEAN DEFAULT 1,
                 created_at TIMESTAMP,
                 deleted_at TIMESTAMP
             )
             """
         )
     )
+    # Tables created by an earlier run may lack is_active; add it in place.
+    for table in ("document", "document_chunks"):
+        cols = {row[1] for row in db.execute(text(f"PRAGMA table_info({table})")).fetchall()}
+        if "is_active" not in cols:
+            db.execute(text(f"ALTER TABLE {table} ADD COLUMN is_active BOOLEAN DEFAULT 1"))
     db.commit()
 
 
@@ -132,7 +141,7 @@ def test_pdf_viewer_rbac_and_admin_only_document_cascade_delete(client, tmp_path
     from app.core.security import create_access_token, hash_password
     from app.models.inspections_media import Inspection
     from app.models.knowledge_compliance import Policy
-    from app.models.users_sites import Site, User
+    from app.models.users_sites import Company, Site, User
 
     db = SessionLocal()
     try:
@@ -143,13 +152,19 @@ def test_pdf_viewer_rbac_and_admin_only_document_cascade_delete(client, tmp_path
 
         suffix = uuid.uuid4().hex[:6]
         pw = hash_password("SiteSense@2026")
-        admin_u = User(name="Admin Del", email=f"del_adm_{suffix}@s.io", role="admin", password_hash=pw)
-        sup_u = User(name="Sup View", email=f"view_sup_{suffix}@s.io", role="supervisor", password_hash=pw)
-        fld_u = User(name="Field User", email=f"fld_{suffix}@s.io", role="field", password_hash=pw)
+        # Merged policy access is company-scoped: admin/supervisor share the
+        # policy's company, the field user belongs to another company.
+        company_a = Company(name=f"Doc RBAC Corp A {suffix}", code=f"DRA{suffix.upper()}")
+        company_b = Company(name=f"Doc RBAC Corp B {suffix}", code=f"DRB{suffix.upper()}")
+        db.add_all([company_a, company_b])
+        db.flush()
+        admin_u = User(name="Admin Del", email=f"del_adm_{suffix}@s.io", role="admin", password_hash=pw, company_id=company_a.id)
+        sup_u = User(name="Sup View", email=f"view_sup_{suffix}@s.io", role="supervisor", password_hash=pw, company_id=company_a.id)
+        fld_u = User(name="Field User", email=f"fld_{suffix}@s.io", role="field", password_hash=pw, company_id=company_b.id)
         db.add_all([admin_u, sup_u, fld_u])
         db.flush()
 
-        site = Site(name=f"Policy RBAC Site {suffix}", type="warehouse", location="Bay 1")
+        site = Site(name=f"Policy RBAC Site {suffix}", type="warehouse", location="Bay 1", company_id=company_a.id)
         db.add(site)
         db.flush()
 
@@ -160,7 +175,8 @@ def test_pdf_viewer_rbac_and_admin_only_document_cascade_delete(client, tmp_path
         abs_pdf.write_bytes(b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF")
 
         pol = Policy(
-            site_id=site.id,
+            company_id=company_a.id,
+            admin_name="Admin Del",
             title=f"Helmet Policy {suffix}",
             version="1.0",
             source_file=f"test_rbac_{suffix}.pdf",
@@ -205,24 +221,33 @@ def test_pdf_viewer_rbac_and_admin_only_document_cascade_delete(client, tmp_path
         sup_hdr = {"Authorization": f"Bearer {create_access_token(str(sup_u.id), sup_u.email, 'supervisor')}"}
         fld_hdr = {"Authorization": f"Bearer {create_access_token(str(fld_u.id), fld_u.email, 'field')}"}
 
-        # 1. PDF viewer endpoints: unauth -> 401/403, field -> 403, supervisor -> 200, admin -> 200
+        # 1. PDF viewer endpoints: unauth -> 401/403, field -> 403.
+        # Policy file applies the uploading-admin owner check to ALL callers
+        # (consistent with policy detail), so a same-company supervisor is
+        # denied while the uploading admin succeeds. Uploaded-document files
+        # are tenant-scoped only, so the supervisor succeeds there.
         assert client.get(f"/api/v1/policies/{pol.id}/file").status_code in (401, 403)
         assert client.get(f"/api/v1/policies/{pol.id}/file", headers=fld_hdr).status_code == 403
-        assert client.get(f"/api/v1/policies/{pol.id}/file", headers=sup_hdr).status_code == 200
+        assert client.get(f"/api/v1/policies/{pol.id}/file", headers=sup_hdr).status_code == 403
         assert client.get(f"/api/v1/policies/{pol.id}/file", headers=admin_hdr).status_code == 200
 
         assert client.get(f"/api/v1/policies/documents/{doc_id}/file", headers=fld_hdr).status_code == 403
         assert client.get(f"/api/v1/policies/documents/{doc_id}/file", headers=sup_hdr).status_code == 200
         assert client.get(f"/api/v1/policies/documents/{doc_id}/file", headers=admin_hdr).status_code == 200
 
-        # 2. Delete uploaded document: field & supervisor -> 403, admin -> 200 + purges chunks + storage
+        # 2. Delete uploaded document: field & supervisor -> 403, admin -> 200.
+        # Merged delete is a soft-delete: rows are archived (is_active=false)
+        # and the stored file is preserved.
         assert client.delete(f"/api/v1/policies/documents/{doc_id}", headers=fld_hdr).status_code == 403
         assert client.delete(f"/api/v1/policies/documents/{doc_id}", headers=sup_hdr).status_code == 403
         del_doc_res = client.delete(f"/api/v1/policies/documents/{doc_id}", headers=admin_hdr)
         assert del_doc_res.status_code == 200
-        assert not abs_doc.exists()
+        assert abs_doc.exists()
         assert (
-            db.execute(text("SELECT COUNT(*) FROM document_chunks WHERE doc_id = :d"), {"d": doc_id}).scalar()
+            db.execute(
+                text("SELECT COUNT(*) FROM document_chunks WHERE doc_id = :d AND is_active"),
+                {"d": doc_id},
+            ).scalar()
             == 0
         )
 

@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import (
     RoleChecker,
+    _resolve_user_company_id as _deps_resolve_user_company_id,
     get_current_user,
     get_db,
     get_download_user,
@@ -19,8 +20,9 @@ from app.api.deps import (
     require_policy_uploader,
 )
 from app.config.settings import get_settings
+from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Policy, PolicyChunk, Rule
-from app.models.users_sites import User
+from app.models.users_sites import Site, User
 from app.services.document_ingestion_service import DocumentIngestionService
 from app.services.policy_ingestion_service import PolicyIngestionService
 from app.services.site_service import SiteService
@@ -41,7 +43,7 @@ def _scope_policy_query(db: Session, query, current_user: User):
     if company_id is not None:
         query = query.filter(Policy.company_id == company_id)
     else:
-        query = query.filter(Policy.company_id.is_(None))
+        query = query.filter(False)  # fail closed: unresolved company sees nothing
 
     return query
 
@@ -63,7 +65,8 @@ def _get_authorized_policy(db: Session, policy_id: uuid.UUID, current_user: User
     caller_company_id = SiteService._resolve_user_company_id(db, current_user)
     policy_company_id = policy.company_id
 
-    if caller_company_id is not None and policy_company_id is not None and policy_company_id != caller_company_id:
+    # Company must match with BOTH sides non-NULL (super_admin handled above).
+    if caller_company_id is None or policy_company_id is None or policy_company_id != caller_company_id:
         raise HTTPException(
             status_code=403,
             detail="Access denied: policy belongs to another company.",
@@ -102,7 +105,20 @@ def _admin_display_name(user: User) -> str:
     ).strip()
 
 
-def _require_policy_owner(policy: Policy, current_user: User) -> None:
+def _require_policy_owner(policy: Policy, current_user: User, db: Optional[Session] = None) -> None:
+    role_low = (getattr(current_user, "role", "") or "").strip().lower()
+    if role_low == "super_admin":
+        return
+    # Company match first: both sides must be non-NULL and equal.
+    if db is not None:
+        user_company_id = SiteService._resolve_user_company_id(db, current_user)
+    else:
+        user_company_id = getattr(current_user, "company_id", None)
+    if user_company_id is None or policy.company_id is None or policy.company_id != user_company_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Only the administrator who uploaded this policy document can access it.",
+        )
     if not _is_admin_user(current_user):
         raise HTTPException(
             status_code=403,
@@ -113,11 +129,72 @@ def _require_policy_owner(policy: Policy, current_user: User) -> None:
             status_code=403,
             detail="Only the administrator who uploaded this policy document can access it.",
         )
-    user_company_id = getattr(current_user, "company_id", None)
-    if user_company_id is not None and policy.company_id is not None and policy.company_id != user_company_id:
+
+
+def _authorize_uploaded_document(db: Session, doc_row, doc_id: str, current_user: User) -> None:
+    """Tenant-check an uploaded `document` row (GET file/content, DELETE).
+
+    Company linkage is resolved via the document's site, a linked policy, or
+    the originating media/inspection. No linkage (or a NULL caller company)
+    denies access for everyone except super_admin.
+    """
+    role_low = (getattr(current_user, "role", "") or "").strip().lower()
+    if role_low == "super_admin":
+        return
+    caller_company_id = SiteService._resolve_user_company_id(db, current_user) or _deps_resolve_user_company_id(
+        db, current_user
+    )
+    target_company_id = None
+
+    def _company_for_site(site_value) -> Optional[uuid.UUID]:
+        if not site_value:
+            return None
+        try:
+            site_uuid = site_value if isinstance(site_value, uuid.UUID) else uuid.UUID(str(site_value))
+        except Exception:
+            return None
+        return db.query(Site.company_id).filter(Site.id == site_uuid).scalar()
+
+    row_company = None
+    try:
+        row_company = doc_row.get("company_id") if hasattr(doc_row, "get") else None
+    except Exception:
+        row_company = None
+    if row_company:
+        try:
+            target_company_id = row_company if isinstance(row_company, uuid.UUID) else uuid.UUID(str(row_company))
+        except Exception:
+            target_company_id = None
+    if target_company_id is None:
+        try:
+            site_value = doc_row.get("site_id") if hasattr(doc_row, "get") else None
+        except Exception:
+            site_value = None
+        target_company_id = _company_for_site(site_value)
+    if target_company_id is None:
+        try:
+            doc_uuid = uuid.UUID(str(doc_id))
+        except Exception:
+            doc_uuid = None
+        if doc_uuid is not None:
+            policy = db.query(Policy).filter(Policy.id == doc_uuid).first()
+            if policy is not None and policy.company_id is not None:
+                target_company_id = policy.company_id
+            if target_company_id is None:
+                media = db.query(Media).filter(Media.id == doc_uuid).first()
+                if media is not None:
+                    target_company_id = _company_for_site(getattr(media, "site_id", None))
+                    if target_company_id is None and media.inspection_id is not None:
+                        insp_site = (
+                            db.query(Inspection.site_id)
+                            .filter(Inspection.id == media.inspection_id)
+                            .scalar()
+                        )
+                        target_company_id = _company_for_site(insp_site)
+    if caller_company_id is None or target_company_id is None or target_company_id != caller_company_id:
         raise HTTPException(
             status_code=403,
-            detail="Only the administrator who uploaded this policy document can access it.",
+            detail="Access denied: document belongs to another company.",
         )
 
 
@@ -205,7 +282,7 @@ def list_policies(
 )
 def get_uploaded_document_file(
     doc_id: str,
-    _viewer: User = Depends(require_pdf_viewer),
+    viewer: User = Depends(require_pdf_viewer),
     db: Session = Depends(get_db),
 ) -> FileResponse:
     from pathlib import Path
@@ -215,7 +292,7 @@ def get_uploaded_document_file(
     row = db.execute(
         text(
             """
-            SELECT doc_id, title, source_file, file_path
+            SELECT doc_id, title, source_file, file_path, site_id
             FROM document
             WHERE doc_id = :doc_id
               AND is_active = true
@@ -227,6 +304,7 @@ def get_uploaded_document_file(
 
     if not row or not row.get("file_path"):
         raise HTTPException(status_code=404, detail="Uploaded document file not found or expired.")
+    _authorize_uploaded_document(db, row, doc_id, viewer)
 
     try:
         full_path = storage_service.get_absolute_path(str(row["file_path"]))
@@ -248,7 +326,7 @@ def get_uploaded_document_file(
 )
 def get_uploaded_document_content(
     doc_id: str,
-    _viewer: User = Depends(require_pdf_viewer),
+    viewer: User = Depends(require_pdf_viewer),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     from sqlalchemy import text
@@ -257,7 +335,7 @@ def get_uploaded_document_content(
     doc = db.execute(
         text(
             """
-            SELECT doc_id, title, source_file, description, created_at
+            SELECT doc_id, title, source_file, description, created_at, site_id
             FROM document
             WHERE doc_id = :doc_id
               AND is_active = true
@@ -268,6 +346,7 @@ def get_uploaded_document_content(
     ).mappings().first()
     if not doc:
         raise HTTPException(status_code=404, detail="Uploaded document not found or expired.")
+    _authorize_uploaded_document(db, doc, doc_id, viewer)
 
     chunks = db.execute(
         text(
@@ -314,12 +393,13 @@ def delete_uploaded_document(
 ) -> Dict[str, Any]:
     from sqlalchemy import text
 
-    exists = db.execute(
-        text("SELECT 1 FROM document WHERE doc_id = :doc_id AND is_active = true"),
+    doc_row = db.execute(
+        text("SELECT doc_id, site_id FROM document WHERE doc_id = :doc_id AND is_active = true"),
         {"doc_id": doc_id},
-    ).first()
-    if not exists:
+    ).mappings().first()
+    if not doc_row:
         raise HTTPException(status_code=404, detail="Uploaded document not found.")
+    _authorize_uploaded_document(db, doc_row, doc_id, admin_user)
     db.execute(
         text("UPDATE document_chunks SET is_active = false WHERE doc_id = :doc_id"),
         {"doc_id": doc_id},
@@ -349,7 +429,7 @@ def get_policy(
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     policy = _get_authorized_policy(db, policy_id, current_user)
-    _require_policy_owner(policy, current_user)
+    _require_policy_owner(policy, current_user, db)
 
     chunks_count = db.query(func.count(PolicyChunk.id)).filter(PolicyChunk.policy_id == policy_id).scalar() or 0
 
@@ -380,7 +460,7 @@ def get_policy_document_content(
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     policy = _get_authorized_policy(db, policy_id, viewer)
-    _require_policy_owner(policy, viewer)
+    _require_policy_owner(policy, viewer, db)
 
     chunks = (
         db.query(PolicyChunk)
@@ -425,7 +505,7 @@ def get_policy_chunks(
     db: Session = Depends(get_db),
 ) -> List[Dict[str, Any]]:
     policy = _get_authorized_policy(db, policy_id, current_user)
-    _require_policy_owner(policy, current_user)
+    _require_policy_owner(policy, current_user, db)
     chunks = (
         db.query(PolicyChunk)
         .filter(PolicyChunk.policy_id == policy_id)
@@ -569,11 +649,10 @@ def get_policy_file(
     db: Session = Depends(get_db),
 ) -> FileResponse:
     policy = _get_authorized_policy(db, policy_id, current_user)
+    # Same owner/company authorization as the detail endpoint, for ALL callers.
+    _require_policy_owner(policy, current_user, db)
     if not policy.file_path:
         raise HTTPException(status_code=404, detail="Policy file not found.")
-
-    if policy.admin_name is not None and _is_admin_user(current_user):
-        _require_policy_owner(policy, current_user)
     storage_root = Path(get_settings().MEDIA_STORAGE_PATH).resolve()
     full_path = (storage_root / policy.file_path).resolve()
     if not full_path.is_relative_to(storage_root):
@@ -600,7 +679,7 @@ def delete_policy(
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     policy = _get_authorized_policy(db, policy_id, admin_user)
-    _require_policy_owner(policy, admin_user)
+    _require_policy_owner(policy, admin_user, db)
 
     policy_title = policy.title
     policy_src = policy.source_file

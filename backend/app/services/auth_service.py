@@ -126,7 +126,7 @@ class AuthService:
         if (user.role or "").lower() == "super_admin":
             log_flow_step("ISSUE", f"Login rejected on standard portal for super_admin '{email}'", level="warning")
             raise UnauthorizedError(
-                message="Use the Platform Super Admin portal to sign in with this account.",
+                message="Invalid email or password",
                 detail={"field": "credentials"},
             )
 
@@ -134,7 +134,7 @@ class AuthService:
             logger.warning(f"Failed login attempt: inactive user '{email}'")
             log_flow_step("ISSUE", f"Login failed for '{email}': account inactive", level="warning")
             raise UnauthorizedError(
-                message="User account is inactive.",
+                message="Invalid email or password",
                 detail={"field": "credentials"},
             )
 

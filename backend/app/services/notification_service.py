@@ -87,6 +87,12 @@ class NotificationService:
         *,
         site_id: Optional[uuid.UUID] = None,
     ) -> List[User]:
+        # Fail closed: without a site there is no company anchor to scope
+        # recipients to, so nobody is auto-included by role (callers'
+        # explicit owner/actor recipients still apply where coded).
+        if site_id is None:
+            return []
+
         role_set = {r.strip().lower() for r in roles if r}
         users = (
             db.query(User)
@@ -97,41 +103,28 @@ class NotificationService:
         if not matching:
             return []
 
-        if site_id is not None:
-            site = db.query(Site).filter(Site.id == site_id).first()
-            sup_norm = (
-                " ".join((site.supervisor_name or "").strip().lower().split())
-                if site is not None
-                else ""
-            )
-            scoped = [
-                u
-                for u in matching
-                if getattr(u, "site_id", None) == site_id
-                or (site is not None and site.user_id == u.id)
-                or (
-                    sup_norm
-                    and " ".join((getattr(u, "supervision", None) or "").strip().lower().split()) == sup_norm
-                    and (
-                        site is None
-                        or site.company_id is None
-                        or u.company_id is None
-                        or u.company_id == site.company_id
-                    )
-                )
-                or (
-                    (u.role or "").strip().lower() in ("admin", "manager", "supervisor", "reviewer")
-                    and (
-                        site is None
-                        or site.company_id is None
-                        or u.company_id is None
-                        or u.company_id == site.company_id
-                    )
-                )
-            ]
-            if scoped:
-                return scoped
-        return matching
+        site = db.query(Site).filter(Site.id == site_id).first()
+        if site is None:
+            return []
+
+        scoped: List[User] = []
+        for u in matching:
+            # Directly site-assigned users are always included, regardless
+            # of company (these are direct assignments, not role broadcasts).
+            if getattr(u, "site_id", None) == site_id or site.user_id == u.id:
+                scoped.append(u)
+                continue
+            # Company branch: only same-company privileged/reviewer roles.
+            # NULL-company users are NOT auto-included here, and a
+            # NULL-company site has no company scope to match against.
+            if (
+                (u.role or "").strip().lower() in ("admin", "manager", "supervisor", "reviewer")
+                and site.company_id is not None
+                and getattr(u, "company_id", None) is not None
+                and u.company_id == site.company_id
+            ):
+                scoped.append(u)
+        return scoped
 
     @classmethod
     def emit_notification(

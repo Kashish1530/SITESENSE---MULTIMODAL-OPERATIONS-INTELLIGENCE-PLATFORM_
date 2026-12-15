@@ -30,7 +30,6 @@ import ReviewQueue from '../../src/components/inspections/ReviewQueue'
 import ReportViewer from '../../src/components/reports/ReportViewer'
 import SitesZonesPage from '../../src/components/zones/SitesZonesPage'
 import ChatPage from '../../src/components/chat/ChatPage'
-import AdminAuditLogs from '../../src/components/admin/AdminAuditLogs'
 import AdminSettings from '../../src/components/admin/AdminSettings'
 import HelpSupportPage from '../../src/components/common/HelpSupportPage'
 import AgentTraceViewer from '../../src/components/agents/AgentTraceViewer'
@@ -174,10 +173,6 @@ const MAIN_SCREENS: Array<{ name: string; renderScreen: () => React.ReactNode }>
     {
         name: 'ChatPage',
         renderScreen: () => <ChatPage currentUser={admin} />,
-    },
-    {
-        name: 'AdminAuditLogs',
-        renderScreen: () => <AdminAuditLogs />,
     },
     {
         name: 'AdminSettings',
@@ -325,7 +320,7 @@ describe('Feature 6.10: Loading, empty and error states across every main screen
         )
         expect(container.querySelector('[data-screen-state="no_results"]')).not.toBeNull()
 
-        fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Clear search' }))
         expect(screen.getByText('Warehouse PPE Standard')).toBeInTheDocument()
     })
 

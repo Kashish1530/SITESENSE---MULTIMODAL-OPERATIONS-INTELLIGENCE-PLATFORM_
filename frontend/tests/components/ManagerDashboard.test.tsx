@@ -60,6 +60,51 @@ describe('ManagerDashboard', () => {
         expect(onNavigate).toHaveBeenCalledWith('Inspections')
     })
 
+    it('renders Recent Inspections and Team Tasks as stacked cards on mobile only (tables preserved on desktop)', () => {
+        const onNavigate = vi.fn()
+
+        const { container } = render(
+            <ManagerDashboard
+                currentUser={managerUser}
+                users={DEMO_USERS}
+                inspections={INSPECTIONS}
+                findings={INSPECTION_FINDINGS}
+                correctiveActions={CORRECTIVE_ACTIONS}
+                onNavigate={onNavigate}
+            />,
+        )
+
+        const tables = Array.from(container.querySelectorAll('table'))
+        const recentTable = tables.find(t => t.className.includes('min-w-[540px]'))!
+        const tasksTable = tables.find(t => t.className.includes('min-w-[570px]'))!
+        expect(recentTable).toBeTruthy()
+        expect(tasksTable).toBeTruthy()
+
+        for (const [table, expectedLabels] of [
+            [recentTable, ['Inspection ID', 'Site', 'Date', 'Compliance', 'Status']],
+            [tasksTable, ['Task', 'Assignee', 'Due', 'Status']],
+        ] as const) {
+            expect(table.className).toContain('max-lg:block')
+            expect(table.className).toContain('max-lg:min-w-0')
+            expect(table.querySelector('thead')!.className).toContain('max-lg:hidden')
+            expect(table.querySelector('tbody')!.className).toContain('max-lg:space-y-3')
+
+            const row = table.querySelector('tbody tr')!
+            expect(row.className).toContain('max-lg:rounded-xl')
+            expect(row.className).toContain('max-lg:border')
+            const labels = Array.from(row.querySelectorAll('td[data-label]')).map(td => td.getAttribute('data-label'))
+            expect(labels).toEqual(expectedLabels)
+            row.querySelectorAll('td[data-label]').forEach(td => {
+                expect(td.className).toContain('max-lg:block')
+                expect(td.className).toContain('max-lg:before:content-[attr(data-label)]')
+            })
+        }
+
+        // Recent inspection cards keep the whole-row navigation behavior.
+        fireEvent.click(recentTable.querySelector('tbody tr')!)
+        expect(onNavigate).toHaveBeenCalledWith('Inspections')
+    })
+
     it('opens Approve Tickets and Site Performance modals from Quick Actions', () => {
         const onNavigate = vi.fn()
 

@@ -2,7 +2,7 @@ from typing import Generator, List, Optional
 import uuid
 from fastapi import Depends, Header, Query, Request
 from fastapi.security import OAuth2PasswordBearer
-from sqlalchemy import func, or_
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from app.config.settings import get_settings
 from app.core.exceptions import ForbiddenError, UnauthorizedError
@@ -112,34 +112,16 @@ require_reviewer = RoleChecker(["admin", "reviewer", "supervisor"])
 require_field = RoleChecker(["admin", "manager", "field", "reviewer", "supervisor", "employee"])
 
 
-def _normalized_person_name(value: Optional[str]) -> str:
-    return " ".join((value or "").strip().lower().split())
-
-
 def get_user_assigned_sites(db: Session, user: User) -> List[Site]:
-    """Resolve active sites assigned to a user via User.site_id, Site.user_id, or supervision/supervisor_name."""
+    """Resolve active sites directly assigned via User.site_id or Site.user_id.
+
+    Name-string matching (user.name / user.supervision vs Site.supervisor_name)
+    is intentionally NOT used: display names are not a safe identity proof.
+    """
     conditions = [Site.user_id == user.id]
     direct_site_id = getattr(user, "site_id", None)
     if direct_site_id is not None:
         conditions.append(Site.id == direct_site_id)
-
-    user_name_norm = _normalized_person_name(getattr(user, "name", None))
-    supervision_norm = _normalized_person_name(getattr(user, "supervision", None))
-    user_company_id = getattr(user, "company_id", None)
-    user_role = (getattr(user, "role", None) or "").strip().lower()
-
-    name_matches = []
-    if user_name_norm:
-        name_matches.append(func.lower(func.trim(Site.supervisor_name)) == user_name_norm)
-    if supervision_norm and direct_site_id is None and user_role not in ("admin", "super_admin"):
-        name_matches.append(func.lower(func.trim(Site.supervisor_name)) == supervision_norm)
-
-    if name_matches:
-        sup_expr = or_(*name_matches)
-        if user_company_id is not None:
-            conditions.append((Site.company_id == user_company_id) & sup_expr)
-        else:
-            conditions.append(Site.company_id.is_(None) & sup_expr)
 
     rows = (
         db.query(Site)
@@ -173,16 +155,6 @@ def _resolve_user_company_id(db: Session, user: User) -> Optional[uuid.UUID]:
     if owned_comp is not None:
         return owned_comp
 
-    sup_name = (getattr(user, "supervision", None) or "").strip()
-    if sup_name:
-        sup_comp = (
-            db.query(Site.company_id)
-            .filter(func.lower(Site.supervisor_name) == sup_name.lower(), Site.company_id.is_not(None))
-            .scalar()
-        )
-        if sup_comp is not None:
-            return sup_comp
-
     return None
 
 
@@ -201,12 +173,9 @@ def get_accessible_site_ids(db: Session, user: User) -> Optional[List[uuid.UUID]
                 .filter(Site.active.is_(True), Site.company_id == user_company_id)
                 .all()
             ]
-        return [
-            row[0]
-            for row in db.query(Site.id)
-            .filter(Site.active.is_(True), Site.company_id.is_(None))
-            .all()
-        ]
+        # Fail closed: a privileged user with no resolvable company gets no
+        # sites at all (never the global NULL-company site pool).
+        return []
 
     return [site.id for site in get_user_assigned_sites(db, user)]
 
@@ -214,10 +183,10 @@ def get_accessible_site_ids(db: Session, user: User) -> Optional[List[uuid.UUID]
 def verify_site_access(site_id: uuid.UUID, user: User, db: Session) -> bool:
     """Verify that user is authorized to view or modify resources for a given site.
     Super admins (`super_admin` role) have global access. Admins, managers, and
-    supervisors have access only within their own company (and never to
-    company-owned sites when the caller has no company); other users are
-    verified via direct site assignment (`users.site_id`), `sites.user_id`, or
-    `users.supervision` matching `sites.supervisor_name`.
+    supervisors have access only within their own company; a privileged user
+    with no resolvable company is denied for every site (including
+    NULL-company sites). Other users are verified via direct site assignment
+    (`users.site_id` or `sites.user_id`).
     """
     user_role = (user.role or "").lower()
     if user_role == "super_admin":
@@ -225,19 +194,17 @@ def verify_site_access(site_id: uuid.UUID, user: User, db: Session) -> bool:
 
     if user_role in ("admin", "manager", "supervisor"):
         user_company_id = _resolve_user_company_id(db, user)
+        if user_company_id is None:
+            raise ForbiddenError(
+                message="Access denied: user has no company scope.",
+                detail={"site_id": str(site_id), "user_id": str(user.id)},
+            )
         site_company_id = (
             db.query(Site.company_id).filter(Site.id == site_id).scalar()
         )
-        if user_company_id is not None:
-            if site_company_id != user_company_id:
-                raise ForbiddenError(
-                    message="Access denied: site belongs to another company.",
-                    detail={"site_id": str(site_id), "user_id": str(user.id)},
-                )
-            return True
-        if site_company_id is not None:
+        if site_company_id != user_company_id:
             raise ForbiddenError(
-                message="Access denied: site belongs to a company outside your scope.",
+                message="Access denied: site belongs to another company.",
                 detail={"site_id": str(site_id), "user_id": str(user.id)},
             )
         return True

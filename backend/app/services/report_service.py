@@ -5,9 +5,9 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 import uuid
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
-from app.api.deps import get_accessible_site_ids, verify_site_access
+from app.api.deps import _resolve_user_company_id, get_accessible_site_ids, verify_site_access
 from app.config.settings import get_settings
 from app.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
 from app.models.agent_review import Ticket
@@ -833,18 +833,28 @@ class ReportService:
             return
 
         role = (current_user.role or "").strip().lower()
-        if role not in ("admin", "manager", "supervisor", "super_admin"):
+        if role == "super_admin":
+            return
+        # Creator always retains access to their own period report.
+        if report.generated_by is not None and report.generated_by == current_user.id:
+            return
+        if role not in ("admin", "manager", "supervisor"):
             raise ForbiddenError(
                 message="Access denied: you are not authorized to access this compliance report.",
                 detail={"report_id": str(report.id), "user_role": current_user.role},
             )
-        if role != "super_admin" and report.generated_by is not None:
-            creator = db.query(User).filter(User.id == report.generated_by).first()
-            if creator and creator.company_id != current_user.company_id:
-                raise ForbiddenError(
-                    message="Access denied: report belongs to another company.",
-                    detail={"report_id": str(report.id)},
-                )
+        creator = (
+            db.query(User).filter(User.id == report.generated_by).first()
+            if report.generated_by is not None
+            else None
+        )
+        caller_company = _resolve_user_company_id(db, current_user)
+        creator_company = _resolve_user_company_id(db, creator) if creator is not None else None
+        if caller_company is None or creator_company is None or creator_company != caller_company:
+            raise ForbiddenError(
+                message="Access denied: report belongs to another company.",
+                detail={"report_id": str(report.id)},
+            )
 
     @classmethod
     def list_reports(
@@ -860,20 +870,42 @@ class ReportService:
         """List generated reports scoped to permitted sites for non-privileged users."""
         query = db.query(Report)
         joined_insp = False
-        if current_user is not None and (current_user.role or "").lower() not in ("admin", "manager", "supervisor"):
+        if current_user is not None and (current_user.role or "").lower() != "super_admin":
+            role = (current_user.role or "").lower()
             member_site_ids = get_accessible_site_ids(db, current_user) or []
+            caller_company = None
+            if role in ("admin", "manager", "supervisor"):
+                caller_company = _resolve_user_company_id(db, current_user)
+                if caller_company is None:
+                    member_site_ids = []
             query = query.outerjoin(Inspection, Report.inspection_id == Inspection.id)
             joined_insp = True
-            from sqlalchemy import func
-
-            query = query.filter(
-                or_(
-                    Report.site_id.in_(member_site_ids),
-                    Inspection.site_id.in_(member_site_ids),
-                )
-                if member_site_ids
-                else False
+            conditions = []
+            if member_site_ids:
+                conditions.append(Report.site_id.in_(member_site_ids))
+                conditions.append(Inspection.site_id.in_(member_site_ids))
+            # Period reports carry no site/inspection: scope by creator company
+            # (both sides non-NULL) or by creator ownership.
+            period_cond = and_(
+                Report.site_id.is_(None),
+                Report.inspection_id.is_(None),
+                Report.generated_by == current_user.id,
             )
+            conditions.append(period_cond)
+            if caller_company is not None:
+                same_company_creator_ids = [
+                    row[0]
+                    for row in db.query(User.id).filter(User.company_id == caller_company).all()
+                ]
+                if same_company_creator_ids:
+                    conditions.append(
+                        and_(
+                            Report.site_id.is_(None),
+                            Report.inspection_id.is_(None),
+                            Report.generated_by.in_(same_company_creator_ids),
+                        )
+                    )
+            query = query.filter(or_(*conditions) if conditions else False)
         if site_id:
             if not joined_insp:
                 query = query.outerjoin(Inspection, Report.inspection_id == Inspection.id)
@@ -915,8 +947,11 @@ class ReportService:
         from genai.summarisation.cross_site_summary import summarize_inspection_records
 
         insp_q = db.query(Inspection, Site.name).join(Site, Inspection.site_id == Site.id)
-        if current_user is not None and (current_user.role or "").lower() not in ("admin", "manager", "supervisor"):
+        if current_user is not None and (current_user.role or "").lower() != "super_admin":
+            role = (current_user.role or "").lower()
             member_site_ids = get_accessible_site_ids(db, current_user) or []
+            if role in ("admin", "manager", "supervisor") and _resolve_user_company_id(db, current_user) is None:
+                member_site_ids = []
             insp_q = insp_q.filter(Inspection.site_id.in_(member_site_ids) if member_site_ids else False)
 
         insp_rows = insp_q.order_by(Inspection.created_at.desc()).limit(limit_inspections).all()

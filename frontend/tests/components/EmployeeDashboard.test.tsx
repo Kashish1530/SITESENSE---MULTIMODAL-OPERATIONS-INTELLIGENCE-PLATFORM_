@@ -224,6 +224,44 @@ describe('Field Supervisor Dashboard (EmployeeDashboard)', () => {
         sessionStorage.removeItem('sitesense_access_token')
     })
 
+    it('renders Recent Inspections as stacked cards on mobile only (table preserved on desktop)', () => {
+        const { container } = render(
+            <EmployeeDashboard
+                currentUser={fieldSupervisor}
+                inspections={INSPECTIONS}
+                onNavigate={vi.fn()}
+            />,
+        )
+
+        // Same single DOM serves both layouts: table restyles into cards below lg.
+        const table = container.querySelector('table')!
+        expect(table.className).toContain('min-w-[560px]')
+        expect(table.className).toContain('max-lg:block')
+        expect(table.className).toContain('max-lg:min-w-0')
+        expect(table.querySelector('thead')!.className).toContain('max-lg:hidden')
+        expect(table.querySelector('tbody')!.className).toContain('max-lg:space-y-3')
+
+        const row = table.querySelector('tbody tr')!
+        expect(row.className).toContain('max-lg:block')
+        expect(row.className).toContain('max-lg:rounded-xl')
+        expect(row.className).toContain('max-lg:border')
+
+        const labels = Array.from(row.querySelectorAll('td[data-label]')).map(
+            td => td.getAttribute('data-label'),
+        )
+        expect(labels).toEqual(['Inspection ID', 'Site', 'Uploaded On', 'Status'])
+        row.querySelectorAll('td[data-label]').forEach(td => {
+            expect(td.className).toContain('max-lg:block')
+            expect(td.className).toContain('max-lg:before:content-[attr(data-label)]')
+        })
+
+        // Touch-friendly View action inside the mobile card; still opens the modal.
+        const viewButton = within(row as HTMLElement).getByRole('button', { name: 'View' })
+        expect(viewButton.className).toContain('max-lg:py-2')
+        fireEvent.click(viewButton)
+        expect(screen.getByRole('dialog', { name: 'Inspection details' })).toBeInTheDocument()
+    })
+
     it('opens inspection details modal when View is clicked', () => {
         const onNavigate = vi.fn()
 

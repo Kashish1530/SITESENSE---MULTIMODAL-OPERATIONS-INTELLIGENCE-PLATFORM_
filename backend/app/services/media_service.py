@@ -9,7 +9,7 @@ from fastapi import UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
-from app.api.deps import get_accessible_site_ids, verify_site_access
+from app.api.deps import _resolve_user_company_id, get_accessible_site_ids, verify_site_access
 from app.config.settings import get_settings
 from app.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
 from app.models.inspections_media import Inspection, Job, Media
@@ -563,12 +563,13 @@ class MediaService:
             return target_site_id
         if media.uploaded_by == current_user.id:
             return None
-        if (current_user.role or "").lower() not in ("admin", "manager", "supervisor", "super_admin"):
-            raise ForbiddenError(
-                message="Access denied: you are not authorized to access this media record.",
-                detail={"media_id": str(media.id), "user_id": str(current_user.id)},
-            )
-        return None
+        if (current_user.role or "").lower() == "super_admin":
+            return None
+        # Orphan media (no resolvable site) is owner-only, plus super_admin.
+        raise ForbiddenError(
+            message="Access denied: you are not authorized to access this media record.",
+            detail={"media_id": str(media.id), "user_id": str(current_user.id)},
+        )
 
     @classmethod
     def get_media(
@@ -700,24 +701,27 @@ class MediaService:
             Media.is_active.is_(True), or_(Inspection.id.is_(None), Inspection.is_active.is_(True))
         )
 
+        user_role = (current_user.role or "").lower()
         if site_id is not None:
             verify_site_access(site_id, current_user, db)
             query = query.filter(or_(Media.site_id == site_id, Inspection.site_id == site_id))
-        else:
-            user_role = (current_user.role or "").lower()
-            if user_role not in ("admin", "manager", "supervisor", "super_admin"):
-                allowed_site_ids = get_accessible_site_ids(db, current_user) or []
-                own_chat_media = (Media.source == "chat_messages") & (Media.uploaded_by == current_user.id)
-                if not allowed_site_ids:
-                    query = query.filter(own_chat_media)
-                else:
-                    query = query.filter(
-                        or_(
-                            Media.site_id.in_(allowed_site_ids),
-                            Inspection.site_id.in_(allowed_site_ids),
-                            own_chat_media,
-                        )
+        elif user_role != "super_admin":
+            # Scope every non-super_admin role (incl. admin/manager/supervisor)
+            # to caller-accessible sites; unresolved privileged company fails closed.
+            allowed_site_ids = get_accessible_site_ids(db, current_user) or []
+            if user_role in ("admin", "manager", "supervisor") and _resolve_user_company_id(db, current_user) is None:
+                allowed_site_ids = []
+            own_chat_media = (Media.source == "chat_messages") & (Media.uploaded_by == current_user.id)
+            if not allowed_site_ids:
+                query = query.filter(own_chat_media)
+            else:
+                query = query.filter(
+                    or_(
+                        Media.site_id.in_(allowed_site_ids),
+                        Inspection.site_id.in_(allowed_site_ids),
+                        own_chat_media,
                     )
+                )
 
         if inspection_id is not None:
             query = query.filter(Media.inspection_id == inspection_id)
@@ -759,10 +763,14 @@ class MediaService:
             )
 
         user_role = (current_user.role or "").lower()
+        # Always enforce site/owner access (incl. orphan media, which is
+        # owner-or-super_admin only) — no blanket privileged cross-company delete.
+        cls.verify_media_access(db, media, current_user)
+
         is_document = (media.type or "").lower() == "doc" or str(media.filename or "").lower().endswith(
             (".pdf", ".txt", ".md", ".csv", ".json")
         )
-        if is_document and user_role != "admin":
+        if is_document and user_role not in ("admin", "super_admin"):
             raise ForbiddenError(
                 message="Only Administrators can delete uploaded documents and their indexed chunks.",
                 detail={"user_role": current_user.role, "media_id": str(media_id)},
@@ -770,8 +778,8 @@ class MediaService:
 
         inspection = db.query(Inspection).filter(Inspection.id == media.inspection_id).first()
         if inspection:
-            is_owner = inspection.user_id == current_user.id
-            if user_role not in ("admin", "manager") and not is_owner:
+            is_owner = inspection.user_id == current_user.id or media.uploaded_by == current_user.id
+            if user_role not in ("admin", "manager", "super_admin") and not is_owner:
                 raise ForbiddenError(
                     message="Only managers, admins, or the inspection author can delete media.",
                     detail={"user_role": current_user.role, "media_id": str(media_id)},

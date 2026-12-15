@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-    Activity,
     BookOpen,
     Camera,
     Check,
@@ -43,7 +42,6 @@ import {
     type ChatMessageDto,
     type ChatSessionSummary,
 } from '../../api/client'
-import AgentTracePanel from './AgentTracePanel'
 import type {
     AttachmentType,
     ChatAttachment,
@@ -749,10 +747,8 @@ function HistoryAttachmentMedia({
 
 function ChatPage({
     currentUser,
-    onOpenAgentTrace,
 }: {
     currentUser?: DemoUser
-    onOpenAgentTrace?: (runId?: string) => void
 }) {
     const canOpenCitedPdf = ['admin', 'super_admin', 'supervisor'].includes(
         (currentUser?.role || '').toLowerCase()
@@ -1850,17 +1846,6 @@ function ChatPage({
                             </div>
                         </div>
 
-                        <div className="flex items-center gap-2">
-                            <button
-                                type="button"
-                                onClick={() => onOpenAgentTrace?.()}
-                                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-600 transition hover:bg-[#F0F4F9]"
-                            >
-                                <Activity size={13} />
-                                Agent Trace
-                            </button>
-
-                        </div>
                     </div>
 
                     <div className="flex-1 overflow-y-auto px-6 py-4">
@@ -2153,31 +2138,6 @@ function ChatPage({
                                                     {citationAccessNotice}
                                                 </p>
                                             )}
-                                        </div>
-                                    )}
-
-                                    {message.role === 'assistant' &&
-                                        !message.isStreamingMessage &&
-                                        Boolean(message.content) && (
-                                            <AgentTracePanel
-                                                message={message}
-                                                onOpenAgentTrace={onOpenAgentTrace}
-                                            />
-                                        )}
-
-                                    {message.role === 'assistant' && message.auditRunId && (
-                                        <div className="mt-2 flex flex-wrap items-center gap-2">
-                                            <button
-                                                type="button"
-                                                onClick={() => onOpenAgentTrace?.(message.auditRunId)}
-                                                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
-                                            >
-                                                <Activity size={12} />
-                                                Agent Trace
-                                                {message.route ? ` · ${message.route}` : ''}
-                                                {message.totalTokens ? ` · ${message.totalTokens} tok` : ''}
-                                                {message.latencyMs ? ` · ${Math.round(message.latencyMs)}ms` : ''}
-                                            </button>
                                         </div>
                                     )}
 

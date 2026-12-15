@@ -15,7 +15,7 @@ from app.db.session import SessionLocal
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Extraction, Finding, Rule
 from app.models.system import Notification
-from app.models.users_sites import Site, User
+from app.models.users_sites import Company, Site, User
 from app.services.notification_service import NotificationService
 
 
@@ -201,12 +201,19 @@ def test_agent_proposed_ticket_triggers_approval_required_notification(client, m
 
     db = SessionLocal()
     try:
-        site = Site(name="Ticket Notify Site", type="warehouse", location="Bay 5")
+        company = Company(
+            name=f"Ticket Notify Co {uuid.uuid4().hex[:8]}",
+            code=f"TNC{uuid.uuid4().hex[:6].upper()}",
+        )
+        db.add(company)
+        db.flush()
+        site = Site(name="Ticket Notify Site", type="warehouse", location="Bay 5", company_id=company.id)
         mgr = User(
             email=f"mgr_tck_n_{uuid.uuid4().hex[:6]}@sitesense.io",
             hashed_password=hash_password("SiteSense@2026"),
             full_name="Approval Manager",
             role="manager",
+            company_id=company.id,
         )
         rule = Rule(
             name="Blocked Exit",

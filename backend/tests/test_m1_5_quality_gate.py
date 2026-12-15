@@ -6,19 +6,25 @@ import numpy as np
 
 from app.core.security import create_access_token, hash_password
 from app.db.session import SessionLocal
-from app.models import Finding, Inspection, Site, User
+from app.models import Company, Finding, Inspection, Site, User
 from app.workers import image_tasks
 
 
 def _setup_site_and_inspection():
     with SessionLocal() as db:
         suffix = uuid.uuid4().hex[:6]
+        company = Company(
+            id=uuid.uuid4(),
+            name=f"M15 Co {suffix}",
+            code=f"M15{suffix.upper()}",
+        )
         admin = User(
             id=uuid.uuid4(),
             name="M15 Admin",
             email=f"m15_admin_{suffix}@sitesense.io",
             role="admin",
             password_hash=hash_password("SiteSense@2026"),
+            company_id=company.id,
         )
         site = Site(
             id=uuid.uuid4(),
@@ -26,7 +32,10 @@ def _setup_site_and_inspection():
             type="warehouse",
             location="Dock 4",
             active=True,
+            company_id=company.id,
         )
+        db.add(company)
+        db.flush()
         db.add_all([admin, site])
         db.flush()
         insp = Inspection(site_id=site.id, user_id=admin.id, status="pending", summary="M1.5 Quality Gate Audit")

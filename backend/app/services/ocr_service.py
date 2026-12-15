@@ -251,7 +251,7 @@ class OCRService:
             "media_id": str(media.id),
             "inspection_id": str(media.inspection_id),
             "site_id": resolved_site_id,
-            "media_metadata": media_provenance,
+            "media_metadata": existing_meta,
             "json_path": rel_json_path,
             "full_text": raw_full_text,
             "translated_text": translated_text,

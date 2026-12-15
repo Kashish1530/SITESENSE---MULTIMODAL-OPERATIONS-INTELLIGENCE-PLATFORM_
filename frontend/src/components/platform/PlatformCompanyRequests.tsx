@@ -671,6 +671,12 @@ export default function PlatformCompanyRequests({
     )
   }
 
+  // Requests table on desktop; the same rows restyle into stacked cards
+  // below lg (mobile: no horizontal scrolling, all fields visible in the
+  // card, labelled via data-label).
+  const mobileLabel =
+    'max-lg:before:block max-lg:before:text-[11px] max-lg:before:font-semibold max-lg:before:uppercase max-lg:before:tracking-wide max-lg:before:text-slate-400 max-lg:before:content-[attr(data-label)]'
+
   return (
     <div className="space-y-6">
       <section className="flex flex-wrap items-end justify-between gap-4">
@@ -723,9 +729,9 @@ export default function PlatformCompanyRequests({
             <p className="mt-1 text-sm text-slate-500">Try another search or status filter.</p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[780px] text-left text-sm">
-              <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+          <div className="overflow-x-auto max-lg:overflow-x-visible">
+            <table className="w-full min-w-[780px] text-left text-sm max-lg:block max-lg:min-w-0">
+              <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500 max-lg:hidden">
                 <tr>
                   <th scope="col" className="px-4 py-3">Company</th>
                   <th scope="col" className="px-4 py-3">Type</th>
@@ -736,10 +742,10 @@ export default function PlatformCompanyRequests({
                   <th scope="col" className="px-4 py-3">Details</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-100 max-lg:block max-lg:space-y-3 max-lg:p-4 max-lg:divide-y-0">
                 {visibleRequests.map(request => (
-                  <tr key={request.id}>
-                    <td className="px-4 py-4">
+                  <tr key={request.id} className="max-lg:block max-lg:rounded-xl max-lg:border max-lg:border-slate-200 max-lg:bg-slate-50/60 max-lg:p-4 max-lg:shadow-xs">
+                    <td data-label="Company" className={`px-4 py-4 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                       <span className="font-semibold text-slate-900">{request.companyName}</span>
                       {getCompanyRequestType(request) === 'subscription' && (
                         <span className="block text-xs font-normal text-slate-500">
@@ -747,16 +753,16 @@ export default function PlatformCompanyRequests({
                         </span>
                       )}
                     </td>
-                    <td className="px-4 py-4">
+                    <td data-label="Type" className={`px-4 py-4 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                       <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${getCompanyRequestType(request) === 'subscription' ? 'bg-violet-50 text-violet-700' : 'bg-slate-100 text-slate-600'}`}>
                         {getCompanyRequestType(request) === 'subscription' ? 'Subscription Request' : 'Company Registration'}
                       </span>
                     </td>
-                    <td className="px-4 py-4 text-slate-700">{request.requesterName}</td>
-                    <td className="px-4 py-4 text-slate-600">{request.contactEmail}</td>
-                    <td className="px-4 py-4 text-slate-600">{formatPlatformDate(request.submittedAt, dateFormat)}</td>
-                    <td className="px-4 py-4"><StatusBadge status={request.status} /></td>
-                    <td className="px-4 py-4"><button type="button" aria-label={`View request from ${request.companyName}`} onClick={() => { setSelectedId(request.id); setMessageAction(null) }} className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50"><Eye size={16} /> View</button></td>
+                    <td data-label="Requester" className={`px-4 py-4 text-slate-700 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>{request.requesterName}</td>
+                    <td data-label="Contact Email" className={`px-4 py-4 text-slate-600 max-lg:block max-lg:px-0 max-lg:py-1 max-lg:break-all ${mobileLabel}`}>{request.contactEmail}</td>
+                    <td data-label="Submitted" className={`px-4 py-4 text-slate-600 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>{formatPlatformDate(request.submittedAt, dateFormat)}</td>
+                    <td data-label="Status" className={`px-4 py-4 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}><StatusBadge status={request.status} /></td>
+                    <td className="px-4 py-4 max-lg:block max-lg:px-0 max-lg:pt-2"><button type="button" aria-label={`View request from ${request.companyName}`} onClick={() => { setSelectedId(request.id); setMessageAction(null) }} className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50"><Eye size={16} /> View</button></td>
                   </tr>
                 ))}
               </tbody>

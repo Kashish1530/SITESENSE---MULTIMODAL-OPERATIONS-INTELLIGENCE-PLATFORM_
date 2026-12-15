@@ -108,6 +108,7 @@ def soft_delete_client():
             status="active",
             is_active=True,
             company_id=company.id,
+            admin_name="Site Admin",
         )
         db.add(policy)
         db.flush()

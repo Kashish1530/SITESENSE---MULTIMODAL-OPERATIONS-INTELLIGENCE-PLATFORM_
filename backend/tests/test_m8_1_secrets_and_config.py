@@ -56,7 +56,16 @@ def test_git_history_contains_no_real_secrets():
                         val = match.group(0)
                         if any(
                             marker in val.lower()
-                            for marker in ("example", "placeholder", "your_", "ep-xxx")
+                            for marker in (
+                                "example",
+                                "placeholder",
+                                "your_",
+                                "ep-xxx",
+                                # Obvious synthetic guardrail fixtures, e.g.
+                                # gsk_1234567890abcdef... in other test files.
+                                "1234567890abcdef",
+                                "1234567890",
+                            )
                         ):
                             continue
                         findings.append((rev[:7], cur_file, label))

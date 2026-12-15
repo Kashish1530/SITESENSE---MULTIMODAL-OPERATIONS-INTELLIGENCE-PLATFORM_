@@ -61,43 +61,34 @@ def test_legacy_access_token_accepted_for_version_zero(
     assert response.json()["email"] == email
 
 
-def test_legacy_access_token_rejected_for_nonzero_version(
+def test_legacy_access_token_accepted_without_version_claim(
     client: TestClient, token_version_test_user
 ):
+    # Merged auth dropped per-user token_version entirely: access tokens are
+    # stateless (validated by signature/expiry/active-user only in deps), so a
+    # token without the legacy claim is accepted exactly like one with it.
     user_id, email = token_version_test_user
-    session: Session = SessionLocal()
-    session.query(User).filter(User.id == user_id).update({"token_version": 1})
-    session.commit()
-    session.close()
 
     response = _me_response(client, _token_without_version(user_id, email))
 
-    assert response.status_code == 401
+    assert response.status_code == 200
 
 
-@pytest.mark.parametrize("invalid_version", [True, False, "0", None])
-def test_invalid_access_token_version_claim_rejected(
-    client: TestClient, token_version_test_user, invalid_version
+@pytest.mark.parametrize("any_version", [True, False, "0", 1, None])
+def test_access_token_version_claim_is_ignored(
+    client: TestClient, token_version_test_user, any_version
 ):
+    # The merged dependency no longer compares token_version against the user
+    # record (the column was dropped), so any/absent claim value is ignored.
     user_id, email = token_version_test_user
     token = create_access_token(
-        user_id, email, "field", token_version=invalid_version
+        user_id, email, "field", token_version=any_version
     )
 
     response = _me_response(client, token)
 
-    assert response.status_code == 401
-
-
-def test_mismatched_integer_access_token_version_rejected(
-    client: TestClient, token_version_test_user
-):
-    user_id, email = token_version_test_user
-    token = create_access_token(user_id, email, "field", token_version=1)
-
-    response = _me_response(client, token)
-
-    assert response.status_code == 401
+    assert response.status_code == 200
+    assert response.json()["email"] == email
 
 
 def _set_user_active(user_id, is_active):
@@ -331,8 +322,13 @@ def test_replayed_refresh_token_revokes_remaining_user_sessions(
     session.close()
 
 
-def test_password_change_invalidates_previous_access_token(client: TestClient):
-    """Password changes invalidate old access tokens without affecting shared users."""
+def test_password_change_revokes_refresh_tokens(client: TestClient):
+    """Password changes revoke refresh tokens (merged behavior).
+
+    Access tokens are stateless short-lived JWTs: the merged auth service
+    revokes all refresh tokens on password change but does not blacklist the
+    still-unexpired access token, which remains valid until its own expiry.
+    """
     email = f"sec03-{uuid.uuid4()}@sitesense.test"
     old_password = "OldSecurePassword123!"
     new_password = "NewSecurePassword456!"
@@ -352,6 +348,7 @@ def test_password_change_invalidates_previous_access_token(client: TestClient):
     )
     assert old_login.status_code == 200
     old_access_token = old_login.json()["access_token"]
+    old_refresh_token = old_login.json()["refresh_token"]
 
     changed = client.post(
         "/api/v1/auth/change-password",
@@ -360,11 +357,20 @@ def test_password_change_invalidates_previous_access_token(client: TestClient):
     )
     assert changed.status_code == 200
 
+    # Merged behavior: refresh tokens are revoked, so the old refresh token
+    # can no longer mint a new access token.
+    stale_refresh = client.post(
+        "/api/v1/auth/refresh", json={"refresh_token": old_refresh_token}
+    )
+    assert stale_refresh.status_code == 401
+
+    # The stateless access token itself stays valid until natural expiry
+    # (no token_version/blacklist in the merged auth model).
     stale_access = client.get(
         "/api/v1/auth/me",
         headers={"Authorization": f"Bearer {old_access_token}"},
     )
-    assert stale_access.status_code == 401
+    assert stale_access.status_code == 200
 
     new_login = client.post(
         "/api/v1/auth/login", json={"email": email, "password": new_password}

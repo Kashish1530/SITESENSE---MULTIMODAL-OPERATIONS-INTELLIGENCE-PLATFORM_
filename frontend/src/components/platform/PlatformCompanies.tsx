@@ -502,6 +502,12 @@ export default function PlatformCompanies({
     ['Created Date', formatPlatformDate(selectedCompany.createdDate, dateFormat)],
   ] : []
 
+  // Companies table on desktop; the same rows restyle into stacked cards
+  // below lg (mobile: no horizontal scrolling, all fields visible in the
+  // card, labelled via data-label).
+  const mobileLabel =
+    'max-lg:before:block max-lg:before:text-[11px] max-lg:before:font-semibold max-lg:before:uppercase max-lg:before:tracking-wide max-lg:before:text-slate-400 max-lg:before:content-[attr(data-label)]'
+
   return (
     <div className="space-y-6">
       {selectedCompany ? (
@@ -684,9 +690,9 @@ export default function PlatformCompanies({
                 <p className="mt-1 text-sm text-slate-500">Try a different search query or add a new company.</p>
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[1120px] text-left text-sm">
-                  <thead className="border-b border-slate-100 bg-slate-50/70 text-xs font-semibold uppercase tracking-wide text-slate-500">
+              <div className="overflow-x-auto max-lg:overflow-x-visible">
+                <table className="w-full min-w-[1120px] text-left text-sm max-lg:block max-lg:min-w-0">
+                  <thead className="border-b border-slate-100 bg-slate-50/70 text-xs font-semibold uppercase tracking-wide text-slate-500 max-lg:hidden">
                     <tr>
                       <th className="px-4 py-3.5">Serial No</th>
                       <th className="px-4 py-3.5">Company</th>
@@ -701,15 +707,15 @@ export default function PlatformCompanies({
                       <th className="px-4 py-3.5">Actions</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-slate-100 max-lg:block max-lg:space-y-3 max-lg:p-4 max-lg:divide-y-0">
                     {filteredCompanies.map((company, idx) => (
-                      <tr key={company.id} className="hover:bg-slate-50/60">
-                        <td className="px-4 py-3.5 font-mono text-xs font-semibold text-slate-700">
+                      <tr key={company.id} className="hover:bg-slate-50/60 max-lg:block max-lg:rounded-xl max-lg:border max-lg:border-slate-200 max-lg:bg-slate-50/60 max-lg:p-4 max-lg:shadow-xs">
+                        <td data-label="Serial No" className={`px-4 py-3.5 font-mono text-xs font-semibold text-slate-700 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                           {formatSerialNo(company.serialNo, idx + 1)}
                         </td>
-                        <td className="px-4 py-3.5 font-semibold text-slate-900">{company.name}</td>
-                        <td className="px-4 py-3.5 font-mono text-xs font-medium text-slate-700">{company.code}</td>
-                        <td className="px-4 py-3.5 text-slate-700">
+                        <td data-label="Company" className={`px-4 py-3.5 font-semibold text-slate-900 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>{company.name}</td>
+                        <td data-label="Code" className={`px-4 py-3.5 font-mono text-xs font-medium text-slate-700 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>{company.code}</td>
+                        <td data-label="Assigned Admin" className={`px-4 py-3.5 text-slate-700 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                           <span className="font-medium">{company.contactPerson}</span>
                           {company.userId ? (
                             <span className="ml-1.5 inline-flex rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-700" title={`users.user_id=${company.userId}`}>
@@ -717,13 +723,13 @@ export default function PlatformCompanies({
                             </span>
                           ) : null}
                         </td>
-                        <td className="px-4 py-3.5 text-slate-600">{company.contactEmail}</td>
-                        <td className="px-4 py-3.5 text-slate-600">{company.country || '—'}</td>
-                        <td className="px-4 py-3.5 text-slate-600">{company.state || '—'}</td>
-                        <td className="px-4 py-3.5 text-slate-600">{company.city || '—'}</td>
-                        <td className="px-4 py-3.5 font-mono text-xs text-slate-600">{company.pincode || '—'}</td>
-                        <td className="px-4 py-3.5 text-slate-600">{company.siteCount}</td>
-                        <td className="px-4 py-3.5">
+                        <td data-label="Contact Email" className={`px-4 py-3.5 text-slate-600 max-lg:block max-lg:px-0 max-lg:py-1 max-lg:break-all ${mobileLabel}`}>{company.contactEmail}</td>
+                        <td data-label="Country" className={`px-4 py-3.5 text-slate-600 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>{company.country || '—'}</td>
+                        <td data-label="State" className={`px-4 py-3.5 text-slate-600 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>{company.state || '—'}</td>
+                        <td data-label="City" className={`px-4 py-3.5 text-slate-600 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>{company.city || '—'}</td>
+                        <td data-label="Pincode" className={`px-4 py-3.5 font-mono text-xs text-slate-600 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>{company.pincode || '—'}</td>
+                        <td data-label="Sites" className={`px-4 py-3.5 text-slate-600 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>{company.siteCount}</td>
+                        <td className="px-4 py-3.5 max-lg:block max-lg:px-0 max-lg:pt-2">
                           <div className="flex items-center gap-2">
                             <button type="button" onClick={() => setSelectedId(company.id)} aria-label={`View ${company.name}`} className="text-xs font-semibold text-blue-600 hover:underline">View</button>
                             <button type="button" onClick={() => startEdit(company)} aria-label={`Edit ${company.name}`} className="text-xs font-semibold text-slate-700 hover:underline">Edit</button>

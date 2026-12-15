@@ -960,6 +960,12 @@ export default function ManagerDashboard({
         )
     }
 
+    // Recent Inspections & Team Tasks tables on desktop; the same rows
+    // restyle into stacked cards below lg (mobile: no horizontal scrolling,
+    // all fields visible in the card, labelled via data-label).
+    const mobileLabel =
+        'max-lg:before:block max-lg:before:text-[11px] max-lg:before:font-semibold max-lg:before:uppercase max-lg:before:tracking-wide max-lg:before:text-slate-400 max-lg:before:content-[attr(data-label)]'
+
     return (
         <div className="space-y-6 pb-8">
             {/* Manager Dashboard Title Strip */}
@@ -1265,9 +1271,9 @@ export default function ManagerDashboard({
                         )}
                     </div>
 
-                    <div className="overflow-x-auto">
-                        <table className="w-full min-w-[540px] text-left text-sm">
-                            <thead className="border-b border-[#e5edf9] bg-[#f4f8ff] text-xs font-semibold text-slate-600">
+                    <div className="overflow-x-auto max-lg:overflow-x-visible">
+                        <table className="w-full min-w-[540px] text-left text-sm max-lg:block max-lg:min-w-0">
+                            <thead className="border-b border-[#e5edf9] bg-[#f4f8ff] text-xs font-semibold text-slate-600 max-lg:hidden">
                                 <tr>
                                     <th className="px-6 py-3">Inspection ID</th>
                                     <th className="px-4 py-3">Site</th>
@@ -1276,12 +1282,12 @@ export default function ManagerDashboard({
                                     <th className="px-6 py-3">Status</th>
                                 </tr>
                             </thead>
-                            <tbody className="divide-y divide-slate-100">
+                            <tbody className="divide-y divide-slate-100 max-lg:block max-lg:space-y-3 max-lg:p-4 max-lg:divide-y-0">
                                 {recentInspectionRows.length === 0 ? (
-                                    <tr>
+                                    <tr className="max-lg:block">
                                         <td
                                             colSpan={5}
-                                            className="px-6 py-8 text-center text-sm text-slate-500"
+                                            className="px-6 py-8 text-center text-sm text-slate-500 max-lg:px-0 max-lg:py-0"
                                         >
                                             No inspections found for the selected filter.
                                         </td>
@@ -1295,25 +1301,25 @@ export default function ManagerDashboard({
                                                     ? () => onNavigate('Inspections')
                                                     : undefined
                                             }
-                                            className={`transition hover:bg-slate-50/80 ${
+                                            className={`transition hover:bg-slate-50/80 max-lg:block max-lg:rounded-xl max-lg:border max-lg:border-slate-200 max-lg:bg-slate-50/60 max-lg:p-4 max-lg:shadow-xs ${
                                                 onNavigate ? 'cursor-pointer' : ''
                                             }`}
                                         >
-                                            <td className="px-6 py-3.5 font-semibold text-slate-900">
+                                            <td data-label="Inspection ID" className={`px-6 py-3.5 font-semibold text-slate-900 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                                                 {row.displayId}
                                             </td>
-                                            <td className="px-4 py-3.5 text-slate-700">
+                                            <td data-label="Site" className={`px-4 py-3.5 text-slate-700 max-lg:block max-lg:px-0 max-lg:py-1 max-lg:break-words ${mobileLabel}`}>
                                                 {row.siteName}
                                             </td>
-                                            <td className="px-4 py-3.5 text-slate-500">
+                                            <td data-label="Date" className={`px-4 py-3.5 text-slate-500 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                                                 {row.dateLabel}
                                             </td>
-                                            <td className="px-4 py-3.5 font-bold text-slate-900">
+                                            <td data-label="Compliance" className={`px-4 py-3.5 font-bold text-slate-900 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                                                 {row.compliance !== null
                                                     ? `${row.compliance}%`
                                                     : '—'}
                                             </td>
-                                            <td className="px-6 py-3.5">
+                                            <td data-label="Status" className={`px-6 py-3.5 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                                                 {row.status === 'Pass' && (
                                                     <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-3 py-1 text-xs font-semibold text-emerald-700">
                                                         <Check size={12} />
@@ -1505,9 +1511,9 @@ export default function ManagerDashboard({
                             </select>
                         </div>
 
-                        <div className="overflow-x-auto">
-                            <table className="w-full min-w-[570px] text-left text-sm">
-                                <thead className="border-b border-slate-100 bg-slate-50/70 text-xs font-semibold text-slate-500">
+                        <div className="overflow-x-auto max-lg:overflow-x-visible">
+                            <table className="w-full min-w-[570px] text-left text-sm max-lg:block max-lg:min-w-0">
+                                <thead className="border-b border-slate-100 bg-slate-50/70 text-xs font-semibold text-slate-500 max-lg:hidden">
                                     <tr>
                                         <th className="px-6 py-3">Task</th>
                                         <th className="px-4 py-3">Assignee</th>
@@ -1515,10 +1521,10 @@ export default function ManagerDashboard({
                                         <th className="px-6 py-3">Status</th>
                                     </tr>
                                 </thead>
-                                <tbody className="divide-y divide-slate-100">
+                                <tbody className="divide-y divide-slate-100 max-lg:block max-lg:space-y-3 max-lg:p-4 max-lg:divide-y-0">
                                     {visibleTasks.length === 0 ? (
-                                        <tr>
-                                            <td colSpan={4} className="p-4">
+                                        <tr className="max-lg:block">
+                                            <td colSpan={4} className="p-4 max-lg:p-0">
                                                 <ScreenState
                                                     kind="no_results"
                                                     compact
@@ -1531,9 +1537,9 @@ export default function ManagerDashboard({
                                         visibleTasks.map((task) => (
                                         <tr
                                             key={task.id}
-                                            className="transition hover:bg-slate-50/70"
+                                            className="transition hover:bg-slate-50/70 max-lg:block max-lg:rounded-xl max-lg:border max-lg:border-slate-200 max-lg:bg-slate-50/60 max-lg:p-4 max-lg:shadow-xs"
                                         >
-                                            <td className="px-6 py-3.5">
+                                            <td data-label="Task" className={`px-6 py-3.5 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                                                 <p className="font-semibold text-slate-900">
                                                     {task.title}
                                                 </p>
@@ -1541,13 +1547,13 @@ export default function ManagerDashboard({
                                                     {task.id}
                                                 </p>
                                             </td>
-                                            <td className="px-4 py-3.5 text-slate-600">
+                                            <td data-label="Assignee" className={`px-4 py-3.5 text-slate-600 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                                                 {task.assignee}
                                             </td>
-                                            <td className="px-4 py-3.5 text-slate-500">
+                                            <td data-label="Due" className={`px-4 py-3.5 text-slate-500 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                                                 {task.due}
                                             </td>
-                                            <td className="px-6 py-3.5">
+                                            <td data-label="Status" className={`px-6 py-3.5 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                                                 <span
                                                     className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold ${
                                                         taskStyles[task.status] ??

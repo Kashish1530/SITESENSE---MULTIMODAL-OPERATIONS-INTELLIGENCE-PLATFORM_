@@ -103,11 +103,15 @@ export default function AppLayout({
                 )}
 
                 <Header
+                    // Remount on identity/preview switch so no notification
+                    // state fetched under the previous identity can linger.
+                    key={`${currentUser.id}:${isPreviewMode ? 'preview' : 'live'}`}
                     onMenuClick={() => setMobileOpen(true)}
                     activePage={activePage}
                     currentUser={currentUser}
                     onLogout={onLogout}
                     onNavigate={onNavigate}
+                    isPreview={isPreviewMode}
                 />
 
                 <main

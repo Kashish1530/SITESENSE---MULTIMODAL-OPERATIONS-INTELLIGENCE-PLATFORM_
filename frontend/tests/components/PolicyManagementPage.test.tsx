@@ -106,13 +106,24 @@ describe('PolicyManagementPage persistence & admin deletion', () => {
         })
     })
 
-    it('hides upload, view, and delete actions from employees, managers, and reviewers and makes no mutation API calls', async () => {
+    it('shows upload to manager/reviewer but not employee, hides delete from all non-admins, and makes no mutation API calls', async () => {
+        // Merged (harsh) guards in PolicyManagementPage:
+        //   canUploadPolicies = admin, manager, reviewer, supervisor, super_admin
+        //   isAdmin (delete button + delete handler) = admin only
+        //   list visibility = company-scoped/active only, not role-gated,
+        //   so every role sees the View Document action for a visible policy.
         sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
         const employee = DEMO_USERS.find((u) => u.role === 'employee')!
         const manager = DEMO_USERS.find((u) => u.role === 'manager')!
         const reviewer = DEMO_USERS.find((u) => u.role === 'reviewer')!
         const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
             const url = String(input)
+            if (url.endsWith('/api/v1/policies') || url.includes('/api/v1/policies?')) {
+                return new Response(
+                    JSON.stringify({ items: [policyRow], total: 1 }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } }
+                )
+            }
             if (url.endsWith('/api/v1/sites')) {
                 return new Response(
                     JSON.stringify({ items: [{ id: 'site-1', name: 'Apex Central Hub' }], total: 1 }),
@@ -122,12 +133,22 @@ describe('PolicyManagementPage persistence & admin deletion', () => {
             return new Response(JSON.stringify({}), { status: 404 })
         })
 
-        for (const nonAdmin of [employee, manager, reviewer]) {
+        // employee: no upload, no delete, but policyRow is visible (View Document present)
+        {
+            const { unmount } = render(<PolicyManagementPage currentUser={employee} />)
+            expect(await screen.findByText('Uploaded Site Helmet Standard')).toBeInTheDocument()
+            expect(screen.queryByRole('button', { name: /Upload New Policy/i })).not.toBeInTheDocument()
+            expect(screen.getByRole('button', { name: /View Document/i })).toBeInTheDocument()
+            expect(screen.queryByTitle(/delete/i)).not.toBeInTheDocument()
+            unmount()
+        }
+
+        // manager + reviewer: upload present, delete still admin-only, view present
+        for (const nonAdmin of [manager, reviewer]) {
             const { unmount } = render(<PolicyManagementPage currentUser={nonAdmin} />)
-            await waitFor(() => {
-                expect(screen.queryByRole('button', { name: /Upload New Policy/i })).not.toBeInTheDocument()
-            })
-            expect(screen.queryByText('Uploaded Site Helmet Standard')).not.toBeInTheDocument()
+            expect(await screen.findByText('Uploaded Site Helmet Standard')).toBeInTheDocument()
+            expect(screen.getByRole('button', { name: /Upload New Policy/i })).toBeInTheDocument()
+            expect(screen.getByRole('button', { name: /View Document/i })).toBeInTheDocument()
             expect(screen.queryByTitle(/delete/i)).not.toBeInTheDocument()
             unmount()
         }
@@ -352,16 +373,21 @@ describe('PolicyManagementPage persistence & admin deletion', () => {
         expect(createUrlSpy).not.toHaveBeenCalled()
     })
 
-    const ownPolicy = { ...policyRow, id: 'pol-own', title: 'Admin Own Policy', site_id: 'site-1', admin_name: admin.name, status: 'active', chunks_count: 2 }
-    const otherAdminPolicy = { ...policyRow, id: 'pol-other', title: 'Other Admin Policy', site_id: 'site-2', admin_name: 'Other Admin', status: 'active', chunks_count: 100 }
-    const scopedItems = [ownPolicy, otherAdminPolicy]
+    // Merged (harsh) visibility is company-scoped, not uploader-based:
+    // isPolicyVisible hides a policy only when it is inactive, or when both
+    // the user and the policy carry a company_id and they differ. Role does
+    // not gate list visibility. The API mapping preserves company_id.
+    const companyAdmin = { ...admin, companyId: 'company-1' }
+    const ownPolicy = { ...policyRow, id: 'pol-own', title: 'Admin Own Policy', company_id: 'company-1', status: 'active', chunks_count: 2 }
+    const otherCompanyPolicy = { ...policyRow, id: 'pol-other', title: 'Other Admin Policy', company_id: 'company-2', status: 'active', chunks_count: 100 }
+    const scopedItems = [ownPolicy, otherCompanyPolicy]
     const okFile = () => new Response(new Blob(['%PDF-1.4'], { type: 'application/pdf' }), { status: 200 })
 
-    it('shows only policies uploaded by the current admin and hides other admins policies', async () => {
+    it('shows only policies for the current user company and hides other company policies', async () => {
         sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
         const fetchSpy = mockPolicyFetch(okFile, scopedItems)
 
-        render(<PolicyManagementPage currentUser={admin} />)
+        render(<PolicyManagementPage currentUser={companyAdmin} />)
 
         expect(await screen.findByText('Admin Own Policy')).toBeInTheDocument()
         expect(screen.queryByText('Other Admin Policy')).not.toBeInTheDocument()
@@ -381,31 +407,52 @@ describe('PolicyManagementPage persistence & admin deletion', () => {
         ).toBe(false)
     })
 
-    it('hides all policy documents from manager, reviewer, and employee roles', async () => {
+    it('shows company-visible policy documents to manager, reviewer, and employee roles', async () => {
+        // Merged component does not role-gate list visibility: a manager,
+        // reviewer, or employee in the policy's company sees it (KPI = 1);
+        // the other company's policy stays hidden for every role.
         sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
         mockPolicyFetch(okFile, scopedItems)
 
-        const manager = DEMO_USERS.find((u) => u.role === 'manager')!
-        render(<PolicyManagementPage currentUser={manager} />)
-        await waitFor(() => {
-            expect(screen.queryByText('Admin Own Policy')).not.toBeInTheDocument()
+        for (const roleName of ['manager', 'reviewer', 'employee'] as const) {
+            const roleUser = DEMO_USERS.find((u) => u.role === roleName)!
+            const { unmount } = render(
+                <PolicyManagementPage currentUser={{ ...roleUser, companyId: 'company-1' }} />,
+            )
+            expect(await screen.findByText('Admin Own Policy')).toBeInTheDocument()
             expect(screen.queryByText('Other Admin Policy')).not.toBeInTheDocument()
-        })
-        const kpiCard = screen.getByText('Active Policy Documents').closest('div')?.parentElement
-        expect(kpiCard).toHaveTextContent('0')
+            const kpiCard = screen.getByText('Active Policy Documents').closest('div')?.parentElement
+            expect(kpiCard).toHaveTextContent('1')
+            unmount()
+        }
     })
 
-    it('closes the reader when the effective user changes to another admin or non-admin', async () => {
+    it('keeps the reader for a same-company user change and closes it when the effective user changes company', async () => {
+        // Merged reader-close effect (PolicyManagementPage): closes only when
+        // the selected policy is no longer visible to the effective user,
+        // i.e. deps [selectedDocForView, currentUser.companyId] and
+        // !isPolicyVisible(selected). A different admin in the same company
+        // can still view it, so the reader stays open; switching to a user
+        // from another company closes it with a permission-denied state.
         sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
         mockPolicyFetch(okFile, scopedItems)
 
-        const { rerender } = render(<PolicyManagementPage currentUser={admin} />)
+        const { rerender } = render(<PolicyManagementPage currentUser={companyAdmin} />)
         fireEvent.click((await screen.findAllByRole('button', { name: /View Document/i }))[0])
         expect(await screen.findByText(/Document Reference:/i)).toBeInTheDocument()
 
+        // Another admin, same company: policy remains visible, reader stays open.
         rerender(
             <PolicyManagementPage
-                currentUser={{ ...admin, id: 'other-admin-999', name: 'Other Admin' }}
+                currentUser={{ ...companyAdmin, id: 'other-admin-999', name: 'Other Admin' }}
+            />,
+        )
+        expect(await screen.findByText(/Document Reference:/i)).toBeInTheDocument()
+
+        // User from a different company: policy no longer visible, reader closes.
+        rerender(
+            <PolicyManagementPage
+                currentUser={{ ...admin, id: 'other-company-user', companyId: 'company-2' }}
             />,
         )
 

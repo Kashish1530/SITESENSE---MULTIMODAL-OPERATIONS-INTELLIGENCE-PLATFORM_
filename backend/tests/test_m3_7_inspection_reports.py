@@ -11,7 +11,7 @@ from app.db.session import SessionLocal
 from app.models.agent_review import Ticket
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Extraction, Finding, Rule
-from app.models.users_sites import Site, User
+from app.models.users_sites import Company, Site, User
 
 
 def test_inspection_report_pdf_and_json_grounded_in_db_with_linked_evidence(client):
@@ -19,15 +19,22 @@ def test_inspection_report_pdf_and_json_grounded_in_db_with_linked_evidence(clie
     db = SessionLocal()
     suffix = uuid.uuid4().hex[:8]
     try:
+        # Bind manager + site to one company (privileged fail-closed scope).
+        company = Company(name=f"Report Co {suffix}", code=f"IR{suffix[:6].upper()}")
+        db.add(company)
+        db.flush()
+
         site = Site(
             name=f"Chemical Bay Facility {suffix}",
             type="warehouse",
             city="Houston",
+            company_id=company.id,
         )
         manager = User(
             email=f"rep_mgr_{suffix}@sitesense.io",
             full_name="Report Manager",
             role="manager",
+            company_id=company.id,
             password_hash=hash_password("ManagerPass@2026"),
         )
         db.add_all([site, manager])
@@ -191,11 +198,16 @@ def test_clean_inspection_pdf_has_no_ungrounded_failures_or_remediation(client):
     db = SessionLocal()
     suffix = uuid.uuid4().hex[:8]
     try:
-        site = Site(name=f"Clean Depot {suffix}", type="depot", city="Austin")
+        company = Company(name=f"Clean Co {suffix}", code=f"CL{suffix[:6].upper()}")
+        db.add(company)
+        db.flush()
+
+        site = Site(name=f"Clean Depot {suffix}", type="depot", city="Austin", company_id=company.id)
         manager = User(
             email=f"clean_mgr_{suffix}@sitesense.io",
             full_name="Clean Auditor",
             role="manager",
+            company_id=company.id,
             password_hash=hash_password("ManagerPass@2026"),
         )
         db.add_all([site, manager])

@@ -192,4 +192,86 @@ describe('Header', () => {
             await screen.findByText('Worker detected without helmet in Bay 2.'),
         ).toBeInTheDocument()
     })
+
+    const notificationPayload = () =>
+        new Response(
+            JSON.stringify({
+                items: [
+                    {
+                        id: 'notif-1',
+                        title: 'Ticket Review: PPE Alert',
+                        message: "Worker detected without helmet in Bay 2.",
+                        notification_type: 'ticket_alert',
+                        status: 'unread',
+                        is_read: false,
+                        created_at: new Date().toISOString(),
+                    },
+                ],
+                total: 1,
+                unread_count: 1,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+
+    it('shows no notifications and makes no notifications API call in preview mode', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+        const fetchSpy = vi
+            .spyOn(globalThis, 'fetch')
+            .mockResolvedValue(notificationPayload())
+
+        const employee = DEMO_USERS.find((user) => user.role === 'employee')!
+        renderHeader({ currentUser: employee, isPreview: true })
+
+        // Mount must not fetch: preview runs on the admin's JWT, so any
+        // response would be the admin's notifications under the employee.
+        expect(fetchSpy).not.toHaveBeenCalled()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Notifications' }))
+
+        expect(fetchSpy).not.toHaveBeenCalled()
+        expect(await screen.findByText('No notifications yet')).toBeInTheDocument()
+        expect(screen.queryByText('Ticket Review: PPE Alert')).not.toBeInTheDocument()
+        expect(
+            screen.queryByRole('button', { name: /mark all read/i }),
+        ).not.toBeInTheDocument()
+    })
+
+    it('clears previously loaded notifications when currentUser changes and no token is present', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+        const fetchSpy = vi
+            .spyOn(globalThis, 'fetch')
+            .mockResolvedValue(notificationPayload())
+
+        const employee = DEMO_USERS.find((user) => user.role === 'employee')!
+        const onMenuClick = vi.fn()
+        const onLogout = vi.fn()
+        const { rerender } = render(
+            <Header
+                onMenuClick={onMenuClick}
+                activePage="Overview"
+                currentUser={admin}
+                onLogout={onLogout}
+            />,
+        )
+
+        fireEvent.click(screen.getByRole('button', { name: 'Notifications' }))
+        expect(await screen.findByText('Ticket Review: PPE Alert')).toBeInTheDocument()
+        const callsBeforeSwitch = fetchSpy.mock.calls.length
+
+        // Simulate a user switch with no stored token (e.g. after logout):
+        // previous identity's notifications must be dropped, not refetched.
+        sessionStorage.removeItem('sitesense_access_token')
+        rerender(
+            <Header
+                onMenuClick={onMenuClick}
+                activePage="My Dashboard"
+                currentUser={employee}
+                onLogout={onLogout}
+            />,
+        )
+
+        expect(await screen.findByText('No notifications yet')).toBeInTheDocument()
+        expect(screen.queryByText('Ticket Review: PPE Alert')).not.toBeInTheDocument()
+        expect(fetchSpy.mock.calls.length).toBe(callsBeforeSwitch)
+    })
 })

@@ -269,47 +269,4 @@ describe('Super Admin & Company Admin PostgreSQL Sync', () => {
       ).toBeInTheDocument()
     })
   })
-
-  it('keeps audit log details folded with a Read more toggle', async () => {
-    sessionStorage.setItem('sitesense_access_token', 'mock-admin-jwt')
-    const longNote = 'x'.repeat(200)
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-      if (url.includes('/admin/audit-logs')) {
-        return jsonResponse({
-          total: 1,
-          items: [
-            {
-              id: 'aud-long-1',
-              user_id: 'sa-1',
-              user_name: 'Platform Super Admin',
-              action: 'platform_settings_updated',
-              entity_type: 'platform_settings',
-              entity_id: 'PLATFORM-SETTINGS',
-              details: { targetName: 'SiteSense Cloud', note: longNote },
-              created_at: new Date().toISOString(),
-            },
-          ],
-        })
-      }
-      return jsonResponse({})
-    })
-
-    render(<AdminAuditLogs />)
-
-    await waitFor(() => {
-      expect(screen.getByText('platform_settings_updated')).toBeInTheDocument()
-    })
-
-    const readMore = screen.getByRole('button', { name: 'Read more' })
-    expect(readMore).toHaveAttribute('aria-expanded', 'false')
-    const detailsSpan = readMore.parentElement?.querySelector('span')
-    expect(detailsSpan?.className).toContain('line-clamp-2')
-
-    fireEvent.click(readMore)
-
-    expect(screen.getByRole('button', { name: 'Show less' })).toHaveAttribute('aria-expanded', 'true')
-    expect(detailsSpan?.className).not.toContain('line-clamp-2')
-    expect(detailsSpan?.textContent).toContain(longNote)
-  })
 })

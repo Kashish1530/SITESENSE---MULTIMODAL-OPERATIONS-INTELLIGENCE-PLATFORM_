@@ -13,7 +13,7 @@ from app.db.base import Base
 from app.models.computer_vision import Detection
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Finding, Rule
-from app.models.users_sites import Site, User
+from app.models.users_sites import Company, Site, User
 from app.services.detection_service import DetectionService
 from app.services.inspection_service import InspectionService
 from app.services.media_service import MediaService
@@ -109,16 +109,21 @@ def test_detect_media_populates_bbox_track_id_frame_no_and_timestamps(monkeypatc
     Image.new("RGB", (640, 480), color=(200, 200, 200)).save(abs_path, format="JPEG")
 
     try:
+        _suffix = uuid.uuid4().hex[:6]
+        company = Company(name=f"Detect Co {_suffix}", code=f"DTF{_suffix.upper()}")
+        session.add(company)
+        session.flush()
         user = User(
             name="Detector Tester",
-            email=f"det_{uuid.uuid4().hex[:6]}@example.com",
+            email=f"det_{_suffix}@example.com",
             role="admin",
             password_hash=hash_password("TestPass123!"),
+            company_id=company.id,
         )
         session.add(user)
         session.flush()
 
-        site = Site(name=f"Detect Flow Site {uuid.uuid4().hex[:6]}", type="warehouse", location="Pune")
+        site = Site(name=f"Detect Flow Site {_suffix}", type="warehouse", location="Pune", company_id=company.id)
         session.add(site)
         session.flush()
 
@@ -275,16 +280,21 @@ def test_chat_attachment_links_media_and_chat_message_bidirectionally():
     Image.new("RGB", (320, 240), color=(180, 180, 180)).save(abs_path, format="JPEG")
 
     try:
+        _suffix = uuid.uuid4().hex[:6]
+        company = Company(name=f"Chat Detect Co {_suffix}", code=f"CDC{_suffix.upper()}")
+        session.add(company)
+        session.flush()
         user = User(
             name="Chat Upload Tester",
-            email=f"chat_{uuid.uuid4().hex[:6]}@example.com",
+            email=f"chat_{_suffix}@example.com",
             role="admin",
             password_hash=hash_password("TestPass123!"),
+            company_id=company.id,
         )
         session.add(user)
         session.flush()
 
-        site = Site(name=f"Chat Site {uuid.uuid4().hex[:6]}", type="warehouse", location="Delhi")
+        site = Site(name=f"Chat Site {_suffix}", type="warehouse", location="Delhi", company_id=company.id)
         session.add(site)
         session.flush()
 

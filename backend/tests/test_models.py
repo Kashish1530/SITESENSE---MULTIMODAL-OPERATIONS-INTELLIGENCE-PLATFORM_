@@ -9,8 +9,6 @@ from sqlalchemy.orm import Session
 from app.db.base import Base
 from app.db.session import engine, SessionLocal
 from app.models import (
-    AgentRun,
-    AgentToolCall,
     ChatMessage,
     ChatSession,
     Detection,
@@ -46,25 +44,34 @@ def db_session():
         session.close()
 
 
-def test_all_23_tables_registered_and_created():
-    """Verify all 23 required database tables exist in the schema."""
+def test_all_tables_registered_and_created():
+    """Verify all merged-schema database tables exist in the schema.
+
+    The harsh schema rework dropped ``agent_runs``/``agent_tool_calls``
+    (agent executions now live on ``chat_messages``) and ``audit_logs``,
+    and added companies, platform, subscription, password-reset, OCR and
+    request-trace tables.
+    """
     inspector = inspect(engine)
     table_names = set(inspector.get_table_names())
 
     expected_tables = {
         # Group A
-        "users", "sites", "refresh_tokens",
+        "users", "companies", "sites", "refresh_tokens", "password_reset_tokens",
         # Group B
         "inspections", "media", "jobs",
         # Group C
-        "detections", "tracking_results", "zone_configs",
+        "detections", "tracking_results", "zone_configs", "obstacle_classifications",
         # Group D
         "policies", "policy_chunks", "extractions", "rules", "findings",
-        # Group E
-        "chat_sessions", "chat_messages", "agent_runs", "agent_tool_calls",
+        # Group E (agent runs consolidated into chat_messages)
+        "chat_sessions", "chat_messages", "chat_analysis",
         "reviews", "ticket",
         # Group F
-        "reports", "notifications",
+        "reports", "notifications", "request_traces",
+        # Platform / subscriptions / site text intelligence
+        "platform_settings", "platform_company_requests", "subscription",
+        "ocr_reports", "ocr_entities",
     }
 
     missing = expected_tables - table_names
@@ -467,37 +474,29 @@ def test_group_e_agent_and_human_review(db_session: Session):
 
     assert msg.session.id == chat_session.id
 
-    # 2. AgentRun & AgentToolCall
-    agent_run = AgentRun(
+    # 2. Agent execution on ChatMessage (agent_runs/agent_tool_calls dropped;
+    # tool calls are reconstructed from tool_name/result JSON columns)
+    agent_run = ChatMessage(
         session_id=chat_session.id,
         user_id=user.id,
-        question="Did Site C pass the walkway check this week?",
+        user_message="Did Site C pass the walkway check this week?",
+        assistant_response="Site C passed the walkway check.",
         route="vision",
         total_tokens=650,
         estimated_cost_usd=0.0032,
-        latency_ms=1840.5,
-        status="success",
+        total_latency_ms=1840.5,
+        tool_name=["analyse_media"],
+        result=[{"detections_found": 3, "violations": 0}],
     )
     db_session.add(agent_run)
     db_session.flush()
 
-    tool_call = AgentToolCall(
-        agent_run_id=agent_run.id,
-        tool_name="analyse_media",
-        tool_args={
-            "site_id": str(site.id),
-            "time_window": "this_week",
-        },
-        tool_result={
-            "detections_found": 3,
-            "violations": 0,
-        },
-        latency_ms=420.0,
-    )
-    db_session.add(tool_call)
-    db_session.flush()
-
-    assert tool_call.agent_run.id == agent_run.id
+    tool_calls = agent_run.iter_tool_calls()
+    assert len(tool_calls) == 1
+    assert tool_calls[0]["tool_name"] == "analyse_media"
+    assert tool_calls[0]["result"]["detections_found"] == 3
+    assert agent_run.estimated_cost_usd == 0.0032
+    assert agent_run.status == "completed"
 
     # 3. Review
     review = Review(
@@ -664,7 +663,9 @@ def test_media_metadata_persists_across_sessions(db_session: Session):
         primary_key_columns = [
             column.name for column in inspect(Media).primary_key
         ]
-        assert primary_key_columns == ["serial_no"]
+        # Merged schema restored UUID id primary keys; serial_no is a
+        # row counter, not the PK.
+        assert primary_key_columns == ["media_id"]
 
     finally:
         session.close()

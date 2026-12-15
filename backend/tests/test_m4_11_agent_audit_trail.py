@@ -1,3 +1,13 @@
+"""M4.11 agent audit-trail tests, updated for the merged schema.
+
+Legacy ``agent_runs``/``agent_tool_calls`` writes were consolidated into
+single ``chat_messages`` rows: ``log_agent_run_to_neon`` now inserts one
+chat turn (tool names/results as JSON arrays), and the
+``/api/v1/chat/agent-runs`` endpoints reconstruct the audit view from
+that row via ``ChatService``. Per-call arguments/status/latency are no
+longer persisted, so reconstruction exposes tool names and results only.
+"""
+
 from __future__ import annotations
 
 import json
@@ -17,11 +27,11 @@ for p in (str(_ROOT), str(_BACKEND)):
 from app.core.security import hash_password as get_password_hash
 from app.db.session import SessionLocal
 from app.main import app
-from app.models.agent_review import AgentRun, AgentToolCall, ChatMessage
-from app.models.users_sites import User
-from app.schemas.chat import ChatMessageCreate, ChatSessionCreate
+from app.models.agent_review import ChatMessage
+from app.models.users_sites import Company, User
+from app.schemas.chat import ChatSessionCreate
 from app.services.chat_service import ChatService
-from agentic.core import SiteSenseAgent, log_agent_run_to_neon
+from agentic.core import SiteSenseAgent
 
 
 class _FakeSqlCursor:
@@ -117,42 +127,51 @@ def test_log_agent_run_persists_route_metrics_and_ordered_tool_calls(monkeypatch
     )
 
     assert res["audit_run_id"] == "11111111-1111-1111-1111-111111111111"
-    assert len(fake_cur.executed) == 3
+    # One consolidated chat_messages insert (no separate tool-call inserts,
+    # and no session UPDATE for the non-UUID default session).
+    assert len(fake_cur.executed) == 1
 
     run_sql, run_params = fake_cur.executed[0]
-    assert "INSERT INTO agent_runs" in run_sql
-    assert "route" in run_sql and "total_tokens" in run_sql and "estimated_cost_usd" in run_sql and "latency_ms" in run_sql
+    assert "INSERT INTO public.chat_messages" in run_sql
+    assert "route" in run_sql and "total_tokens" in run_sql and "cost_usd" in run_sql and "total_latency_ms" in run_sql
+    assert "tool_name" in run_sql and "result" in run_sql
     assert "What was detected at Site 7 on Tuesday?" in run_params
     assert "vision" in run_params
     assert 100 in run_params  # 42 + 58 tokens
 
-    tc_sql, tc_params = fake_cur.executed[1]
-    assert "INSERT INTO agent_tool_calls" in tc_sql
-    assert tc_params[2] == "analyse_media"
-    assert json.loads(tc_params[3]) == {"site_id": "Site 7", "date_filter": "Tuesday"}
-    assert json.loads(tc_params[4])["count"] == 1
+    json_params = [p for p in run_params if isinstance(p, str) and p.startswith("[")]
+    assert json.dumps(["analyse_media"]) in json_params
+    tool_results = [json.loads(p) for p in json_params if p != json.dumps(["analyse_media"])]
+    assert tool_results and tool_results[0][0]["count"] == 1
 
 
 def test_agent_audit_trail_api_reconstructs_past_run_and_enforces_rbac(monkeypatch):
     db = SessionLocal()
     try:
+        company = Company(name=f"Audit Co {uuid.uuid4().hex[:6]}", code=f"AU{uuid.uuid4().hex[:4].upper()}")
+        db.add(company)
+        db.flush()
+
         admin = User(
             email=f"audit_admin_{uuid.uuid4().hex[:6]}@sitesense.io",
             password_hash=get_password_hash("AdminPass123!"),
             role="admin",
             full_name="Audit Admin",
+            company_id=company.id,
         )
         field_user = User(
             email=f"audit_field_{uuid.uuid4().hex[:6]}@sitesense.io",
             password_hash=get_password_hash("FieldPass123!"),
             role="employee",
             full_name="Audit Field User",
+            company_id=company.id,
         )
         other_user = User(
             email=f"audit_other_{uuid.uuid4().hex[:6]}@sitesense.io",
             password_hash=get_password_hash("OtherPass123!"),
             role="employee",
             full_name="Other Employee",
+            company_id=company.id,
         )
         db.add_all([admin, field_user, other_user])
         db.commit()
@@ -162,71 +181,44 @@ def test_agent_audit_trail_api_reconstructs_past_run_and_enforces_rbac(monkeypat
 
         session = ChatService.create_session(db, field_user, ChatSessionCreate(title="Audit Reconstruction Test"))
 
-        # Persist an AgentRun with ordered AgentToolCall rows directly via ChatService/ORM
-        run = AgentRun(
-            user_id=field_user.id,
+        # Persist one consolidated chat turn carrying the audit payload.
+        run = ChatMessage(
             session_id=session.id,
-            status="completed",
-            question="Compare forklift policy with detections at Site 7.",
-            output="Forklifts must park safely [Forklift_Policy.pdf, Page 10]. Site 7 has 1 detection.",
+            user_id=field_user.id,
+            user_message="Compare forklift policy with detections at Site 7.",
+            assistant_response="Forklifts must park safely [Forklift_Policy.pdf, Page 10]. Site 7 has 1 detection.",
             route="hybrid",
             total_tokens=485,
-            estimated_cost_usd=0.0014,
-            latency_ms=1320.5,
+            cost_usd=0.0014,
+            cost_source="estimated",
+            total_latency_ms=1320.5,
+            tool_name=["search_policies", "analyse_media"],
+            result=[
+                {"found": True, "count": 1, "results": [{"source_file": "Forklift_Policy.pdf", "page_number": 10}]},
+                {"success": True, "found": True, "count": 1, "detections": [{"class_name": "forklift"}]},
+            ],
         )
         db.add(run)
-        db.flush()
-
-        tc1 = AgentToolCall(
-            agent_run_id=run.id,
-            tool_name="search_policies",
-            tool_args={"query": "forklift parking"},
-            tool_result={"found": True, "count": 1, "results": [{"source_file": "Forklift_Policy.pdf", "page_number": 10}]},
-            status="success",
-            latency_ms=210.0,
-        )
-        tc2 = AgentToolCall(
-            agent_run_id=run.id,
-            tool_name="analyse_media",
-            tool_args={"site_id": "Site 7"},
-            tool_result={"success": True, "found": True, "count": 1, "detections": [{"class_name": "forklift"}]},
-            status="success",
-            latency_ms=340.0,
-        )
-        db.add_all([tc1, tc2])
-        db.add(
-            ChatMessage(
-                session_id=session.id,
-                user_id=field_user.id,
-                user_message="Compare forklift policy with detections at Site 7.",
-                assistant_response="Forklifts must park safely [Forklift_Policy.pdf, Page 10]. Site 7 has 1 detection.",
-            )
-        )
         db.commit()
         session_id_str = str(session.id)
         admin_email = admin.email
         field_email = field_user.email
         other_email = other_user.email
+        admin_id = admin.id
+        field_id = field_user.id
+        other_id = other_user.id
         run_id_str = str(run.id)
     finally:
         db.close()
 
     with TestClient(app) as client:
-        # Log in as owner (field_user)
-        tok_owner = client.post(
-            "/api/v1/auth/login",
-            json={"email": field_email, "password": "FieldPass123!"},
-        ).json()["access_token"]
-        # Log in as another employee
-        tok_other = client.post(
-            "/api/v1/auth/login",
-            json={"email": other_email, "password": "OtherPass123!"},
-        ).json()["access_token"]
-        # Log in as admin
-        tok_admin = client.post(
-            "/api/v1/auth/login",
-            json={"email": admin_email, "password": "AdminPass123!"},
-        ).json()["access_token"]
+        # Direct tokens (the conftest `client` fixture's login rate-limiter
+        # override does not apply to this locally-constructed TestClient).
+        from app.core.security import create_access_token
+
+        tok_owner = create_access_token(field_id, field_email, "employee")
+        tok_other = create_access_token(other_id, other_email, "employee")
+        tok_admin = create_access_token(admin_id, admin_email, "admin")
 
         # Owner lists runs
         list_res = client.get(
@@ -254,7 +246,8 @@ def test_agent_audit_trail_api_reconstructs_past_run_and_enforces_rbac(monkeypat
         assert "Forklift_Policy.pdf" in rec["output"]
         assert rec["tool_count"] == 2
         assert [t["tool_name"] for t in rec["tool_calls"]] == ["search_policies", "analyse_media"]
-        assert rec["tool_calls"][0]["arguments"] == {"query": "forklift parking"}
+        # Arguments are not persisted on consolidated rows.
+        assert rec["tool_calls"][0]["arguments"] == {}
         assert rec["tool_calls"][1]["result"]["detections"][0]["class_name"] == "forklift"
 
         # Other employee is forbidden from inspecting field_user's audit run
@@ -264,7 +257,7 @@ def test_agent_audit_trail_api_reconstructs_past_run_and_enforces_rbac(monkeypat
         )
         assert forbidden_res.status_code == 403
 
-        # Admin can inspect and reconstruct any user's audit run
+        # Company admin can inspect a run from the same company
         admin_res = client.get(
             f"/api/v1/chat/agent-runs/{run_id_str}",
             headers={"Authorization": f"Bearer {tok_admin}"},

@@ -128,9 +128,20 @@ def generate_period_report(
 def download_agent_report_file(
     filename: str,
     _user: User = Depends(get_download_user),
+    db: Session = Depends(get_db),
 ):
     """Serve agent-generated report PDFs safely by basename."""
     safe_name = Path(filename).name
+    # Authorize against the Report row owning this file (by file_path basename);
+    # files with no matching row are denied for every caller.
+    report_row = None
+    for row in db.query(Report).filter(Report.file_path.like(f"%{safe_name}")).all():
+        if Path(row.file_path or "").name == safe_name:
+            report_row = row
+            break
+    if report_row is None:
+        raise NotFoundError(message=f"Generated report file '{safe_name}' not found.")
+    ReportService.verify_report_access(db, report_row, _user)
     candidate = resolve_agent_report_path(filename)
     if candidate is not None:
         media_type = "application/pdf" if candidate.suffix.lower() == ".pdf" else "application/octet-stream"

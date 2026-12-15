@@ -15,7 +15,7 @@ from agentic.memory import ConversationMemory
 from agentic.router import route_query
 from app.core.security import hash_password
 from app.db.session import SessionLocal
-from app.models.users_sites import Site, User
+from app.models.users_sites import Company, Site, User
 
 
 def _build_persistent_memory_pg_fake(*, site_id: str, site_name: str, user_id: str, session_id: str):
@@ -245,13 +245,18 @@ def test_chat_service_hydrates_session_memory_and_passes_site_context(monkeypatc
 
     db = SessionLocal()
     try:
-        site = Site(name="North Hub", type="logistics", location="Zone N1")
+        _suffix = uuid.uuid4().hex[:6]
+        company = Company(id=uuid.uuid4(), name=f"Memory Co {_suffix}", code=f"MEM{_suffix.upper()}")
+        site = Site(name=f"North Hub {_suffix}", type="logistics", location="Zone N1", company_id=company.id)
         user = User(
-            email=f"mem_user_{uuid.uuid4().hex[:6]}@sitesense.io",
+            email=f"mem_user_{_suffix}@sitesense.io",
             hashed_password=hash_password("SiteSense@2026"),
             full_name="Memory Test Manager",
             role="manager",
+            company_id=company.id,
         )
+        db.add(company)
+        db.flush()
         db.add_all([site, user])
         db.commit()
         db.refresh(site)

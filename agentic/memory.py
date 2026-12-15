@@ -388,7 +388,7 @@ class ConversationMemory:
                                LEFT(COALESCE(cm.assistant_response, ''), 160) AS assistant_summary,
                                cm.started_at
                         FROM chat_messages cm
-                        LEFT JOIN chat_sessions cs ON cm.session_id = cs.id
+                        LEFT JOIN chat_sessions cs ON cm.session_id = cs.session_id
                         WHERE (cm.site_id::text = %s OR cs.site_id::text = %s)
                           AND COALESCE(cs.is_active, true) = true
                           AND cm.user_message IS NOT NULL
@@ -504,9 +504,14 @@ class ConversationMemory:
         return None
 
     def get_user_long_term_memory(
-        self, user_id: Optional[str], limit: int = 4
+        self,
+        user_id: Optional[str],
+        limit: int = 4,
+        *,
+        query: str = "",
+        company_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        """Load consolidated 5-session user_summary rows from public.chat_analysis."""
+        """Load consolidated 5-session user_summary rows via recency + pgvector semantic recall."""
         if not user_id:
             return []
         try:
@@ -525,17 +530,102 @@ class ConversationMemory:
             cur = conn.cursor(cursor_factory=RealDictCursor)
             cur.execute(
                 """
-                SELECT batch_index, session_count, user_summary, risk_level, safety_action
-                FROM public.chat_analysis
-                WHERE user_id::text = %s
-                  AND user_summary IS NOT NULL
-                  AND TRIM(user_summary) <> ''
-                ORDER BY batch_index DESC, created_at DESC
-                LIMIT %s;
-                """,
-                (str(user_id), int(limit)),
+                SELECT column_name
+                FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'chat_analysis';
+                """
             )
-            return [dict(r) for r in (cur.fetchall() or [])]
+            avail_cols = {r["column_name"] for r in (cur.fetchall() or [])}
+            has_fact_cols = {
+                "company_id",
+                "site_ids",
+                "hazard_classes",
+                "unresolved_topics",
+                "user_facts",
+            }.issubset(avail_cols)
+
+            company_clause = ""
+            params: List[Any] = [str(user_id)]
+            if has_fact_cols and company_id:
+                company_clause = " AND (company_id IS NULL OR company_id::text = %s)"
+                params.append(str(company_id))
+
+            if has_fact_cols:
+                cur.execute(
+                    f"""
+                    SELECT batch_index, session_ids, session_count, user_summary,
+                           risk_level, safety_action, site_ids,
+                           hazard_classes, unresolved_topics, user_facts
+                    FROM public.chat_analysis
+                    WHERE user_id::text = %s
+                      AND user_summary IS NOT NULL
+                      AND TRIM(user_summary) <> ''{company_clause}
+                    ORDER BY batch_index DESC, created_at DESC
+                    LIMIT %s;
+                    """,
+                    (*params, max(int(limit) * 3, 12)),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT batch_index, session_count, user_summary, risk_level, safety_action
+                    FROM public.chat_analysis
+                    WHERE user_id::text = %s
+                      AND user_summary IS NOT NULL
+                      AND TRIM(user_summary) <> ''
+                    ORDER BY batch_index DESC, created_at DESC
+                    LIMIT %s;
+                    """,
+                    (*params, int(limit)),
+                )
+            recent_rows = [dict(r) for r in (cur.fetchall() or [])]
+
+            if has_fact_cols and recent_rows:
+                all_sids = list({
+                    str(sid)
+                    for r in recent_rows
+                    for sid in (r.get("site_ids") or [])
+                    if sid
+                })
+                site_name_map: Dict[str, str] = {}
+                if all_sids:
+                    cur.execute(
+                        "SELECT site_id::text, name FROM public.sites WHERE site_id::text = ANY(%s);",
+                        (all_sids,),
+                    )
+                    site_name_map = {str(sr["site_id"]): str(sr["name"]) for sr in (cur.fetchall() or []) if sr.get("name")}
+                for r in recent_rows:
+                    r["site_names"] = [
+                        site_name_map[str(sid)]
+                        for sid in (r.get("site_ids") or [])
+                        if str(sid) in site_name_map
+                    ]
+
+            if has_fact_cols and query and query.strip() and len(recent_rows) > int(limit):
+                q_tokens = {tok for tok in re.findall(r"[a-z0-9]{3,}", query.lower())}
+                if q_tokens:
+                    def _score_row(r: Dict[str, Any]) -> Tuple[int, int]:
+                        haystack_parts = [
+                            str(r.get("user_summary") or ""),
+                            " ".join(str(x) for x in (r.get("site_names") or [])),
+                            " ".join(str(x) for x in (r.get("hazard_classes") or [])),
+                            " ".join(str(x) for x in (r.get("unresolved_topics") or [])),
+                            str(r.get("user_facts") or ""),
+                        ]
+                        hay = " ".join(haystack_parts).lower()
+                        hits = sum(1 for tok in q_tokens if tok in hay)
+                        return (hits, int(r.get("batch_index") or 0))
+
+                    top_recent = recent_rows[:2]
+                    seen_b = {r.get("batch_index") for r in top_recent}
+                    remaining = sorted(
+                        [r for r in recent_rows[2:] if r.get("batch_index") not in seen_b],
+                        key=_score_row,
+                        reverse=True,
+                    )
+                    return (top_recent + remaining)[: int(limit)]
+
+            return recent_rows[: int(limit)]
         except Exception:
             return []
         finally:
@@ -572,14 +662,14 @@ class ConversationMemory:
             cur = conn.cursor(cursor_factory=RealDictCursor)
             cur.execute(
                 """
-                SELECT cs.id::text AS id, cs.title, cs.summary
+                SELECT cs.session_id::text AS id, cs.title, cs.summary
                 FROM public.chat_sessions cs
                 WHERE cs.user_id::text = %s
                   AND cs.is_active = true
-                  AND (%s IS NULL OR cs.id::text <> %s)
+                  AND (%s IS NULL OR cs.session_id::text <> %s)
                   AND EXISTS (
                       SELECT 1 FROM public.chat_messages cm
-                      WHERE cm.session_id = cs.id
+                      WHERE cm.session_id = cs.session_id
                   )
                 ORDER BY cs.updated_at DESC, cs.created_at DESC
                 LIMIT 1;
@@ -688,14 +778,34 @@ class ConversationMemory:
         )
 
         # 1. Long-term user memory from chat_analysis (5-session user_summary batches)
-        long_term_rows = self.get_user_long_term_memory(user_id)
+        try:
+            long_term_rows = self.get_user_long_term_memory(user_id, query=question)
+        except TypeError:
+            long_term_rows = self.get_user_long_term_memory(user_id)
         long_term_lines: List[str] = []
         for row in reversed(long_term_rows):
             summary_body = " ".join(str(row.get("user_summary") or "").split())
             if summary_body:
                 normalized_long_term = ensure_long_term_summary_prefix(summary_body)[:520]
                 batch_no = row.get("batch_index") or 1
-                long_term_lines.append(f"- Batch {batch_no} summary: {normalized_long_term}")
+                site_names = row.get("site_names") if isinstance(row.get("site_names"), list) else []
+                hazards = row.get("hazard_classes") if isinstance(row.get("hazard_classes"), list) else []
+                unresolved = row.get("unresolved_topics") if isinstance(row.get("unresolved_topics"), list) else []
+                facts = row.get("user_facts") if isinstance(row.get("user_facts"), dict) else {}
+
+                fact_bits: List[str] = []
+                if site_names:
+                    fact_bits.append("sites=" + ", ".join(str(s) for s in site_names[:3]))
+                if hazards:
+                    fact_bits.append("hazards=" + ", ".join(str(h) for h in hazards[:4]))
+                if facts.get("preferred_language") and facts.get("preferred_language") != "en":
+                    fact_bits.append(f"lang={facts['preferred_language']}")
+                if facts.get("communication_style"):
+                    fact_bits.append(f"style={facts['communication_style']}")
+                if unresolved:
+                    fact_bits.append("open=" + "; ".join(str(u)[:80] for u in unresolved[:2]))
+                facts_suffix = f" [{' | '.join(fact_bits)}]" if fact_bits else ""
+                long_term_lines.append(f"- Batch {batch_no} summary: {normalized_long_term}{facts_suffix}")
         long_term_block = ""
         if long_term_lines:
             long_term_block = (

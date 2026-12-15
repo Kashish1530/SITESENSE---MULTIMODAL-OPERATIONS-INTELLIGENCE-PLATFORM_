@@ -7,14 +7,12 @@ from app.core.security import hash_password
 from app.models.agent_review import Ticket
 from app.models.inspections_media import Inspection
 from app.models.knowledge_compliance import Finding
-from app.models.system import AuditLog
 from app.models.users_sites import Company, RefreshToken, Site, User
 from app.schemas.admin import (
     AdminStatsResponse,
     AdminUserCreate,
     AdminUserResponse,
     AdminUserUpdate,
-    AuditLogResponse,
 )
 
 _ALLOWED_MANAGED_ROLES = {"admin", "manager", "field", "reviewer"}
@@ -457,29 +455,6 @@ class AdminService:
             site_ids_provided=payload.site_ids is not None,
         )
 
-        created_site_ids = _ordered_site_ids(db, new_user)
-        primary_site_id = _derive_primary_site_id(new_user, created_site_ids)
-        audit = AuditLog(
-            user_id=admin_user.id,
-            action="create_user",
-            entity_type="user",
-            entity_id=new_user.id,
-            details={
-                "email": new_user.email,
-                "role": new_user.role,
-                "company_id": str(new_user.company_id) if new_user.company_id else None,
-                "company_name": new_user.company_name,
-                "site_id": str(primary_site_id) if primary_site_id else None,
-                "site_ids": [str(sid) for sid in created_site_ids],
-                "country": new_user.country,
-                "state": new_user.state,
-                "city": new_user.city,
-                "pincode": new_user.pincode,
-                "supervision": new_user.supervision,
-            },
-        )
-        db.add(audit)
-
         db.commit()
         created_resp = cls.get_user(db, new_user.id)
 
@@ -679,14 +654,6 @@ class AdminService:
                 linked_companies = db.query(Company).filter(Company.user_id == user.id).all()
                 for linked_comp in linked_companies:
                     sync_company_and_admin_user(db, linked_comp, user)
-            audit = AuditLog(
-                user_id=admin_user.id,
-                action="update_user",
-                entity_type="user",
-                entity_id=user.id,
-                details=changes,
-            )
-            db.add(audit)
 
         db.commit()
         return cls.get_user(db, user.id, include_inactive=True)
@@ -762,22 +729,6 @@ class AdminService:
         db.query(Site).filter(Site.user_id == user_id).update(
             {Site.user_id: None}, synchronize_session=False
         )
-
-        db.add(
-            AuditLog(
-                user_id=admin_user.id,
-                action="delete_user",
-                entity_type="user",
-                entity_id=user_id,
-                details={
-                    "email": deleted_email,
-                    "name": deleted_name,
-                    "role": target_role,
-                    "is_active": False,
-                    "soft_deleted": True,
-                },
-            )
-        )
         db.commit()
         return {
             "deleted": True,
@@ -785,35 +736,6 @@ class AdminService:
             "id": str(user_id),
             "email": deleted_email,
         }
-
-    @classmethod
-    def list_audit_logs(
-        cls,
-        db: Session,
-        *,
-        user_id: Optional[uuid.UUID] = None,
-        action: Optional[str] = None,
-        entity_type: Optional[str] = None,
-        entity_id: Optional[uuid.UUID] = None,
-        since=None,
-        until=None,
-        limit: int = 50,
-        offset: int = 0,
-    ) -> Tuple[List[AuditLogResponse], int]:
-        """Retrieve system audit logs."""
-        from app.services.audit_service import AuditService
-
-        return AuditService.list_logs(
-            db,
-            user_id=user_id,
-            action=action,
-            entity_type=entity_type,
-            entity_id=entity_id,
-            since=since,
-            until=until,
-            limit=limit,
-            offset=offset,
-        )
 
     @classmethod
     def get_system_stats(

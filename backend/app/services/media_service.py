@@ -237,24 +237,6 @@ class MediaService:
             created_at=now_utc,
         )
         db.add(media)
-        from app.services.audit_service import AuditService
-
-        AuditService.record_event(
-            db,
-            action="upload_media",
-            entity_type="media",
-            entity_id=media_id,
-            user_id=current_user.id,
-            details={
-                "inspection_id": str(inspection_id),
-                "site_id": str(inspection.site_id),
-                "filename": saved_file["filename"],
-                "media_type": saved_file["media_type"],
-                "file_size_bytes": saved_file["file_size_bytes"] or 0,
-                "quality_flag": quality_res["quality_flag"],
-                "is_flagged": bool(quality_res["is_flagged"]),
-            },
-        )
 
         detection_summary: Optional[Dict[str, Any]] = None
         ocr_summary: Optional[Dict[str, Any]] = None
@@ -539,21 +521,6 @@ class MediaService:
         job = None
         if media_objs:
             db.add_all(media_objs)
-            from app.services.audit_service import AuditService
-
-            AuditService.record_event(
-                db,
-                action="upload_media_batch",
-                entity_type="inspection",
-                entity_id=inspection_id,
-                user_id=current_user.id,
-                details={
-                    "uploaded_count": len(media_objs),
-                    "media_ids": [str(m.id) for m in media_objs],
-                    "flagged_count": len(flagged),
-                    "error_count": len(errors),
-                },
-            )
             if eligible_media_ids:
                 job = cls._enqueue_image_job(
                     db=db,
@@ -825,20 +792,6 @@ class MediaService:
                 text("UPDATE document_chunks SET is_active = false WHERE doc_id = :doc_id AND is_active = true"),
                 {"doc_id": media_doc_id},
             )
-        from app.services.audit_service import AuditService
-
-        AuditService.record_event(
-            db,
-            action="delete_media",
-            entity_type="media",
-            entity_id=media.id,
-            user_id=current_user.id,
-            details={
-                "filename": media.filename,
-                "media_type": media.type,
-                "inspection_id": str(media.inspection_id) if media.inspection_id else None,
-            },
-        )
         db.commit()
         if is_document:
             from app.services.document_ingestion_service import DocumentIngestionService

@@ -213,22 +213,6 @@ class PolicyIngestionService:
                 )
 
             db.add_all(policy_chunks)
-            from app.services.audit_service import AuditService
-
-            AuditService.record_event(
-                db,
-                action="upload_policy",
-                entity_type="policy",
-                entity_id=policy_id,
-                user_id=current_user.id if current_user else None,
-                details={
-                    "title": title.strip(),
-                    "version": version.strip(),
-                    "source_file": original_name,
-                    "company_id": str(company_id),
-                    "chunks_created": len(policy_chunks),
-                },
-            )
             JobService.complete_job(
                 db,
                 policy_job,

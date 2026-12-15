@@ -2088,17 +2088,6 @@ export interface BackendModuleInfo {
   notes: string
 }
 
-export interface BackendAuditLogEntry {
-  id: string
-  user_id?: string | null
-  user_name?: string | null
-  action: string
-  entity_type: string
-  entity_id?: string | null
-  details?: Record<string, any> | null
-  created_at: string
-}
-
 export async function getHealthApi(): Promise<BackendHealthStatus> {
   return await apiFetch<BackendHealthStatus>('/health')
 }
@@ -2109,25 +2098,6 @@ export async function getModulesApi(): Promise<{
   modules: BackendModuleInfo[]
 }> {
   return await apiFetch<any>('/modules')
-}
-
-export async function getAdminAuditLogsApi(params?: {
-  action?: string
-  entity_type?: string
-  limit?: number
-  offset?: number
-}): Promise<{ items: BackendAuditLogEntry[]; total: number }> {
-  const qs = new URLSearchParams()
-  if (params?.action) qs.set('action', params.action)
-  if (params?.entity_type) qs.set('entity_type', params.entity_type)
-  if (params?.limit) qs.set('limit', String(params.limit))
-  if (params?.offset) qs.set('offset', String(params.offset))
-  const suffix = qs.toString() ? `?${qs.toString()}` : ''
-  const data = await apiFetch<any>(`/admin/audit-logs${suffix}`)
-  return {
-    items: Array.isArray(data?.items) ? data.items : (Array.isArray(data) ? data : []),
-    total: typeof data?.total === 'number' ? data.total : (Array.isArray(data) ? data.length : 0),
-  }
 }
 
 // ==========================================
@@ -2412,11 +2382,6 @@ export async function savePlatformSettingsApi(payload: {
     method: 'PUT',
     body: JSON.stringify(payload),
   })
-}
-
-export async function getPlatformAuditLogsApi(limit: number = 100): Promise<any[]> {
-  const data = await apiFetch<any[]>(`/platform/audit-logs?limit=${limit}`)
-  return Array.isArray(data) ? data : []
 }
 
 export async function fetchMediaBlobApi(mediaId: string): Promise<Blob> {

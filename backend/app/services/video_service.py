@@ -462,7 +462,7 @@ class VideoService:
                             all_tracks_history[tid] = dict(tracker.tracks[tid])
 
                         # Persist sampled detection row with matched ZoneEngine zone name
-                        if sampled_counter % snapshot_persist_step == 0:
+                        if sampled_counter % snapshot_persist_step == 0 and float(trk_obj.get("confidence") or 0.0) >= float(conf_threshold):
                             matched_zone_name = "Video Tracked Zone"
                             g_pt = zone_engine.get_ground_contact_point(trk_obj["bbox"])
                             for z_meta in zone_engine.zones.values():
@@ -481,13 +481,7 @@ class VideoService:
                                 "source": "video_tracking",
                                 "file_name": media.filename,
                                 "class_id": trk_obj.get("class_id"),
-                                "timestamp_sec": det_ts,
-                                "frame_no": int(frame_idx),
-                                "track_id": int(tid) if tid is not None else 0,
-                                "zone_matched": matched_zone_name,
                             }
-                            if bbox_coords is not None:
-                                det_meta["bbox"] = bbox_coords
                             det_rec = Detection(
                                 media_id=media.id,
                                 site_id=media.site_id or inspection.site_id,

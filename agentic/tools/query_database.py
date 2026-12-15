@@ -208,7 +208,6 @@ _RESTRICTED_PLATFORM_TABLES = frozenset({
     "platform_settings",
     "platform_company_requests",
     "notifications",
-    "audit_logs",
     "request_traces",
     "refresh_tokens",
 })
@@ -307,7 +306,7 @@ def _apply_tenant_sql_scope(sql: str, ctx: Any) -> str:
         "ticket AS (SELECT * FROM public.ticket WHERE site_id IN (SELECT site_id FROM sites) OR inspection_id IN (SELECT inspection_id FROM inspections) OR findings_id IN (SELECT findings_id FROM findings))",
         "zone_configs AS (SELECT * FROM public.zone_configs WHERE site_id IN (SELECT site_id FROM sites))",
         "chat_sessions AS (SELECT * FROM public.chat_sessions WHERE user_id IN (SELECT user_id FROM users))",
-        "chat_messages AS (SELECT * FROM public.chat_messages WHERE session_id IN (SELECT id FROM chat_sessions) OR user_id IN (SELECT user_id FROM users))",
+        "chat_messages AS (SELECT * FROM public.chat_messages WHERE session_id IN (SELECT session_id FROM chat_sessions) OR user_id IN (SELECT user_id FROM users))",
         "chat_analysis AS (SELECT * FROM public.chat_analysis WHERE user_id IN (SELECT user_id FROM users))",
     ]
 

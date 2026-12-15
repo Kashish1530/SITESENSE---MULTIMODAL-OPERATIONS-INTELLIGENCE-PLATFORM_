@@ -11,7 +11,6 @@ from app.db.session import engine, SessionLocal
 from app.models import (
     AgentRun,
     AgentToolCall,
-    AuditLog,
     ChatMessage,
     ChatSession,
     Detection,
@@ -65,7 +64,7 @@ def test_all_23_tables_registered_and_created():
         "chat_sessions", "chat_messages", "agent_runs", "agent_tool_calls",
         "reviews", "ticket",
         # Group F
-        "reports", "notifications", "audit_logs",
+        "reports", "notifications",
     }
 
     missing = expected_tables - table_names
@@ -601,27 +600,6 @@ def test_group_f_system_management(db_session: Session):
     db_session.flush()
 
     assert notification.user.id == user.id
-
-    # 3. AuditLog
-    audit = AuditLog(
-        user_id=user.id,
-        action="approve_ticket",
-        entity_type="ticket",
-        entity_id=uuid.uuid4(),
-        details={
-            "approved_by": "Admin User",
-            "priority": "high",
-        },
-        ip_address="192.168.1.100",
-        user_agent="SiteSense-WebClient/1.0",
-    )
-    db_session.add(audit)
-    db_session.flush()
-
-    assert audit.user.id == user.id
-    assert audit.action == "approve_ticket"
-
-
 
 
 def test_media_metadata_persists_across_sessions(db_session: Session):

@@ -1,5 +1,6 @@
 import logging
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -33,6 +34,39 @@ logger = logging.getLogger(__name__)
 
 
 class ChatService:
+    @staticmethod
+    def _extract_rag_hit_score(item: Dict[str, Any]) -> Optional[float]:
+        """Convert a RAG retrieval hit's relevance score to a normalized [0.0, 1.0] score."""
+        if not isinstance(item, dict):
+            return None
+        raw_rerank = item.get("rerank_score")
+        if raw_rerank is not None:
+            try:
+                val = max(-20.0, min(20.0, float(raw_rerank)))
+                return round(1.0 / (1.0 + math.exp(-val)), 4)
+            except (TypeError, ValueError):
+                pass
+        raw_cos = (
+            item.get("cosine_similarity")
+            if item.get("cosine_similarity") is not None
+            else item.get("similarity")
+        )
+        if raw_cos is not None:
+            try:
+                return round(max(0.0, min(1.0, float(raw_cos))), 4)
+            except (TypeError, ValueError):
+                pass
+        raw_ret = item.get("retrieval_score")
+        if raw_ret is not None:
+            try:
+                val = float(raw_ret)
+                if 0.0 <= val <= 1.0:
+                    return round(val, 4)
+                val = max(-20.0, min(20.0, val))
+                return round(1.0 / (1.0 + math.exp(-val)), 4)
+            except (TypeError, ValueError):
+                pass
+        return None
     """Service managing conversational sessions, multimodal queries, and grounded citations."""
 
     DEFAULT_CITATIONS: List[Dict[str, Any]] = [
@@ -209,6 +243,7 @@ class ChatService:
             name = name.split(".rf.")[0]
         stem = os.path.splitext(name)[0]
         stem = re.sub(r"^[0-9a-f]{10,}_", "", stem, flags=re.IGNORECASE)
+        stem = re.sub(r"^screenshot[\s_-]*\d{4}[\s_-]*\d{1,2}[\s_-]*\d{1,2}.*$", "", stem, flags=re.IGNORECASE)
         stem = re.sub(r"_?(jpg|jpeg|png|webp|mp4|mov)$", "", stem, flags=re.IGNORECASE)
         stem = stem.replace("_", " ").replace("-", " ").strip()
         if not stem:
@@ -225,7 +260,8 @@ class ChatService:
         return formatted
 
     _TITLE_STOPWORDS = frozenset({
-        "hi", "hii", "hiii", "hello", "hey", "ji", "greetings", "thanks", "thank", "ok", "okay",
+        "hi", "hii", "hiii", "hie", "hello", "hey", "hola", "namaste", "bonjour", "ji",
+        "greetings", "thanks", "thank", "ok", "okay",
         "please", "pls", "can", "could", "would", "will", "should", "shall", "may", "might",
         "tell", "show", "give", "get", "find", "list", "compare", "check", "verify",
         "explain", "describe", "help", "make", "want", "need", "know", "look", "see", "use", "say",
@@ -236,12 +272,14 @@ class ChatService:
         "these", "those", "what", "which", "who", "whom", "whose", "where", "when", "why", "how",
         "there", "here", "all", "any", "some", "many", "much", "more", "most", "other", "such",
         "very", "just", "also", "only", "even", "recent", "recently", "latest", "current",
-        "currently", "now", "new", "up", "there", "attached",
+        "currently", "now", "new", "up", "attached", "again", "repeat", "right", "recorded",
+        "last", "time", "checked", "verified", "explained", "asked", "noted", "stated",
+        "heyy", "mann", "man", "else", "nothing", "worries", "timeout", "before", "back", "based",
     })
     _UPPER_ACRONYMS = frozenset({"ppe", "sop", "osha", "iso", "cctv", "vqa", "pdf", "csv", "xlsx", "xls", "id", "sql", "db", "ai", "kpi"})
     _DEFAULT_GREETING_TITLES = frozenset({
         "", "new conversation", "operations assistant", "field supervisor assistant",
-        "sitesense agent greeting", "operations inquiry", "hi", "hii", "hello", "hey",
+        "sitesense agent greeting", "operations inquiry", "hi", "hii", "hie", "hello", "hey", "hola", "again",
     })
 
     @classmethod
@@ -307,12 +345,35 @@ class ChatService:
         assistant_messages: Optional[Sequence[str]] = None,
         attachments_meta: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
-        """Synthesize a concise keyword-based Chat History title from the current chat turns."""
+        """Synthesize a concise keyword-based title from the first user message or assistant response."""
         non_empty_users = [(m or "").strip() for m in user_messages if (m or "").strip()]
+        greeting_re = re.compile(
+            r"(hi+|hie+|hello|hey|hola|namaste|bonjour|ji|thanks|thank you|ok|okay|"
+            r"good morning|good afternoon|good evening)[!.\s]*",
+            flags=re.IGNORECASE,
+        )
         substantive_users = [
-            m for m in non_empty_users if not re.fullmatch(r"(hi+|hello|hey|ji|thanks|thank you|ok|okay)[!.\s]*", m.lower())
+            m for m in non_empty_users
+            if not greeting_re.fullmatch(m)
+            and re.search(r"[a-z0-9]{2,}", m, flags=re.IGNORECASE)
         ]
-        a_joined = " ".join((m or "").strip() for m in (assistant_messages or []) if (m or "").strip())
+        substantive_assts = [
+            (m or "").strip()
+            for m in (assistant_messages or [])
+            if (m or "").strip()
+            and not any(
+                bp in (m or "").lower()
+                for bp in (
+                    "i am the sitesense operations agent",
+                    "welcome to sitesense",
+                    "welcome back to sitesense",
+                    "agent stopped due to timeout",
+                    "i searched the uploaded policy and document files",
+                    "en qué puedo ayudarte",
+                )
+            )
+        ]
+        a_joined = " ".join(substantive_assts)
 
         # Detect user-uploaded attachments (ignore generated violation snapshot thumbnails)
         att_names: List[Tuple[str, bool]] = []
@@ -336,33 +397,46 @@ class ChatService:
                     seen_labels.add(lbl.lower())
                     att_names.append((match, is_v))
 
-        keyword_title = cls._extract_keyword_title(substantive_users)
+        # 1. Anchor primarily on the first substantive user message
+        first_user_slice = substantive_users[:1]
+        is_generic_media_prompt = bool(
+            first_user_slice
+            and re.fullmatch(r"(?:review|check|inspect|analyze|analyse)?\s*(?:attached\s+)?(?:media|image|photo|video|file)s?[.!?]*", first_user_slice[0], flags=re.IGNORECASE)
+        )
+        keyword_title = "" if is_generic_media_prompt else cls._extract_keyword_title(first_user_slice)
         if keyword_title:
             if att_names and len(keyword_title) < 28:
                 primary_label = cls._clean_media_label(att_names[0][0], is_video=att_names[0][1])
-                if primary_label and primary_label.lower() not in keyword_title.lower():
+                if primary_label and primary_label not in ("Site Image", "Video Clip") and primary_label.lower() not in keyword_title.lower():
                     combined = f"{primary_label}: {keyword_title}"
                     if len(combined) <= 48:
                         return combined
             return keyword_title
 
+        # 2. If attachment present without descriptive user text, try named file or assistant response keywords
         if att_names:
             primary_name, is_vid = att_names[0]
             label = cls._clean_media_label(primary_name, is_video=is_vid)
             ppe_match = re.search(r"\b(\d+)\s+ppe\s+violations?\b", a_joined.lower())
-            if ppe_match:
+            if ppe_match and label not in ("Site Image", "Video Clip"):
                 return f"{label} ({ppe_match.group(1)} PPE Violations)"[:48]
-            if len(att_names) > 1 and is_vid:
-                second_label = cls._clean_media_label(att_names[1][0], is_video=att_names[1][1])
-                return f"{label} & {second_label} Audit"[:48].rstrip()
-            if is_vid:
-                return (f"{label} Video Audit" if "video" not in label.lower() else f"{label} Audit")[:48]
-            return (f"{label} Audit" if "safety" in label.lower() else f"{label} Safety Audit")[:48]
+            if label not in ("Site Image", "Video Clip"):
+                if len(att_names) > 1 and is_vid:
+                    second_label = cls._clean_media_label(att_names[1][0], is_video=att_names[1][1])
+                    return f"{label} & {second_label} Audit"[:48].rstrip()
+                if is_vid:
+                    return (f"{label} Video Audit" if "video" not in label.lower() else f"{label} Audit")[:48]
+                return (f"{label} Audit" if "safety" in label.lower() else f"{label} Safety Audit")[:48]
 
-        # Fall back to assistant keywords if the user only typed a generic prompt or greeting
-        assistant_keywords = cls._extract_keyword_title(list(assistant_messages or []), max_keywords=4) if substantive_users else ""
-        if assistant_keywords:
-            return assistant_keywords
+        # Pure greeting without attachments -> greeting title (upgrades automatically once real topic arrives)
+        if non_empty_users and not substantive_users and not att_names:
+            return "SiteSense Agent Greeting"
+
+        # 3. Fall back to keywords from the first substantive assistant generated response
+        if substantive_assts:
+            assistant_keywords = cls._extract_keyword_title(substantive_assts[:1], max_keywords=5)
+            if assistant_keywords:
+                return assistant_keywords
 
         if non_empty_users and not substantive_users:
             return "SiteSense Agent Greeting"
@@ -534,7 +608,7 @@ class ChatService:
                         "status": call.get("status") or "success",
                         "latency_ms": float(call.get("latency_ms") or 0.0),
                     }
-                    for call in (m.tool_calls or []) if isinstance(call, dict)
+                    for call in m.iter_tool_calls()
                 ]
 
                 expanded.append(
@@ -550,8 +624,8 @@ class ChatService:
                         audit_run_id=m.id,
                         route=m.route,
                         total_tokens=m.total_tokens,
-                        estimated_cost_usd=m.estimated_cost_usd,
-                        latency_ms=m.total_latency_ms or m.agent_run_latency_ms,
+                        estimated_cost_usd=m.cost_usd,
+                        latency_ms=m.total_latency_ms,
                         memory_used=bool(m.memory_used),
                         memory_type=m.memory_type,
                         tools_called=run_tools,
@@ -1594,7 +1668,8 @@ class ChatService:
                                 if sc > 0:
                                     scored.append((sc, c))
                             scored.sort(key=lambda x: x[0], reverse=True)
-                            relevant_pdf_clauses = [c for _, c in scored[:5]] if scored else extracted_chunks[:3]
+                            scored_pairs = scored[:5] if scored else [(0, c) for c in extracted_chunks[:3]]
+                            relevant_pdf_clauses = [c for _, c in scored_pairs]
 
                             if relevant_pdf_clauses:
                                 from agentic.guardrails import sanitize_untrusted_content
@@ -1608,7 +1683,7 @@ class ChatService:
                                     f"User-Attached Policy & Safety Handbook '{att_name}' (Ingested Chunks & Grounded Rules):\n"
                                     f"{user_pdf_rules_summary}"
                                 )
-                                for c in relevant_pdf_clauses:
+                                for sc_val, c in scored_pairs:
                                     user_pdf_citations.append({
                                         "source_file": c["source_file"],
                                         "document_title": c["source_file"],
@@ -1617,6 +1692,7 @@ class ChatService:
                                         "excerpt": c["text"][:160] + "...",
                                         "source_type": "chat_attachment",
                                         "file_url": att.get("preview_url"),
+                                        "retrieval_score": round(min(1.0, sc_val / max(min(len(keywords), 4), 1)), 4) if sc_val > 0 else 0.0,
                                     })
                             pipeline_tools_audit.append({
                                 "name": "pdf_clause_extraction",
@@ -1787,6 +1863,7 @@ class ChatService:
                                     "clause": c["section_heading"],
                                     "excerpt": c["summary"],
                                     "source_type": "policy",
+                                    **({"retrieval_score": cls._extract_rag_hit_score(c)} if cls._extract_rag_hit_score(c) is not None else {}),
                                 }
                                 for c in vqa_res["policy_citations"]
                             ]
@@ -1970,7 +2047,7 @@ class ChatService:
                             continue
                         seen_citations.add(dedup_key)
 
-                        real_citations.append({
+                        cit_item: Dict[str, Any] = {
                             "source_file": raw_doc,
                             "document_title": doc_title,
                             "page": page_num,
@@ -1980,7 +2057,11 @@ class ChatService:
                             "source_type": source_type,
                             "source_id": str(source_id) if source_id else None,
                             "file_url": h.get("file_url"),
-                        })
+                        }
+                        hit_score = cls._extract_rag_hit_score(h)
+                        if hit_score is not None:
+                            cit_item["retrieval_score"] = hit_score
+                        real_citations.append(cit_item)
             if real_citations:
                 citations = real_citations
                 policy_tool_refused = False
@@ -2146,7 +2227,28 @@ class ChatService:
                 )
             )
         )
-        conf_score = 0.94 if rag_used else 0.91
+        rag_scores: List[float] = []
+        if rag_used:
+            if agent_result and agent_result.get("tools_called"):
+                for t in agent_result["tools_called"]:
+                    if t.get("tool") == "search_policies" and isinstance(t.get("result"), dict):
+                        res_obj = t["result"]
+                        if res_obj.get("found") is False:
+                            continue
+                        for h in (res_obj.get("hits") or res_obj.get("results") or []):
+                            sc = cls._extract_rag_hit_score(h)
+                            if sc is not None:
+                                rag_scores.append(sc)
+            if not rag_scores and citations:
+                for c in citations:
+                    sc = cls._extract_rag_hit_score(c)
+                    if sc is not None:
+                        rag_scores.append(sc)
+        conf_score: Optional[float] = (
+            round(sum(rag_scores) / len(rag_scores), 4)
+            if (rag_used and rag_scores)
+            else None
+        )
         prior_count = (
             db.query(ChatMessage)
             .filter(ChatMessage.session_id == session_id, ChatMessage.id != turn_id)
@@ -2154,6 +2256,14 @@ class ChatService:
         )
         db_session = db.query(ChatSession).filter(ChatSession.id == session_id).first()
         eff_site_id = db_session.site_id if db_session else None
+        if eff_site_id is None and resolved_media_uuid is not None:
+            from app.models.inspections_media import Media
+
+            med_site = db.query(Media.site_id).filter(Media.id == resolved_media_uuid).first()
+            if med_site and med_site[0] is not None:
+                eff_site_id = med_site[0]
+        if eff_site_id is None:
+            eff_site_id = getattr(user, "site_id", None)
 
         has_long_term = (
             db.query(ChatAnalysis.id)
@@ -2190,6 +2300,8 @@ class ChatService:
         elif lt_active:
             mem_type = "long_term_memory"
         elif st_active:
+            mem_type = "short_term_memory"
+        elif mem_used:
             mem_type = "short_term_memory"
         else:
             mem_type = None
@@ -2305,19 +2417,19 @@ class ChatService:
                 "created_at": completed_dt.isoformat(),
             })
         tool_latency_ms = round(sum(call["latency_ms"] for call in detailed_tool_calls), 2)
-        turn_msg.started_at = turn_started_dt
-        turn_msg.completed_at = completed_dt
-        turn_msg.route = route
-        turn_msg.tool_name = [call["tool_name"] for call in detailed_tool_calls]
-        turn_msg.argument = [call["arguments"] for call in detailed_tool_calls]
-        turn_msg.result = [call["result"] for call in detailed_tool_calls]
-        turn_msg.tool_calls = detailed_tool_calls
         import sys as _sys
         from pathlib import Path as _Path
         _root_dir = _Path(__file__).resolve().parent.parent.parent.parent
         if str(_root_dir) not in _sys.path:
             _sys.path.insert(0, str(_root_dir))
-        from agentic.core import resolve_token_cost_breakdown
+        from agentic.core import deduplicate_tool_results, resolve_token_cost_breakdown
+
+        dedup_names, dedup_results = deduplicate_tool_results(detailed_tool_calls)
+        turn_msg.started_at = turn_started_dt
+        turn_msg.completed_at = completed_dt
+        turn_msg.route = route
+        turn_msg.tool_name = dedup_names
+        turn_msg.result = dedup_results
 
         usage_breakdown = resolve_token_cost_breakdown(
             prompt_text=user_prompt_text,
@@ -2329,8 +2441,6 @@ class ChatService:
             provider_usage_seen=((agent_result or {}).get("token_source") == "provider"),
         )
         turn_msg.total_tokens = usage_breakdown["total_tokens"]
-        turn_msg.estimated_cost_usd = usage_breakdown["cost_usd"]
-        turn_msg.agent_run_latency_ms = latency_ms_val
         turn_msg.agent_tool_calls_latency_ms = tool_latency_ms
         turn_msg.total_latency_ms = latency_ms_val
         turn_msg.prompt_tokens = usage_breakdown["prompt_tokens"]
@@ -2340,52 +2450,27 @@ class ChatService:
         turn_msg.cost_source = (agent_result or {}).get("cost_source") or usage_breakdown["cost_source"]
         link_agent_run(str(chat_message_id))
 
-        from app.services.audit_service import AuditService
-
-        AuditService.record_event(
-            db,
-            action="agent_run",
-            entity_type="chat_message",
-            entity_id=chat_message_id,
-            user_id=user.id,
-            details={
-                "chat_message_id": str(chat_message_id),
-                "trace_id": get_current_trace_id(),
-                "session_id": str(session_id),
-                "question": user_prompt_text,
-                "route": route,
-                "status": run_status,
-                "total_tokens": tokens_val,
-                "estimated_cost_usd": cost_val,
-                "latency_ms": latency_ms_val,
-                "tools_called": tools_called_audit,
-                "output": assistant_content[:4000],
-            },
-        )
-
-        # Derive session title from keywords across the current chat turns
+        # Derive session title from keywords of first substantive user turn or assistant response
         if db_session:
-            session_turns = (
-                db.query(ChatMessage.user_message, ChatMessage.assistant_response)
-                .filter(
-                    ChatMessage.session_id == session_id,
-                )
-                .order_by(ChatMessage.started_at.asc(), ChatMessage.serial_no.asc())
-                .all()
-            )
-            session_user_msgs = [row[0] for row in session_turns if row[0]]
-            session_asst_msgs = [row[1] for row in session_turns if row[1]]
-            derived_title = cls.derive_conversation_title(
-                user_messages=session_user_msgs or [user_prompt_text],
-                assistant_messages=session_asst_msgs or [assistant_content],
-                attachments_meta=attachments_meta,
-            )
             current_title_low = (db_session.title or "").strip().lower()
-            if (
-                current_title_low in cls._DEFAULT_GREETING_TITLES
-                or derived_title.lower() not in cls._DEFAULT_GREETING_TITLES
-            ):
-                db_session.title = derived_title
+            if current_title_low in cls._DEFAULT_GREETING_TITLES:
+                session_turns = (
+                    db.query(ChatMessage.user_message, ChatMessage.assistant_response)
+                    .filter(
+                        ChatMessage.session_id == session_id,
+                    )
+                    .order_by(ChatMessage.started_at.asc(), ChatMessage.serial_no.asc())
+                    .all()
+                )
+                session_user_msgs = [row[0] for row in session_turns if row[0]]
+                session_asst_msgs = [row[1] for row in session_turns if row[1]]
+                derived_title = cls.derive_conversation_title(
+                    user_messages=session_user_msgs or [user_prompt_text],
+                    assistant_messages=session_asst_msgs or [assistant_content],
+                    attachments_meta=attachments_meta,
+                )
+                if derived_title.lower() not in cls._DEFAULT_GREETING_TITLES or current_title_low in ("", "new conversation"):
+                    db_session.title = derived_title
             db_session.updated_at = completed_dt
             db_session.summary_status = "pending"
 
@@ -2407,10 +2492,16 @@ class ChatService:
                 if all_turns:
                     turn_dicts = ChatSummaryService.build_turn_dicts_with_detections(db, all_turns)
                     has_det_summary = any(t.get("detection_summary") for t in turn_dicts)
-                    if prior_count >= 1 or has_det_summary:
+                    has_violations_or_findings = any(
+                        t.get("findings_summary")
+                        or any("ticket" in str(tn).lower() for tn in (t.get("tool_name") or []))
+                        for t in turn_dicts
+                    )
+                    if prior_count >= 1 or has_det_summary or has_violations_or_findings:
                         toon_res = summarize_session_with_toon(
                             turn_dicts,
                             session_title=db_session.title,
+                            prior_session_summary=db_session.summary,
                         )
                         if toon_res.get("summary"):
                             db_session.summary = str(toon_res["summary"])
@@ -2519,7 +2610,7 @@ class ChatService:
 
     @classmethod
     def _serialize_agent_run(cls, run: ChatMessage) -> AgentRunAuditResponse:
-        raw_calls = run.tool_calls if isinstance(run.tool_calls, list) else []
+        raw_calls = run.iter_tool_calls()
         call_items = []
         for index, call in enumerate(raw_calls, 1):
             if not isinstance(call, dict):
@@ -2553,8 +2644,8 @@ class ChatService:
             status=run.status,
             output=run.assistant_response,
             total_tokens=run.total_tokens,
-            estimated_cost_usd=run.estimated_cost_usd,
-            latency_ms=run.total_latency_ms or run.agent_run_latency_ms,
+            estimated_cost_usd=run.cost_usd,
+            latency_ms=run.total_latency_ms,
             memory_used=bool(run.memory_used),
             memory_type=run.memory_type,
             error=None,

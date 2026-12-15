@@ -5,7 +5,7 @@ B. Inspection and media (Inspection, Media, Job)
 C. Computer Vision (Detection, TrackingResult, ZoneConfig)
 D. Knowledge and compliance (Policy, PolicyChunk, Extraction, Rule, Finding)
 E. Agent and human review (ChatSession, ChatMessage, Review, Ticket)
-F. System management (Report, Notification, AuditLog)
+F. System management (Report, Notification, RequestTraceRecord)
 """
 
 from app.models.base import Base, TimestampMixin, UUIDMixin
@@ -56,7 +56,6 @@ from app.models.agent_review import (
 
 # Group F: System management
 from app.models.system import (
-    AuditLog,
     Notification,
     Report,
     RequestTraceRecord,
@@ -103,7 +102,6 @@ __all__ = [
     # Group F
     "Report",
     "Notification",
-    "AuditLog",
     "RequestTraceRecord",
     "PlatformSetting",
     "PlatformCompanyRequest",

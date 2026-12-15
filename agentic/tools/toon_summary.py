@@ -38,7 +38,7 @@ def _fetch_session_turns_pg(session_id: str, ctx: Any = None) -> Dict[str, Any]:
             FROM public.chat_sessions cs
             LEFT JOIN public.sites s ON cs.site_id = s.site_id
             LEFT JOIN public.users u ON cs.user_id = u.user_id
-            WHERE cs.id::text = %s AND cs.is_active = true
+            WHERE cs.session_id::text = %s AND cs.is_active = true
             LIMIT 1
             """,
             (str(session_id),),
@@ -147,7 +147,7 @@ def run_toon_session_summary(
                             """
                             UPDATE public.chat_sessions
                             SET summary = %s, summary_status = 'completed'
-                            WHERE id::text = %s
+                            WHERE session_id::text = %s
                             """,
                             (result["summary"], str(session_id)),
                         )

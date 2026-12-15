@@ -336,3 +336,37 @@ def test_chat_attachment_links_media_and_chat_message_bidirectionally():
                 abs_path.parent.rmdir()
             except OSError:
                 pass
+
+
+def test_detection_strips_redundant_metadata_and_filters_low_confidence():
+    from app.config.settings import get_settings
+
+    s = get_settings()
+    assert s.YOLO_CONFIDENCE_THRESHOLD == 0.40
+    assert s.YOLO_CHAT_CONFIDENCE_THRESHOLD == 0.40
+
+    det = Detection(
+        media_id=uuid.uuid4(),
+        class_name="safety_helmet",
+        confidence=0.82,
+        bounding_box=[10, 20, 30, 40],
+        frame_no=3,
+        track_id=5,
+        timestamp_seconds=1.25,
+        zone="Zone A",
+        metadata_json={
+            "source": "image_detection",
+            "class_id": 1,
+            "detection_json_path": "x/detections.json",
+            "bbox": [10, 20, 30, 40],
+            "frame_no": 3,
+            "track_id": 5,
+            "timestamp_sec": 1.25,
+            "zone_matched": "Zone A",
+        },
+    )
+    assert det.metadata_json == {
+        "source": "image_detection",
+        "class_id": 1,
+        "detection_json_path": "x/detections.json",
+    }

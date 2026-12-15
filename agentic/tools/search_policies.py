@@ -8,6 +8,7 @@ Queries:
 """
 
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Dict, Any, List, Optional
@@ -25,6 +26,7 @@ if _BACKEND_DIR not in sys.path:
 from app.config.settings import get_settings as _get_settings
 
 _hybrid_search_instance = None
+_hybrid_search_lock = threading.Lock()
 _last_bm25_refresh_ts = 0.0
 _BM25_REFRESH_TTL_SECONDS = 30.0
 _SETTINGS = _get_settings()
@@ -104,13 +106,15 @@ def get_hybrid_search():
     """Lazy-load singleton HybridSearch (Dense + BM25 + RRF + CrossEncoder Reranker)."""
     global _hybrid_search_instance, _last_bm25_refresh_ts
     if _hybrid_search_instance is None:
-        try:
-            from genai.retrieval.hybrid_search import HybridSearch
+        with _hybrid_search_lock:
+            if _hybrid_search_instance is None:
+                try:
+                    from genai.retrieval.hybrid_search import HybridSearch
 
-            _hybrid_search_instance = HybridSearch()
-            _last_bm25_refresh_ts = time.monotonic()
-        except Exception as err:
-            print(f"[PolicySearch] Could not load HybridSearch pipeline: {err}")
+                    _hybrid_search_instance = HybridSearch()
+                    _last_bm25_refresh_ts = time.monotonic()
+                except Exception as err:
+                    print(f"[PolicySearch] Could not load HybridSearch pipeline: {err}")
     return _hybrid_search_instance
 
 

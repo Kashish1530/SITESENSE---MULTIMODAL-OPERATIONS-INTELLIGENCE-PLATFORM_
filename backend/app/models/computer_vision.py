@@ -137,6 +137,22 @@ class Detection(Base):
         "User", foreign_keys=[user_id]
     )
 
+    _REDUNDANT_META_KEYS = frozenset({
+        "bbox",
+        "frame_no",
+        "track_id",
+        "timestamp_sec",
+        "timestamp_seconds",
+        "zone_matched",
+    })
+
+    @classmethod
+    def _clean_metadata(cls, value: Any) -> Optional[Dict[str, Any]]:
+        """Remove fields already stored as first-class columns on detections."""
+        if not isinstance(value, dict):
+            return value
+        return {k: v for k, v in value.items() if k not in cls._REDUNDANT_META_KEYS}
+
     @staticmethod
     def _normalize_bbox_value(value: Any) -> Optional[List[float]]:
         """Accept only valid 4-element [x1, y1, x2, y2] boxes; convert [] or invalid values to None."""
@@ -171,6 +187,8 @@ class Detection(Base):
         kwargs["track_id"] = int(kwargs["track_id"]) if kwargs.get("track_id") is not None else 0
         raw_ts = kwargs.get("timestamp_seconds")
         kwargs["timestamp_seconds"] = round(float(raw_ts), 2) if raw_ts is not None else 0.0
+        if "metadata_json" in kwargs:
+            kwargs["metadata_json"] = self._clean_metadata(kwargs["metadata_json"])
         super().__init__(**kwargs)
 
     @validates("bounding_box")
@@ -184,6 +202,10 @@ class Detection(Base):
     @validates("timestamp_seconds")
     def _validate_timestamp_seconds(self, _key: str, value: Any) -> float:
         return round(float(value), 2) if value is not None else 0.0
+
+    @validates("metadata_json")
+    def _validate_metadata_json(self, _key: str, value: Any) -> Optional[Dict[str, Any]]:
+        return self._clean_metadata(value)
 
     @property
     def detection_id(self) -> uuid.UUID:

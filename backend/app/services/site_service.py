@@ -196,28 +196,6 @@ class SiteService:
         )
         db.add(site)
         db.flush()
-
-        from app.services.audit_service import AuditService
-
-        AuditService.record_event(
-            db,
-            action="create_site",
-            entity_type="site",
-            entity_id=site.id,
-            user_id=actor_user_id,
-            details={
-                "name": site.name,
-                "type": site.type,
-                "city": site.city,
-                "state": site.state,
-                "country": site.country,
-                "pincode": site.pincode,
-                "supervisor_name": site.supervisor_name,
-                "company_id": str(site.company_id) if site.company_id else None,
-                "user_id": str(site.user_id) if site.user_id else None,
-                "active": site.active,
-            },
-        )
         db.commit()
         db.refresh(site)
         return SiteResponse.model_validate(site)
@@ -262,19 +240,6 @@ class SiteService:
         if payload.metadata_json is not None:
             site.metadata_json = payload.metadata_json
 
-        from app.services.audit_service import AuditService
-
-        AuditService.record_event(
-            db,
-            action="update_site",
-            entity_type="site",
-            entity_id=site.id,
-            user_id=actor_user_id,
-            details={
-                "name": site.name,
-                "updated_fields": payload.model_dump(exclude_unset=True, mode="json"),
-            },
-        )
         db.commit()
         db.refresh(site)
         return SiteResponse.model_validate(site)
@@ -315,22 +280,6 @@ class SiteService:
             db.execute(text("UPDATE document_chunks SET is_active = false WHERE doc_id::text = ANY(:ids)"), {"ids": doc_ids})
         db.query(ZoneConfig).filter(ZoneConfig.site_id == site_id).update(
             {ZoneConfig.is_active: False}, synchronize_session=False
-        )
-
-        from app.services.audit_service import AuditService
-
-        AuditService.record_event(
-            db,
-            action="delete_site",
-            entity_type="site",
-            entity_id=site.id,
-            user_id=current_user.id,
-            details={
-                "name": site.name,
-                "company_id": str(site.company_id) if site.company_id else None,
-                "active": False,
-                "soft_deleted": True,
-            },
         )
         db.commit()
         return {

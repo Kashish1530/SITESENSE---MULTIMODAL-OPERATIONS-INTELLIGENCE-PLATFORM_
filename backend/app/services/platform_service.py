@@ -36,7 +36,7 @@ from app.models.site_text_intelligence import (
     SiteTextEntity,
     SiteTextReport,
 )
-from app.models.system import AuditLog, Notification, Report
+from app.models.system import Notification, Report
 from app.models.users_sites import Company, RefreshToken, Site, User
 from app.schemas.admin import (
     AdminCompanyResponse,
@@ -47,8 +47,6 @@ from app.schemas.admin import (
 from app.schemas.platform import (
     PlatformAdminCandidate,
     PlatformAdminSummary,
-    PlatformAuditActorSchema,
-    PlatformAuditEventResponse,
     PlatformBootstrapResponse,
     PlatformCompanyCreate,
     PlatformCompanyRequestResponse,
@@ -64,7 +62,6 @@ from app.schemas.platform import (
     PlatformSuperAdminUpdate,
 )
 from app.config.settings import get_settings
-from app.services.audit_service import AuditService
 from app.services.auth_service import AuthService
 from app.services.email_service import EmailDeliveryResult, send_email
 
@@ -78,16 +75,6 @@ SEED_SUPER_ADMIN_NAME = "Platform Owner"
 SEED_SUPER_ADMIN_PASSWORD = "PlatformDemo@2026"
 
 INITIAL_COMPANY_REQUESTS: List[Dict[str, Any]] = []
-
-_PLATFORM_AUDIT_ENTITY_TYPES = {
-    "authentication",
-    "company",
-    "company_request",
-    "company_invitation",
-    "super_admin",
-    "platform_settings",
-    "organization_settings",
-}
 
 
 def _utcnow() -> datetime:
@@ -548,40 +535,8 @@ class PlatformService:
         return row
 
     @staticmethod
-    def _record_audit(
-        db: Session,
-        *,
-        category: str,
-        action: str,
-        actor: User,
-        target_type: str,
-        target_id: str,
-        target_name: str,
-        entity_type: str,
-        entity_uuid: Optional[uuid.UUID] = None,
-        details: Optional[Dict[str, Any]] = None,
-    ) -> None:
-        merged_details: Dict[str, Any] = {
-            "category": category,
-            "actorId": str(actor.id),
-            "actorName": actor.name,
-            "actorEmail": actor.email,
-            "targetType": target_type,
-            "targetId": target_id,
-            "targetName": target_name,
-        }
-        if details:
-            merged_details.update(details)
-
-        AuditService.record_event(
-            db,
-            action=action,
-            entity_type=entity_type,
-            entity_id=entity_uuid,
-            user_id=actor.id,
-            details=merged_details,
-            commit=False,
-        )
+    def _record_audit(*_args: Any, **_kwargs: Any) -> None:
+        return None
 
     # ------------------------------------------------------------------
     # Authentication
@@ -1126,15 +1081,6 @@ class PlatformService:
                     text("UPDATE document_chunks SET is_active = false WHERE doc_id::text = ANY(:doc_ids)"),
                     {"doc_ids": list(doc_ids)},
                 )
-        from app.services.audit_service import AuditService
-        AuditService.record_event(
-            db,
-            action="company_deleted",
-            entity_type="company",
-            entity_id=company.id,
-            user_id=actor.id,
-            details={"name": company.name, "is_active": False, "soft_deleted": True},
-        )
         db.commit()
         return {
             "deleted": True,
@@ -1702,88 +1648,8 @@ class PlatformService:
         return cls.get_admin_settings_sync(db)
 
     # ------------------------------------------------------------------
-    # Audit Logs & Bootstrap
+    # Bootstrap
     # ------------------------------------------------------------------
-    @classmethod
-    def list_audit_events(
-        cls, db: Session, *, limit: int = 100
-    ) -> List[PlatformAuditEventResponse]:
-        cls._ensure_ready(db)
-        logs = (
-            db.query(AuditLog)
-            .options(joinedload(AuditLog.user))
-            .filter(AuditLog.entity_type.in_(_PLATFORM_AUDIT_ENTITY_TYPES))
-            .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
-            .limit(limit)
-            .all()
-        )
-        events: List[PlatformAuditEventResponse] = []
-        for log in logs:
-            details = dict(log.details or {})
-            category = str(details.get("category") or "")
-            if not category:
-                cat_map = {
-                    "company": "companies",
-                    "company_request": "company_requests",
-                    "company_invitation": "company_invitations",
-                    "super_admin": "super_admins",
-                    "platform_settings": "platform_settings",
-                    "organization_settings": "platform_settings",
-                    "authentication": "authentication",
-                }
-                category = cat_map.get(log.entity_type, "platform_settings")
-
-            actor_id = str(
-                details.get("actorId")
-                or (log.user.id if log.user else None)
-                or log.user_id
-                or "SYSTEM"
-            )
-            actor_name = str(
-                details.get("actorName")
-                or (log.user.name if log.user else None)
-                or "Platform Administrator"
-            )
-            actor_email = str(
-                details.get("actorEmail")
-                or (log.user.email if log.user else None)
-                or ""
-            )
-            target_type = str(
-                details.get("targetType") or log.entity_type.replace("_", " ").title()
-            )
-            target_id = str(
-                details.get("targetId")
-                or (str(log.entity_id) if log.entity_id else None)
-                or log.entity_type
-            )
-            target_name = str(
-                details.get("targetName")
-                or details.get("name")
-                or details.get("email")
-                or target_id
-            )
-
-            reserved = {"category", "actorId", "actorName", "actorEmail", "targetType", "targetId", "targetName"}
-            clean_details = {k: v for k, v in details.items() if k not in reserved}
-
-            events.append(
-                PlatformAuditEventResponse(
-                    id=str(log.id),
-                    category=category,
-                    action=log.action,
-                    actor=PlatformAuditActorSchema(
-                        id=actor_id, name=actor_name, email=actor_email
-                    ),
-                    targetType=target_type,
-                    targetId=target_id,
-                    targetName=target_name,
-                    timestamp=_iso_dt(log.created_at),
-                    details=clean_details,
-                )
-            )
-        return events
-
     @classmethod
     def get_bootstrap(cls, db: Session, actor: User) -> PlatformBootstrapResponse:
         cls._ensure_ready(db)
@@ -1795,5 +1661,4 @@ class PlatformService:
             requests=cls.list_requests(db),
             invitations=cls.list_invitations(db),
             administrators=cls.list_super_admins(db),
-            auditEvents=cls.list_audit_events(db),
         )

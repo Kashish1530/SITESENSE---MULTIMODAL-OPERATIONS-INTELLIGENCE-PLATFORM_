@@ -11,7 +11,6 @@ from sqlalchemy.orm import Session
 from app.config.settings import get_settings
 from app.core.security import create_access_token, hash_password
 from app.db.session import SessionLocal
-from app.models.system import AuditLog
 from app.models.computer_vision import Detection, ZoneConfig
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Finding
@@ -324,24 +323,13 @@ def test_zone_update_delete_camera_isolation_and_rbac(client: TestClient):
     finally:
         session.close()
 
-    # Admin deletes zone and audit events exist
+    # Admin deletes zone
     del_res = client.delete(f"/api/v1/zones/{zone_id}", headers=admin_hdr)
     assert del_res.status_code == 200
     assert del_res.json()["status"] == "deleted"
 
-    session = SessionLocal()
-    try:
-        actions = {
-            row.action
-            for row in session.query(AuditLog)
-            .filter(AuditLog.entity_id == uuid.UUID(str(zone_id)))
-            .all()
-        }
-        assert {"create_zone", "update_zone", "delete_zone"}.issubset(actions)
-    finally:
-        if os.path.exists(seeded["abs_path"]):
-            try:
-                os.remove(seeded["abs_path"])
-            except OSError:
-                pass
-        session.close()
+    if os.path.exists(seeded["abs_path"]):
+        try:
+            os.remove(seeded["abs_path"])
+        except OSError:
+            pass

@@ -134,6 +134,8 @@ class MultimodalVQA:
                         "page_number": int(item.get("page_number") or 1),
                         "section_heading": item.get("section_heading") or item.get("clause_id") or "Policy Clause",
                         "summary": (item.get("summary") or item.get("excerpt") or "").strip(),
+                        "rerank_score": item.get("rerank_score"),
+                        "cosine_similarity": item.get("cosine_similarity"),
                     }
                     for item in res["results"][:limit]
                 ]
@@ -154,6 +156,8 @@ class MultimodalVQA:
                         "page_number": int(h.get("page_number") or 1),
                         "section_heading": h.get("section_heading") or f"Page {h.get('page_number', 1)}",
                         "summary": (h.get("text") or h.get("content") or "").strip()[:320],
+                        "rerank_score": round(float(h["rerank_score"]), 4) if h.get("rerank_score") is not None else None,
+                        "cosine_similarity": round(float(h["similarity"]), 4) if h.get("similarity") is not None else None,
                     }
                     for h in valid[:limit]
                 ]

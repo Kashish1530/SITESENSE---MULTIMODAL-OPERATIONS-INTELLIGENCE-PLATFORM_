@@ -13,7 +13,6 @@ from app.schemas.auth import ForgotPasswordResponse, PlatformForgotPasswordReque
 from app.schemas.platform import (
     PlatformAdminCandidate,
     PlatformAdminSummary,
-    PlatformAuditEventResponse,
     PlatformBootstrapResponse,
     PlatformCompanyCreate,
     PlatformCompanyRequestResponse,
@@ -323,16 +322,3 @@ def update_platform_settings(
     db: Session = Depends(get_db),
 ) -> PlatformSettingsPayload:
     return PlatformService.update_platform_settings(db, payload, admin_user)
-
-
-@router.get(
-    "/audit-logs",
-    response_model=List[PlatformAuditEventResponse],
-    summary="List Persisted Platform Audit Logs",
-)
-def list_platform_audit_logs(
-    limit: int = Query(100, ge=1, le=500),
-    _admin: User = Depends(require_super_admin),
-    db: Session = Depends(get_db),
-) -> List[PlatformAuditEventResponse]:
-    return PlatformService.list_audit_events(db, limit=limit)

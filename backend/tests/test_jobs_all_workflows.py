@@ -180,7 +180,8 @@ def test_cv_image_detection_creates_and_completes_job(tmp_path, monkeypatch):
         assert isinstance(det_rec.metadata_json, dict)
         assert det_rec.metadata_json.get("source") == "image_detection"
         assert det_rec.metadata_json.get("file_name") == "img_test.png"
-        assert det_rec.metadata_json.get("bbox") == [10.0, 10.0, 80.0, 110.0]
+        assert "bbox" not in det_rec.metadata_json
+        assert det_rec.bounding_box == [10.0, 10.0, 80.0, 110.0]
 
         # Also verify resolve_chat_message_id populates detections.message_id for chat media
         chat_sess = ChatSession(user_id=admin.id, site_id=site_a.id, title="Det Link Test")
@@ -441,9 +442,7 @@ def test_chat_agent_genai_and_multimodal_tools_recorded_with_rbac(tmp_path, monk
         assert msg_row is not None
         assert "cv_image_detection" in (msg_row.tool_name or [])
         assert "multimodal_vqa_genai" in (msg_row.tool_name or [])
-        assert msg_row.argument
         assert msg_row.result
-        assert msg_row.tool_calls
 
         filtered_items, filtered_total = JobService.list_jobs(
             db,

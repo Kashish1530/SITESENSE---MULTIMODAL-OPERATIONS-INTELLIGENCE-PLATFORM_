@@ -492,25 +492,6 @@ class ReviewService:
             )
             db.add(review)
             db.flush()
-
-            from app.services.audit_service import AuditService
-
-            AuditService.record_event(
-                db,
-                action=f"review_{action}",
-                entity_type=item_type,
-                entity_id=payload.item_id,
-                user_id=current_user.id,
-                details={
-                    "review_id": str(review.id),
-                    "inspection_id": str(inspection_id) if inspection_id else None,
-                    "action": action,
-                    "original_value": original_value,
-                    "corrected_value": payload.corrected_value,
-                    "reviewer_notes": payload.reviewer_notes,
-                    "reviewer_name": current_user.full_name,
-                },
-            )
             db.commit()
             db.refresh(review)
             return cls._serialize_review(review, reviewer=current_user)

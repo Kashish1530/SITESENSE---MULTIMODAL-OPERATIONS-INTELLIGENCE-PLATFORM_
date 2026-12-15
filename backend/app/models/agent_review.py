@@ -29,11 +29,12 @@ class ChatSession(Base):
     __tablename__ = "chat_sessions"
 
     id: Mapped[uuid.UUID] = mapped_column(
+        "session_id",
         Uuid(as_uuid=True),
         primary_key=True,
         default=uuid.uuid4,
         nullable=False,
-        doc="Unique UUID primary key",
+        doc="Unique UUID primary key (session_id)",
     )
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False,
@@ -80,6 +81,17 @@ class ChatSession(Base):
         "ChatMessage", back_populates="session", cascade="all, delete-orphan"
     )
 
+    def __init__(self, **kwargs: Any) -> None:
+        if "session_id" in kwargs and "id" not in kwargs:
+            kwargs["id"] = kwargs.pop("session_id")
+        else:
+            kwargs.pop("session_id", None)
+        super().__init__(**kwargs)
+
+    @property
+    def session_id(self) -> uuid.UUID:
+        return self.id
+
 
 class ChatMessage(Base):
     """Conversational turns aligned strictly with Neon chat_messages schema."""
@@ -115,7 +127,9 @@ class ChatMessage(Base):
         Boolean, default=False, server_default="false", nullable=False
     )
     confidence_score: Mapped[Optional[float]] = mapped_column(
-        Float, default=0.90, nullable=True
+        Float,
+        nullable=True,
+        doc="Average normalized RAG document retrieval score (NULL when RAG is not used)",
     )
     intent_label: Mapped[Optional[str]] = mapped_column(
         String(100), nullable=True
@@ -133,12 +147,8 @@ class ChatMessage(Base):
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     route: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     tool_name: Mapped[Optional[List[str]]] = mapped_column(JSON, nullable=True)
-    argument: Mapped[Optional[List[Dict[str, Any]]]] = mapped_column(JSON, nullable=True)
     result: Mapped[Optional[List[Any]]] = mapped_column(JSON, nullable=True)
-    tool_calls: Mapped[Optional[List[Dict[str, Any]]]] = mapped_column(JSON, nullable=True)
     total_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
-    estimated_cost_usd: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
-    agent_run_latency_ms: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     agent_tool_calls_latency_ms: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     total_latency_ms: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     prompt_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
@@ -154,7 +164,7 @@ class ChatMessage(Base):
     # Foreign keys at end of table
     session_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("chat_sessions.id", ondelete="CASCADE"),
+        ForeignKey("chat_sessions.session_id", ondelete="CASCADE"),
         nullable=True,
         index=True,
     )
@@ -186,6 +196,14 @@ class ChatMessage(Base):
             created_arg = kwargs.pop("created_at")
             if "started_at" not in kwargs and created_arg is not None:
                 kwargs["started_at"] = created_arg
+        if "estimated_cost_usd" in kwargs:
+            est_cost = kwargs.pop("estimated_cost_usd")
+            if "cost_usd" not in kwargs and est_cost is not None:
+                kwargs["cost_usd"] = est_cost
+        if "agent_run_latency_ms" in kwargs:
+            run_lat = kwargs.pop("agent_run_latency_ms")
+            if "total_latency_ms" not in kwargs and run_lat is not None:
+                kwargs["total_latency_ms"] = run_lat
         kwargs.pop("error", None)
         kwargs.pop("is_active", None)
         role_arg = kwargs.pop("role", None)
@@ -206,6 +224,22 @@ class ChatMessage(Base):
     @property
     def created_at(self) -> Optional[datetime]:
         return self.started_at
+
+    @property
+    def estimated_cost_usd(self) -> Optional[float]:
+        return self.cost_usd
+
+    @estimated_cost_usd.setter
+    def estimated_cost_usd(self, value: Optional[float]) -> None:
+        self.cost_usd = value
+
+    @property
+    def agent_run_latency_ms(self) -> Optional[float]:
+        return self.total_latency_ms
+
+    @agent_run_latency_ms.setter
+    def agent_run_latency_ms(self, value: Optional[float]) -> None:
+        self.total_latency_ms = value
 
     @property
     def status(self) -> str:
@@ -241,6 +275,27 @@ class ChatMessage(Base):
     def attachment_metadata(self, value: Optional[List[Dict[str, Any]]]) -> None:
         self._transient_attachment_metadata = value
 
+    def iter_tool_calls(self) -> List[Dict[str, Any]]:
+        """Reconstruct ordered tool-call audit dicts from tool_name and result columns."""
+        names = self.tool_name if isinstance(self.tool_name, list) else []
+        results = self.result if isinstance(self.result, list) else []
+        count = max(len(names), len(results))
+        calls: List[Dict[str, Any]] = []
+        for idx in range(count):
+            t_name = str(names[idx]) if idx < len(names) and names[idx] else "agent_tool"
+            t_res = results[idx] if idx < len(results) else None
+            calls.append({
+                "id": str(uuid.uuid5(self.id, str(idx + 1))),
+                "step_index": idx + 1,
+                "tool_name": t_name,
+                "arguments": {},
+                "result": t_res,
+                "status": "success",
+                "latency_ms": 0.0,
+                "created_at": self.completed_at,
+            })
+        return calls
+
     # Relationships
     session: Mapped[Optional["ChatSession"]] = relationship("ChatSession", back_populates="messages")
     attached_media: Mapped[Optional["Media"]] = relationship("Media", foreign_keys=[attached_media_id])
@@ -252,11 +307,12 @@ class Review(Base):
     __tablename__ = "reviews"
 
     id: Mapped[uuid.UUID] = mapped_column(
+        "session_id",
         Uuid(as_uuid=True),
         primary_key=True,
         default=uuid.uuid4,
         nullable=False,
-        doc="Unique UUID primary key",
+        doc="Unique UUID primary key (session_id)",
     )
     item_type: Mapped[str] = mapped_column(
         String(50),
@@ -471,26 +527,53 @@ class ChatAnalysis(Base):
         Integer, default=5, server_default="5", nullable=False,
         doc="Number of user chat sessions aggregated into this row",
     )
-    session_ids: Mapped[Optional[List[str]]] = mapped_column(
-        JSON, nullable=True, doc="List of chat_session UUIDs summarized in this 5-session batch"
+    session_ids: Mapped[List[str]] = mapped_column(
+        JSON,
+        default=list,
+        nullable=False,
+        doc="Ordered list of the 5 chat_session UUIDs summarized in this batch",
+    )
+    site_ids: Mapped[List[str]] = mapped_column(
+        JSON,
+        default=list,
+        nullable=False,
+        doc="Distinct site UUIDs referenced across the sessions in this batch",
+    )
+    hazard_classes: Mapped[List[str]] = mapped_column(
+        JSON,
+        default=list,
+        nullable=False,
+        doc="Recurring hazard categories and compliance topics discussed in this batch",
+    )
+    unresolved_topics: Mapped[List[str]] = mapped_column(
+        JSON,
+        default=list,
+        nullable=False,
+        doc="Open or pending follow-up topics requiring verification across sessions",
+    )
+    user_facts: Mapped[Dict[str, Any]] = mapped_column(
+        JSON,
+        default=dict,
+        nullable=False,
+        doc="Structured JSON generated solely from sessions data: preferred_language, communication_style, primary_focus, key_user_context",
     )
     user_summary: Mapped[Optional[str]] = mapped_column(
         Text, nullable=True, doc="Friendly cross-session long-term user memory summary"
     )
     risk_level: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     safety_action: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    recommanded_followups: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=ist_now, nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=ist_now, onupdate=ist_now, nullable=False
     )
-    session_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+    company_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("chat_sessions.id", ondelete="SET NULL"),
+        ForeignKey("companies.company_id", ondelete="SET NULL"),
         nullable=True,
         index=True,
+        doc="Tenant company scope for multi-tenant isolation",
     )
     user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         Uuid(as_uuid=True),

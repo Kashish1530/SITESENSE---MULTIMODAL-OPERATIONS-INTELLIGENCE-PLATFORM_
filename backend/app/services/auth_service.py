@@ -444,7 +444,6 @@ class AuthService:
         portal_suffix = "&portal=super_admin" if normalized_portal == "super_admin" else ""
         reset_url = f"{base_url}/auth/reset-password?token={raw_token}{portal_suffix}"
 
-        from app.services.audit_service import AuditService
         from app.services.email_service import send_password_reset_email
 
         delivery = send_password_reset_email(
@@ -453,19 +452,6 @@ class AuthService:
             reset_url=reset_url,
             expires_at_iso=expires_at.isoformat(),
             portal_label="Platform Super Admin" if normalized_portal == "super_admin" else "SiteSense Workspace",
-        )
-        AuditService.record_event(
-            db,
-            action="password_reset_requested",
-            entity_type="authentication",
-            entity_id=user.id,
-            user_id=user.id,
-            details={
-                "portal": normalized_portal,
-                "delivery": "Sent" if delivery.success else "Failed",
-                "deliveryError": delivery.error,
-            },
-            commit=False,
         )
         db.commit()
         logger.info(
@@ -538,17 +524,6 @@ class AuthService:
             RefreshToken.revoked.is_(False),
         ).update({"revoked": True})
 
-        from app.services.audit_service import AuditService
-
-        AuditService.record_event(
-            db,
-            action="password_reset_completed",
-            entity_type="authentication",
-            entity_id=user.id,
-            user_id=user.id,
-            details={"portal": token_row.portal or "app"},
-            commit=False,
-        )
         db.commit()
         logger.info(f"Password reset completed for '{user.email}' (portal={token_row.portal})")
         return {

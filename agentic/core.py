@@ -13,7 +13,7 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, Any, Iterable, List, Optional, Callable
+from typing import Dict, Any, Iterable, List, Optional, Callable, Set, Tuple
 from dotenv import load_dotenv
 from groq import Groq
 import psycopg2
@@ -142,6 +142,79 @@ def resolve_token_cost_breakdown(
     }
 
 
+def deduplicate_tool_results(calls: List[Dict[str, Any]]) -> Tuple[List[str], List[Any]]:
+    """Deduplicate repeated tool calls by tool_name, merging results cleanly."""
+    grouped: Dict[str, List[Any]] = {}
+    order: List[str] = []
+    for call in calls or []:
+        if not isinstance(call, dict):
+            continue
+        name = str(call.get("tool_name") or call.get("tool") or call.get("name") or "agent_tool")[:100]
+        if name not in grouped:
+            grouped[name] = []
+            order.append(name)
+        grouped[name].append(call.get("result"))
+
+    dedup_names: List[str] = []
+    dedup_results: List[Any] = []
+    for name in order:
+        res_list = grouped[name]
+        if len(res_list) == 1:
+            merged = res_list[0]
+        elif name == "query_database":
+            merged_rows: List[Any] = []
+            seen_rows: Set[str] = set()
+            last_dict: Optional[Dict[str, Any]] = None
+            for res in res_list:
+                if isinstance(res, dict):
+                    if res.get("success", True):
+                        last_dict = res
+                    for r in (res.get("rows") or []):
+                        key = json.dumps(r, sort_keys=True, default=str)
+                        if key not in seen_rows:
+                            seen_rows.add(key)
+                            merged_rows.append(r)
+            if last_dict is not None:
+                merged = dict(last_dict)
+                merged["rows"] = merged_rows
+                merged["row_count"] = len(merged_rows)
+            else:
+                merged = res_list[-1]
+        elif name == "search_policies":
+            merged_hits: List[Any] = []
+            seen_hits: Set[str] = set()
+            any_found = False
+            last_dict = None
+            for res in res_list:
+                if isinstance(res, dict):
+                    last_dict = res
+                    if res.get("found"):
+                        any_found = True
+                    for h in (res.get("results") or res.get("hits") or []):
+                        if isinstance(h, dict):
+                            key = f"{h.get('source_file')}|{h.get('page_number')}|{h.get('section_heading')}|{str(h.get('summary') or '')[:60]}"
+                        else:
+                            key = str(h)
+                        if key not in seen_hits:
+                            seen_hits.add(key)
+                            merged_hits.append(h)
+            if last_dict is not None:
+                merged = dict(last_dict)
+                merged["found"] = any_found or bool(merged_hits)
+                if merged_hits:
+                    merged["results"] = merged_hits
+                    merged["count"] = len(merged_hits)
+            else:
+                merged = res_list[-1]
+        else:
+            non_none = [r for r in res_list if r is not None]
+            merged = non_none[-1] if non_none else None
+
+        dedup_names.append(name)
+        dedup_results.append(merged)
+    return dedup_names, dedup_results
+
+
 def log_agent_run_to_neon(
     user_id: Optional[str],
     question: str,
@@ -194,9 +267,7 @@ def log_agent_run_to_neon(
             "latency_ms": float(call.get("latency_ms") or 0.0),
             "created_at": completed_at.isoformat(),
         })
-    tool_names = [call["tool_name"] for call in calls]
-    arguments = [call["arguments"] for call in calls]
-    results = [call["result"] for call in calls]
+    tool_names, results = deduplicate_tool_results(calls)
     tool_latency_ms = round(sum(call["latency_ms"] for call in calls), 2)
     final_output = output or f"Completed via {route} route ({len(calls)} tools, {tokens} tokens)."
     usage_meta = resolve_token_cost_breakdown(
@@ -220,31 +291,30 @@ def log_agent_run_to_neon(
                         memory_used, memory_type,
                         started_at, completed_at, route,
                         total_tokens, prompt_tokens, completion_tokens,
-                        estimated_cost_usd, agent_run_latency_ms,
                         agent_tool_calls_latency_ms, total_latency_ms,
-                        token_source, cost_usd, cost_source, tool_name, argument,
-                        result, tool_calls, user_id, session_id
+                        token_source, cost_usd, cost_source, tool_name,
+                        result, user_id, session_id
                     ) VALUES (
                         %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                        %s, %s, %s, %s, %s, %s, %s,
-                        %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s
+                        %s, %s, %s, %s, %s,
+                        %s::jsonb, %s::jsonb, %s, %s
                     ) RETURNING chat_message_id
                 """, (
                     chat_message_id, question, final_output,
                     bool(memory_used), memory_type,
                     started_at, completed_at, (route or "multimodal")[:50],
                     usage_meta["total_tokens"], usage_meta["prompt_tokens"], usage_meta["completion_tokens"],
-                    usage_meta["cost_usd"], latency_ms, tool_latency_ms, latency_ms,
+                    tool_latency_ms, latency_ms,
                     resolved_token_source, usage_meta["cost_usd"], resolved_cost_source,
-                    json.dumps(tool_names), json.dumps(arguments),
-                    json.dumps(results), json.dumps(calls, default=str), user_uuid, session_uuid,
+                    json.dumps(tool_names),
+                    json.dumps(results), user_uuid, session_uuid,
                 ))
                 persisted_id = str(cur.fetchone()[0])
                 if session_uuid:
                     cur.execute("""
                         UPDATE public.chat_sessions
                         SET updated_at = %s, summary_status = 'pending'
-                        WHERE id = %s
+                        WHERE session_id = %s
                     """, (completed_at, session_uuid))
                 return persisted_id
     except Exception as exc:
@@ -1446,6 +1516,39 @@ class SiteSenseAgent:
                 f"Agent stopped due to {stop_reason.replace('_', ' ')}. "
                 "Please review the collected trace steps or adjust limits."
             )
+
+        # Align policy route with executed tools (never leave policy route silently missing search_policies)
+        executed_tools = {t.get("tool") for t in tool_trace if isinstance(t, dict) and t.get("tool")}
+        if route == "policy" and "search_policies" not in executed_tools:
+            if "query_database" in executed_tools:
+                route = "database"
+            elif not pdfs_available:
+                route = "general"
+            elif stop_reason in ("timeout", "cost_ceiling", "iteration_cap"):
+                route = "general"
+            else:
+                ans_low = (final_answer or "").lower()
+                is_refusal = any(
+                    tok in ans_low
+                    for tok in ("cannot ", "can't ", "read-only", "unable to ", "not permitted", "stopped due to timeout")
+                )
+                if is_refusal:
+                    route = "general"
+                else:
+                    try:
+                        pol_res = registry.execute("search_policies", {"query": question})
+                        pol_payload = pol_res.get("result") if pol_res.get("success", True) else pol_res.get("error")
+                        tool_trace.append({
+                            "step": len(tool_trace) + 1,
+                            "iteration": iteration,
+                            "tool": "search_policies",
+                            "arguments": {"query": question},
+                            "status": "success" if pol_res.get("success", True) else "error",
+                            "latency_ms": 0.0,
+                            "result": pol_payload,
+                        })
+                    except Exception:
+                        route = "general"
 
         # Enforce grounded [source_file, Page X] citation validation on policy answers
         retrieved_policy_hits = []

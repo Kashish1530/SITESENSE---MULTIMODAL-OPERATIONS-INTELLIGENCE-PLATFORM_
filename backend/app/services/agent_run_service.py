@@ -49,8 +49,7 @@ def redact(value: Any, depth: int = 0) -> Any:
 
 
 def _calls(row: ChatMessage) -> List[Dict[str, Any]]:
-    raw = row.tool_calls or []
-    return [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
+    return row.iter_tool_calls()
 
 
 def _call_item(run_id: uuid.UUID, call: Dict[str, Any], index: int) -> AgentToolCallItem:
@@ -135,10 +134,10 @@ class AgentRunService:
             site_name=site.name if site else None,
             started_at=row.started_at,
             completed_at=row.completed_at,
-            latency_ms=row.total_latency_ms or row.agent_run_latency_ms,
+            latency_ms=row.total_latency_ms,
             total_tokens=row.total_tokens,
             token_source=row.token_source,
-            cost_usd=row.cost_usd if row.cost_source == "calculated" else None,
+            cost_usd=row.cost_usd if row.cost_source in ("calculated", "estimated", "provider") else None,
             cost_source=row.cost_source,
             memory_used=bool(row.memory_used),
             memory_type=row.memory_type,
@@ -194,9 +193,13 @@ class AgentRunService:
         since = datetime.now(timezone.utc) - timedelta(days=window_days)
         rows = cls._query(db, user).filter(ChatMessage.started_at >= since).all()
         statuses = [(row.status or "").lower() for row in rows]
-        latencies = sorted(float(row.total_latency_ms or row.agent_run_latency_ms) for row in rows
-                           if row.total_latency_ms is not None or row.agent_run_latency_ms is not None)
-        costs = [float(row.cost_usd) for row in rows if row.cost_source == "calculated" and row.cost_usd is not None]
+        latencies = sorted(float(row.total_latency_ms) for row in rows
+                           if row.total_latency_ms is not None)
+        costs = [
+            float(row.cost_usd)
+            for row in rows
+            if row.cost_source in ("calculated", "estimated", "provider") and row.cost_usd is not None
+        ]
         tokens = [int(row.total_tokens) for row in rows if row.total_tokens is not None]
         def percentile(fraction: float) -> Optional[float]:
             if not latencies:

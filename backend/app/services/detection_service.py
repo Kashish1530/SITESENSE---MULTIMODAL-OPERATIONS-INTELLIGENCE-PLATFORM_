@@ -900,6 +900,11 @@ class DetectionService:
                 raw_detections, zones, image_width=infer_w, image_height=infer_h
             )
 
+            evaluated_dets = [
+                d for d in evaluated_dets
+                if float(d.get("confidence") or 0.0) >= float(conf_threshold)
+            ]
+
             # 3. Enrich detections with deterministic tracking, frame, and timestamp fields & save JSON artifacts
             artifact_dir = os.path.dirname(abs_media_path) if os.path.dirname(abs_media_path) else storage_root
             pre_class_counts: Dict[str, int] = {}
@@ -968,13 +973,7 @@ class DetectionService:
                     "file_name": media.filename,
                     "class_id": det.get("class_id"),
                     "model_source": det.get("model_source"),
-                    "frame_no": det_frame_no,
-                    "track_id": det_track_id,
-                    "timestamp_sec": det_ts,
-                    "zone_matched": det.get("zone") or "General Site Area",
                 }
-                if det_bbox is not None:
-                    det_meta["bbox"] = det_bbox
                 if detection_json_path:
                     det_meta["detection_json_path"] = detection_json_path
                 if classification_json_path:

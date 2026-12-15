@@ -621,13 +621,21 @@ export async function updateSiteApi(
 
 export interface BackendInspectionItem {
   id: string
+  inspection_id?: string
+  serial_no?: number | null
   site_id: string
   site_name?: string
   user_id?: string
+  assigned_to_user_id?: string | null
+  assigned_by_user_id?: string | null
+  due_date?: string | null
   status: string
   job_id?: string
-  pass_rate?: number
+  pass_rate?: number | null
+  summary?: string | null
+  comments?: string | null
   created_at: string
+  updated_at?: string | null
   media?: BackendMediaItem[]
 }
 
@@ -751,11 +759,48 @@ export async function getDetectionReportApi(
 export async function createInspectionApi(
   siteId: string,
   summary?: string,
+  options?: {
+    assignedToUserId?: string
+    dueDate?: string
+  },
 ): Promise<BackendInspectionItem> {
+  const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+  const bodyPayload: Record<string, unknown> = {
+    site_id: siteId,
+    summary,
+  }
+  if (options?.assignedToUserId && uuidRe.test(options.assignedToUserId)) {
+    bodyPayload.assigned_to_user_id = options.assignedToUserId
+  }
+  if (options?.dueDate) {
+    bodyPayload.due_date = options.dueDate
+  }
   return await apiFetch<BackendInspectionItem>('/inspections', {
     method: 'POST',
-    body: JSON.stringify({ site_id: siteId, summary }),
+    body: JSON.stringify(bodyPayload),
   })
+}
+
+export async function submitInspectionTaskApi(
+  inspectionId: string,
+  notes?: string,
+): Promise<BackendInspectionItem> {
+  return await apiFetch<BackendInspectionItem>(
+    `/inspections/${encodeURIComponent(inspectionId)}/submit`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ notes }),
+    },
+  )
+}
+
+export async function completeInspectionApi(
+  inspectionId: string,
+): Promise<BackendInspectionItem> {
+  return await apiFetch<BackendInspectionItem>(
+    `/inspections/${encodeURIComponent(inspectionId)}/complete`,
+    { method: 'POST' },
+  )
 }
 
 export async function deleteInspectionApi(inspectionId: string): Promise<any> {

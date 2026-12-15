@@ -442,11 +442,10 @@ export default function AdminDashboard({
                 return (
                   <span
                     key={company.id}
-                    className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold ${
-                      isActive
+                    className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold ${isActive
                         ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                         : 'border-slate-200 bg-slate-100 text-slate-600'
-                    }`}
+                      }`}
                   >
                     <span>{company.name} ({company.code})</span>
                     <span>{isActive ? 'Active' : 'Inactive'}</span>
@@ -614,11 +613,10 @@ export default function AdminDashboard({
                     </p>
                   </div>
                   <span
-                    className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                      site.active !== false
+                    className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${site.active !== false
                         ? 'bg-emerald-100 text-emerald-700'
                         : 'bg-slate-200 text-slate-600'
-                    }`}
+                      }`}
                   >
                     {site.active !== false ? 'Active' : 'Inactive'}
                   </span>

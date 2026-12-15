@@ -251,4 +251,106 @@ describe('ManagerDashboard', () => {
         )
         sessionStorage.removeItem('sitesense_access_token')
     })
+
+    it('updates team task metrics and table rows accurately across ongoing, review, and completed tasks without demo fallback', () => {
+        const directEmployee = DEMO_USERS.find(
+            (u) => u.role === 'employee' && u.managerId === managerUser.id,
+        )!
+        const baseInspection = INSPECTIONS[0]
+        const taskInspections = [
+            {
+                ...baseInspection,
+                id: 'TASK-ONGOING',
+                title: 'Scaffold Perimeter Audit',
+                siteId: 'SITE-001',
+                siteName: 'North Plant',
+                zoneName: 'Zone A',
+                inspectorId: managerUser.id,
+                inspectorName: managerUser.name,
+                assignedToUserId: directEmployee.id,
+                assignedByUserId: managerUser.id,
+                date: '2026-12-15',
+                dueDate: '2026-12-18',
+                status: 'In Progress' as const,
+                complianceScore: 0,
+                findingsCount: 0,
+                criticalCount: 0,
+                highCount: 0,
+                mediumCount: 0,
+                lowCount: 0,
+                mediaCount: 0,
+                summary: 'Scaffold Perimeter Audit',
+            },
+            {
+                ...baseInspection,
+                id: 'TASK-REVIEW',
+                title: 'Electrical Panel Check',
+                siteId: 'SITE-001',
+                siteName: 'North Plant',
+                zoneName: 'Zone B',
+                inspectorId: directEmployee.id,
+                inspectorName: directEmployee.name,
+                assignedToUserId: directEmployee.id,
+                assignedByUserId: managerUser.id,
+                date: '2026-12-15',
+                dueDate: '2026-12-19',
+                status: 'Under Review' as const,
+                complianceScore: 95,
+                findingsCount: 1,
+                criticalCount: 0,
+                highCount: 0,
+                mediumCount: 1,
+                lowCount: 0,
+                mediaCount: 2,
+                summary: 'Electrical Panel Check',
+            },
+            {
+                ...baseInspection,
+                id: 'TASK-DONE',
+                title: 'Fire Extinguisher Verification',
+                siteId: 'SITE-001',
+                siteName: 'North Plant',
+                zoneName: 'Zone C',
+                inspectorId: directEmployee.id,
+                inspectorName: directEmployee.name,
+                assignedToUserId: directEmployee.id,
+                assignedByUserId: managerUser.id,
+                date: '2026-12-15',
+                dueDate: '2026-12-16',
+                status: 'Completed' as const,
+                complianceScore: 100,
+                findingsCount: 0,
+                criticalCount: 0,
+                highCount: 0,
+                mediumCount: 0,
+                lowCount: 0,
+                mediaCount: 1,
+                summary: 'Fire Extinguisher Verification',
+            },
+        ]
+
+        render(
+            <ManagerDashboard
+                currentUser={managerUser}
+                users={DEMO_USERS}
+                inspections={taskInspections}
+                findings={[]}
+                correctiveActions={[]}
+                onNavigate={vi.fn()}
+            />,
+        )
+
+        expect(screen.getByText('Scaffold Perimeter Audit')).toBeInTheDocument()
+        expect(screen.getByText('Electrical Panel Check')).toBeInTheDocument()
+        expect(screen.getByText('Fire Extinguisher Verification')).toBeInTheDocument()
+        expect(screen.queryByText('TSK-104')).not.toBeInTheDocument()
+        expect(screen.getByText('1 ongoing · 1 in review')).toBeInTheDocument()
+
+        const statusFilter = screen.getByLabelText('Filter team tasks') as HTMLSelectElement
+        fireEvent.change(statusFilter, { target: { value: 'Done' } })
+
+        expect(screen.getByText('Fire Extinguisher Verification')).toBeInTheDocument()
+        expect(screen.queryByText('Scaffold Perimeter Audit')).not.toBeInTheDocument()
+        expect(screen.queryByText('Electrical Panel Check')).not.toBeInTheDocument()
+    })
 })

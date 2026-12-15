@@ -186,13 +186,62 @@ def _resolve_user_company_id(db: Session, user: User) -> Optional[uuid.UUID]:
     return None
 
 
+def _manager_identity_tokens(user: User) -> set[str]:
+    tokens = set()
+    for candidate in (
+        getattr(user, "name", None),
+        getattr(user, "full_name", None),
+        f"{getattr(user, 'first_name', '') or ''} {getattr(user, 'last_name', '') or ''}".strip(),
+        getattr(user, "email", None),
+        str(getattr(user, "id", "") or ""),
+    ):
+        norm = _normalized_person_name(candidate)
+        if norm:
+            tokens.add(norm)
+    return tokens
+
+
+def get_manager_team_user_ids(db: Session, manager: User) -> List[uuid.UUID]:
+    """Return the manager's own UUID plus active direct-report user UUIDs inside the same company."""
+    user_company_id = _resolve_user_company_id(db, manager)
+    tokens = _manager_identity_tokens(manager)
+    q = db.query(User).filter(User.is_active.is_(True))
+    if user_company_id is not None:
+        q = q.filter(User.company_id == user_company_id)
+    else:
+        q = q.filter(User.company_id.is_(None))
+
+    team_ids: List[uuid.UUID] = [manager.id]
+    for candidate in q.all():
+        if candidate.id == manager.id:
+            continue
+        cand_role = (candidate.role or "").strip().lower()
+        if cand_role in ("admin", "super_admin", "manager"):
+            continue
+        sup_norm = _normalized_person_name(getattr(candidate, "supervision", None))
+        if sup_norm and sup_norm in tokens:
+            team_ids.append(candidate.id)
+    return team_ids
+
+
+def get_other_company_manager_ids(db: Session, manager: User) -> List[uuid.UUID]:
+    """Return UUIDs of other managers within the same company so their records remain isolated."""
+    user_company_id = _resolve_user_company_id(db, manager)
+    q = db.query(User.id).filter(User.role == "manager", User.id != manager.id)
+    if user_company_id is not None:
+        q = q.filter(User.company_id == user_company_id)
+    else:
+        q = q.filter(User.company_id.is_(None))
+    return [row[0] for row in q.all()]
+
+
 def get_accessible_site_ids(db: Session, user: User) -> Optional[List[uuid.UUID]]:
     """Return accessible site UUIDs for a user, or None when access is unrestricted (global super_admin)."""
     user_role = (user.role or "").strip().lower()
     if user_role == "super_admin":
         return None
 
-    if user_role in ("admin", "manager", "supervisor"):
+    if user_role in ("admin", "supervisor"):
         user_company_id = _resolve_user_company_id(db, user)
         if user_company_id is not None:
             return [
@@ -208,22 +257,118 @@ def get_accessible_site_ids(db: Session, user: User) -> Optional[List[uuid.UUID]
             .all()
         ]
 
+    if user_role == "manager":
+        user_company_id = _resolve_user_company_id(db, user)
+        direct_site_id = getattr(user, "site_id", None)
+        assigned_sites = get_user_assigned_sites(db, user)
+        if assigned_sites or direct_site_id is not None:
+            scoped_ids: List[uuid.UUID] = []
+            seen = set()
+            for s in assigned_sites:
+                if user_company_id is not None and s.company_id != user_company_id:
+                    continue
+                if user_company_id is None and s.company_id is not None:
+                    continue
+                if s.id not in seen:
+                    seen.add(s.id)
+                    scoped_ids.append(s.id)
+            return scoped_ids
+
+        # Unassigned legacy/test manager with no company linkage retains unlinked sites
+        if user_company_id is None:
+            return [
+                row[0]
+                for row in db.query(Site.id)
+                .filter(Site.active.is_(True), Site.company_id.is_(None))
+                .all()
+            ]
+
+        # Company manager without a direct site_id may only see company sites not owned/pinned by other managers
+        other_mgr_site_ids = {
+            row[0]
+            for row in db.query(User.site_id)
+            .filter(
+                User.role == "manager",
+                User.id != user.id,
+                User.company_id == user_company_id,
+                User.site_id.is_not(None),
+            )
+            .all()
+        }
+        company_site_ids = [
+            row[0]
+            for row in db.query(Site.id)
+            .filter(Site.active.is_(True), Site.company_id == user_company_id)
+            .all()
+        ]
+        return [sid for sid in company_site_ids if sid not in other_mgr_site_ids]
+
     return [site.id for site in get_user_assigned_sites(db, user)]
+
+
+def verify_inspection_access(db: Session, inspection, user: User) -> bool:
+    """Verify company, site, and per-manager / per-assignee isolation for a single Inspection record."""
+    user_role = (user.role or "").strip().lower()
+    if user_role in ("field", "employee"):
+        assigned_to = getattr(inspection, "assigned_to_user_id", None)
+        if assigned_to is not None:
+            if assigned_to != user.id:
+                raise ForbiddenError(
+                    message="Access denied: this inspection task is assigned to another inspector.",
+                    detail={"inspection_id": str(inspection.id), "user_id": str(user.id)},
+                )
+            # Ensure assignee's company matches the site's company when both exist
+            user_company_id = _resolve_user_company_id(db, user)
+            site_company_id = db.query(Site.company_id).filter(Site.id == inspection.site_id).scalar()
+            if user_company_id is not None and site_company_id is not None and site_company_id != user_company_id:
+                raise ForbiddenError(
+                    message="Access denied: inspection belongs to another company.",
+                    detail={"inspection_id": str(inspection.id), "user_id": str(user.id)},
+                )
+            return True
+        if inspection.user_id is not None and inspection.user_id != user.id:
+            raise ForbiddenError(
+                message="Access denied: this inspection belongs to another inspector.",
+                detail={"inspection_id": str(inspection.id), "user_id": str(user.id)},
+            )
+
+    verify_site_access(inspection.site_id, user, db)
+    if user_role == "manager":
+        other_mgr_ids = set(get_other_company_manager_ids(db, user))
+        owner_or_assigner = getattr(inspection, "assigned_by_user_id", None) or inspection.user_id
+        if inspection.user_id in other_mgr_ids or owner_or_assigner in other_mgr_ids:
+            raise ForbiddenError(
+                message="Access denied: inspection belongs to another manager.",
+                detail={"inspection_id": str(inspection.id), "user_id": str(user.id)},
+            )
+        team_ids = set(get_manager_team_user_ids(db, user))
+        accessible_sites = set(get_accessible_site_ids(db, user) or [])
+        assigned_to = getattr(inspection, "assigned_to_user_id", None)
+        if (
+            inspection.user_id not in team_ids
+            and assigned_to not in team_ids
+            and getattr(inspection, "assigned_by_user_id", None) != user.id
+            and inspection.site_id not in accessible_sites
+        ):
+            raise ForbiddenError(
+                message="Access denied: inspection is outside your manager scope.",
+                detail={"inspection_id": str(inspection.id), "user_id": str(user.id)},
+            )
+    return True
 
 
 def verify_site_access(site_id: uuid.UUID, user: User, db: Session) -> bool:
     """Verify that user is authorized to view or modify resources for a given site.
-    Super admins (`super_admin` role) have global access. Admins, managers, and
-    supervisors have access only within their own company (and never to
-    company-owned sites when the caller has no company); other users are
-    verified via direct site assignment (`users.site_id`), `sites.user_id`, or
-    `users.supervision` matching `sites.supervisor_name`.
+    Super admins (`super_admin` role) have global access. Admins and supervisors have
+    access within their own company. Managers are scoped to their own company and
+    their assigned site(s), isolated from other managers in the same company. Other
+    roles are verified via direct site assignment or supervision matching.
     """
     user_role = (user.role or "").lower()
     if user_role == "super_admin":
         return True
 
-    if user_role in ("admin", "manager", "supervisor"):
+    if user_role in ("admin", "supervisor"):
         user_company_id = _resolve_user_company_id(db, user)
         site_company_id = (
             db.query(Site.company_id).filter(Site.id == site_id).scalar()
@@ -238,6 +383,29 @@ def verify_site_access(site_id: uuid.UUID, user: User, db: Session) -> bool:
         if site_company_id is not None:
             raise ForbiddenError(
                 message="Access denied: site belongs to a company outside your scope.",
+                detail={"site_id": str(site_id), "user_id": str(user.id)},
+            )
+        return True
+
+    if user_role == "manager":
+        user_company_id = _resolve_user_company_id(db, user)
+        site_company_id = (
+            db.query(Site.company_id).filter(Site.id == site_id).scalar()
+        )
+        if user_company_id is not None and site_company_id != user_company_id:
+            raise ForbiddenError(
+                message="Access denied: site belongs to another company.",
+                detail={"site_id": str(site_id), "user_id": str(user.id)},
+            )
+        if user_company_id is None and site_company_id is not None:
+            raise ForbiddenError(
+                message="Access denied: site belongs to a company outside your scope.",
+                detail={"site_id": str(site_id), "user_id": str(user.id)},
+            )
+        manager_site_ids = set(get_accessible_site_ids(db, user) or [])
+        if site_id not in manager_site_ids:
+            raise ForbiddenError(
+                message="Access denied: site belongs to another manager or is outside your scope.",
                 detail={"site_id": str(site_id), "user_id": str(user.id)},
             )
         return True

@@ -514,6 +514,7 @@ function ReviewQueue({
                 ),
             )
             setInspectionReviewNotes('')
+            window.dispatchEvent(new CustomEvent('sitesense-notifications-refresh'))
             setInspectionFeedback({
                 type: 'success',
                 message: 'Inspection approved and recorded.',
@@ -561,6 +562,7 @@ function ReviewQueue({
                 ),
             )
             setInspectionReviewNotes('')
+            window.dispatchEvent(new CustomEvent('sitesense-notifications-refresh'))
             setInspectionFeedback({
                 type: 'success',
                 message: 'Changes requested. Task returned to inspector.',

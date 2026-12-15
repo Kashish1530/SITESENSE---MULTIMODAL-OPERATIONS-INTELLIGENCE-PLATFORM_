@@ -440,3 +440,50 @@ def test_zone_engine_evicts_stale_tracks():
     ze.evict_tracks([7])
     assert 7 not in ze.counting_lines["l1"].prev_positions
     assert (7, "z1") not in ze.dwell_tracker
+
+
+def test_open_video_writer_uses_browser_playable_h264(tmp_path):
+    """Annotated video writer prefers H.264 (avc1/h264) over legacy mp4v."""
+    out_path = tmp_path / "annotated_probe.mp4"
+    writer = VideoService._open_video_writer(str(out_path), 10.0, 160, 120)
+    frame = np.zeros((120, 160, 3), dtype=np.uint8)
+    for _ in range(5):
+        writer.write(frame)
+    writer.release()
+
+    assert out_path.exists() and out_path.stat().st_size > 0
+    cap = cv2.VideoCapture(str(out_path))
+    assert cap.isOpened()
+    fourcc = VideoService._decode_fourcc_str(cap.get(cv2.CAP_PROP_FOURCC)).lower()
+    cap.release()
+    assert fourcc in {"avc1", "h264", "x264", "avc3"}
+
+
+def test_ensure_browser_playable_mp4_transcodes_legacy_mp4v(tmp_path):
+    """Legacy FMP4/mp4v annotated MP4s are transcoded in-place to H.264 once."""
+    vid_path = tmp_path / "legacy_annotated.mp4"
+    writer = cv2.VideoWriter(str(vid_path), cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (160, 120))
+    assert writer.isOpened()
+    frame = np.zeros((120, 160, 3), dtype=np.uint8)
+    frame[:, :] = (20, 140, 220)
+    for _ in range(6):
+        writer.write(frame)
+    writer.release()
+
+    cap_before = cv2.VideoCapture(str(vid_path))
+    before_fourcc = VideoService._decode_fourcc_str(cap_before.get(cv2.CAP_PROP_FOURCC)).lower()
+    cap_before.release()
+    assert before_fourcc not in {"avc1", "h264", "x264", "avc3"}
+
+    changed = VideoService.ensure_browser_playable_mp4(vid_path)
+    assert changed is True
+
+    cap_after = cv2.VideoCapture(str(vid_path))
+    after_fourcc = VideoService._decode_fourcc_str(cap_after.get(cv2.CAP_PROP_FOURCC)).lower()
+    frames_after = int(cap_after.get(cv2.CAP_PROP_FRAME_COUNT))
+    cap_after.release()
+    assert after_fourcc in {"avc1", "h264", "x264", "avc3"}
+    assert frames_after == 6
+
+    # Subsequent calls are a fast no-op
+    assert VideoService.ensure_browser_playable_mp4(vid_path) is False

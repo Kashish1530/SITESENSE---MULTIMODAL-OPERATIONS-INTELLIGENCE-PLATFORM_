@@ -69,7 +69,6 @@ describe('AdminDashboard & Overview integration', () => {
       uptime_seconds: 10,
       database: { status: 'healthy', connected: true, dialect: 'postgresql', latency_ms: 12 },
     })
-    vi.spyOn(apiClient, 'getAdminAuditLogsApi').mockResolvedValue({ items: [], total: 0 })
     vi.spyOn(apiClient, 'getCompaniesApi').mockResolvedValue([
       { id: '11111111-1111-4111-8111-111111111111', name: 'Apex Logistics', code: 'APEX', industry: 'warehouse' },
     ])

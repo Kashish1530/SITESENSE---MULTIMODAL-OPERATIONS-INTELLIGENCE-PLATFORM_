@@ -180,9 +180,13 @@ def process_image_batch_task(self, job_id: str, media_ids: List[str], user_id: s
     Updates Job progress and status in Neon after each image.
     """
     db = SessionLocal()
+    active_job_token = None
     try:
+        from app.services.job_service import JobService
+
         job_uuid = uuid.UUID(job_id)
         user_uuid = uuid.UUID(user_id)
+        active_job_token = JobService.set_active_job_id(job_uuid)
 
         job = db.query(Job).filter(Job.id == job_uuid).first()
         user = db.query(User).filter(User.id == user_uuid).first()
@@ -313,4 +317,8 @@ def process_image_batch_task(self, job_id: str, media_ids: List[str], user_id: s
             pass
         raise
     finally:
+        if active_job_token is not None:
+            from app.services.job_service import JobService
+
+            JobService.reset_active_job_id(active_job_token)
         db.close()

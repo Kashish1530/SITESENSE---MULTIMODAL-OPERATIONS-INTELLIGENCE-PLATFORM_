@@ -10,12 +10,11 @@ import PlatformCompanies from './PlatformCompanies'
 import PlatformCompanyRequests, { type SubscriptionApprovalInput, type SubscriptionPlanOption } from './PlatformCompanyRequests'
 import PlatformDashboard from './PlatformDashboard'
 import PlatformSuperAdmins from './PlatformSuperAdmins'
-import PlatformAuditLogs from './PlatformAuditLogs'
 import type { NewPlatformAuditEvent, PlatformAuditEvent } from '../../data/platformAuditLogs'
 import PlatformSettingsPage from './PlatformSettings'
 import { arePlatformSettingsEqual, type PlatformSettings } from '../../data/platformSettings'
 import type { PlatformCompanyAdminInvitation, PlatformCompanyAdminInvitationInput } from '../../data/platformCompanyInvitations'
-import type { CompanyAdminInvitationDelivery } from '../../api/client'
+import { reportUiEventApi, type CompanyAdminInvitationDelivery } from '../../api/client'
 import PlatformHeader from './PlatformHeader'
 import PlatformSidebar from './PlatformSidebar'
 import type { PlatformPage } from './platformNavigation'
@@ -25,8 +24,8 @@ type PlatformLayoutProps = {
   platformName: string
   administrators: PlatformAdminAccount[]
   onAdministratorsChange: (administrators: PlatformAdminAccount[]) => void
-  auditEvents: PlatformAuditEvent[]
-  onRecordAuditEvent: (event: NewPlatformAuditEvent) => void
+  auditEvents?: PlatformAuditEvent[]
+  onRecordAuditEvent?: (event: NewPlatformAuditEvent) => void
   settings: PlatformSettings
   onSaveSettings: (settings: PlatformSettings) => boolean | Promise<boolean>
   invitations: PlatformCompanyAdminInvitation[]
@@ -104,8 +103,8 @@ export default function PlatformLayout({
   platformName,
   administrators,
   onAdministratorsChange,
-  auditEvents,
-  onRecordAuditEvent,
+  auditEvents: _auditEvents = [],
+  onRecordAuditEvent = () => {},
   settings,
   onSaveSettings,
   invitations,
@@ -165,6 +164,11 @@ export default function PlatformLayout({
     onLogout()
   }
 
+  function handlePlatformNavigate(nextPage: PlatformPage) {
+    reportUiEventApi(nextPage, 'super_admin')
+    setActivePage(nextPage)
+  }
+
   return (
     <div className="relative flex h-screen overflow-hidden bg-slate-50">
       <PlatformSidebar
@@ -172,7 +176,7 @@ export default function PlatformLayout({
         platformName={platformName}
         activePage={activePage}
         mobileOpen={mobileOpen}
-        onNavigate={setActivePage}
+        onNavigate={handlePlatformNavigate}
         onMobileClose={() => setMobileOpen(false)}
       />
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -187,7 +191,7 @@ export default function PlatformLayout({
         <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
           <div className="mx-auto w-full max-w-[1600px]">
             {activePage === 'Dashboard' ? (
-              <PlatformDashboard admin={admin} companies={companies} requests={requests} auditEvents={auditEvents} dateFormat={settings.dateFormat} density={settings.dashboardDensity} isSynced={isSynced} />
+              <PlatformDashboard admin={admin} companies={companies} requests={requests} density={settings.dashboardDensity} isSynced={isSynced} />
             ) : activePage === 'Companies' ? (
               <PlatformCompanies
                 admin={admin}
@@ -234,8 +238,6 @@ export default function PlatformLayout({
                 onChangeAdministratorStatus={onChangeAdministratorStatus}
                 onDeleteAdministrator={onDeleteAdministrator}
               />
-            ) : activePage === 'Audit Logs' ? (
-              <PlatformAuditLogs events={auditEvents} dateFormat={settings.dateFormat} isSynced={isSynced} />
             ) : activePage === 'Platform Settings' ? (
               <PlatformSettingsPage settings={settings} draft={draftSettings} onDraftChange={setDraftSettings} onSave={onSaveSettings} isSynced={isSynced} />
             ) : (

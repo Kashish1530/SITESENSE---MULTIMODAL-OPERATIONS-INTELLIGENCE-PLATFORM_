@@ -38,7 +38,6 @@ type TrendPoint = {
   label: string
   count: number
 }
-
 function InspectionTrendChart({ points }: { points: TrendPoint[] }) {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null)
   const width = 520

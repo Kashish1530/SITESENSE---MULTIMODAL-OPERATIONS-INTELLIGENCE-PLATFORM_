@@ -151,32 +151,6 @@ def raise_ticket(
             ticket_id = str(ticket["id"])
             ticket_code = f"TCK-{ticket_id[:8].upper()}"
 
-            # Best-effort audit log entry for AI ticket proposal
-            try:
-                cur.execute(
-                    """
-                    INSERT INTO audit_logs (action, entity_type, entity_id, details)
-                    VALUES (%s, %s, %s::uuid, %s::jsonb);
-                    """,
-                    (
-                        "propose_ticket",
-                        "ticket",
-                        ticket_id,
-                        json.dumps({
-                            "ticket_id": ticket_id,
-                            "ticket_code": ticket_code,
-                            "finding_id": str(ticket["finding_id"]),
-                            "inspection_id": str(ticket.get("inspection_id")) if ticket.get("inspection_id") else None,
-                            "title": ticket.get("title") or clean_title,
-                            "priority": clean_priority,
-                            "status": "proposed",
-                            "proposed_by_agent": True,
-                        }),
-                    ),
-                )
-            except Exception:
-                pass
-
             if span is not None:
                 span.set_attribute("ticket_id", ticket_id)
                 span.set_attribute("status", "proposed")
@@ -299,33 +273,6 @@ def approve_ticket(
             updated = cur.fetchone()
             if not updated:
                 return {"success": False, "error": f"Ticket '{ticket_id}' not found."}
-
-            # Best-effort audit log recording both approval decision and approver
-            try:
-                cur.execute(
-                    """
-                    INSERT INTO audit_logs (action, entity_type, entity_id, user_id, details)
-                    VALUES (%s, %s, %s::uuid, %s::uuid, %s::jsonb);
-                    """,
-                    (
-                        action_name,
-                        "ticket",
-                        str(updated["id"]),
-                        str(approver["id"]),
-                        json.dumps({
-                            "previous_status": prev_status,
-                            "new_status": updated["status"],
-                            "finding_id": str(updated["finding_id"]),
-                            "inspection_id": str(updated["inspection_id"]) if updated.get("inspection_id") else None,
-                            "title": updated.get("title"),
-                            "approver_name": approver.get("name"),
-                            "approver_role": approver_role,
-                            "resolution_notes": resolution_notes,
-                        }),
-                    ),
-                )
-            except Exception:
-                pass
 
             if span is not None:
                 span.set_attribute("status", updated["status"])

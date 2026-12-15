@@ -106,6 +106,7 @@ class RoleChecker:
 require_super_admin = RoleChecker(["super_admin"], allow_admin_override=False)
 require_admin = RoleChecker(["admin"])
 require_manager = RoleChecker(["admin", "manager"])
+require_report_generator = RoleChecker(["admin", "manager", "supervisor"])
 require_policy_uploader = RoleChecker(["admin", "manager", "reviewer", "supervisor"])
 require_reviewer = RoleChecker(["admin", "reviewer", "supervisor"])
 require_field = RoleChecker(["admin", "manager", "field", "reviewer", "supervisor", "employee"])

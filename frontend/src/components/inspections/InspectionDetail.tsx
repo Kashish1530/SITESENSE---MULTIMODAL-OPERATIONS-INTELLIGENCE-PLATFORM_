@@ -278,7 +278,10 @@ function InspectionDetail({
                     bbox: Array.isArray(d.bbox) ? d.bbox : [],
                     confidence: Number(d.confidence ?? 0),
                     zone: d.zone ?? null,
-                    frameNo: d.frame_no ?? null,
+                    frameNo: d.frame_no ?? 0,
+                    trackId: d.track_id ?? 0,
+                    timestampSeconds: typeof d.timestamp_seconds === 'number' ? d.timestamp_seconds : 0,
+                    createdAt: d.created_at ?? null,
                 }))
                 setRemoteDetections(mappedDets)
 

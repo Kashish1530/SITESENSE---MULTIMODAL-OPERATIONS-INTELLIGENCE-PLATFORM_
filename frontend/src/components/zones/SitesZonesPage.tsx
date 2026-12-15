@@ -263,7 +263,8 @@ export default function SitesZonesPage({ currentUser }: Props) {
     useEffect(() => {
         const token = getStoredAccessToken()
         const currentSite = availableSites.find(s => s.id === selectedSiteId)
-        if (!token || !currentSite) return
+        const isValidSiteUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(selectedSiteId)
+        if (!token || !currentSite || !isValidSiteUuid) return
 
         let cancelled = false
         setIsLoadingZones(true)

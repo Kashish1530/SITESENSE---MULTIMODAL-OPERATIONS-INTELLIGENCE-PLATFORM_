@@ -27,16 +27,16 @@ def evaluate_inspection_compliance(inspection_id: str) -> Dict[str, Any]:
     # 1. Fetch all detections for this inspection
     cur.execute("""
         SELECT 
-            d.id AS detection_id,
+            d.detection_id AS detection_id,
             d.media_id,
             d.class_name,
-            d.bbox,
+            d.bounding_box AS bbox,
             d.confidence,
             d.zone,
             d.frame_no,
-            m.path AS media_path
+            m.file_path AS media_path
         FROM detections d
-        JOIN media m ON d.media_id = m.id
+        JOIN media m ON d.media_id = m.media_id
         WHERE m.inspection_id::text = %s;
     """, (inspection_id,))
     detections = cur.fetchall()

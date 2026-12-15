@@ -26,7 +26,6 @@ export const ROLE_CONFIGS: RoleConfig[] = [
             'Upload',
             'Review Queue',
             'Intelligence Chat',
-            'Audit Logs',
             'Report Viewer',
             'Settings',
         ],

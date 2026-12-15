@@ -337,12 +337,7 @@ def test_admin_api_lifecycle(client: TestClient, full_api_setup):
     assert patch_res.status_code == 200
     assert patch_res.json()["role"] == "manager"
 
-    # 5. Audit logs
-    audit_res = client.get("/api/v1/admin/audit-logs", headers=admin_headers)
-    assert audit_res.status_code == 200
-    assert audit_res.json()["total"] >= 1
-
-    # 6. Stats
+    # 5. Stats
     stats_res = client.get("/api/v1/admin/stats", headers=admin_headers)
     assert stats_res.status_code == 200
     assert stats_res.json()["total_users"] >= 5

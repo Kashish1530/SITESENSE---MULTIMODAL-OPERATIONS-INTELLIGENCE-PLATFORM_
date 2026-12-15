@@ -15,6 +15,7 @@ from app.core.exceptions import (
     UnauthorizedError,
 )
 from app.core.logging import get_logger
+from app.core.tracing import log_flow_step
 from app.core.security import (
     create_access_token,
     create_refresh_token,
@@ -116,12 +117,14 @@ class AuthService:
 
         if not user:
             logger.warning(f"Failed login attempt: email '{email}' not found")
+            log_flow_step("ISSUE", f"Login failed for '{email}': user not found", level="warning")
             raise UnauthorizedError(
                 message="Invalid email or password",
                 detail={"field": "credentials"},
             )
 
         if (user.role or "").lower() == "super_admin":
+            log_flow_step("ISSUE", f"Login rejected on standard portal for super_admin '{email}'", level="warning")
             raise UnauthorizedError(
                 message="Use the Platform Super Admin portal to sign in with this account.",
                 detail={"field": "credentials"},
@@ -129,6 +132,7 @@ class AuthService:
 
         if not user.is_active:
             logger.warning(f"Failed login attempt: inactive user '{email}'")
+            log_flow_step("ISSUE", f"Login failed for '{email}': account inactive", level="warning")
             raise UnauthorizedError(
                 message="User account is inactive.",
                 detail={"field": "credentials"},
@@ -136,6 +140,7 @@ class AuthService:
 
         if not verify_password(password, user.password_hash):
             logger.warning(f"Failed login attempt: incorrect password for user '{email}'")
+            log_flow_step("ISSUE", f"Login failed for '{email}': incorrect password", level="warning")
             raise UnauthorizedError(
                 message="Invalid email or password",
                 detail={"field": "credentials"},
@@ -171,6 +176,16 @@ class AuthService:
         db.add(db_refresh_token)
         db.commit()
         db.refresh(user)
+
+        portal_name = "super_admin" if (user.role or "").strip().lower() == "super_admin" else "standard"
+        log_flow_step(
+            "AUTH",
+            f"User login through login page : {user.name}",
+            email=user.email,
+            role=user.role,
+            portal=portal_name,
+            onboarding=is_first_login,
+        )
 
         return TokenResponse(
             token=access_token,
@@ -444,7 +459,6 @@ class AuthService:
         portal_suffix = "&portal=super_admin" if normalized_portal == "super_admin" else ""
         reset_url = f"{base_url}/auth/reset-password?token={raw_token}{portal_suffix}"
 
-        from app.services.audit_service import AuditService
         from app.services.email_service import send_password_reset_email
 
         delivery = send_password_reset_email(
@@ -453,19 +467,6 @@ class AuthService:
             reset_url=reset_url,
             expires_at_iso=expires_at.isoformat(),
             portal_label="Platform Super Admin" if normalized_portal == "super_admin" else "SiteSense Workspace",
-        )
-        AuditService.record_event(
-            db,
-            action="password_reset_requested",
-            entity_type="authentication",
-            entity_id=user.id,
-            user_id=user.id,
-            details={
-                "portal": normalized_portal,
-                "delivery": "Sent" if delivery.success else "Failed",
-                "deliveryError": delivery.error,
-            },
-            commit=False,
         )
         db.commit()
         logger.info(
@@ -538,17 +539,6 @@ class AuthService:
             RefreshToken.revoked.is_(False),
         ).update({"revoked": True})
 
-        from app.services.audit_service import AuditService
-
-        AuditService.record_event(
-            db,
-            action="password_reset_completed",
-            entity_type="authentication",
-            entity_id=user.id,
-            user_id=user.id,
-            details={"portal": token_row.portal or "app"},
-            commit=False,
-        )
         db.commit()
         logger.info(f"Password reset completed for '{user.email}' (portal={token_row.portal})")
         return {

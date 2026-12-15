@@ -6,7 +6,6 @@ from fastapi.testclient import TestClient
 
 from app.core.security import hash_password
 from app.db.session import SessionLocal, engine
-from app.models.system import AuditLog
 from app.models.users_sites import Company, User
 from app.services.email_service import EmailDeliveryResult
 from app.services.platform_service import (
@@ -195,12 +194,6 @@ def test_admin_manager_and_super_admin_user_creation_sends_smtp(
     finally:
         session.rollback()
         if created_user_ids:
-            session.query(AuditLog).filter(AuditLog.entity_id.in_(created_user_ids)).delete(
-                synchronize_session=False
-            )
-            session.query(AuditLog).filter(AuditLog.user_id.in_(created_user_ids)).delete(
-                synchronize_session=False
-            )
             session.query(User).filter(User.id.in_(created_user_ids)).delete(
                 synchronize_session=False
             )

@@ -16,6 +16,16 @@ import uuid
 
 MAX_MEMORY_TRACES = 500
 _SECRET_KEY_PARTS = ("password", "token", "secret", "api_key", "authorization", "cookie")
+_NON_SECRET_KEY_ALLOWLIST = frozenset(
+    {"tokens", "total_tokens", "prompt_tokens", "completion_tokens", "token_source", "max_tokens"}
+)
+
+
+def _is_secret_key(key_str: str) -> bool:
+    key_low = str(key_str).lower()
+    if key_low in _NON_SECRET_KEY_ALLOWLIST:
+        return False
+    return any(part in key_low for part in _SECRET_KEY_PARTS)
 
 _active_trace_ctx: contextvars.ContextVar[Optional["RequestTrace"]] = contextvars.ContextVar(
     "active_request_trace", default=None
@@ -50,8 +60,7 @@ def _sanitize_value(value: Any, depth: int = 0) -> Any:
                 cleaned["_truncated"] = True
                 break
             key_str = str(k)
-            key_low = key_str.lower()
-            if any(part in key_low for part in _SECRET_KEY_PARTS):
+            if _is_secret_key(key_str):
                 cleaned[key_str] = "***"
             else:
                 cleaned[key_str] = _sanitize_value(v, depth + 1)
@@ -89,7 +98,7 @@ class SpanRecord:
 
     def set_attribute(self, key: str, value: Any) -> None:
         key_str = str(key)
-        if any(part in key_str.lower() for part in _SECRET_KEY_PARTS):
+        if _is_secret_key(key_str):
             self.attributes[key_str] = "***"
         else:
             self.attributes[key_str] = _sanitize_value(value)
@@ -382,3 +391,41 @@ def ensure_root_trace(
     finally:
         _span_stack_ctx.reset(stack_token)
         _active_trace_ctx.reset(trace_token)
+
+
+_flow_logger = None
+
+
+def log_flow_step(
+    stage: str,
+    message: str,
+    *,
+    level: str = "info",
+    trace_id: Optional[str] = None,
+    **fields: Any,
+) -> None:
+    """Emit a clean, structured end-to-end terminal trace line under logger `app.flow`."""
+    global _flow_logger
+    if _flow_logger is None:
+        import logging
+
+        _flow_logger = logging.getLogger("app.flow")
+
+    stage_tag = (stage or "FLOW").strip().upper()[:11]
+    resolved_trace = trace_id or get_current_trace_id()
+    extras: List[str] = []
+    for k, v in fields.items():
+        if v is None or v == "":
+            continue
+        safe_v = _sanitize_value(v)
+        if _is_secret_key(str(k)):
+            safe_v = "***"
+        extras.append(f"{k}={safe_v}")
+
+    detail_suffix = f" ({', '.join(extras)})" if extras else ""
+    trace_suffix = f" [trace={resolved_trace}]" if resolved_trace else ""
+    clean_msg = str(message).encode("ascii", "replace").decode("ascii")
+    clean_line = f"[{stage_tag:<11}] {clean_msg}{detail_suffix}{trace_suffix}"
+
+    log_fn = getattr(_flow_logger, (level or "info").lower(), _flow_logger.info)
+    log_fn(clean_line)

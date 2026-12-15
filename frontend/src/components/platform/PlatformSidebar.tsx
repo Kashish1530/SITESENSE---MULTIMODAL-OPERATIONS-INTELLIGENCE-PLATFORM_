@@ -2,7 +2,6 @@ import {
   Building2,
   ClipboardList,
   HardHat,
-  ScrollText,
   Settings2,
   LayoutDashboard,
   ShieldCheck,
@@ -25,7 +24,6 @@ const pageIcons = {
   Companies: Building2,
   'Company Requests': ClipboardList,
   'Super Admin Management': ShieldCheck,
-  'Audit Logs': ScrollText,
   'Platform Settings': Settings2,
 }
 

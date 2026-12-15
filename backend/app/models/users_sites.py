@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from app.models.computer_vision import Detection, ZoneConfig
     from app.models.knowledge_compliance import Finding
     from app.models.agent_review import ChatSession, Review
-    from app.models.system import AuditLog, Report
+    from app.models.system import Report
 
 
 class User(Base):
@@ -215,9 +215,6 @@ class User(Base):
     )
     reviews: Mapped[List["Review"]] = relationship(
         "Review", back_populates="reviewer"
-    )
-    audit_logs: Mapped[List["AuditLog"]] = relationship(
-        "AuditLog", back_populates="user"
     )
 
 

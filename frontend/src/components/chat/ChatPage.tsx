@@ -1424,12 +1424,14 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                         }
                     }
 
+                    const primaryMediaId = uploadedAttachmentMetadata.find(a => a.id)?.id
+
                     let result: Awaited<ReturnType<typeof sendChatMessageApi>>
                     try {
                         result = await sendChatMessageStreamApi(
                             backendSessionId.current,
                             question || 'Review attached media files',
-                            undefined,
+                            primaryMediaId,
                             uploadedAttachmentMetadata,
                             {
                                 onEvent: evt => {
@@ -1503,7 +1505,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                             result = await sendChatMessageApi(
                                 backendSessionId.current,
                                 question || 'Review attached media files',
-                                undefined,
+                                primaryMediaId,
                                 uploadedAttachmentMetadata,
                             )
                         } else {

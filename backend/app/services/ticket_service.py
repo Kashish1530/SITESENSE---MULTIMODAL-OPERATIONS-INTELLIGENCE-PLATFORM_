@@ -82,23 +82,6 @@ class TicketService:
         )
         db.add(ticket)
         db.flush()
-        from app.services.audit_service import AuditService
-
-        AuditService.record_event(
-            db,
-            action="propose_ticket" if ticket.proposed_by_agent else "create_ticket",
-            entity_type="ticket",
-            entity_id=ticket.id,
-            user_id=current_user.id,
-            details={
-                "finding_id": str(ticket.finding_id),
-                "inspection_id": str(ticket.inspection_id),
-                "title": ticket.title,
-                "priority": ticket.priority,
-                "status": ticket.status,
-                "proposed_by_agent": bool(ticket.proposed_by_agent),
-            },
-        )
         db.commit()
         db.refresh(ticket)
 
@@ -157,27 +140,6 @@ class TicketService:
             ticket.resolution_notes = resolution_notes
             ticket.description = f"{ticket.description}\n[Manager Notes]: {resolution_notes}"
 
-        from app.services.audit_service import AuditService
-
-        AuditService.record_event(
-            db,
-            action="approve_ticket" if approved else "reject_ticket",
-            entity_type="ticket",
-            entity_id=ticket.id,
-            user_id=approver.id,
-            details={
-                "previous_status": previous_status,
-                "new_status": ticket.status,
-                "finding_id": str(ticket.finding_id),
-                "inspection_id": str(ticket.inspection_id),
-                "title": ticket.title,
-                "approver_id": str(approver.id),
-                "approver_name": getattr(approver, "full_name", None) or approver.email,
-                "approver_role": approver_role,
-                "proposed_by_agent": bool(ticket.proposed_by_agent),
-                "resolution_notes": resolution_notes,
-            },
-        )
         db.commit()
         db.refresh(ticket)
         return cls._to_response(ticket)

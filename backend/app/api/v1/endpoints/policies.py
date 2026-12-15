@@ -330,21 +330,6 @@ def delete_uploaded_document(
     )
     db.commit()
     res = {"found": True, "soft_deleted": True, "is_active": False}
-    try:
-        from app.services.audit_service import AuditService
-
-        parsed_doc_uuid = uuid.UUID(str(doc_id)) if len(str(doc_id)) == 36 else None
-        AuditService.record_event(
-            db,
-            action="delete_document",
-            entity_type="document",
-            entity_id=parsed_doc_uuid,
-            user_id=admin_user.id,
-            details={"doc_id": str(doc_id), "result": res},
-            commit=True,
-        )
-    except Exception:
-        pass
     return {
         "success": True,
         "message": "Uploaded document and chunks were archived; database rows and stored files were preserved.",
@@ -622,21 +607,6 @@ def delete_policy(
 
     # 1. Soft-delete policy row by marking is_active=False (keep status, chunks, and history intact)
     policy.is_active = False
-    from app.services.audit_service import AuditService
-
-    AuditService.record_event(
-        db,
-        action="delete_policy",
-        entity_type="policy",
-        entity_id=policy_id,
-        user_id=admin_user.id,
-        details={
-            "title": policy_title,
-            "source_file": policy_src,
-            "is_active": False,
-            "soft_deleted": True,
-        },
-    )
     db.commit()
 
     # 2. Clear in-memory BM25 index and cached responses so deactivated policies are no longer used

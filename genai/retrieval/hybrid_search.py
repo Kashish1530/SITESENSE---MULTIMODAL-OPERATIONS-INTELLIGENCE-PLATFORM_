@@ -316,14 +316,20 @@ class HybridSearch:
             "retrieval.bm25",
             {"candidate_count": candidate_count, "prefix": source_prefix or "primary"},
         ) as bm25_span:
-            bm25_results = (
-                self.bm25.search(
-                    query=query,
-                    top_k=candidate_count,
-                )
-                if self.bm25 is not None
-                else []
-            )
+            if self.bm25 is not None:
+                try:
+                    bm25_results = self.bm25.search(
+                        query=query,
+                        top_k=candidate_count,
+                        company_id=company_id,
+                    )
+                except TypeError:
+                    bm25_results = self.bm25.search(
+                        query=query,
+                        top_k=candidate_count,
+                    )
+            else:
+                bm25_results = []
             if bm25_span is not None:
                 bm25_span.set_attribute("hits", len(bm25_results))
 

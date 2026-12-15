@@ -1,9 +1,10 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from sqlalchemy import (
     Boolean,
     DateTime,
+    FetchedValue,
     Float,
     ForeignKey,
     Integer,
@@ -11,16 +12,18 @@ from sqlalchemy import (
     String,
     Text,
     Uuid,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 from app.models.base import Base, ist_now
 
 JSONVariant = JSON().with_variant(JSONB(), "postgresql")
 
 if TYPE_CHECKING:
+    from app.models.agent_review import ChatMessage
     from app.models.inspections_media import Media
-    from app.models.users_sites import Site
+    from app.models.users_sites import Site, User
 
 
 class Detection(Base):
@@ -28,13 +31,16 @@ class Detection(Base):
 
     __tablename__ = "detections"
 
+    serial_no: Mapped[Optional[int]] = mapped_column(
+        Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
+    )
     id: Mapped[uuid.UUID] = mapped_column(
         "detection_id",
         Uuid(as_uuid=True),
         primary_key=True,
         default=uuid.uuid4,
         nullable=False,
-        doc="Unique UUID primary key (detection_id)",
+        doc="Primary UUID identifier (detection_id)",
     )
     class_name: Mapped[str] = mapped_column(
         String(100),
@@ -45,24 +51,48 @@ class Detection(Base):
     confidence: Mapped[float] = mapped_column(
         Float, nullable=False, doc="Detector model confidence score (0.0 - 1.0)"
     )
+    bounding_box: Mapped[Optional[List[float]]] = mapped_column(
+        JSONVariant,
+        nullable=True,
+        doc="Bounding box [x1, y1, x2, y2] coordinates (NULL when unavailable; never [])",
+    )
+    timestamp_seconds: Mapped[float] = mapped_column(
+        Float,
+        default=0.0,
+        server_default="0.0",
+        nullable=False,
+        doc="Media timestamp in seconds (0.0 for static images, elapsed seconds for video frames)",
+    )
     zone: Mapped[Optional[str]] = mapped_column(
         String(100), nullable=True, doc="Name of the spatial zone this detection falls within"
     )
-    frame_no: Mapped[Optional[int]] = mapped_column(
-        Integer, nullable=True, default=0, doc="Frame index if detected from video media (0 for single images)"
+    frame_no: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        server_default="0",
+        nullable=False,
+        doc="Frame index (0 for images, >=0 for video media)",
     )
-    track_id: Mapped[Optional[int]] = mapped_column(
-        Integer, nullable=True, default=0, doc="Track ID if tracking is active (0 for single images)"
+    track_id: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        server_default="0",
+        nullable=False,
+        doc="Per-object track index (1..N for images/videos, 0 fallback)",
     )
     model_version: Mapped[Optional[str]] = mapped_column(
         String(50), nullable=True, doc="Model version string"
+    )
+    summary: Mapped[Optional[str]] = mapped_column(
+        Text, nullable=True, doc="Single consolidated summary of all detections for this media/message"
     )
     metadata_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(
         "metadata", JSON, nullable=True, doc="OCR text or extra detection metadata"
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
-        default=datetime.utcnow,
+        default=lambda: datetime.now(timezone.utc),
+        server_default=text("CURRENT_TIMESTAMP"),
         nullable=False,
         doc="Timestamp in UTC",
     )
@@ -80,12 +110,114 @@ class Detection(Base):
         index=True,
         doc="Site ownership for multi-site query & isolation",
     )
+    message_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("chat_messages.chat_message_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        doc="Originating chat_messages.chat_message_id when detected from a chat upload",
+    )
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        doc="User who uploaded the media for detection",
+    )
 
     # Relationships
     media: Mapped["Media"] = relationship("Media", back_populates="detections")
     site: Mapped[Optional["Site"]] = relationship(
         "Site", back_populates="detections", foreign_keys=[site_id]
     )
+    chat_message: Mapped[Optional["ChatMessage"]] = relationship(
+        "ChatMessage", foreign_keys=[message_id]
+    )
+    user: Mapped[Optional["User"]] = relationship(
+        "User", foreign_keys=[user_id]
+    )
+
+    _REDUNDANT_META_KEYS = frozenset({
+        "bbox",
+        "frame_no",
+        "track_id",
+        "timestamp_sec",
+        "timestamp_seconds",
+        "zone_matched",
+    })
+
+    @classmethod
+    def _clean_metadata(cls, value: Any) -> Optional[Dict[str, Any]]:
+        """Remove fields already stored as first-class columns on detections."""
+        if not isinstance(value, dict):
+            return value
+        return {k: v for k, v in value.items() if k not in cls._REDUNDANT_META_KEYS}
+
+    @staticmethod
+    def _normalize_bbox_value(value: Any) -> Optional[List[float]]:
+        """Accept only valid 4-element [x1, y1, x2, y2] boxes; convert [] or invalid values to None."""
+        if not isinstance(value, (list, tuple)) or len(value) != 4:
+            return None
+        try:
+            return [round(float(v), 2) for v in value]
+        except (TypeError, ValueError):
+            return None
+
+    def __init__(self, **kwargs: Any) -> None:
+        if "detection_id" in kwargs and "id" not in kwargs:
+            kwargs["id"] = kwargs.pop("detection_id")
+        else:
+            kwargs.pop("detection_id", None)
+        if "detections_id" in kwargs and "id" not in kwargs:
+            kwargs["id"] = kwargs.pop("detections_id")
+        else:
+            kwargs.pop("detections_id", None)
+        if "bbox" in kwargs and "bounding_box" not in kwargs:
+            kwargs["bounding_box"] = kwargs.pop("bbox")
+        else:
+            kwargs.pop("bbox", None)
+        if "timestamp_sec" in kwargs and "timestamp_seconds" not in kwargs:
+            kwargs["timestamp_seconds"] = kwargs.pop("timestamp_sec")
+        else:
+            kwargs.pop("timestamp_sec", None)
+
+        if "bounding_box" in kwargs:
+            kwargs["bounding_box"] = self._normalize_bbox_value(kwargs["bounding_box"])
+        kwargs["frame_no"] = int(kwargs["frame_no"]) if kwargs.get("frame_no") is not None else 0
+        kwargs["track_id"] = int(kwargs["track_id"]) if kwargs.get("track_id") is not None else 0
+        raw_ts = kwargs.get("timestamp_seconds")
+        kwargs["timestamp_seconds"] = round(float(raw_ts), 2) if raw_ts is not None else 0.0
+        if "metadata_json" in kwargs:
+            kwargs["metadata_json"] = self._clean_metadata(kwargs["metadata_json"])
+        super().__init__(**kwargs)
+
+    @validates("bounding_box")
+    def _validate_bounding_box(self, _key: str, value: Any) -> Optional[List[float]]:
+        return self._normalize_bbox_value(value)
+
+    @validates("frame_no", "track_id")
+    def _validate_non_null_int(self, _key: str, value: Any) -> int:
+        return int(value) if value is not None else 0
+
+    @validates("timestamp_seconds")
+    def _validate_timestamp_seconds(self, _key: str, value: Any) -> float:
+        return round(float(value), 2) if value is not None else 0.0
+
+    @validates("metadata_json")
+    def _validate_metadata_json(self, _key: str, value: Any) -> Optional[Dict[str, Any]]:
+        return self._clean_metadata(value)
+
+    @property
+    def detection_id(self) -> uuid.UUID:
+        return self.id
+
+    @property
+    def bbox(self) -> Optional[List[float]]:
+        return self.bounding_box
+
+    @bbox.setter
+    def bbox(self, value: Optional[List[float]]) -> None:
+        self.bounding_box = self._normalize_bbox_value(value)
 
 
 class TrackingResult(Base):

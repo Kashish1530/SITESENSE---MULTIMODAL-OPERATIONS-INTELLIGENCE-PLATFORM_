@@ -58,6 +58,8 @@ class MediaService:
         return MediaResponse(
             id=media.id,
             inspection_id=media.inspection_id,
+            chat_message_id=getattr(media, "chat_message_id", None),
+            source=getattr(media, "source", None) or "inspections",
             site_id=site_val,
             uploaded_by=media.uploaded_by,
             type=media.type,
@@ -105,10 +107,17 @@ class MediaService:
         if not media_ids:
             return None
 
+        inspection = db.query(Inspection).filter(Inspection.id == inspection_id).first()
         job_id = uuid.uuid4()
+        try:
+            parsed_user_id = uuid.UUID(str(user_id)) if user_id else None
+        except Exception:
+            parsed_user_id = None
         job = Job(
             id=job_id,
             inspection_id=inspection_id,
+            site_id=inspection.site_id if inspection else None,
+            user_id=parsed_user_id,
             job_type="vision_ocr_batch",
             status="queued",
             progress=0,
@@ -117,6 +126,8 @@ class MediaService:
         setattr(job, "_cached_id", str(job_id))
         setattr(job, "_cached_status", "queued")
         db.add(job)
+        if inspection:
+            inspection.job_id = str(job_id)
         db.commit()
 
         try:
@@ -209,10 +220,12 @@ class MediaService:
         # 4. Save Media + Job in ONE database commit when enqueue_async=True (returns <2s)
         media_id = uuid.uuid4()
         now_utc = datetime.now(timezone.utc)
+        saved_file["metadata"]["source"] = "inspections"
         media = Media(
             id=media_id,
             inspection_id=inspection_id,
             site_id=inspection.site_id,
+            source="inspections",
             type=saved_file["media_type"],
             path=saved_file["relative_path"],
             filename=saved_file["filename"],
@@ -224,24 +237,6 @@ class MediaService:
             created_at=now_utc,
         )
         db.add(media)
-        from app.services.audit_service import AuditService
-
-        AuditService.record_event(
-            db,
-            action="upload_media",
-            entity_type="media",
-            entity_id=media_id,
-            user_id=current_user.id,
-            details={
-                "inspection_id": str(inspection_id),
-                "site_id": str(inspection.site_id),
-                "filename": saved_file["filename"],
-                "media_type": saved_file["media_type"],
-                "file_size_bytes": saved_file["file_size_bytes"] or 0,
-                "quality_flag": quality_res["quality_flag"],
-                "is_flagged": bool(quality_res["is_flagged"]),
-            },
-        )
 
         detection_summary: Optional[Dict[str, Any]] = None
         ocr_summary: Optional[Dict[str, Any]] = None
@@ -463,10 +458,12 @@ class MediaService:
                 ):
                     batch_seen_hashes[file_sha256] = (str(media_id), str(saved_file["filename"] or media_id))
 
+                saved_file["metadata"]["source"] = "inspections"
                 media = Media(
                     id=media_id,
                     inspection_id=inspection_id,
                     site_id=site_id,
+                    source="inspections",
                     type=saved_file["media_type"],
                     path=saved_file["relative_path"],
                     filename=saved_file["filename"],
@@ -524,21 +521,6 @@ class MediaService:
         job = None
         if media_objs:
             db.add_all(media_objs)
-            from app.services.audit_service import AuditService
-
-            AuditService.record_event(
-                db,
-                action="upload_media_batch",
-                entity_type="inspection",
-                entity_id=inspection_id,
-                user_id=current_user.id,
-                details={
-                    "uploaded_count": len(media_objs),
-                    "media_ids": [str(m.id) for m in media_objs],
-                    "flagged_count": len(flagged),
-                    "error_count": len(errors),
-                },
-            )
             if eligible_media_ids:
                 job = cls._enqueue_image_job(
                     db=db,
@@ -579,7 +561,9 @@ class MediaService:
         if target_site_id is not None:
             verify_site_access(target_site_id, current_user, db)
             return target_site_id
-        if (current_user.role or "").lower() not in ("admin", "manager", "supervisor"):
+        if media.uploaded_by == current_user.id:
+            return None
+        if (current_user.role or "").lower() not in ("admin", "manager", "supervisor", "super_admin"):
             raise ForbiddenError(
                 message="Access denied: you are not authorized to access this media record.",
                 detail={"media_id": str(media.id), "user_id": str(current_user.id)},
@@ -721,16 +705,19 @@ class MediaService:
             query = query.filter(or_(Media.site_id == site_id, Inspection.site_id == site_id))
         else:
             user_role = (current_user.role or "").lower()
-            if user_role not in ("admin", "manager", "supervisor"):
+            if user_role not in ("admin", "manager", "supervisor", "super_admin"):
                 allowed_site_ids = get_accessible_site_ids(db, current_user) or []
+                own_chat_media = (Media.source == "chat_messages") & (Media.uploaded_by == current_user.id)
                 if not allowed_site_ids:
-                    return [], 0
-                query = query.filter(
-                    or_(
-                        Media.site_id.in_(allowed_site_ids),
-                        Inspection.site_id.in_(allowed_site_ids),
+                    query = query.filter(own_chat_media)
+                else:
+                    query = query.filter(
+                        or_(
+                            Media.site_id.in_(allowed_site_ids),
+                            Inspection.site_id.in_(allowed_site_ids),
+                            own_chat_media,
+                        )
                     )
-                )
 
         if inspection_id is not None:
             query = query.filter(Media.inspection_id == inspection_id)
@@ -805,20 +792,6 @@ class MediaService:
                 text("UPDATE document_chunks SET is_active = false WHERE doc_id = :doc_id AND is_active = true"),
                 {"doc_id": media_doc_id},
             )
-        from app.services.audit_service import AuditService
-
-        AuditService.record_event(
-            db,
-            action="delete_media",
-            entity_type="media",
-            entity_id=media.id,
-            user_id=current_user.id,
-            details={
-                "filename": media.filename,
-                "media_type": media.type,
-                "inspection_id": str(media.inspection_id) if media.inspection_id else None,
-            },
-        )
         db.commit()
         if is_document:
             from app.services.document_ingestion_service import DocumentIngestionService

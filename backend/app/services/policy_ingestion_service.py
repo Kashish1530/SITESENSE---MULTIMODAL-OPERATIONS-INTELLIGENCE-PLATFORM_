@@ -4,6 +4,7 @@ from pathlib import Path
 from datetime import date
 from uuid import uuid4
 import re
+import uuid
 
 from sqlalchemy.orm import Session
 
@@ -173,9 +174,15 @@ class PolicyIngestionService:
             except Exception:
                 pass
 
+            admin_name = (
+                getattr(current_user, "full_name", None)
+                or getattr(current_user, "name", None)
+                or getattr(current_user, "email", None)
+            )
             policy = Policy(
                 id=policy_id,
                 company_id=company_id,
+                admin_name=admin_name,
                 title=title.strip(),
                 version=version.strip(),
                 source_file=original_name,

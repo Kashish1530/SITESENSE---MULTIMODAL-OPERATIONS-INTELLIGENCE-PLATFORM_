@@ -99,23 +99,25 @@ class DetectionService:
         active_settings = get_settings()
         primary_cfg = active_settings.YOLO_MODEL_PATH
         secondary_cfg = active_settings.YOLO_SECONDARY_MODEL_PATH
+        primary_name = os.path.basename(primary_cfg) or "best_2.pt"
+        secondary_name = os.path.basename(secondary_cfg) or "best_3.pt"
+        if secondary_name == primary_name:
+            secondary_name = "best_3.pt" if primary_name == "best_2.pt" else "best_2.pt"
+
+        def _candidates_for(name: str, cfg_path: str) -> List[str]:
+            return [
+                cfg_path,
+                os.path.join(os.path.dirname(weights_dir), cfg_path.lstrip("./")),
+                os.path.join(repo_root, cfg_path.lstrip("./")),
+                os.path.join(weights_dir, name),
+                os.path.join(repo_root, "models", name),
+                os.path.abspath(os.path.join(os.getcwd(), "models", name)),
+                os.path.abspath(os.path.join(os.getcwd(), "..", "..", "models", name)),
+            ]
+
         model_candidates = {
-            "best_3.pt": [
-                primary_cfg,
-                os.path.join(repo_root, primary_cfg.lstrip("./")),
-                os.path.join(repo_root, "models", "best_3.pt"),
-                os.path.join(weights_dir, "best_3.pt"),
-                os.path.abspath(os.path.join(os.getcwd(), "models", "best_3.pt")),
-                os.path.abspath(os.path.join(os.getcwd(), "..", "..", "models", "best_3.pt")),
-            ],
-            "best_2.pt": [
-                secondary_cfg,
-                os.path.join(repo_root, secondary_cfg.lstrip("./")),
-                os.path.join(repo_root, "models", "best_2.pt"),
-                os.path.join(weights_dir, "best_2.pt"),
-                os.path.abspath(os.path.join(os.getcwd(), "models", "best_2.pt")),
-                os.path.abspath(os.path.join(os.getcwd(), "..", "..", "models", "best_2.pt")),
-            ],
+            primary_name: _candidates_for(primary_name, primary_cfg),
+            secondary_name: _candidates_for(secondary_name, secondary_cfg),
         }
         for model_name, candidates in model_candidates.items():
             for p in candidates:
@@ -128,34 +130,42 @@ class DetectionService:
 
     @classmethod
     def get_weights_path(cls) -> str:
-        """Return primary resolved weights file path (best_3.pt or fallback)."""
+        """Return primary resolved weights file path (configured YOLO_MODEL_PATH or fallback)."""
         paths = cls.get_model_paths()
-        if "best_3.pt" in paths:
-            return paths["best_3.pt"]
-        if "best_2.pt" in paths:
-            return paths["best_2.pt"]
-        return next(iter(paths.values()), os.path.abspath(settings.YOLO_MODEL_PATH))
+        active_settings = get_settings()
+        primary_name = os.path.basename(active_settings.YOLO_MODEL_PATH) or "best_2.pt"
+        secondary_name = os.path.basename(active_settings.YOLO_SECONDARY_MODEL_PATH) or "best_3.pt"
+        if primary_name in paths:
+            return paths[primary_name]
+        if secondary_name in paths:
+            return paths[secondary_name]
+        return next(iter(paths.values()), os.path.abspath(active_settings.YOLO_MODEL_PATH))
 
     @classmethod
     def load_models(cls) -> Dict[str, Any]:
-        """Load primary model best_3.pt, falling back to best_2.pt if best_3.pt is unavailable or fails."""
+        """Load configured primary YOLO model (default best_2.pt), falling back to secondary if unavailable."""
         if cls._models:
             return cls._models
 
         paths = cls.get_model_paths()
         if not paths:
-            logger.warning("Neither best_3.pt nor best_2.pt found. Inference will return empty detections.")
+            logger.warning("Neither primary nor secondary YOLO weights found. Inference will return empty detections.")
             return {}
 
+        active_settings = get_settings()
+        primary_name = os.path.basename(active_settings.YOLO_MODEL_PATH) or "best_2.pt"
+        secondary_name = os.path.basename(active_settings.YOLO_SECONDARY_MODEL_PATH) or "best_3.pt"
+        ordered_names = [primary_name] + ([secondary_name] if secondary_name != primary_name else [])
+
         from ultralytics import YOLO
-        for name in ("best_3.pt", "best_2.pt"):
+        for name in ordered_names:
             weights = paths.get(name)
             if not weights:
                 continue
             try:
                 cls._models[name] = YOLO(weights)
                 logger.info(f"Loaded YOLO model '{name}' from {weights}")
-                break  # Use best_3.pt as primary; only load best_2.pt as fallback
+                break  # Use primary model; only load secondary as fallback
             except Exception as e:
                 logger.warning(f"Failed to load YOLO model '{name}' ({e}); trying fallback...")
 
@@ -163,19 +173,21 @@ class DetectionService:
 
     @classmethod
     def get_fallback_models(cls) -> Dict[str, Any]:
-        """Load fallback model best_2.pt if primary best_3.pt fails at runtime."""
-        if "best_2.pt" in cls._models:
-            return {"best_2.pt": cls._models["best_2.pt"]}
+        """Load secondary fallback YOLO model if primary fails at runtime."""
+        active_settings = get_settings()
+        secondary_name = os.path.basename(active_settings.YOLO_SECONDARY_MODEL_PATH) or "best_3.pt"
+        if secondary_name in cls._models:
+            return {secondary_name: cls._models[secondary_name]}
         paths = cls.get_model_paths()
-        w2 = paths.get("best_2.pt")
+        w2 = paths.get(secondary_name)
         if w2 and os.path.exists(w2):
             try:
                 from ultralytics import YOLO
-                cls._models["best_2.pt"] = YOLO(w2)
-                logger.info(f"Loaded fallback YOLO model 'best_2.pt' from {w2}")
-                return {"best_2.pt": cls._models["best_2.pt"]}
+                cls._models[secondary_name] = YOLO(w2)
+                logger.info(f"Loaded fallback YOLO model '{secondary_name}' from {w2}")
+                return {secondary_name: cls._models[secondary_name]}
             except Exception as e:
-                logger.error(f"Failed to load fallback model best_2.pt: {e}")
+                logger.error(f"Failed to load fallback model {secondary_name}: {e}")
         return {}
 
     @staticmethod
@@ -237,10 +249,21 @@ class DetectionService:
                     span.set_attribute("weights_loaded", bool(models))
                 return [], latency
 
-            def _predict_with(model_dict: Dict[str, Any]) -> List[Dict[str, Any]]:
+            from app.core.torch_device import is_cuda_runtime_error, resolve_torch_device
+
+            infer_device = resolve_torch_device()
+
+            def _predict_with(model_dict: Dict[str, Any], dev: str = infer_device) -> List[Dict[str, Any]]:
                 out: List[Dict[str, Any]] = []
                 for model_name, model in model_dict.items():
-                    results = model(file_path, conf=conf_threshold, iou=iou_threshold, verbose=False)
+                    try:
+                        results = model(file_path, conf=conf_threshold, iou=iou_threshold, device=dev, verbose=False)
+                    except Exception as dev_exc:
+                        if dev != "cpu" and is_cuda_runtime_error(dev_exc):
+                            logger.warning(f"CUDA inference failed ({dev_exc}); retrying on CPU.")
+                            results = model(file_path, conf=conf_threshold, iou=iou_threshold, device="cpu", verbose=False)
+                        else:
+                            raise
                     if results and len(results) > 0:
                         for box in results[0].boxes:
                             xyxy = box.xyxy[0].tolist()
@@ -927,7 +950,7 @@ class DetectionService:
                 "media_id": str(media.id),
                 "inspection_id": str(inspection.id),
                 "site_id": str(media.site_id or inspection.site_id),
-                "model_version": "yolo11s_sitesense_best3",
+                "model_version": "yolo_sitesense_best2",
                 "total_detections": len(evaluated_dets),
                 "class_counts": pre_class_counts,
                 "inference_time_ms": round(latency_ms, 2),
@@ -991,7 +1014,7 @@ class DetectionService:
                     zone=det["zone"],
                     frame_no=det_frame_no,
                     track_id=det_track_id,
-                    model_version="yolo11s_sitesense_best3",
+                    model_version="yolo_sitesense_best2" if det.get("source_model") == "best_2.pt" else "yolo11s_sitesense_best3",
                     metadata_json=det_meta,
                 )
                 db.add(record)
@@ -1126,7 +1149,7 @@ class DetectionService:
         return {
             "media_id": media.id,
             "inspection_id": inspection.id,
-            "model_version": "yolo_best3_best2_ensemble",
+            "model_version": "yolo_sitesense_best2",
             "total_detections": len(created_items),
             "detections": created_items,
             "class_counts": class_counts,

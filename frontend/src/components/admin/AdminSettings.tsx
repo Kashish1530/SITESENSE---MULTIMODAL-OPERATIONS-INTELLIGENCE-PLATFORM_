@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Bell, CheckCircle2, Cpu, Globe, Lock, RefreshCw, Shield, Sliders } from 'lucide-react'
+import { Bell, CheckCircle2, Cpu, CreditCard, Globe, Lock, RefreshCw, Shield, Sliders } from 'lucide-react'
 import AdminModelManagement from './AdminModelManagement'
+import AdminSubscription from './AdminSubscription'
 import AdminSystemConfig from './AdminSystemConfig'
 import {
   getAdminSettingsSyncApi,
@@ -27,7 +28,7 @@ const DEFAULT_SETTINGS: AdminSettingsState = {
 
 const STORAGE_KEY = 'sitesense_org_admin_settings'
 
-type SettingsTab = 'general' | 'models' | 'system'
+type SettingsTab = 'general' | 'subscription' | 'models' | 'system'
 
 type AdminSettingsProps = {
   onNavigate?: (page: string) => void
@@ -35,6 +36,7 @@ type AdminSettingsProps = {
 
 const SETTINGS_TABS: { id: SettingsTab; label: string; icon: typeof Shield }[] = [
   { id: 'general', label: 'General Settings', icon: Shield },
+  { id: 'subscription', label: 'Subscription', icon: CreditCard },
   { id: 'models', label: 'Model Management', icon: Cpu },
   { id: 'system', label: 'System Configuration', icon: Sliders },
 ]
@@ -152,7 +154,9 @@ export default function AdminSettings({ onNavigate }: AdminSettingsProps) {
         })}
       </div>
 
-      {activeTab === 'models' ? (
+      {activeTab === 'subscription' ? (
+        <AdminSubscription />
+      ) : activeTab === 'models' ? (
         <AdminModelManagement onNavigate={onNavigate} />
       ) : activeTab === 'system' ? (
         <AdminSystemConfig onNavigate={onNavigate} />

@@ -30,11 +30,16 @@ function renderHeader(overrides = {}) {
 }
 
 describe('Header', () => {
-    it('renders the active page title', () => {
+    it('hides redundant Overview header for admin and renders other active page titles', () => {
         renderHeader()
 
         expect(
-            screen.getByRole('heading', { name: 'Overview' }),
+            screen.queryByRole('heading', { name: 'Overview' }),
+        ).not.toBeInTheDocument()
+
+        renderHeader({ activePage: 'Audit Logs' })
+        expect(
+            screen.getByRole('heading', { name: 'Audit Logs' }),
         ).toBeInTheDocument()
     })
 
@@ -119,30 +124,16 @@ describe('Header', () => {
         ).toHaveAttribute('aria-expanded', 'false')
     })
 
-    it('renders search and notification controls', () => {
+    it('renders notification controls without the global search button', () => {
         renderHeader()
 
         expect(
-            screen.getByRole('button', { name: 'Search' }),
-        ).toBeInTheDocument()
+            screen.queryByRole('button', { name: 'Search' }),
+        ).not.toBeInTheDocument()
 
         expect(
             screen.getByRole('button', { name: 'Notifications' }),
         ).toBeInTheDocument()
-    })
-
-    it('opens working header search and navigates to matching page', () => {
-        const onNavigate = vi.fn()
-        renderHeader({ onNavigate })
-
-        fireEvent.click(screen.getByRole('button', { name: 'Search' }))
-        const input = screen.getByLabelText('Search input')
-        fireEvent.change(input, { target: { value: 'Policies' } })
-
-        const matchBtn = screen.getByRole('button', { name: /policies & knowledge/i })
-        fireEvent.click(matchBtn)
-
-        expect(onNavigate).toHaveBeenCalledWith('Policies & Knowledge')
     })
 
     it('opens notifications panel showing notification title and message', async () => {

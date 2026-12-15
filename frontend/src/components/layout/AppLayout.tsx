@@ -111,14 +111,14 @@ export default function AppLayout({
 
                 <main
                     className={`flex-1 p-4 sm:p-6 lg:p-8 ${
-                        activePage === 'Team'
+                        activePage === 'Team' || activePage === 'Policies & Knowledge'
                             ? 'flex min-h-0 flex-col overflow-hidden'
                             : 'overflow-y-auto'
                     }`}
                 >
                     <div
                         className={`mx-auto w-full max-w-[1600px] ${
-                            activePage === 'Team'
+                            activePage === 'Team' || activePage === 'Policies & Knowledge'
                                 ? 'flex min-h-0 flex-1 flex-col'
                                 : 'space-y-5'
                         }`}

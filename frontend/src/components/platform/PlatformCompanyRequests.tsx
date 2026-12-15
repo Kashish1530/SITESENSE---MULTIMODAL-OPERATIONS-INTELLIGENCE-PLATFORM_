@@ -2,6 +2,7 @@ import { useMemo, useState, type FormEvent } from 'react'
 import { ArrowLeft, ClipboardList, Eye, Search } from 'lucide-react'
 import {
   getCompanyRequestStatusLabel,
+  getCompanyRequestType,
   getReminderMilestoneStates,
   PLATFORM_COMPANY_REQUEST_STATUSES,
   recordCompanyRequestReminder,
@@ -9,8 +10,30 @@ import {
   validateRequestMessage,
   type PlatformCompanyRequest,
   type PlatformCompanyRequestStatus,
+  type PlatformCompanyRequestType,
   type ReminderMilestoneDays,
 } from '../../data/platformCompanyRequests'
+
+export type SubscriptionApprovalInput = {
+  planId?: string
+  billingCycle?: string
+  startDate: string
+  endDate?: string
+  internalReviewNote?: string
+}
+
+export type SubscriptionPlanOption = {
+  id: string
+  name: string
+  billingCycle: string
+  durationMonths: number
+  isActive: boolean
+  description?: string
+  price?: number
+  maxUsers?: number | null
+  maxSites?: number | null
+  features?: string[]
+}
 import type { PlatformAdmin } from '../../data/platformAdmin'
 import type { NewPlatformAuditEvent } from '../../data/platformAuditLogs'
 import { formatPlatformDate, type PlatformDateFormat } from '../../data/platformSettings'
@@ -33,10 +56,29 @@ type PlatformCompanyRequestsProps = {
     request: PlatformCompanyRequest,
     days: ReminderMilestoneDays,
   ) => Promise<PlatformCompanyRequest>
+  onApproveSubscriptionRequest?: (
+    request: PlatformCompanyRequest,
+    payload: SubscriptionApprovalInput,
+  ) => Promise<PlatformCompanyRequest>
+  onRejectSubscriptionRequest?: (
+    request: PlatformCompanyRequest,
+    rejectionReason: string,
+    internalReviewNote?: string,
+  ) => Promise<PlatformCompanyRequest>
+  subscriptionPlans?: SubscriptionPlanOption[]
+  onUpdateSubscriptionDates?: (
+    request: PlatformCompanyRequest,
+    payload: { startDate: string; endDate: string; reason?: string },
+  ) => Promise<PlatformCompanyRequest>
+  onRevokeSubscription?: (
+    request: PlatformCompanyRequest,
+    reason?: string,
+  ) => Promise<PlatformCompanyRequest>
 }
 
 type RequestFilter = 'all' | PlatformCompanyRequestStatus
-type MessageAction = 'information' | 'rejection'
+type TypeFilter = 'all' | PlatformCompanyRequestType
+type MessageAction = 'information' | 'rejection' | 'approve_subscription'
 
 const STATUS_COLORS: Record<PlatformCompanyRequestStatus, string> = {
   pending: 'bg-amber-50 text-amber-700',
@@ -60,12 +102,25 @@ export default function PlatformCompanyRequests({
   now = () => new Date(),
   onTransitionRequest,
   onRecordReminderRequest,
+  onApproveSubscriptionRequest,
+  onRejectSubscriptionRequest,
+  onUpdateSubscriptionDates,
+  onRevokeSubscription,
 }: PlatformCompanyRequestsProps) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<RequestFilter>('all')
+  const [typeFilter, setTypeFilter] = useState<TypeFilter>('all')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [messageAction, setMessageAction] = useState<MessageAction | null>(null)
   const [message, setMessage] = useState('')
+  const [internalNote, setInternalNote] = useState('')
+  const [approveStartDate, setApproveStartDate] = useState('')
+  const [approveEndDate, setApproveEndDate] = useState('')
+  const [approveBillingCycle, setApproveBillingCycle] = useState('yearly')
+  const [approvePlanId, setApprovePlanId] = useState('')
+  const [subscriptionAction, setSubscriptionAction] = useState<'dates' | 'revoke' | null>(null)
+  const [revokeReason, setRevokeReason] = useState('')
+  const [busy, setBusy] = useState(false)
   const [messageError, setMessageError] = useState('')
   const [apiError, setApiError] = useState('')
 
@@ -80,11 +135,12 @@ export default function PlatformCompanyRequests({
     const normalized = query.trim().toLowerCase()
     return requests.filter(request => {
       const matchesStatus = filter === 'all' || request.status === filter
-      const matchesQuery = !normalized || [request.companyName, request.requesterName, request.contactEmail]
+      const matchesType = typeFilter === 'all' || getCompanyRequestType(request) === typeFilter
+      const matchesQuery = !normalized || [request.companyName, request.requesterName, request.contactEmail, request.companyId || '', request.planName || '']
         .some(value => value.toLowerCase().includes(normalized))
-      return matchesStatus && matchesQuery
+      return matchesStatus && matchesType && matchesQuery
     })
-  }, [filter, query, requests])
+  }, [filter, query, requests, typeFilter])
 
   const selectedRequest = requests.find(request => request.id === selectedId) ?? null
 
@@ -137,10 +193,63 @@ export default function PlatformCompanyRequests({
     setMessageError('')
   }
 
+  function addMonths(dateKey: string, months: number): string {
+    const [year, month, day] = dateKey.split('-').map(Number)
+    if (!year || !month || !day) return dateKey
+    const target = new Date(Date.UTC(year, month - 1 + months, 1))
+    const lastDay = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate()
+    const clamped = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth(), Math.min(day, lastDay)))
+    return toRequestDateKey(clamped)
+  }
+
   function beginMessageAction(action: MessageAction) {
     setMessageAction(action)
     setMessage('')
+    setInternalNote('')
     setMessageError('')
+    if (action === 'approve_subscription' && selectedRequest) {
+      const start = toRequestDateKey(now())
+      const duration = selectedRequest.requestedDurationMonths || 12
+      setApproveStartDate(start)
+      setApproveEndDate(addMonths(start, duration))
+      setApproveBillingCycle(selectedRequest.billingCycle || 'yearly')
+      setApprovePlanId(selectedRequest.planId || '')
+    }
+  }
+
+  async function submitSubscriptionApproval(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!selectedRequest) return
+    if (!approveStartDate) {
+      setMessageError('Enter a subscription start date.')
+      return
+    }
+    if (approveEndDate && approveEndDate <= approveStartDate) {
+      setMessageError('Subscription end date must be after the start date.')
+      return
+    }
+    const payload: SubscriptionApprovalInput = {
+      planId: approvePlanId || undefined,
+      billingCycle: approveBillingCycle || undefined,
+      startDate: approveStartDate,
+      endDate: approveEndDate || undefined,
+      internalReviewNote: internalNote.trim() || undefined,
+    }
+    setMessageError('')
+    if (onApproveSubscriptionRequest) {
+      setBusy(true)
+      try {
+        const updated = await onApproveSubscriptionRequest(selectedRequest, payload)
+        updateRequest(selectedRequest.id, () => updated)
+        setMessageAction(null)
+      } catch (err: any) {
+        setApiError(err?.message || 'Unable to approve subscription request.')
+      } finally {
+        setBusy(false)
+      }
+      return
+    }
+    await transition(selectedRequest, 'approved', 'status_change', `Subscription approved for ${selectedRequest.planName || 'the requested plan'} from ${approveStartDate} to ${approveEndDate}.`)
   }
 
   async function submitMessageAction(event: FormEvent<HTMLFormElement>) {
@@ -200,7 +309,117 @@ export default function PlatformCompanyRequests({
       setMessageError('')
       return
     }
+    if (getCompanyRequestType(selectedRequest) === 'subscription' && onRejectSubscriptionRequest) {
+      setBusy(true)
+      try {
+        const updated = await onRejectSubscriptionRequest(selectedRequest, message.trim(), internalNote.trim() || undefined)
+        updateRequest(selectedRequest.id, () => updated)
+        setMessageAction(null)
+        setMessage('')
+        setInternalNote('')
+        setMessageError('')
+      } catch (err: any) {
+        setApiError(err?.message || 'Unable to reject subscription request.')
+      } finally {
+        setBusy(false)
+      }
+      return
+    }
     await transition(selectedRequest, 'rejected', 'rejection', message.trim())
+  }
+
+  function beginSubscriptionAction(action: 'dates' | 'revoke') {
+    setSubscriptionAction(action)
+    setMessageAction(null)
+    setMessageError('')
+    setRevokeReason('')
+    if (action === 'dates' && selectedRequest) {
+      setApproveStartDate(selectedRequest.subscriptionStartDate || toRequestDateKey(now()))
+      setApproveEndDate(selectedRequest.subscriptionEndDate || addMonths(toRequestDateKey(now()), 12))
+    }
+  }
+
+  async function submitSubscriptionDates(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!selectedRequest?.subscriptionId) return
+    if (!approveStartDate || !approveEndDate) {
+      setMessageError('Enter both a start and an end date.')
+      return
+    }
+    if (approveEndDate <= approveStartDate) {
+      setMessageError('Subscription end date must be after the start date.')
+      return
+    }
+    const payload = { startDate: approveStartDate, endDate: approveEndDate, reason: internalNote.trim() || undefined }
+    setMessageError('')
+    if (onUpdateSubscriptionDates) {
+      setBusy(true)
+      try {
+        const updated = await onUpdateSubscriptionDates(selectedRequest, payload)
+        updateRequest(selectedRequest.id, () => updated)
+        setSubscriptionAction(null)
+        setInternalNote('')
+      } catch (err: any) {
+        setApiError(err?.message || 'Unable to change subscription dates.')
+      } finally {
+        setBusy(false)
+      }
+      return
+    }
+    const date = toRequestDateKey(now())
+    updateRequest(selectedRequest.id, current => ({
+      ...current,
+      subscriptionStartDate: approveStartDate,
+      subscriptionEndDate: approveEndDate,
+      history: [...current.history, {
+        id: createHistoryId(current.id, 'dates-changed', date),
+        date,
+        type: 'status_change',
+        message: `Subscription dates changed to ${approveStartDate} to ${approveEndDate}.`,
+      }],
+    }))
+    setSubscriptionAction(null)
+    setInternalNote('')
+  }
+
+  async function submitSubscriptionRevocation(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!selectedRequest?.subscriptionId) return
+    if (!revokeReason.trim()) {
+      setMessageError('Enter a reason for revoking this subscription.')
+      return
+    }
+    setMessageError('')
+    if (onRevokeSubscription) {
+      setBusy(true)
+      try {
+        const updated = await onRevokeSubscription(selectedRequest, revokeReason.trim())
+        updateRequest(selectedRequest.id, () => updated)
+        setSubscriptionAction(null)
+        setRevokeReason('')
+      } catch (err: any) {
+        setApiError(err?.message || 'Unable to revoke subscription.')
+      } finally {
+        setBusy(false)
+      }
+      return
+    }
+    const date = toRequestDateKey(now())
+    updateRequest(selectedRequest.id, current => ({
+      ...current,
+      subscriptionStatus: 'revoked',
+      revocationReason: revokeReason.trim(),
+      history: [...current.history, {
+        id: createHistoryId(current.id, 'revoked', date),
+        date,
+        type: 'status_change',
+        fromStatus: 'approved',
+        toStatus: 'approved',
+        message: `Subscription revoked. Reason: ${revokeReason.trim()}`,
+      }],
+    }))
+    setSubscriptionAction(null)
+    setRevokeReason('')
   }
 
   async function approveRequest(request: PlatformCompanyRequest) {
@@ -240,7 +459,7 @@ export default function PlatformCompanyRequests({
     return (
       <section className="mx-auto max-w-5xl space-y-5">
         <div>
-          <button type="button" onClick={() => { setSelectedId(null); setMessageAction(null) }} className="mb-4 inline-flex items-center gap-2 rounded-lg px-2 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50">
+          <button type="button" onClick={() => { setSelectedId(null); setMessageAction(null); setSubscriptionAction(null) }} className="mb-4 inline-flex items-center gap-2 rounded-lg px-2 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50">
             <ArrowLeft size={17} /> Back to requests
           </button>
           <div className="flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
@@ -265,6 +484,81 @@ export default function PlatformCompanyRequests({
             <Detail label="Internal review notes" value={selectedRequest.internalReviewNotes || 'None'} />
           </dl>
         </section>
+
+        {getCompanyRequestType(selectedRequest) === 'subscription' && (
+          <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+            <h3 className="text-base font-semibold text-slate-900">Subscription request details</h3>
+            <dl className="mt-4 grid gap-x-8 sm:grid-cols-2">
+              <Detail label="Request type" value="Subscription Request" />
+              <Detail label="Company identifier" value={selectedRequest.companyId || '—'} />
+              <Detail label="Subscription" value={selectedRequest.planName || 'SiteSense Subscription'} />
+              <Detail label="Additional comments" value={selectedRequest.comments || selectedRequest.message} />
+              <Detail label="Previous subscription" value={selectedRequest.previousSubscriptionSummary || 'None'} />
+              {selectedRequest.rejectionReason && <Detail label="Rejection reason" value={selectedRequest.rejectionReason} />}
+              {selectedRequest.reviewedByName && (
+                <Detail label="Reviewed by" value={`${selectedRequest.reviewedByName}${selectedRequest.reviewedByEmail ? ` (${selectedRequest.reviewedByEmail})` : ''}`} />
+              )}
+            </dl>
+          </section>
+        )}
+
+        {getCompanyRequestType(selectedRequest) === 'subscription' && selectedRequest.subscriptionId && (
+          <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+            <h3 className="text-base font-semibold text-slate-900">Subscription management</h3>
+            <dl className="mt-4 grid gap-x-8 sm:grid-cols-2">
+              <Detail label="Subscription status" value={selectedRequest.subscriptionStatus || '—'} />
+              <Detail label="Start date" value={selectedRequest.subscriptionStartDate ? formatPlatformDate(selectedRequest.subscriptionStartDate, dateFormat) : '—'} />
+              <Detail label="End date" value={selectedRequest.subscriptionEndDate ? formatPlatformDate(selectedRequest.subscriptionEndDate, dateFormat) : '—'} />
+              {selectedRequest.revocationReason && <Detail label="Revocation reason" value={selectedRequest.revocationReason} />}
+            </dl>
+            {subscriptionAction === 'dates' ? (
+              <form onSubmit={submitSubscriptionDates} className="mt-4 space-y-3" aria-label="Change subscription dates">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="block text-sm font-medium text-slate-700">
+                    Subscription start date
+                    <input type="date" value={approveStartDate} onChange={event => setApproveStartDate(event.target.value)} className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10" />
+                  </label>
+                  <label className="block text-sm font-medium text-slate-700">
+                    Subscription end date
+                    <input type="date" value={approveEndDate} onChange={event => setApproveEndDate(event.target.value)} className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10" />
+                  </label>
+                </div>
+                <label className="block text-sm font-medium text-slate-700">
+                  Reason (optional)
+                  <textarea value={internalNote} onChange={event => setInternalNote(event.target.value)} rows={2} className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10" />
+                </label>
+                {messageError && <p role="alert" className="text-sm text-red-700">{messageError}</p>}
+                <div className="flex flex-wrap gap-2">
+                  <button type="submit" disabled={busy} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60">{busy ? 'Saving...' : 'Save Dates'}</button>
+                  <button type="button" onClick={() => { setSubscriptionAction(null); setMessageError('') }} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700">Cancel</button>
+                </div>
+              </form>
+            ) : subscriptionAction === 'revoke' ? (
+              <form onSubmit={submitSubscriptionRevocation} className="mt-4 space-y-3" aria-label="Revoke subscription">
+                <p className="text-sm text-slate-600">
+                  Revoking immediately removes this company’s access to SiteSense. The company must submit a new
+                  request to regain access.
+                </p>
+                <label htmlFor="revoke-reason" className="block text-sm font-medium text-slate-700">Revocation reason</label>
+                <textarea id="revoke-reason" value={revokeReason} onChange={event => { setRevokeReason(event.target.value); setMessageError('') }} rows={3} aria-invalid={Boolean(messageError)} className="block w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10" />
+                {messageError && <p role="alert" className="text-sm text-red-700">{messageError}</p>}
+                <div className="flex flex-wrap gap-2">
+                  <button type="submit" disabled={busy} className="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-60">{busy ? 'Revoking...' : 'Confirm Revocation'}</button>
+                  <button type="button" onClick={() => { setSubscriptionAction(null); setMessageError('') }} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700">Cancel</button>
+                </div>
+              </form>
+            ) : (
+              <div className="mt-4 flex flex-wrap gap-2">
+                {(selectedRequest.subscriptionStatus === 'active' || selectedRequest.subscriptionStatus === 'expired') && (
+                  <button type="button" onClick={() => beginSubscriptionAction('dates')} className="rounded-lg border border-blue-200 px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50">Change Subscription Dates</button>
+                )}
+                {selectedRequest.subscriptionStatus === 'active' && (
+                  <button type="button" onClick={() => beginSubscriptionAction('revoke')} className="rounded-lg border border-red-200 px-3 py-2 text-sm font-semibold text-red-700 hover:bg-red-50">Revoke Subscription</button>
+                )}
+              </div>
+            )}
+          </section>
+        )}
 
         {selectedRequest.status === 'more_information_required' && (
           <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
@@ -306,19 +600,59 @@ export default function PlatformCompanyRequests({
         {(messageAction || canTakeAction(selectedRequest.status)) && (
           <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
             <h3 className="font-semibold text-slate-900">Review actions</h3>
-            {messageAction ? (
+            {messageAction === 'approve_subscription' ? (
+              <form onSubmit={submitSubscriptionApproval} className="mt-4 space-y-3" aria-label="Approve subscription request">
+                <p className="text-sm text-slate-600">
+                  Approve the <strong>{selectedRequest.planName || 'SiteSense Subscription'}</strong> for{' '}
+                  <strong>{selectedRequest.companyName}</strong>. Set the start date and confirm the expiry date —
+                  access opens for the company as soon as you approve.
+                </p>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="block text-sm font-medium text-slate-700">
+                    Subscription start date
+                    <input type="date" value={approveStartDate} onChange={event => { setApproveStartDate(event.target.value); if (event.target.value) setApproveEndDate(addMonths(event.target.value, selectedRequest.requestedDurationMonths || 12)) }} className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10" />
+                  </label>
+                  <label className="block text-sm font-medium text-slate-700">
+                    Subscription expiry date
+                    <input type="date" value={approveEndDate} onChange={event => setApproveEndDate(event.target.value)} className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10" />
+                  </label>
+                </div>
+                <label className="block text-sm font-medium text-slate-700">
+                  Internal review note (optional)
+                  <textarea value={internalNote} onChange={event => setInternalNote(event.target.value)} rows={2} className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10" />
+                </label>
+                {messageError && <p role="alert" className="text-sm text-red-700">{messageError}</p>}
+                <div className="flex flex-wrap gap-2">
+                  <button type="submit" disabled={busy} className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60">{busy ? 'Approving...' : 'Confirm Approval'}</button>
+                  <button type="button" onClick={() => { setMessageAction(null); setMessageError('') }} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700">Cancel</button>
+                </div>
+              </form>
+            ) : messageAction ? (
               <form onSubmit={submitMessageAction} className="mt-4 space-y-3">
                 <label htmlFor="request-action-message" className="block text-sm font-medium text-slate-700">
                   {messageAction === 'information' ? 'Message requesting more information' : 'Rejection reason'}
                 </label>
                 <textarea id="request-action-message" value={message} onChange={event => { setMessage(event.target.value); setMessageError('') }} rows={4} aria-invalid={Boolean(messageError)} aria-describedby={messageError ? 'request-action-error' : undefined} className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10" />
+                {getCompanyRequestType(selectedRequest) === 'subscription' && messageAction === 'rejection' && (
+                  <label htmlFor="request-internal-note" className="block text-sm font-medium text-slate-700">
+                    Internal review note (optional)
+                    <textarea id="request-internal-note" value={internalNote} onChange={event => setInternalNote(event.target.value)} rows={2} className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10" />
+                  </label>
+                )}
                 <p className="text-xs text-slate-500">This message is recorded in demo history only. No email is sent.</p>
                 {messageError && <p id="request-action-error" role="alert" className="text-sm text-red-700">{messageError}</p>}
                 <div className="flex flex-wrap gap-2">
-                  <button type="submit" className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white">{messageAction === 'information' ? 'Record Information Request' : 'Confirm Rejection'}</button>
+                  <button type="submit" disabled={busy} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">{busy ? 'Working...' : messageAction === 'information' ? 'Record Information Request' : 'Confirm Rejection'}</button>
                   <button type="button" onClick={() => { setMessageAction(null); setMessageError('') }} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700">Cancel</button>
                 </div>
               </form>
+            ) : getCompanyRequestType(selectedRequest) === 'subscription' ? (
+              <div className="mt-4 flex flex-wrap gap-2">
+                {selectedRequest.status === 'pending' && <>
+                  <button type="button" onClick={() => beginMessageAction('approve_subscription')} className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700">Approve Request</button>
+                  <button type="button" onClick={() => beginMessageAction('rejection')} className="rounded-lg border border-red-200 px-3 py-2 text-sm font-semibold text-red-700 hover:bg-red-50">Reject Request</button>
+                </>}
+              </div>
             ) : (
               <div className="mt-4 flex flex-wrap gap-2">
                 {selectedRequest.status === 'pending' && <button type="button" onClick={() => transition(selectedRequest, 'under_review', 'status_change', 'Review started.')} className="rounded-lg border border-blue-200 px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50">Mark Under Review</button>}
@@ -363,13 +697,23 @@ export default function PlatformCompanyRequests({
             <Search size={17} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <input type="search" aria-label="Search company requests" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search company, requester, or email" className="w-full rounded-lg border border-slate-200 py-2.5 pl-9 pr-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10" />
           </label>
-          <label className="flex items-center gap-2 text-sm font-medium text-slate-600">
-            Status
-            <select aria-label="Filter requests by status" value={filter} onChange={event => setFilter(event.target.value as RequestFilter)} className="rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-800">
-              <option value="all">All statuses ({requests.length})</option>
-              {PLATFORM_COMPANY_REQUEST_STATUSES.map(status => <option key={status} value={status}>{getCompanyRequestStatusLabel(status)} ({counts[status]})</option>)}
-            </select>
-          </label>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-2 text-sm font-medium text-slate-600">
+              Request Type
+              <select aria-label="Filter requests by type" value={typeFilter} onChange={event => setTypeFilter(event.target.value as TypeFilter)} className="rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-800">
+                <option value="all">All requests ({requests.length})</option>
+                <option value="company_registration">Company Registration Requests ({requests.filter(r => getCompanyRequestType(r) === 'company_registration').length})</option>
+                <option value="subscription">Subscription Requests ({requests.filter(r => getCompanyRequestType(r) === 'subscription').length})</option>
+              </select>
+            </label>
+            <label className="flex items-center gap-2 text-sm font-medium text-slate-600">
+              Status
+              <select aria-label="Filter requests by status" value={filter} onChange={event => setFilter(event.target.value as RequestFilter)} className="rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-800">
+                <option value="all">All statuses ({requests.length})</option>
+                {PLATFORM_COMPANY_REQUEST_STATUSES.map(status => <option key={status} value={status}>{getCompanyRequestStatusLabel(status)} ({counts[status]})</option>)}
+              </select>
+            </label>
+          </div>
         </div>
         <p className="border-b border-slate-100 bg-slate-50/70 px-4 py-2.5 text-xs text-slate-500">Demo requests are stored in memory only. No email is sent from this workspace.</p>
         {visibleRequests.length === 0 ? (
@@ -384,6 +728,7 @@ export default function PlatformCompanyRequests({
               <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
                 <tr>
                   <th scope="col" className="px-4 py-3">Company</th>
+                  <th scope="col" className="px-4 py-3">Type</th>
                   <th scope="col" className="px-4 py-3">Requester</th>
                   <th scope="col" className="px-4 py-3">Contact email</th>
                   <th scope="col" className="px-4 py-3">Submitted</th>
@@ -394,7 +739,19 @@ export default function PlatformCompanyRequests({
               <tbody className="divide-y divide-slate-100">
                 {visibleRequests.map(request => (
                   <tr key={request.id}>
-                    <td className="px-4 py-4 font-semibold text-slate-900">{request.companyName}</td>
+                    <td className="px-4 py-4">
+                      <span className="font-semibold text-slate-900">{request.companyName}</span>
+                      {getCompanyRequestType(request) === 'subscription' && (
+                        <span className="block text-xs font-normal text-slate-500">
+                          {request.companyId}
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-4">
+                      <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${getCompanyRequestType(request) === 'subscription' ? 'bg-violet-50 text-violet-700' : 'bg-slate-100 text-slate-600'}`}>
+                        {getCompanyRequestType(request) === 'subscription' ? 'Subscription Request' : 'Company Registration'}
+                      </span>
+                    </td>
                     <td className="px-4 py-4 text-slate-700">{request.requesterName}</td>
                     <td className="px-4 py-4 text-slate-600">{request.contactEmail}</td>
                     <td className="px-4 py-4 text-slate-600">{formatPlatformDate(request.submittedAt, dateFormat)}</td>

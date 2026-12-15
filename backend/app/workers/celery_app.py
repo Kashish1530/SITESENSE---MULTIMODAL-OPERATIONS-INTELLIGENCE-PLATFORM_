@@ -42,6 +42,8 @@ if Celery is not None:
         task_acks_late=True,
         task_track_started=True,
         broker_connection_retry_on_startup=True,
+        task_soft_time_limit=int(settings.VIDEO_PROCESSING_TIMEOUT_SECONDS) + 60,
+        task_time_limit=int(settings.VIDEO_PROCESSING_TIMEOUT_SECONDS) + 120,
     )
 else:
     celery_app = _NoOpCeleryApp()

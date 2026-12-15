@@ -327,7 +327,7 @@ class MediaService:
                 db.refresh(media)
                 detection_summary = res.get("detection_summary") or (
                     {
-                        "model_version": "yolo_best3_best2_ensemble",
+                        "model_version": "yolo_sitesense_best2",
                         "total_detections": res.get("total_detections", 0),
                         "class_counts": res.get("class_counts", {}),
                         "violations_detected": res.get("violations_detected", 0),

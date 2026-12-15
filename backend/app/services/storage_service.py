@@ -442,16 +442,9 @@ class StorageService:
             except (TypeError, ValueError):
                 pass
 
-        # Stream binary object into MinIO.
-        # New uploads are company-prefixed when the caller supplies a
-        # company_id in capture metadata; legacy objects keep their
-        # unprefixed keys (still referenced via stored metadata).
-        _company_prefix = (
-            f"companies/{capture_info['company_id']}/"
-            if capture_info.get("company_id")
-            else ""
-        )
-        minio_object_key = f"{_company_prefix}inspections/{inspection_id}/{unique_filename}"
+        # Stream binary object into MinIO under inspections/<inspection_id>/ so originals,
+        # annotated outputs, evidence snapshots, and JSON artifacts share the same folder.
+        minio_object_key = f"inspections/{inspection_id}/{unique_filename}"
         if getattr(settings, "STORAGE_BACKEND", "local").lower() == "minio":
             try:
                 def _put(client: Any) -> None:

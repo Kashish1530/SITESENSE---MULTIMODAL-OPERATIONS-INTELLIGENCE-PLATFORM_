@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import tempfile
 from pathlib import Path
@@ -432,9 +433,8 @@ class PreprocessingService:
     ) -> Dict[str, Any]:
         """Compute deterministic frame indices for a video at the configured sampling rate."""
         safe_total = max(1, int(total_frames or 1))
-        safe_fps = float(source_fps or 25.0)
-        if safe_fps <= 0 or safe_fps > 120.0:
-            safe_fps = 25.0
+        raw_fps = float(source_fps) if source_fps is not None else 25.0
+        safe_fps = raw_fps if (math.isfinite(raw_fps) and 0.0 < raw_fps <= 120.0) else 25.0
 
         duration_seconds = safe_total / safe_fps
 
@@ -495,13 +495,14 @@ class PreprocessingService:
         max_samples: Optional[int] = None,
         max_dimension: Optional[int] = None,
     ) -> Tuple[Dict[str, Any], Iterator[Tuple[int, float, np.ndarray]]]:
-        """Open video cleanly and return sampling metadata + generator yielding standardized sampled frames."""
+        """Open video cleanly and return sampling metadata + sequential generator yielding standardized sampled frames."""
         abs_path = str(video_path)
         cap = cv2.VideoCapture(abs_path)
         if not cap.isOpened():
             raise RuntimeError(f"Cannot open video file: {abs_path}")
 
-        fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+        raw_fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+        fps = raw_fps if (math.isfinite(raw_fps) and 0.0 < raw_fps <= 120.0) else 25.0
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
         plan = cls.compute_video_sample_indices(
             total_frames=max(1, total_frames),
@@ -511,16 +512,59 @@ class PreprocessingService:
             max_samples=max_samples,
         )
         safe_fps = plan["source_fps"]
+        planned_set = set(plan["indices"])
+        effective_sample_fps = plan["sample_fps"] or 1.0
+        step_frames = (
+            int(sample_stride)
+            if (sample_stride is not None and int(sample_stride) >= 1)
+            else max(1, int(round(safe_fps / effective_sample_fps)))
+        )
+        max_consec_errors = getattr(settings, "VIDEO_MAX_CONSECUTIVE_DECODE_ERRORS", 10)
 
         def _generator() -> Iterator[Tuple[int, float, np.ndarray]]:
+            frame_idx = 0
+            consec_errors = 0
+            resync_pending = False
+            yielded_count = 0
             try:
-                for f_idx in plan["indices"]:
-                    cap.set(cv2.CAP_PROP_POS_FRAMES, f_idx)
-                    ret, frame = cap.read()
-                    if not ret or frame is None:
-                        continue
-                    std_frame = cls.standardize_video_frame(frame, max_dimension=max_dimension)
-                    yield f_idx, f_idx / safe_fps, std_frame
+                while True:
+                    is_planned = (
+                        (frame_idx in planned_set)
+                        if frame_idx < plan["total_frames"]
+                        else (max_samples is None and (frame_idx % step_frames == 0))
+                    )
+                    should_sample = (is_planned or resync_pending) and (
+                        max_samples is None or yielded_count < max_samples
+                    )
+
+                    if should_sample:
+                        ret, frame = cap.read()
+                        if not ret or frame is None or frame.size == 0:
+                            consec_errors += 1
+                            if is_planned:
+                                resync_pending = True
+                            if consec_errors > max_consec_errors or (
+                                total_frames > 0 and frame_idx >= total_frames and consec_errors >= 2
+                            ):
+                                break
+                            frame_idx += 1
+                            continue
+                        consec_errors = 0
+                        resync_pending = False
+                        std_frame = cls.standardize_video_frame(frame, max_dimension=max_dimension)
+                        yielded_count += 1
+                        yield frame_idx, frame_idx / safe_fps, std_frame
+                    else:
+                        grabbed = cap.grab()
+                        if not grabbed:
+                            consec_errors += 1
+                            if consec_errors > max_consec_errors or (
+                                total_frames > 0 and frame_idx >= total_frames and consec_errors >= 2
+                            ):
+                                break
+                        else:
+                            consec_errors = 0
+                    frame_idx += 1
             finally:
                 cap.release()
 

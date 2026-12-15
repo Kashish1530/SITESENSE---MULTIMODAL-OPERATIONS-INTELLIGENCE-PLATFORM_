@@ -38,21 +38,27 @@ class NotificationService:
     @staticmethod
     def _send_email(to_email: str, subject: str, body: str) -> bool:
         settings = get_settings()
+        if not getattr(settings, "SMTP_ENABLED", True):
+            return False
         if not settings.SMTP_HOST or not to_email:
             return False
 
+        smtp_user = settings.SMTP_USER or settings.SMTP_USERNAME
+        use_tls = bool(getattr(settings, "SMTP_USE_TLS", True) and getattr(settings, "SMTP_STARTTLS", True))
+        from_email = settings.SMTP_FROM_EMAIL or smtp_user
+
         msg = EmailMessage()
         msg["Subject"] = subject
-        msg["From"] = settings.SMTP_FROM_EMAIL
+        msg["From"] = from_email
         msg["To"] = to_email
         msg.set_content(body)
 
         try:
-            with smtplib.SMTP(settings.SMTP_HOST, int(settings.SMTP_PORT), timeout=5.0) as client:
-                if settings.SMTP_USE_TLS:
+            with smtplib.SMTP(settings.SMTP_HOST, int(settings.SMTP_PORT), timeout=float(getattr(settings, "SMTP_TIMEOUT", 5) or 5)) as client:
+                if use_tls:
                     client.starttls()
-                if settings.SMTP_USER and settings.SMTP_PASSWORD:
-                    client.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
+                if smtp_user and settings.SMTP_PASSWORD:
+                    client.login(smtp_user, settings.SMTP_PASSWORD)
                 client.send_message(msg)
             return True
         except Exception as exc:

@@ -1,30 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
     Bell,
     Bot,
     Crown,
     Menu,
     Search,
-    Command,
     LogOut,
     Eye,
     HardHat,
-    FileText,
-    Building2,
-    ClipboardCheck,
-    BookOpen,
-    Compass,
     CheckCheck,
-    X,
 } from 'lucide-react'
 import type { DemoUser } from '../../data/users'
-import { getRoleConfig } from '../../data/roles'
 import {
-    getInspectionsApi,
     getNotificationsApi,
-    getPoliciesApi,
-    getReportsApi,
-    getSitesApi,
     getStoredAccessToken,
     markAllNotificationsReadApi,
     markNotificationReadApi,
@@ -38,14 +26,6 @@ type HeaderProps = {
     currentUser: DemoUser
     onLogout: () => void
     onNavigate?: (page: string) => void
-}
-
-type SearchResultItem = {
-    id: string
-    title: string
-    subtitle: string
-    category: 'Page' | 'Site' | 'Policy' | 'Inspection' | 'Report'
-    targetPage: string
 }
 
 function getInitials(name: string) {
@@ -78,15 +58,6 @@ export default function Header({
 }: HeaderProps) {
     const [profileOpen, setProfileOpen] = useState(false)
 
-    // Upper header live search state
-    const [searchOpen, setSearchOpen] = useState(false)
-    const [searchQuery, setSearchQuery] = useState('')
-    const [liveRecords, setLiveRecords] = useState<SearchResultItem[]>([])
-    const [isLoadingSearch, setIsLoadingSearch] = useState(false)
-    const searchLoadedRef = useRef(false)
-    const searchInputRef = useRef<HTMLInputElement | null>(null)
-    const searchBoxRef = useRef<HTMLDivElement | null>(null)
-
     // Notifications state
     const [notificationsOpen, setNotificationsOpen] = useState(false)
     const [notifications, setNotifications] = useState<BackendNotification[]>([])
@@ -115,77 +86,6 @@ export default function Header({
                     ? 'Monitor assigned teams, site pass rates, and inspection remediation'
                     : 'Monitor site compliance, AI inspections, and policy intelligence'
 
-    const roleConfig = useMemo(() => getRoleConfig(currentUser.role), [currentUser.role])
-
-    const pageItems = useMemo<SearchResultItem[]>(
-        () =>
-            roleConfig.navigation.map(nav => ({
-                id: `page-${nav}`,
-                title: nav,
-                subtitle: `Navigate to ${nav} workspace`,
-                category: 'Page',
-                targetPage: nav,
-            })),
-        [roleConfig.navigation],
-    )
-
-    const fetchLiveSearchData = async () => {
-        const token = getStoredAccessToken()
-        if (!token || searchLoadedRef.current) return
-        searchLoadedRef.current = true
-        setIsLoadingSearch(true)
-        try {
-            const canSeeReports = ['admin', 'supervisor', 'manager', 'reviewer'].includes(currentUser.role)
-            const [sites, policies, inspections, reports] = await Promise.all([
-                getSitesApi().catch(() => []),
-                getPoliciesApi().catch(() => []),
-                getInspectionsApi().catch(() => []),
-                canSeeReports ? getReportsApi().catch(() => []) : Promise.resolve([]),
-            ])
-
-            const collected: SearchResultItem[] = []
-            for (const s of sites || []) {
-                collected.push({
-                    id: `site-${s.id}`,
-                    title: s.name || String(s.id),
-                    subtitle: `${s.type || 'Facility'}${s.region ? ` · ${s.region}` : ''}`,
-                    category: 'Site',
-                    targetPage: roleConfig.navigation.includes('Sites & Zones') ? 'Sites & Zones' : 'Inspections',
-                })
-            }
-            for (const p of policies || []) {
-                collected.push({
-                    id: `pol-${p.id}`,
-                    title: p.title || p.source_file || 'Policy Document',
-                    subtitle: `${p.source_file || 'PDF'}${p.version ? ` · v${p.version}` : ''}`,
-                    category: 'Policy',
-                    targetPage: 'Policies & Knowledge',
-                })
-            }
-            for (const insp of (inspections || []).slice(0, 20)) {
-                const rawSummary = (insp as any).summary as string | undefined
-                collected.push({
-                    id: `insp-${insp.id}`,
-                    title: rawSummary || (insp.site_name ? `Inspection — ${insp.site_name}` : `Inspection ${String(insp.id).slice(0, 8)}`),
-                    subtitle: `Status: ${insp.status || 'pending'}${insp.site_name ? ` · ${insp.site_name}` : ''}`,
-                    category: 'Inspection',
-                    targetPage: 'Inspections',
-                })
-            }
-            for (const rep of (reports || []).slice(0, 15)) {
-                collected.push({
-                    id: `rep-${rep.id || rep.report_code}`,
-                    title: rep.title || rep.report_code || 'Compliance Report',
-                    subtitle: `${rep.report_code || 'Report'} · ${rep.overall_status || rep.status || 'generated'}`,
-                    category: 'Report',
-                    targetPage: 'Report Viewer',
-                })
-            }
-            setLiveRecords(collected)
-        } finally {
-            setIsLoadingSearch(false)
-        }
-    }
 
     const loadNotifications = async () => {
         const token = getStoredAccessToken()
@@ -209,26 +109,15 @@ export default function Header({
         }
     }, [currentUser.id])
 
-    // Ctrl+K / Cmd+K opens header search; Escape / outside click closes popovers
+    // Escape / outside click closes popovers
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
-            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-                e.preventDefault()
-                setNotificationsOpen(false)
-                setProfileOpen(false)
-                setSearchOpen(true)
-                void fetchLiveSearchData()
-                setTimeout(() => searchInputRef.current?.focus(), 0)
-            } else if (e.key === 'Escape') {
-                setSearchOpen(false)
+            if (e.key === 'Escape') {
                 setNotificationsOpen(false)
                 setProfileOpen(false)
             }
         }
         const handleClickOutside = (e: MouseEvent) => {
-            if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
-                setSearchOpen(false)
-            }
             if (notifBoxRef.current && !notifBoxRef.current.contains(e.target as Node)) {
                 setNotificationsOpen(false)
             }
@@ -244,37 +133,8 @@ export default function Header({
         }
     }, [currentUser.role])
 
-    const searchResults = useMemo(() => {
-        const q = searchQuery.trim().toLowerCase()
-        const all = [...pageItems, ...liveRecords]
-        if (!q) return pageItems.slice(0, 8)
-        return all
-            .filter(
-                item =>
-                    item.title.toLowerCase().includes(q) ||
-                    item.subtitle.toLowerCase().includes(q) ||
-                    item.category.toLowerCase().includes(q),
-            )
-            .slice(0, 10)
-    }, [searchQuery, pageItems, liveRecords])
-
-    const handleSelectSearchItem = (item: SearchResultItem) => {
-        setSearchOpen(false)
-        setSearchQuery('')
-        onNavigate?.(item.targetPage)
-    }
-
-    const handleOpenSearch = () => {
-        setNotificationsOpen(false)
-        setProfileOpen(false)
-        setSearchOpen(true)
-        void fetchLiveSearchData()
-        setTimeout(() => searchInputRef.current?.focus(), 0)
-    }
-
     const handleToggleNotifications = () => {
         const nextOpen = !notificationsOpen
-        setSearchOpen(false)
         setProfileOpen(false)
         setNotificationsOpen(nextOpen)
         if (nextOpen && getStoredAccessToken()) {
@@ -313,21 +173,6 @@ export default function Header({
         }
     }
 
-    const renderCategoryIcon = (cat: SearchResultItem['category']) => {
-        switch (cat) {
-            case 'Site':
-                return <Building2 size={14} className="text-indigo-500 shrink-0" />
-            case 'Policy':
-                return <BookOpen size={14} className="text-blue-600 shrink-0" />
-            case 'Inspection':
-                return <ClipboardCheck size={14} className="text-emerald-600 shrink-0" />
-            case 'Report':
-                return <FileText size={14} className="text-amber-600 shrink-0" />
-            default:
-                return <Compass size={14} className="text-slate-500 shrink-0" />
-        }
-    }
-
     return (
         <header className="sticky top-0 z-30 flex h-[72px] shrink-0 items-center justify-between border-b border-slate-200/80 bg-white/95 px-4 backdrop-blur sm:px-6 lg:px-8">
             <div className="flex min-w-0 items-center gap-3">
@@ -339,30 +184,34 @@ export default function Header({
                     <Menu size={21} />
                 </button>
 
-                <div
-                    className={`hidden h-10 w-10 shrink-0 items-center justify-center rounded-xl border sm:flex ${
-                        isFieldSupervisor
-                            ? 'border-amber-200/70 bg-amber-50 text-amber-500'
-                            : isAdmin
-                              ? 'border-indigo-200/80 bg-indigo-50 text-indigo-600'
-                              : isReviewer
-                                ? 'border-amber-200/80 bg-amber-50 text-orange-600'
-                                : isManager
-                                  ? 'border-blue-200/80 bg-blue-50 text-blue-600'
-                                  : 'border-emerald-200/80 bg-emerald-50 text-emerald-600'
-                    }`}
-                >
-                    {isAdmin ? <Crown size={21} /> : isReviewer ? <Search size={20} /> : <HardHat size={22} />}
-                </div>
+                {!(isAdmin && activePage === 'Overview') && (
+                    <>
+                        <div
+                            className={`hidden h-10 w-10 shrink-0 items-center justify-center rounded-xl border sm:flex ${
+                                isFieldSupervisor
+                                    ? 'border-amber-200/70 bg-amber-50 text-amber-500'
+                                    : isAdmin
+                                      ? 'border-indigo-200/80 bg-indigo-50 text-indigo-600'
+                                      : isReviewer
+                                        ? 'border-amber-200/80 bg-amber-50 text-orange-600'
+                                        : isManager
+                                          ? 'border-blue-200/80 bg-blue-50 text-blue-600'
+                                          : 'border-emerald-200/80 bg-emerald-50 text-emerald-600'
+                            }`}
+                        >
+                            {isAdmin ? <Crown size={21} /> : isReviewer ? <Search size={20} /> : <HardHat size={22} />}
+                        </div>
 
-                <div className="min-w-0">
-                    <h2 className="truncate text-lg font-bold tracking-tight text-slate-900 sm:text-xl">
-                        {headerTitle}
-                    </h2>
-                    <p className="hidden text-xs text-slate-500 sm:block">
-                        {headerSubtitle}
-                    </p>
-                </div>
+                        <div className="min-w-0">
+                            <h2 className="truncate text-lg font-bold tracking-tight text-slate-900 sm:text-xl">
+                                {headerTitle}
+                            </h2>
+                            <p className="hidden text-xs text-slate-500 sm:block">
+                                {headerSubtitle}
+                            </p>
+                        </div>
+                    </>
+                )}
             </div>
 
             <div className="flex items-center gap-2 sm:gap-3">
@@ -384,101 +233,6 @@ export default function Header({
                         AI Agent Chat
                     </button>
                 )}
-
-                {/* Working Upper Global Search Bar & Command Palette */}
-                <div ref={searchBoxRef} className="relative">
-                    {!searchOpen ? (
-                        <button
-                            type="button"
-                            onClick={handleOpenSearch}
-                            className="hidden items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-500 transition hover:border-emerald-300 hover:bg-slate-50 md:flex"
-                            aria-label="Search"
-                        >
-                            <Search size={16} />
-                            <span>Search</span>
-                            <span className="ml-3 flex items-center gap-1 rounded border border-slate-200 px-1.5 py-0.5 text-[10px] text-slate-400">
-                                <Command size={10} /> K
-                            </span>
-                        </button>
-                    ) : (
-                        <div className="flex items-center gap-2 rounded-lg border border-emerald-500 bg-white px-3 py-1.5 shadow-sm ring-2 ring-emerald-500/20 w-64 sm:w-80">
-                            <Search size={15} className="shrink-0 text-emerald-600" />
-                            <input
-                                ref={searchInputRef}
-                                type="text"
-                                value={searchQuery}
-                                onChange={e => setSearchQuery(e.target.value)}
-                                onKeyDown={e => {
-                                    if (e.key === 'Enter' && searchResults.length > 0) {
-                                        e.preventDefault()
-                                        handleSelectSearchItem(searchResults[0])
-                                    }
-                                }}
-                                placeholder="Search pages, policies, inspections, sites..."
-                                aria-label="Search input"
-                                className="w-full bg-transparent text-sm text-slate-800 outline-none placeholder:text-slate-400"
-                            />
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    setSearchOpen(false)
-                                    setSearchQuery('')
-                                }}
-                                aria-label="Close search"
-                                className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-                            >
-                                <X size={14} />
-                            </button>
-                        </div>
-                    )}
-
-                    {searchOpen && (
-                        <div
-                            aria-label="Search results"
-                            className="absolute right-0 top-full z-50 mt-2 w-80 sm:w-96 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl"
-                        >
-                            <div className="border-b border-slate-100 bg-slate-50/70 px-3 py-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400 flex items-center justify-between">
-                                <span>
-                                    {searchQuery.trim()
-                                        ? `Results (${searchResults.length})`
-                                        : 'Quick Navigation & Live Records'}
-                                </span>
-                                {isLoadingSearch && <span className="text-[10px] text-emerald-600">Syncing...</span>}
-                            </div>
-                            <div className="max-h-72 overflow-y-auto p-1.5">
-                                {searchResults.length === 0 ? (
-                                    <p className="px-3 py-5 text-center text-xs text-slate-500">
-                                        No matching pages, sites, policies, or inspections found for "{searchQuery}".
-                                    </p>
-                                ) : (
-                                    searchResults.map(item => (
-                                        <button
-                                            key={item.id}
-                                            type="button"
-                                            onClick={() => handleSelectSearchItem(item)}
-                                            className="flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left transition hover:bg-emerald-50"
-                                        >
-                                            <div className="flex min-w-0 items-center gap-2.5">
-                                                {renderCategoryIcon(item.category)}
-                                                <div className="min-w-0">
-                                                    <p className="truncate text-xs font-semibold text-slate-800">
-                                                        {item.title}
-                                                    </p>
-                                                    <p className="truncate text-[11px] text-slate-500">
-                                                        {item.subtitle}
-                                                    </p>
-                                                </div>
-                                            </div>
-                                            <span className="shrink-0 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">
-                                                {item.category}
-                                            </span>
-                                        </button>
-                                    ))
-                                )}
-                            </div>
-                        </div>
-                    )}
-                </div>
 
                 {/* Notifications Dropdown Showing Title & Message */}
                 <div ref={notifBoxRef} className="relative">
@@ -578,7 +332,6 @@ export default function Header({
                     <button
                         type="button"
                         onClick={() => {
-                            setSearchOpen(false)
                             setNotificationsOpen(false)
                             setProfileOpen(!profileOpen)
                         }}

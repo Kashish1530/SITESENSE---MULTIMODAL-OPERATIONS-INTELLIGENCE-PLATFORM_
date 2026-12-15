@@ -1,37 +1,26 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  Activity,
-  Bot,
   Building2,
-  CheckCircle2,
   ClipboardCheck,
   Cloud,
   Crown,
-  Database,
   FileText,
-  HardDrive,
   MapPin,
   Plus,
   Settings,
-  Shield,
   Sliders,
-  Sparkles,
   Upload,
   Users,
   Cpu,
 } from 'lucide-react'
 import {
-  getAdminCompaniesApi,
-  getAdminSettingsSyncApi,
   getAdminStatsApi,
   getHealthApi,
   getPoliciesApi,
   getRulesApi,
   getSitesApi,
   getStoredAccessToken,
-  type BackendAdminCompany,
   type BackendHealthStatus,
-  type BackendPlatformGovernanceSummary,
 } from '../../api/client'
 import type { DemoSite, DemoUser } from '../../data/users'
 import type { InspectionRecord } from '../../inspections/types'
@@ -48,19 +37,6 @@ type AdminDashboardProps = {
 type TrendPoint = {
   label: string
   count: number
-}
-
-function formatRelativeTime(iso?: string | null): string {
-  if (!iso) return 'Just now'
-  const dt = new Date(iso)
-  if (Number.isNaN(dt.getTime())) return 'Recently'
-  const diffMins = Math.max(0, Math.floor((Date.now() - dt.getTime()) / 60000))
-  if (diffMins < 1) return 'Just now'
-  if (diffMins < 60) return `${diffMins} min ago`
-  const diffHours = Math.floor(diffMins / 60)
-  if (diffHours < 24) return `${diffHours} hr ago`
-  const diffDays = Math.floor(diffHours / 24)
-  return `${diffDays}d ago`
 }
 
 function InspectionTrendChart({ points }: { points: TrendPoint[] }) {
@@ -207,9 +183,6 @@ export default function AdminDashboard({
   const [policiesCount, setPoliciesCount] = useState<number>(0)
   const [rulesCount, setRulesCount] = useState<number>(0)
   const [health, setHealth] = useState<BackendHealthStatus | null>(null)
-  const [companies, setCompanies] = useState<BackendAdminCompany[]>([])
-  const [platformGovernance, setPlatformGovernance] =
-    useState<BackendPlatformGovernanceSummary | null>(null)
   const [showAddSiteModal, setShowAddSiteModal] = useState(false)
   const [siteCreatedBanner, setSiteCreatedBanner] = useState('')
 
@@ -222,9 +195,7 @@ export default function AdminDashboard({
       getPoliciesApi().catch(() => []),
       getRulesApi().catch(() => []),
       getHealthApi().catch(() => null),
-      getAdminCompaniesApi().catch(() => []),
-      getAdminSettingsSyncApi().catch(() => null),
-    ]).then(([st, siteList, policies, rules, hlth, companyList, settingsSync]) => {
+    ]).then(([st, siteList, policies, rules, hlth]) => {
       if (isCancelled?.()) return
       if (st) setStats(st)
       if (Array.isArray(siteList)) {
@@ -238,10 +209,6 @@ export default function AdminDashboard({
       if (Array.isArray(policies)) setPoliciesCount(policies.length)
       if (Array.isArray(rules)) setRulesCount(rules.length)
       if (hlth) setHealth(hlth)
-      if (Array.isArray(companyList)) setCompanies(companyList)
-      if (settingsSync?.platform_settings) {
-        setPlatformGovernance(settingsSync.platform_settings)
-      }
     })
   }
 
@@ -290,73 +257,6 @@ export default function AdminDashboard({
 
     return buckets.map(({ label, count }) => ({ label, count }))
   }, [inspections])
-
-  const services = [
-    {
-      name: 'Vision Service (YOLO & ResNet-50)',
-      status: 'Running',
-      healthy: true,
-      icon: Cpu,
-    },
-    {
-      name: 'GenAI / RAG Service',
-      status: 'Running',
-      healthy: true,
-      icon: Sparkles,
-    },
-    {
-      name: 'Agent Service',
-      status: 'Running',
-      healthy: true,
-      icon: Bot,
-    },
-    {
-      name: 'MinIO / Object Storage',
-      status: 'Running',
-      healthy: true,
-      icon: HardDrive,
-    },
-    {
-      name: 'PostgreSQL DB',
-      status: health
-        ? dbHealthy
-          ? 'Running'
-          : 'Offline'
-        : 'Running',
-      healthy: dbHealthy,
-      icon: Database,
-    },
-  ]
-
-  const recentActivities = useMemo(() => {
-    const fallback: { id: string; title: string; time: string; entityType: string }[] = []
-    for (const item of inspections.slice(0, 3)) {
-      fallback.push({
-        id: `insp-${item.id}`,
-        title: `Inspection: ${item.title}`,
-        time: formatRelativeTime(item.submittedAt ?? item.createdAt),
-        entityType: 'inspection',
-      })
-    }
-    if (users.length > 0 && fallback.length < 4) {
-      const latestUser = users[0]
-      fallback.push({
-        id: `usr-${latestUser.id}`,
-        title: `Active member: ${latestUser.name} (${latestUser.role})`,
-        time: 'Active',
-        entityType: 'user',
-      })
-    }
-    if (fallback.length === 0) {
-      fallback.push({
-        id: 'sys-ready',
-        title: 'SiteSense Operations Intelligence Platform initialized',
-        time: 'Just now',
-        entityType: 'system',
-      })
-    }
-    return fallback
-  }, [inspections, users])
 
   const kpiCards = [
     {
@@ -441,15 +341,6 @@ export default function AdminDashboard({
             </p>
           </div>
         </div>
-
-        <div className="flex items-center gap-2 text-xs font-semibold">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-emerald-700">
-            <Activity className="h-3.5 w-3.5" />
-            {health?.database?.latency_ms != null
-              ? `DB Connected (${Math.round(health.database.latency_ms)}ms)`
-              : 'All Core Services Operational'}
-          </span>
-        </div>
       </div>
 
       {/* Top 5 KPI Cards */}
@@ -479,7 +370,7 @@ export default function AdminDashboard({
         })}
       </section>
 
-      {/* Middle Row: Inspection Trend + System Overview */}
+      {/* Middle Row: Inspection Trend + Quick Actions */}
       <section className="grid gap-6 lg:grid-cols-2">
         <div className="rounded-2xl border border-indigo-100/80 bg-white p-6 shadow-xs">
           <div className="mb-3 flex items-center justify-between gap-2">
@@ -494,74 +385,6 @@ export default function AdminDashboard({
             </span>
           </div>
           <InspectionTrendChart points={trendPoints} />
-        </div>
-
-        <div className="rounded-2xl border border-indigo-100/80 bg-white p-6 shadow-xs">
-          <div className="mb-4 flex items-center justify-between gap-2">
-            <h3 className="text-lg font-bold text-slate-900">System Overview</h3>
-            <span className="text-xs font-medium text-slate-400">
-              Live Health Check
-            </span>
-          </div>
-          <div className="divide-y divide-slate-100">
-            {services.map((svc) => (
-              <div
-                key={svc.name}
-                className="flex items-center justify-between gap-3 py-3 first:pt-1 last:pb-1"
-              >
-                <div className="flex min-w-0 items-center gap-3">
-                  <CheckCircle2
-                    className={`h-5 w-5 shrink-0 ${
-                      svc.healthy ? 'text-emerald-500' : 'text-amber-500'
-                    }`}
-                  />
-                  <span className="truncate text-sm font-medium text-slate-800">
-                    {svc.name}
-                  </span>
-                </div>
-                <span
-                  className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold ${
-                    svc.healthy
-                      ? 'bg-emerald-100 text-emerald-700'
-                      : 'bg-amber-100 text-amber-800'
-                  }`}
-                >
-                  {svc.status}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      {/* Bottom Row: Recent Admin Activities + Quick Actions */}
-      <section className="grid gap-6 lg:grid-cols-2">
-        <div className="rounded-2xl border border-indigo-100/80 bg-white p-6 shadow-xs">
-          <div className="mb-4 flex items-center justify-between gap-2">
-            <h3 className="text-lg font-bold text-slate-900">
-              Recent Admin Activities
-            </h3>
-          </div>
-          <div className="divide-y divide-slate-100">
-            {recentActivities.map((act) => (
-              <div
-                key={act.id}
-                className="flex items-center justify-between gap-3 py-3 first:pt-1 last:pb-1"
-              >
-                <div className="flex min-w-0 items-center gap-3">
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-indigo-50 text-indigo-600">
-                    <Shield className="h-4 w-4" />
-                  </span>
-                  <span className="truncate text-sm font-medium text-slate-700">
-                    {act.title}
-                  </span>
-                </div>
-                <span className="shrink-0 text-xs font-medium text-slate-400">
-                  {act.time}
-                </span>
-              </div>
-            ))}
-          </div>
         </div>
 
         <div className="rounded-2xl border border-indigo-100/80 bg-white p-6 shadow-xs">
@@ -717,74 +540,6 @@ export default function AdminDashboard({
           </div>
         )}
       </section>
-
-      {/* Synced Super Admin Platform Governance & Registered Companies */}
-      {(platformGovernance || companies.length > 0) && (
-        <section className="rounded-2xl border border-indigo-100/80 bg-white p-6 shadow-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-lg font-bold text-slate-900">
-                Platform Sync Summary
-              </h3>
-              <p className="text-xs text-slate-500">
-                Live updates propagated from Super Admin settings and company registry
-              </p>
-            </div>
-            {onNavigate && (
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => onNavigate('Settings')}
-                  className="text-xs font-semibold text-indigo-600 hover:text-indigo-800"
-                >
-                  View companies &rarr;
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('Settings')}
-                  className="text-xs font-semibold text-indigo-600 hover:text-indigo-800"
-                >
-                  View governance &rarr;
-                </button>
-              </div>
-            )}
-          </div>
-          {platformGovernance && (
-            <div className="mt-4 flex flex-wrap gap-3 text-xs text-slate-600">
-              <span className="rounded-lg bg-indigo-50 px-3 py-1.5 font-semibold text-indigo-700">
-                Platform: {platformGovernance.platform_name}
-              </span>
-              <span className="rounded-lg bg-slate-100 px-3 py-1.5 font-medium text-slate-700">
-                Invite Validity: {platformGovernance.company_admin_invitation_validity_days}d
-              </span>
-              <span className="rounded-lg bg-slate-100 px-3 py-1.5 font-medium text-slate-700">
-                Date Format: {platformGovernance.date_format}
-              </span>
-              <span className="rounded-lg bg-slate-100 px-3 py-1.5 font-medium text-slate-700">
-                Density: {platformGovernance.dashboard_density}
-              </span>
-            </div>
-          )}
-          {companies.length > 0 && (
-            <div className="mt-4 flex flex-wrap gap-2">
-              {companies.map((company) => (
-                <span
-                  key={company.id}
-                  className="inline-flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800"
-                >
-                  <span>
-                    {company.serial_no != null ? `#${String(company.serial_no).padStart(3, '0')} · ` : ''}
-                    {company.name} ({company.code})
-                  </span>
-                  {company.contact_person && (
-                    <span className="font-normal text-indigo-600">· {company.contact_person}</span>
-                  )}
-                </span>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
     </div>
   )
 }

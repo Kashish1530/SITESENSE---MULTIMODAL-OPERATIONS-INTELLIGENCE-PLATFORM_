@@ -1,10 +1,17 @@
 from datetime import datetime
 from typing import List, Optional, Tuple
 import uuid
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
-from app.api.deps import get_accessible_site_ids, verify_site_access
-from app.core.exceptions import NotFoundError
+from app.api.deps import (
+    _resolve_user_company_id,
+    get_accessible_site_ids,
+    get_manager_team_user_ids,
+    get_other_company_manager_ids,
+    verify_inspection_access,
+    verify_site_access,
+)
+from app.core.exceptions import ForbiddenError, NotFoundError
 from app.models.computer_vision import Detection
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Extraction, Finding, Rule
@@ -42,10 +49,63 @@ class InspectionService:
         user_role = (current_user.role or "").lower()
         if user_role == "super_admin":
             pass  # global access
-        elif user_role in ("admin", "manager"):
-            user_company_id = getattr(current_user, "company_id", None)
+        elif user_role == "admin":
+            user_company_id = _resolve_user_company_id(db, current_user)
             if user_company_id is not None:
                 query = query.filter(Site.company_id == user_company_id)
+            else:
+                query = query.filter(Site.company_id.is_(None))
+        elif user_role == "manager":
+            user_company_id = _resolve_user_company_id(db, current_user)
+            if user_company_id is not None:
+                query = query.filter(Site.company_id == user_company_id)
+            else:
+                query = query.filter(Site.company_id.is_(None))
+            accessible_ids = get_accessible_site_ids(db, current_user) or []
+            team_ids = get_manager_team_user_ids(db, current_user)
+            other_mgr_ids = get_other_company_manager_ids(db, current_user)
+            site_clause = (
+                and_(
+                    Inspection.site_id.in_(accessible_ids),
+                    Inspection.user_id.notin_(other_mgr_ids) if other_mgr_ids else True,
+                    or_(
+                        Inspection.assigned_by_user_id.is_(None),
+                        Inspection.assigned_by_user_id.notin_(other_mgr_ids),
+                    )
+                    if other_mgr_ids
+                    else True,
+                )
+                if accessible_ids
+                else False
+            )
+            team_clause = (
+                or_(
+                    Inspection.user_id.in_(team_ids),
+                    Inspection.assigned_to_user_id.in_(team_ids),
+                    Inspection.assigned_by_user_id == current_user.id,
+                )
+                if team_ids
+                else False
+            )
+            query = query.filter(or_(team_clause, site_clause))
+        elif user_role in ("field", "employee"):
+            user_company_id = _resolve_user_company_id(db, current_user)
+            if user_company_id is not None:
+                query = query.filter(Site.company_id == user_company_id)
+            else:
+                query = query.filter(Site.company_id.is_(None))
+            accessible_ids = get_accessible_site_ids(db, current_user) or []
+            # Field inspector sees ONLY tasks explicitly assigned to them, or unassigned records they created
+            query = query.filter(
+                or_(
+                    Inspection.assigned_to_user_id == current_user.id,
+                    and_(
+                        Inspection.assigned_to_user_id.is_(None),
+                        Inspection.user_id == current_user.id,
+                        Inspection.site_id.in_(accessible_ids) if accessible_ids else False,
+                    ),
+                )
+            )
         else:
             accessible_ids = get_accessible_site_ids(db, current_user)
             if accessible_ids is not None:
@@ -89,20 +149,39 @@ class InspectionService:
         results: List[InspectionListItem] = []
         for insp, site_name in rows:
             results.append(
-                InspectionListItem(
-                    id=insp.id,
-                    site_id=insp.site_id,
-                    site_name=site_name,
-                    user_id=insp.user_id,
-                    status=insp.status,
-                    job_id=insp.job_id,
-                    pass_rate=insp.pass_rate,
-                    created_at=insp.created_at,
-                    media=media_by_inspection.get(insp.id, []),
+                cls._serialize_list_item(
+                    insp, site_name=site_name, media=media_by_inspection.get(insp.id, [])
                 )
             )
 
         return results, total
+
+    @staticmethod
+    def _serialize_list_item(
+        insp: Inspection,
+        *,
+        site_name: Optional[str] = None,
+        media: Optional[List[MediaItem]] = None,
+    ) -> InspectionListItem:
+        return InspectionListItem(
+            id=insp.id,
+            inspection_id=insp.id,
+            serial_no=insp.serial_no,
+            site_id=insp.site_id,
+            site_name=site_name,
+            user_id=insp.user_id,
+            assigned_to_user_id=insp.assigned_to_user_id,
+            assigned_by_user_id=insp.assigned_by_user_id,
+            due_date=insp.due_date,
+            status=insp.status,
+            job_id=insp.job_id,
+            pass_rate=insp.pass_rate,
+            summary=insp.summary,
+            comments=insp.comments,
+            created_at=insp.created_at,
+            updated_at=insp.updated_at,
+            media=media or [],
+        )
 
     @classmethod
     def get_inspection_detail(
@@ -119,7 +198,7 @@ class InspectionService:
             raise NotFoundError(message=f"Inspection '{inspection_id}' not found.")
 
         insp, site_name = insp_row
-        verify_site_access(insp.site_id, current_user, db)
+        verify_inspection_access(db, insp, current_user)
 
         # 1. Fetch Media items (with obstacle classification metadata or persisted table fallback)
         media_records = db.query(Media).filter(Media.inspection_id == inspection_id).all()
@@ -235,16 +314,8 @@ class InspectionService:
             for f, rule_name in finding_records
         ]
 
-        inspection_summary = InspectionListItem(
-            id=insp.id,
-            site_id=insp.site_id,
-            site_name=site_name,
-            user_id=insp.user_id,
-            status=insp.status,
-            job_id=insp.job_id,
-            pass_rate=insp.pass_rate,
-            created_at=insp.created_at,
-            media=media_items,
+        inspection_summary = cls._serialize_list_item(
+            insp, site_name=site_name, media=media_items
         )
 
         return InspectionDetailResponse(
@@ -259,16 +330,37 @@ class InspectionService:
     def create_inspection(
         cls, db: Session, current_user: User, payload: InspectionCreate
     ) -> InspectionListItem:
-        """Create a new inspection session record."""
+        """Create a new inspection session / assigned task and notify the assigned inspector."""
         site = db.query(Site).filter(Site.id == payload.site_id).first()
         if not site:
             raise NotFoundError(message=f"Site '{payload.site_id}' not found.")
 
         verify_site_access(payload.site_id, current_user, db)
 
+        assignee: Optional[User] = None
+        if payload.assigned_to_user_id is not None:
+            assignee = (
+                db.query(User)
+                .filter(User.id == payload.assigned_to_user_id, User.is_active.is_(True))
+                .first()
+            )
+            if assignee is None:
+                raise NotFoundError(
+                    message=f"Assigned user '{payload.assigned_to_user_id}' not found or inactive."
+                )
+            caller_comp = _resolve_user_company_id(db, current_user)
+            assignee_comp = _resolve_user_company_id(db, assignee)
+            if caller_comp is not None and assignee_comp is not None and assignee_comp != caller_comp:
+                raise ForbiddenError(
+                    message="Access denied: cannot assign task to a user from another company."
+                )
+
         inspection = Inspection(
             site_id=payload.site_id,
             user_id=current_user.id,
+            assigned_to_user_id=payload.assigned_to_user_id,
+            assigned_by_user_id=current_user.id,
+            due_date=payload.due_date,
             status="pending",
             summary=payload.summary,
         )
@@ -276,16 +368,64 @@ class InspectionService:
         db.commit()
         db.refresh(inspection)
 
-        return InspectionListItem(
-            id=inspection.id,
-            site_id=inspection.site_id,
-            site_name=site.name,
-            user_id=inspection.user_id,
-            status=inspection.status,
-            job_id=inspection.job_id,
-            pass_rate=inspection.pass_rate,
-            created_at=inspection.created_at,
+        if assignee is not None and assignee.id != current_user.id:
+            try:
+                from app.services.notification_service import NotificationService
+
+                NotificationService.notify_task_assigned(
+                    db,
+                    inspection,
+                    assignee,
+                    assigner=current_user,
+                    site_name=site.name,
+                )
+            except Exception:
+                pass
+
+        return cls._serialize_list_item(inspection, site_name=site.name)
+
+    @classmethod
+    def submit_inspection_for_review(
+        cls,
+        db: Session,
+        inspection_id: uuid.UUID,
+        current_user: User,
+        *,
+        notes: Optional[str] = None,
+    ) -> InspectionListItem:
+        """Mark an assigned inspection task as submitted for review and notify the assigner."""
+        insp_row = (
+            db.query(Inspection, Site.name.label("site_name"))
+            .join(Site, Site.id == Inspection.site_id)
+            .filter(Inspection.id == inspection_id, Inspection.is_active.is_(True))
+            .first()
         )
+        if not insp_row:
+            raise NotFoundError(message=f"Inspection '{inspection_id}' not found.")
+
+        inspection, site_name = insp_row
+        verify_inspection_access(db, inspection, current_user)
+
+        inspection.status = "under_review"
+        if notes and notes.strip():
+            inspection.comments = notes.strip()
+        db.commit()
+        db.refresh(inspection)
+
+        try:
+            from app.services.notification_service import NotificationService
+
+            NotificationService.notify_task_submitted_for_review(
+                db,
+                inspection,
+                actor=current_user,
+                site_name=site_name,
+                notes=notes,
+            )
+        except Exception:
+            pass
+
+        return cls._serialize_list_item(inspection, site_name=site_name)
 
     @classmethod
     def delete_inspection(cls, db: Session, inspection_id: uuid.UUID) -> dict:
@@ -349,7 +489,7 @@ class InspectionService:
             raise NotFoundError(message=f"Inspection '{inspection_id}' not found.")
 
         inspection, site_name = insp_row
-        verify_site_access(inspection.site_id, current_user, db)
+        verify_inspection_access(db, inspection, current_user)
 
         if inspection.pass_rate is None:
             cls.recompute_pass_rate(db, inspection)

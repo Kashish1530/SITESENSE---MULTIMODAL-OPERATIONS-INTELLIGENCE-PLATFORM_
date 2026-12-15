@@ -13,6 +13,7 @@ import {
     LoaderCircle,
     Maximize2,
     MessageSquare,
+    PanelLeftOpen,
     Paperclip,
     Plus,
     RefreshCw,
@@ -801,6 +802,7 @@ function ChatPage({
         return []
     })
     const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
+    const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false)
     const [isLoadingHistory, setIsLoadingHistory] = useState(false)
     const [historyOffline, setHistoryOffline] = useState(false)
     const [isLoadingSessionMessages, setIsLoadingSessionMessages] = useState(false)
@@ -1674,11 +1676,38 @@ function ChatPage({
                         : 'xl:grid-cols-[270px_minmax(0,1fr)]'
                 }`}
             >
-                {/* Gemini-style Left Navigation & Chat History Rail */}
-                <aside className="flex min-h-0 flex-col rounded-3xl bg-[#F0F4F9] p-3.5 text-slate-800">
+                {/* Mobile backdrop for the second (history) sidebar */}
+                {mobileHistoryOpen && (
+                    <div
+                        aria-hidden="true"
+                        onClick={() => setMobileHistoryOpen(false)}
+                        className="fixed inset-0 z-30 bg-black/40 xl:hidden"
+                    />
+                )}
+
+                {/* Gemini-style Left Navigation & Chat History Rail — a slide-in
+                    second sidebar below xl, a fixed 270px column from xl up */}
+                <aside
+                    className={`flex min-h-0 flex-col rounded-3xl bg-[#F0F4F9] p-3.5 text-slate-800 max-xl:fixed max-xl:inset-y-0 max-xl:left-0 max-xl:z-40 max-xl:w-[280px] max-xl:rounded-none max-xl:shadow-2xl max-xl:transition-transform max-xl:duration-300 ${
+                        mobileHistoryOpen ? 'max-xl:translate-x-0' : 'max-xl:-translate-x-full'
+                    }`}
+                >
+                    <div className="mb-2 flex items-center justify-end xl:hidden">
+                        <button
+                            type="button"
+                            aria-label="Close chat history"
+                            onClick={() => setMobileHistoryOpen(false)}
+                            className="rounded-full p-1.5 text-slate-500 transition hover:bg-white/80 hover:text-slate-800"
+                        >
+                            <X size={16} />
+                        </button>
+                    </div>
                     <button
                         type="button"
-                        onClick={startNewChat}
+                        onClick={() => {
+                            setMobileHistoryOpen(false)
+                            startNewChat()
+                        }}
                         disabled={isStreaming}
                         className="inline-flex w-fit items-center gap-2.5 rounded-full bg-[#D3E3FD] px-4 py-2.5 text-sm font-medium text-[#041E49] shadow-2xs transition hover:bg-[#C2D8FC] disabled:opacity-50"
                     >
@@ -1751,7 +1780,10 @@ function ChatPage({
                                         >
                                             <button
                                                 type="button"
-                                                onClick={() => void selectChatSession(session)}
+                                                onClick={() => {
+                                                    setMobileHistoryOpen(false)
+                                                    void selectChatSession(session)
+                                                }}
                                                 disabled={isStreaming || isLoadingSessionMessages}
                                                 className="flex min-w-0 flex-1 items-center gap-2.5 text-left disabled:opacity-60"
                                                 title={displayTitle}
@@ -1796,6 +1828,15 @@ function ChatPage({
                 <section className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-3xl border border-slate-200/70 bg-white">
                     <div className="flex items-center justify-between px-6 py-3.5">
                         <div className="flex items-center gap-2.5">
+                            <button
+                                type="button"
+                                aria-label="Open chat history"
+                                aria-expanded={mobileHistoryOpen}
+                                onClick={() => setMobileHistoryOpen(open => !open)}
+                                className="rounded-full p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 xl:hidden"
+                            >
+                                <PanelLeftOpen size={17} />
+                            </button>
                             <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-blue-600 via-indigo-500 to-teal-500 text-white shadow-xs">
                                 <Sparkles size={16} />
                             </div>
@@ -1822,8 +1863,8 @@ function ChatPage({
                         </div>
                     </div>
 
-                    <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-8">
-                        <div className="mx-auto flex w-full max-w-3xl flex-col space-y-6">
+                    <div className="flex-1 overflow-y-auto px-6 py-4">
+                        <div className="flex w-full flex-col space-y-6">
                             {isLoadingSessionMessages && (
                                 <div className="flex items-center gap-2 rounded-2xl bg-[#F0F4F9] px-4 py-2.5 text-xs font-medium text-slate-700">
                                     <LoaderCircle size={15} className="animate-spin text-blue-600" />
@@ -2284,8 +2325,8 @@ function ChatPage({
                     </div>
 
                     {/* Gemini-style Centered Pill Composer */}
-                    <div className="px-4 pb-4 pt-2 sm:px-8">
-                        <div className="mx-auto w-full max-w-3xl">
+                    <div className="px-6 pb-4 pt-2">
+                        <div className="w-full">
                             <div className="rounded-[28px] border border-slate-200/90 bg-[#F0F4F9]/85 p-3.5 transition-all focus-within:border-blue-400 focus-within:bg-white focus-within:shadow-md">
                                 {attachments.length > 0 && (
                                     <div className="mb-3 flex flex-wrap gap-2.5">

@@ -175,6 +175,37 @@ def _ensure_platform_sync_schema() -> None:
         logger.warning(f"Platform sync schema check skipped: {exc}")
 
 
+def _ensure_inspections_assignment_schema() -> None:
+    """Ensure inspections table has task assignment columns on existing databases."""
+    try:
+        inspector = sa_inspect(engine)
+        if not inspector.has_table("inspections"):
+            return
+        cols = {c["name"] for c in inspector.get_columns("inspections")}
+        is_pg = "postgres" in engine.dialect.name.lower()
+        with engine.begin() as conn:
+            if "assigned_to_user_id" not in cols:
+                conn.execute(text(
+                    "ALTER TABLE inspections ADD COLUMN IF NOT EXISTS assigned_to_user_id UUID REFERENCES users(user_id) ON DELETE SET NULL"
+                    if is_pg
+                    else "ALTER TABLE inspections ADD COLUMN assigned_to_user_id CHAR(36)"
+                ))
+            if "assigned_by_user_id" not in cols:
+                conn.execute(text(
+                    "ALTER TABLE inspections ADD COLUMN IF NOT EXISTS assigned_by_user_id UUID REFERENCES users(user_id) ON DELETE SET NULL"
+                    if is_pg
+                    else "ALTER TABLE inspections ADD COLUMN assigned_by_user_id CHAR(36)"
+                ))
+            if "due_date" not in cols:
+                conn.execute(text(
+                    "ALTER TABLE inspections ADD COLUMN IF NOT EXISTS due_date TIMESTAMPTZ"
+                    if is_pg
+                    else "ALTER TABLE inspections ADD COLUMN due_date TIMESTAMP"
+                ))
+    except Exception as exc:
+        logger.warning(f"Inspection assignment schema check skipped: {exc}")
+
+
 def _ensure_cv_mirror_trigger() -> None:
     """Ensure legacy Postgres trigger sync_cv_mirror_cols() does not reference dropped detections.id or detections.bbox."""
     try:
@@ -239,6 +270,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             _ensure_classification_table()
             _ensure_policy_admin_name_column()
             _ensure_platform_sync_schema()
+            _ensure_inspections_assignment_schema()
             _ensure_cv_mirror_trigger()
             logger.info("Startup schema checks completed.")
 

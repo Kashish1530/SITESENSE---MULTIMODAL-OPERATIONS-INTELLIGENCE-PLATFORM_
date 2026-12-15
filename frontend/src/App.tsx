@@ -88,6 +88,7 @@ import {
   loginApi,
   logoutApi,
   getCurrentUserApi,
+  getFindingsApi,
   getInspectionsApi,
   listChatSessionsApi,
   reportUiEventApi,
@@ -104,6 +105,7 @@ import {
   createCompanyAdminInvitationApi,
   getStoredAccessToken,
   getStoredAuthUser,
+  submitInspectionTaskApi,
   clearStoredSession,
   getPublicPlatformConfigApi,
   platformLoginApi,
@@ -377,6 +379,7 @@ function AppContent() {
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
   }, [refreshSubscriptionAccess])
+
   async function loadPlatformBootstrap() {
     if (!isPlatformSynced || !getStoredAccessToken()) return
     const data = await getPlatformBootstrapApi()
@@ -504,7 +507,6 @@ function AppContent() {
     payload: SubscriptionApprovalInput,
   ): Promise<PlatformCompanyRequest> {
     const updated = await approvePlatformSubscriptionRequestApi(request.id, payload)
-    await refreshPlatformAuditLogs()
     return mapSubscriptionRequestToCompanyRequest(updated)
   }
 
@@ -517,7 +519,6 @@ function AppContent() {
       rejectionReason,
       internalReviewNote,
     })
-    await refreshPlatformAuditLogs()
     return mapSubscriptionRequestToCompanyRequest(updated)
   }
 
@@ -527,7 +528,6 @@ function AppContent() {
   ): Promise<PlatformCompanyRequest> {
     if (!request.subscriptionId) throw new Error('This request has no subscription to update.')
     const updated = await updatePlatformSubscriptionDatesApi(request.subscriptionId, payload)
-    await refreshPlatformAuditLogs()
     return mapSubscriptionRequestToCompanyRequest(updated)
   }
 
@@ -537,7 +537,6 @@ function AppContent() {
   ): Promise<PlatformCompanyRequest> {
     if (!request.subscriptionId) throw new Error('This request has no subscription to revoke.')
     const updated = await revokePlatformSubscriptionApi(request.subscriptionId, reason)
-    await refreshPlatformAuditLogs()
     return mapSubscriptionRequestToCompanyRequest(updated)
   }
 
@@ -554,14 +553,12 @@ function AppContent() {
   }) {
     const created = await createPlatformSubscriptionPlanApi(input)
     setPlatformSubscriptionPlans(current => [...current, created])
-    await refreshPlatformAuditLogs()
     return created
   }
 
   async function handleUpdatePlatformSubscriptionPlan(planId: string, input: { isActive: boolean }) {
     const updated = await updatePlatformSubscriptionPlanApi(planId, input)
     setPlatformSubscriptionPlans(current => current.map(plan => (plan.id === planId ? updated : plan)))
-    await refreshPlatformAuditLogs()
     return updated
   }
 
@@ -703,45 +700,158 @@ function AppContent() {
     }
   }, [platformAdmin, platformLoginMode])
 
-  // Sync inspections from backend when logged in
+  // Sync inspections, media evidence, and findings from backend when logged in
   function syncInspectionsFromBackend() {
     if (platformAdmin || platformLoginMode || !effectiveUser || !getStoredAccessToken()) return
     getInspectionsApi()
       .then(remoteItems => {
         if (!Array.isArray(remoteItems)) return
-        const mapped: InspectionRecord[] = remoteItems.map(item => ({
-          id: item.id,
-          serialNo: (item as any).serial_no ?? null,
-          title: (item as any).serial_no ? `INS-${(item as any).serial_no}` : `Inspection ${item.id.slice(0, 8)}`,
-          description: (item as any).summary || 'Synchronized from backend database',
-          type: 'Safety',
-          templateId: 'TMPL-001',
-          siteId: item.site_id,
-          siteName: item.site_name,
-          zone: 'Zone A',
-          status: (item.status === 'completed'
-            ? 'Completed'
-            : item.status === 'in_progress'
-              ? 'In Progress'
-              : 'Scheduled') as any,
-          passRate: item.pass_rate ?? null,
-          assignedToUserId: item.user_id || effectiveUser.id,
-          assignedByUserId: effectiveUser.id,
-          createdAt: item.created_at || new Date().toISOString(),
-          scheduledAt: item.created_at || new Date().toISOString(),
-          dueDate: item.created_at ? item.created_at.slice(0, 10) : new Date().toISOString().slice(0, 10),
-          answers: [],
-          observations: [],
-          findingIds: [],
-          evidenceIds: [],
-          reviewStatus: (item.status === 'completed' ? 'Approved' : 'Pending') as any,
-        }))
+        const collectedEvidence: InspectionEvidence[] = []
+        const mapped: InspectionRecord[] = remoteItems.map(item => {
+          const rawSummary = (item.summary || '').trim()
+          const summaryHead = rawSummary.split(':')[0].trim()
+          const zoneMatch = summaryHead.match(/\(([^)]+)\)\s*$/)
+          const parsedZone = zoneMatch ? zoneMatch[1].trim() : 'General Site Area'
+          const parsedTitle =
+            (zoneMatch ? summaryHead.replace(zoneMatch[0], '').trim() : summaryHead) ||
+            (item.serial_no ? `INS-${item.serial_no}` : `Inspection ${item.id.slice(0, 8)}`)
+
+          const statusLow = (item.status || '').toLowerCase()
+          const mappedStatus =
+            statusLow === 'completed'
+              ? 'Completed'
+              : statusLow === 'under_review' || statusLow === 'submitted' || statusLow === 'review'
+                ? 'Under Review'
+                : statusLow === 'processing' || statusLow === 'in_progress'
+                  ? 'In Progress'
+                  : statusLow === 'failed'
+                    ? 'Under Review'
+                    : 'Scheduled'
+
+          const mediaList = Array.isArray(item.media) ? item.media : []
+          const mediaIds: string[] = []
+          for (const m of mediaList) {
+            const mId = String(m.id)
+            mediaIds.push(mId)
+            const mType =
+              m.type === 'video' ? 'Video' : m.type === 'doc' ? 'Document' : 'Photo'
+            collectedEvidence.push({
+              id: mId,
+              inspectionId: item.id,
+              type: mType,
+              fileName: m.filename || m.path || `media-${mId.slice(0, 8)}`,
+              fileSizeLabel: 'Stored media',
+              mimeType:
+                m.type === 'video'
+                  ? 'video/mp4'
+                  : m.type === 'doc'
+                    ? 'application/pdf'
+                    : 'image/jpeg',
+              uploadedByUserId: item.user_id || effectiveUser.id,
+              uploadedAt: m.created_at || item.created_at || new Date().toISOString(),
+              isAnnotated: Boolean(m.is_annotated || m.annotated_path),
+            })
+          }
+
+          return {
+            id: item.id,
+            serialNo: item.serial_no ?? null,
+            title: parsedTitle,
+            description: rawSummary || 'Synchronized from backend database',
+            type: 'Safety',
+            templateId: 'TMPL-001',
+            siteId: item.site_id,
+            siteName: item.site_name,
+            zone: parsedZone,
+            status: mappedStatus as any,
+            passRate: item.pass_rate ?? null,
+            assignedToUserId: item.assigned_to_user_id || item.user_id || effectiveUser.id,
+            assignedByUserId: item.assigned_by_user_id || item.user_id || effectiveUser.id,
+            createdAt: item.created_at || new Date().toISOString(),
+            scheduledAt: item.created_at || new Date().toISOString(),
+            submittedAt:
+              mappedStatus === 'Under Review'
+                ? item.updated_at || item.created_at || new Date().toISOString()
+                : undefined,
+            completedAt:
+              mappedStatus === 'Completed'
+                ? item.updated_at || item.created_at || new Date().toISOString()
+                : undefined,
+            dueDate: item.due_date
+              ? String(item.due_date).slice(0, 10)
+              : item.created_at
+                ? item.created_at.slice(0, 10)
+                : new Date().toISOString().slice(0, 10),
+            answers: [],
+            observations: [],
+            findingIds: [],
+            evidenceIds: mediaIds,
+            reviewNotes: item.comments || undefined,
+            reviewStatus: (
+              mappedStatus === 'Completed'
+                ? 'Approved'
+                : mappedStatus === 'Under Review'
+                  ? 'Pending'
+                  : undefined
+            ) as any,
+          }
+        })
 
         setInspections(mapped)
+        if (collectedEvidence.length > 0) {
+          setEvidence(prev => {
+            const byId = new Map(prev.map(e => [e.id, e]))
+            for (const ev of collectedEvidence) {
+              byId.set(ev.id, { ...(byId.get(ev.id) || {}), ...ev })
+            }
+            return Array.from(byId.values())
+          })
+        }
       })
       .catch(err => {
         console.warn('Could not fetch remote inspections:', err)
       })
+
+    getFindingsApi()
+      .then(remoteFindings => {
+        if (!Array.isArray(remoteFindings)) return
+        const mappedFindings: InspectionFinding[] = remoteFindings.map((f: any) => {
+          const sevLow = String(f.severity || 'medium').toLowerCase()
+          const severity =
+            sevLow === 'critical'
+              ? 'Critical'
+              : sevLow === 'high'
+                ? 'High'
+                : sevLow === 'low'
+                  ? 'Low'
+                  : 'Medium'
+          const statusLow = String(f.status || 'fail').toLowerCase()
+          return {
+            id: String(f.id),
+            inspectionId: String(f.inspection_id),
+            ruleId: f.rule_id ? String(f.rule_id) : undefined,
+            ruleName: f.rule_name || 'Compliance Rule',
+            ruleStatus: statusLow,
+            evidenceIds: Array.isArray(f.evidence_ids)
+              ? f.evidence_ids.map((eid: any) => String(eid))
+              : [],
+            title: f.rule_name || `Compliance Finding (${severity})`,
+            description: f.reasoning || 'Automated compliance evaluation result.',
+            location: 'Inspection Site',
+            severity,
+            status: statusLow === 'pass' ? 'Verified' : 'Open',
+            recommendedAction:
+              statusLow === 'fail'
+                ? 'Review evidencing media and remediate non-compliance.'
+                : 'No remediation required.',
+            requiresCorrectiveAction: statusLow === 'fail',
+            reportedByUserId: effectiveUser.id,
+            createdAt: f.created_at || new Date().toISOString(),
+          }
+        })
+        setFindings(mappedFindings)
+      })
+      .catch(() => {})
   }
 
   useEffect(() => {
@@ -772,8 +882,9 @@ function AppContent() {
     if (platformAdmin || platformLoginMode || !effectiveUser || !getStoredAccessToken()) {
       return []
     }
+    const actorRole = currentUser?.role ?? effectiveUser.role
     const fetchUsers =
-      effectiveUser.role === 'admin' || effectiveUser.role === 'manager'
+      actorRole === 'admin' || actorRole === 'manager'
         ? getAdminUsersApi
         : getUsersDirectoryApi
     const remoteUsers: BackendUserRecord[] = await fetchUsers()
@@ -787,40 +898,42 @@ function AppContent() {
     const byEmail = new Map(mappedBase.map(u => [u.email.toLowerCase(), u]))
 
     const mappedUsers: DemoUser[] = mappedBase.map(u => {
+      const sameCompany = (cand: DemoUser) =>
+        !u.companyId || !cand.companyId || cand.companyId === u.companyId
       const supRaw = (u.supervision || '').trim()
       const supLower = supRaw.toLowerCase()
       const supMatch = supRaw
         ? byId.get(supRaw) ??
           byEmail.get(supLower) ??
-          mappedBase.find(cand => cand.siteId === u.siteId && cand.name.toLowerCase() === supLower) ??
-          mappedBase.find(cand => cand.name.toLowerCase() === supLower)
+          mappedBase.find(cand => sameCompany(cand) && cand.siteId === u.siteId && cand.name.toLowerCase() === supLower) ??
+          mappedBase.find(cand => sameCompany(cand) && cand.name.toLowerCase() === supLower)
         : undefined
 
       let resolvedManagerId: string | null = u.managerId
       let resolvedSupervisorId: string | null = u.supervisorId
 
       if (u.role === 'employee') {
-        if (supMatch?.role === 'manager') {
+        if (supMatch?.role === 'manager' && sameCompany(supMatch)) {
           resolvedManagerId = supMatch.id
         } else {
           resolvedManagerId =
-            mappedBase.find(cand => cand.role === 'manager' && cand.siteId === u.siteId && cand.isActive)?.id ??
-            mappedBase.find(cand => cand.role === 'manager' && cand.isActive)?.id ??
+            mappedBase.find(cand => cand.role === 'manager' && sameCompany(cand) && cand.siteId === u.siteId && cand.isActive)?.id ??
+            mappedBase.find(cand => cand.role === 'manager' && sameCompany(cand) && cand.isActive)?.id ??
             null
         }
-        if (supMatch && (supMatch.role === 'reviewer' || supMatch.role === 'supervisor')) {
+        if (supMatch && sameCompany(supMatch) && (supMatch.role === 'reviewer' || supMatch.role === 'supervisor')) {
           resolvedSupervisorId = supMatch.id
         } else {
           resolvedSupervisorId =
-            mappedBase.find(cand => (cand.role === 'reviewer' || cand.role === 'supervisor') && cand.siteId === u.siteId)?.id ??
-            mappedBase.find(cand => cand.role === 'reviewer' || cand.role === 'supervisor')?.id ??
+            mappedBase.find(cand => (cand.role === 'reviewer' || cand.role === 'supervisor') && sameCompany(cand) && cand.siteId === u.siteId)?.id ??
+            mappedBase.find(cand => (cand.role === 'reviewer' || cand.role === 'supervisor') && sameCompany(cand))?.id ??
             null
         }
       } else if (u.role === 'manager') {
         resolvedSupervisorId =
-          supMatch?.id ??
-          mappedBase.find(cand => (cand.role === 'reviewer' || cand.role === 'supervisor') && cand.siteId === u.siteId)?.id ??
-          mappedBase.find(cand => cand.role === 'reviewer' || cand.role === 'supervisor')?.id ??
+          (supMatch && sameCompany(supMatch) ? supMatch.id : undefined) ??
+          mappedBase.find(cand => (cand.role === 'reviewer' || cand.role === 'supervisor') && sameCompany(cand) && cand.siteId === u.siteId)?.id ??
+          mappedBase.find(cand => (cand.role === 'reviewer' || cand.role === 'supervisor') && sameCompany(cand))?.id ??
           null
       }
 
@@ -872,7 +985,7 @@ function AppContent() {
     // the workflow handlers below set the target then navigate, preserving it.
     if (page !== 'Report Viewer') setReportInspectionId(null)
     if (page !== 'Agent Trace') setAgentTraceRunId(null)
-    if (!['Review Queue', 'Detections Review', 'Document Review', 'My Reviews', 'Review History'].includes(page)) {
+    if (page !== 'Review Queue') {
       setReviewTargetDetectionId(null)
     }
 
@@ -974,18 +1087,46 @@ function AppContent() {
   }
 
   function handlePreviewUser(user: DemoUser) {
+    const resolvedUser = users.find(u => u.id === user.id) ?? user
+    const actorRole = currentUser?.role
+    const canActorPreview = actorRole === 'admin' || actorRole === 'manager'
     if (
-      currentUser?.role !== 'admin' ||
-      !user.isActive ||
-      user.role === 'admin'
+      !canActorPreview ||
+      !resolvedUser.isActive ||
+      resolvedUser.role === 'admin' ||
+      (actorRole === 'manager' && (resolvedUser.role === 'manager' || resolvedUser.id === currentUser?.id))
     ) {
       return
     }
+    if (
+      currentUser?.companyId &&
+      resolvedUser.companyId &&
+      resolvedUser.companyId !== currentUser.companyId
+    ) {
+      return
+    }
+    if (actorRole === 'manager') {
+      const managerNames = new Set(
+        [
+          currentUser?.name,
+          `${currentUser?.firstName || ''} ${currentUser?.lastName || ''}`.trim(),
+        ]
+          .filter(Boolean)
+          .map(v => String(v).trim().toLowerCase()),
+      )
+      const inManagerScope =
+        resolvedUser.managerId === currentUser?.id ||
+        managerNames.has((resolvedUser.supervision || '').trim().toLowerCase()) ||
+        (Boolean(currentUser?.siteId) && resolvedUser.siteId === currentUser?.siteId)
+      if (!inManagerScope) {
+        return
+      }
+    }
 
-    setPreviewUserId(user.id)
+    setPreviewUserId(resolvedUser.id)
     setChatMounted(false)
     setUploadMounted(false)
-    setSelectedPage(getDefaultPage(user))
+    setSelectedPage(getDefaultPage(resolvedUser))
   }
 
   function handleExitPreview() {
@@ -1036,9 +1177,12 @@ function AppContent() {
       if (isUuid && getStoredAccessToken()) {
         try {
           await batchUploadMediaApi(task.id, files, onProgress)
+          await submitInspectionTaskApi(task.id)
+          window.dispatchEvent(new CustomEvent('sitesense-notifications-refresh'))
           uploadSuccessful = true
         } catch (uploadErr) {
-          console.warn('Backend media upload error, using local adapter:', uploadErr)
+          console.warn('Backend task submission error:', uploadErr)
+          return false
         }
       }
 
@@ -1082,10 +1226,9 @@ function AppContent() {
           inspection.id === task.id
             ? {
               ...inspection,
-              status: 'Completed' as const,
+              status: 'Under Review' as const,
               reviewStatus: 'Pending' as const,
               submittedAt: uploadedAt,
-              completedAt: uploadedAt,
               evidenceIds: [
                 ...inspection.evidenceIds,
                 ...newEvidence.map(item => item.id),
@@ -1097,6 +1240,9 @@ function AppContent() {
       inspectionsRef.current = updatedInspections
       setInspections(updatedInspections)
       setEvidence(previous => [...previous, ...newEvidence])
+      if (isUuid && getStoredAccessToken()) {
+        syncInspectionsFromBackend()
+      }
 
       return true
     } catch {
@@ -1339,6 +1485,7 @@ function AppContent() {
           setEvidence={setEvidence}
           correctiveActions={correctiveActions}
           setCorrectiveActions={setCorrectiveActions}
+          onRefresh={syncInspectionsFromBackend}
           onOpenReport={inspectionId => {
             setReportInspectionId(inspectionId)
             handleNavigate('Report Viewer')
@@ -1347,23 +1494,9 @@ function AppContent() {
       )
     }
 
-    if (
-      activePage === 'Review Queue' ||
-      activePage === 'Detections Review' ||
-      activePage === 'Document Review' ||
-      activePage === 'My Reviews' ||
-      activePage === 'Review History'
-    ) {
-      const initialTab =
-        activePage === 'My Reviews' || activePage === 'Review History'
-          ? 'history'
-          : 'ai_queue'
-      const initialFilter =
-        activePage === 'Detections Review'
-          ? 'detection'
-          : activePage === 'Document Review'
-            ? 'extraction'
-            : 'all'
+    // Single review surface: type filtering (all/detections/documents) and
+    // the history tab live inside ReviewQueue itself.
+    if (activePage === 'Review Queue') {
       return (
         <ReviewQueue
           currentUser={user}
@@ -1373,9 +1506,6 @@ function AppContent() {
           evidence={evidence}
           findings={findings}
           correctiveActions={correctiveActions}
-          initialTab={initialTab}
-          initialFilter={initialFilter}
-          filterMyReviews={activePage === 'My Reviews'}
           initialSelectedItemId={reviewTargetDetectionId ?? undefined}
         />
       )

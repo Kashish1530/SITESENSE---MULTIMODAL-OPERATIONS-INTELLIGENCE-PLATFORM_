@@ -4,6 +4,7 @@ import logging
 import math
 import os
 import sys
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -29,6 +30,10 @@ from app.services.storage_service import storage_service
 
 logger = logging.getLogger("app.video")
 settings = get_settings()
+
+_BROWSER_PLAYABLE_MP4_FOURCCS = {"avc1", "h264", "x264", "avc3", "hev1", "hvc1"}
+_TRANSCODE_LOCKS: Dict[str, threading.Lock] = {}
+_TRANSCODE_LOCKS_GUARD = threading.Lock()
 
 # Ensure <repo_root>/src is importable for ZoneEngine & VisualAnnotator
 _SERVICE_DIR = Path(__file__).resolve().parent
@@ -285,10 +290,21 @@ class VideoService:
 
     @staticmethod
     def _open_video_writer(output_path: str, fps: float, width: int, height: int) -> cv2.VideoWriter:
-        """Open an MP4/AVI VideoWriter with codec fallbacks, raising VideoProcessingError if none open."""
-        for codec in ("mp4v", "avc1", "XVID"):
+        """Open an MP4/AVI VideoWriter preferring browser-playable H.264 codecs before legacy fallbacks."""
+        candidates: List[Tuple[Optional[int], str]] = []
+        if os.name == "nt" and hasattr(cv2, "CAP_MSMF"):
+            # Windows Media Foundation writes standard Constrained Baseline H.264 (avc1) without OpenH264 DLL issues
+            candidates.extend([(cv2.CAP_MSMF, "avc1"), (cv2.CAP_MSMF, "H264")])
+        for codec in ("avc1", "H264", "X264", "h264", "mp4v", "XVID"):
+            candidates.append((None, codec))
+
+        for api_preference, codec in candidates:
             fourcc = cv2.VideoWriter_fourcc(*codec)
-            writer = cv2.VideoWriter(output_path, fourcc, fps, (width, height))
+            writer = (
+                cv2.VideoWriter(output_path, api_preference, fourcc, fps, (width, height))
+                if api_preference is not None
+                else cv2.VideoWriter(output_path, fourcc, fps, (width, height))
+            )
             if writer.isOpened():
                 return writer
             writer.release()
@@ -296,6 +312,118 @@ class VideoService:
             f"Unable to initialize VideoWriter for {output_path} ({width}x{height} @ {fps:.2f}fps).",
             stage="video_writer_init",
         )
+
+    @staticmethod
+    def _decode_fourcc_str(raw_fourcc: float) -> str:
+        """Decode OpenCV CAP_PROP_FOURCC integer into a 4-character codec tag."""
+        val = int(raw_fourcc or 0)
+        if val <= 0:
+            return ""
+        return "".join(chr((val >> (8 * idx)) & 0xFF) for idx in range(4)).strip("\x00 ")
+
+    @classmethod
+    def _get_transcode_lock(cls, path_key: str) -> threading.Lock:
+        with _TRANSCODE_LOCKS_GUARD:
+            lock = _TRANSCODE_LOCKS.get(path_key)
+            if lock is None:
+                lock = threading.Lock()
+                _TRANSCODE_LOCKS[path_key] = lock
+            return lock
+
+    @classmethod
+    def ensure_browser_playable_mp4(
+        cls,
+        video_path: Path | str,
+        relative_path: Optional[str] = None,
+    ) -> bool:
+        """
+        Ensure an existing MP4 file uses a browser-decodable H.264 codec (avc1/h264).
+        Transcodes legacy MPEG-4 Part 2 (mp4v/FMP4) annotated videos once in place and
+        syncs the updated file back to MinIO when configured. Returns True if transcoded.
+        """
+        abs_path = Path(video_path).resolve()
+        if not abs_path.exists() or abs_path.suffix.lower() != ".mp4":
+            return False
+
+        with cls._get_transcode_lock(str(abs_path)):
+            cap = cv2.VideoCapture(str(abs_path))
+            if not cap.isOpened():
+                cap.release()
+                return False
+
+            try:
+                fourcc_tag = cls._decode_fourcc_str(cap.get(cv2.CAP_PROP_FOURCC))
+                if fourcc_tag.lower() in _BROWSER_PLAYABLE_MP4_FOURCCS:
+                    return False
+
+                fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+                if not math.isfinite(fps) or fps <= 0.0:
+                    fps = 24.0
+                width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+                height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+                if width <= 0 or height <= 0:
+                    ok_first, first_frame = cap.read()
+                    if not ok_first or first_frame is None:
+                        return False
+                    height, width = first_frame.shape[:2]
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+
+                tmp_path = abs_path.with_name(f".{abs_path.stem}.h264_tmp.mp4")
+                writer: Optional[cv2.VideoWriter] = None
+                frames_written = 0
+                try:
+                    writer = cls._open_video_writer(str(tmp_path), fps, width, height)
+                    while True:
+                        ok_frame, frame = cap.read()
+                        if not ok_frame or frame is None:
+                            break
+                        writer.write(frame)
+                        frames_written += 1
+                finally:
+                    if writer is not None:
+                        writer.release()
+                    cap.release()
+
+                if frames_written == 0 or not tmp_path.exists() or tmp_path.stat().st_size == 0:
+                    if tmp_path.exists():
+                        tmp_path.unlink()
+                    return False
+
+                verify_cap = cv2.VideoCapture(str(tmp_path))
+                out_fourcc = ""
+                if verify_cap.isOpened():
+                    out_fourcc = cls._decode_fourcc_str(verify_cap.get(cv2.CAP_PROP_FOURCC))
+                verify_cap.release()
+
+                if out_fourcc.lower() not in _BROWSER_PLAYABLE_MP4_FOURCCS:
+                    tmp_path.unlink(missing_ok=True)
+                    logger.warning(
+                        f"Skipping in-place transcode for {abs_path.name}: output codec '{out_fourcc}' is not H.264."
+                    )
+                    return False
+
+                os.replace(tmp_path, abs_path)
+                if relative_path:
+                    storage_service.upload_local_file(abs_path, relative_path, content_type="video/mp4")
+                logger.info(
+                    f"Transcoded legacy annotated video '{abs_path.name}' from '{fourcc_tag or 'unknown'}' "
+                    f"to '{out_fourcc}' ({frames_written} frames)."
+                )
+                return True
+            except Exception as exc:
+                logger.warning(f"Failed to transcode legacy annotated video '{abs_path}': {exc}")
+                return False
+            finally:
+                try:
+                    cap.release()
+                except Exception:
+                    pass
+                tmp_cleanup = abs_path.with_name(f".{abs_path.stem}.h264_tmp.mp4")
+                if tmp_cleanup.exists():
+                    try:
+                        tmp_cleanup.unlink()
+                    except Exception:
+                        pass
 
     @staticmethod
     def _persist_failure_state(
@@ -345,9 +473,6 @@ class VideoService:
         timeout_seconds: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Run full video detection, tracking, zone analysis, evidence snapshots, and OCR."""
-        import torch
-        from annotator import VisualAnnotator
-        from zone_engine import ZoneEngine
         active_settings = get_settings()
         if conf_threshold is None:
             conf_threshold = active_settings.YOLO_CONFIDENCE_THRESHOLD
@@ -404,6 +529,12 @@ class VideoService:
                 max_ocr_snapshots=max_ocr_snapshots,
                 progress_callback=progress_callback,
                 vid_job=vid_job,
+                loop_t0=loop_t0,
+                effective_timeout=effective_timeout,
+                max_consec_errors=max_consec_errors,
+                max_decode_err_ratio=max_decode_err_ratio,
+                cleanup_interval=cleanup_interval,
+                progress_interval=progress_interval,
             )
         except Exception as exc:
             if vid_job is not None:
@@ -433,10 +564,19 @@ class VideoService:
         max_ocr_snapshots: int,
         progress_callback=None,
         vid_job: Optional[Any] = None,
+        loop_t0: Optional[float] = None,
+        effective_timeout: float = 600.0,
+        max_consec_errors: int = 10,
+        max_decode_err_ratio: float = 0.25,
+        cleanup_interval: int = 50,
+        progress_interval: int = 25,
     ) -> Dict[str, Any]:
         import torch
         from annotator import VisualAnnotator
         from zone_engine import ZoneEngine
+
+        if loop_t0 is None:
+            loop_t0 = time.monotonic()
 
         abs_video_path = str(storage_service.get_absolute_path(media.path))
         storage_root = str(storage_service.base_dir)
@@ -1201,7 +1341,7 @@ class VideoService:
             obstacle_classification=video_cls_summary,
             violations_count=len(violations_list),
             is_video=True,
-            frames_processed=frame_idx,
+            frames_processed=frames_decoded,
             tracks_count=len(all_tracks_history),
         )
         meta = dict(media.metadata_json) if isinstance(media.metadata_json, dict) else {}

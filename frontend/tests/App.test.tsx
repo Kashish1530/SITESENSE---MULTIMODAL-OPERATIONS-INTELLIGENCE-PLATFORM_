@@ -44,6 +44,7 @@ vi.mock('../src/components/layout/AppLayout', () => ({
             <button onClick={() => onNavigate('Review Queue')}>Review Queue</button>
             <button onClick={() => onNavigate('My Tasks')}>My Tasks</button>
             <button onClick={() => onNavigate('Intelligence Chat')}>Intelligence Chat</button>
+            <button onClick={() => onNavigate('Agent Trace')}>Agent Trace</button>
             <button onClick={onLogout}>Logout</button>
 
             {isPreviewMode && (
@@ -424,14 +425,15 @@ describe('App integration', () => {
         expect(screen.queryByTestId('sites-zones-page')).not.toBeInTheDocument()
     })
 
-    it('allows a manager to navigate to Upload because it is in their role navigation', () => {
+    it('does not allow a manager to navigate to Upload because it is excluded from manager navigation', () => {
         sessionStorage.setItem('sitesense_demo_session', manager.id)
 
         render(<App />)
 
         fireEvent.click(screen.getByRole('button', { name: 'Upload' }))
 
-        expect(screen.getByTestId('active-page')).toHaveTextContent('Upload')
+        expect(screen.getByTestId('active-page')).toHaveTextContent('Overview')
+        expect(screen.getByTestId('manager-dashboard')).toBeInTheDocument()
     })
 
     it('allows a field supervisor (employee role) to open Intelligence Chat', () => {
@@ -462,10 +464,10 @@ describe('App integration', () => {
         expect((screen.getByPlaceholderText(/Ask about an inspection/i) as HTMLTextAreaElement).value).toBe('Ongoing safety check')
     })
 
-    it('preserves active Upload page selected files and state for manager when switching between tabs', () => {
-        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-manager-upload')
+    it('preserves active Upload page selected files and state when switching between tabs', () => {
+        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-admin-upload')
         vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
-        sessionStorage.setItem('sitesense_demo_session', manager.id)
+        sessionStorage.setItem('sitesense_demo_session', admin.id)
 
         const { container } = render(<App />)
 
@@ -481,5 +483,31 @@ describe('App integration', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Upload' }))
         expect(screen.getByText('site-helmet.png')).toBeInTheDocument()
+    })
+
+    it('allows a manager to preview a direct-report team member and return cleanly', () => {
+        sessionStorage.setItem('sitesense_demo_session', manager.id)
+
+        render(<App />)
+
+        fireEvent.click(screen.getByRole('button', { name: 'Team' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Preview employee' }))
+
+        expect(screen.getByRole('button', { name: 'Exit Preview' })).toBeInTheDocument()
+        expect(screen.getByTestId('employee-dashboard')).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Exit Preview' }))
+        expect(screen.getByTestId('manager-dashboard')).toBeInTheDocument()
+    })
+
+    it('does not allow a manager to navigate to Agent Trace because it is excluded from manager navigation', () => {
+        sessionStorage.setItem('sitesense_demo_session', manager.id)
+
+        render(<App />)
+
+        fireEvent.click(screen.getByRole('button', { name: 'Agent Trace' }))
+
+        expect(screen.getByTestId('active-page')).toHaveTextContent('Overview')
+        expect(screen.getByTestId('manager-dashboard')).toBeInTheDocument()
     })
 })

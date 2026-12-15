@@ -155,6 +155,25 @@ class User(Base):
                     kwargs[key] = str(val).strip()
         super().__init__(**kwargs)
 
+    def _legacy_site_id_via_sql(self) -> Optional[uuid.UUID]:
+        """Read the legacy users.site_id column via raw SQL when present.
+        Runs in a SAVEPOINT so a missing column rolls back only the probe,
+        never the caller's outer transaction."""
+        try:
+            session = sa_inspect(self).session
+            if session is None:
+                return None
+            from sqlalchemy import text
+
+            with session.begin_nested():
+                row = session.execute(
+                    text("SELECT site_id FROM users WHERE user_id = :uid"),
+                    {"uid": self.id},
+                ).first()
+            return row[0] if row else None
+        except Exception:
+            return None
+
     @property
     def user_id(self) -> uuid.UUID:
         return self.id

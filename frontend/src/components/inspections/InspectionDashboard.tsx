@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
-import { ClipboardCheck, Trash2 } from 'lucide-react'
+import { ClipboardCheck, RefreshCw, Trash2 } from 'lucide-react'
 
 import {
     INSPECTION_TEMPLATES,
@@ -60,6 +60,7 @@ type Props = {
     setCorrectiveActions: Dispatch<SetStateAction<CorrectiveAction[]>>
 
     onOpenReport?: (inspectionId: string) => void
+    onRefresh?: () => void
 }
 
 const tabs: InspectionTab[] = [
@@ -122,6 +123,7 @@ function InspectionDashboard({
     setEvidence,
     correctiveActions,
     onOpenReport,
+    onRefresh,
 }: Props) {
     const [activeTab, setActiveTab] = useState<InspectionTab>('Overview')
     const [search, setSearch] = useState('')
@@ -131,6 +133,8 @@ function InspectionDashboard({
     const [endDate, setEndDate] = useState('')
     const [selectedPeriod, setSelectedPeriod] = useState<{ weekKey: string; label: string } | null>(null)
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false)
+    const [preselectedTemplateId, setPreselectedTemplateId] = useState<string | undefined>(undefined)
+    const [isRefreshing, setIsRefreshing] = useState(false)
     const [uploadNotice, setUploadNotice] = useState<string | null>(null)
     const [selectedInspectionId, setSelectedInspectionId] = useState<string | null>(null)
     const [selectedInspectionIds, setSelectedInspectionIds] = useState<string[]>([])
@@ -138,6 +142,7 @@ function InspectionDashboard({
     const [isDeletingInspection, setIsDeletingInspection] = useState(false)
     const [deleteInspectionError, setDeleteInspectionError] = useState<string | null>(null)
     const [sitesError, setSitesError] = useState<ClassifiedApiError | null>(null)
+    const [remoteSites, setRemoteSites] = useState<DemoSite[]>([])
     const { mode: uiStateMode, resetMode } = useUiState()
 
     const isTestRuntime =
@@ -246,6 +251,38 @@ function InspectionDashboard({
             const teamIds = users
                 .filter(user => user.managerId === currentUser.id)
                 .map(user => user.id)
+            const otherManagerIds = new Set(
+                users
+                    .filter(user => user.role === 'manager' && user.id !== currentUser.id)
+                    .map(user => user.id),
+            )
+            const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+            const isBackendManager =
+                uuidRe.test(currentUser.id) || Boolean(currentUser.companyId)
+
+            if (isBackendManager) {
+                const permittedSiteIds = new Set<string>([
+                    ...(remoteSites.map(site => site.id)),
+                    ...(currentUser.siteId ? [currentUser.siteId] : []),
+                    ...((currentUser.siteIds || []).filter(Boolean)),
+                ])
+                return inspections.filter(inspection => {
+                    if (otherManagerIds.has(inspection.assignedToUserId)) {
+                        return false
+                    }
+                    if (
+                        teamIds.includes(inspection.assignedToUserId) ||
+                        inspection.assignedToUserId === currentUser.id
+                    ) {
+                        return true
+                    }
+                    if (permittedSiteIds.size > 0) {
+                        return permittedSiteIds.has(inspection.siteId)
+                    }
+                    // Before remoteSites loads, backend /inspections is already scoped to this manager
+                    return uuidRe.test(inspection.id)
+                })
+            }
 
             return inspections.filter(
                 inspection =>
@@ -419,15 +456,18 @@ function InspectionDashboard({
         setSelectedPeriod(null)
     }
 
-    const [remoteSites, setRemoteSites] = useState<DemoSite[]>([])
-
     const performanceChart = useMemo(() => {
         const completedInspections = filteredInspections.filter(
             inspection => inspection.status === 'Completed',
         )
 
         if (currentUser.role === 'admin') {
-            const sitesList = remoteSites.length > 0 ? remoteSites : KNOWN_SITES
+            const sitesList =
+                remoteSites.length > 0
+                    ? remoteSites
+                    : chartSiteOptions.length > 0
+                      ? chartSiteOptions
+                      : KNOWN_SITES
             return {
                 title: 'Site Performance',
                 description: 'Completed inspections per site',
@@ -612,6 +652,9 @@ function InspectionDashboard({
                         if (!matched && !isTestRuntime) {
                             try {
                                 const fetched = await getSitesApi()
+                                if (Array.isArray(fetched) && fetched.length > 0) {
+                                    setRemoteSites(fetched)
+                                }
                                 matched = fetched.find(s => uuidRegex.test(s.id))
                             } catch {
                                 // fallback below
@@ -619,6 +662,8 @@ function InspectionDashboard({
                         }
                         if (matched) {
                             targetSiteId = matched.id
+                        } else if (getStoredAccessToken()) {
+                            throw new Error('No accessible backend site found for this account.')
                         } else if (targetSiteId === 'SITE-002') {
                             targetSiteId = '20692bfe-c271-4773-a310-81295a5a1b13' // Site 12
                         } else {
@@ -630,7 +675,11 @@ function InspectionDashboard({
                         ? `${inspection.title}${inspection.zone ? ` (${inspection.zone})` : ''}: ${inspection.description || 'Inspection session'}`
                         : inspection.description || 'Inspection session'
 
-                    const created = await createInspectionApi(targetSiteId, summaryText)
+                    const created = await createInspectionApi(targetSiteId, summaryText, {
+                        assignedToUserId: inspection.assignedToUserId,
+                        dueDate: inspection.dueDate,
+                    })
+                    window.dispatchEvent(new CustomEvent('sitesense-notifications-refresh'))
                     const backendInspectionId = created.id
 
                     let uploadedCount = 0
@@ -731,10 +780,15 @@ function InspectionDashboard({
             )
         }
 
+        // Table on desktop; the same rows restyle into stacked cards below lg
+        // (no horizontal dragging on mobile, all fields visible in the card).
+        const mobileLabel =
+            'max-lg:before:block max-lg:before:text-[11px] max-lg:before:font-semibold max-lg:before:uppercase max-lg:before:tracking-wide max-lg:before:text-slate-400 max-lg:before:content-[attr(data-label)]'
+
         return (
-            <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                    <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500">
+            <div className="overflow-x-auto max-lg:overflow-x-visible">
+                <table className="w-full text-left text-sm max-lg:block">
+                    <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500 max-lg:hidden">
                         <tr>
                             {isAdmin && (
                                 <th className="w-10 px-4 py-3">
@@ -755,12 +809,13 @@ function InspectionDashboard({
                             <th className="px-5 py-3">Site / Zone</th>
                             <th className="px-5 py-3">Assigned to</th>
                             <th className="px-5 py-3">Due date</th>
+                            <th className="px-5 py-3">Pass rate</th>
                             <th className="px-5 py-3">Status</th>
                             <th className="px-5 py-3">Action</th>
                         </tr>
                     </thead>
 
-                    <tbody className="divide-y divide-slate-100">
+                    <tbody className="divide-y divide-slate-100 max-lg:block max-lg:space-y-3 max-lg:p-4 max-lg:divide-y-0">
                         {records.map(inspection => {
                             const assignee = users.find(
                                 user => user.id === inspection.assignedToUserId,
@@ -768,14 +823,21 @@ function InspectionDashboard({
 
                             const siteNameDisplay = resolveSiteName(inspection.siteId)
                             const isSelected = selectedInspectionIds.includes(inspection.id)
+                            const mediaCount = visibleEvidence.filter(
+                                ev =>
+                                    ev.inspectionId === inspection.id ||
+                                    inspection.evidenceIds.includes(ev.id),
+                            ).length
 
                             return (
                                 <tr
                                     key={inspection.id}
-                                    className={isSelected ? 'bg-blue-50/50 hover:bg-blue-50/70' : 'hover:bg-slate-50'}
+                                    className={`max-lg:block max-lg:rounded-2xl max-lg:border max-lg:border-slate-200 max-lg:bg-white max-lg:p-4 max-lg:shadow-sm ${
+                                        isSelected ? 'bg-blue-50/50 hover:bg-blue-50/70' : 'hover:bg-slate-50'
+                                    }`}
                                 >
                                     {isAdmin && (
-                                        <td className="w-10 px-4 py-4">
+                                        <td className="w-10 px-4 py-4 max-lg:block max-lg:w-auto max-lg:px-0 max-lg:py-1">
                                             <input
                                                 type="checkbox"
                                                 aria-label={`Select ${inspection.title}`}
@@ -785,16 +847,28 @@ function InspectionDashboard({
                                             />
                                         </td>
                                     )}
-                                    <td className="px-5 py-4">
-                                        <p className="font-medium text-slate-900">
-                                            {inspection.title}
-                                        </p>
+                                    <td data-label="Inspection" className={`px-5 py-4 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            {inspection.serialNo != null && (
+                                                <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-600">
+                                                    INS-{inspection.serialNo}
+                                                </span>
+                                            )}
+                                            <p className="font-medium text-slate-900">
+                                                {inspection.title}
+                                            </p>
+                                            {mediaCount > 0 && (
+                                                <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700">
+                                                    {mediaCount} media
+                                                </span>
+                                            )}
+                                        </div>
                                         <p className="mt-1 text-xs text-slate-400">
                                             {inspection.id}
                                         </p>
                                     </td>
 
-                                    <td className="px-5 py-4">
+                                    <td data-label="Site / Zone" className={`px-5 py-4 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                                         <p className="text-slate-700">
                                             {siteNameDisplay}
                                         </p>
@@ -803,15 +877,33 @@ function InspectionDashboard({
                                         </p>
                                     </td>
 
-                                    <td className="px-5 py-4 text-slate-600">
+                                    <td data-label="Assigned to" className={`px-5 py-4 text-slate-600 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                                         {assignee?.name ?? 'Unassigned'}
                                     </td>
 
-                                    <td className="px-5 py-4 text-slate-600">
+                                    <td data-label="Due date" className={`px-5 py-4 text-slate-600 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                                         {formatDate(inspection.dueDate)}
                                     </td>
 
-                                    <td className="px-5 py-4">
+                                    <td data-label="Pass rate" className={`px-5 py-4 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
+                                        {inspection.passRate != null ? (
+                                            <span
+                                                className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                                                    inspection.passRate >= 80
+                                                        ? 'bg-emerald-50 text-emerald-700'
+                                                        : inspection.passRate >= 50
+                                                          ? 'bg-amber-50 text-amber-700'
+                                                          : 'bg-rose-50 text-rose-700'
+                                                }`}
+                                            >
+                                                {Math.round(inspection.passRate)}%
+                                            </span>
+                                        ) : (
+                                            <span className="text-xs text-slate-400">—</span>
+                                        )}
+                                    </td>
+
+                                    <td data-label="Status" className={`px-5 py-4 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                                         <span
                                             className="rounded-full px-2.5 py-1 text-xs font-medium"
                                             style={{
@@ -823,8 +915,8 @@ function InspectionDashboard({
                                         </span>
                                     </td>
 
-                                    <td className="px-5 py-4">
-                                        <div className="flex items-center gap-2">
+                                    <td className="px-5 py-4 max-lg:block max-lg:px-0 max-lg:pt-2">
+                                        <div className="flex flex-wrap items-center gap-2">
                                             <button
                                                 type="button"
                                                 onClick={() => setSelectedInspectionId(inspection.id)}
@@ -864,8 +956,8 @@ function InspectionDashboard({
                         {records.length === 0 && (
                             <tr>
                                 <td
-                                    colSpan={isAdmin ? 7 : 6}
-                                    className="p-4"
+                                    colSpan={isAdmin ? 8 : 7}
+                                    className="p-4 max-lg:block"
                                 >
                                     <ScreenState
                                         kind={visibleInspections.length === 0 ? 'empty' : 'no_results'}
@@ -903,6 +995,8 @@ function InspectionDashboard({
                 findings={selectedInspectionFindings}
                 correctiveActions={selectedInspectionActions}
                 onBack={() => setSelectedInspectionId(null)}
+                onInspectionUpdated={() => onRefresh?.()}
+                onOpenReport={onOpenReport}
             />
         )
     }
@@ -957,15 +1051,36 @@ function InspectionDashboard({
                     description={sitesError.message}
                 />
             )}
-            {canManage && (
-                <div className="flex justify-end">
-                    <button
-                        type="button"
-                        onClick={() => setIsCreateModalOpen(true)}
-                        className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700"
-                    >
-                        + Create Inspection
-                    </button>
+            {(canManage || onRefresh) && (
+                <div className="flex flex-wrap items-center justify-end gap-2.5">
+                    {onRefresh && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setIsRefreshing(true)
+                                Promise.resolve(onRefresh()).finally(() => {
+                                    setTimeout(() => setIsRefreshing(false), 350)
+                                })
+                            }}
+                            disabled={isRefreshing}
+                            className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-60"
+                        >
+                            <RefreshCw size={15} className={isRefreshing ? 'animate-spin' : ''} />
+                            Refresh
+                        </button>
+                    )}
+                    {canManage && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setPreselectedTemplateId(undefined)
+                                setIsCreateModalOpen(true)
+                            }}
+                            className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700"
+                        >
+                            + Create Inspection
+                        </button>
+                    )}
                 </div>
             )}
 
@@ -1238,10 +1353,24 @@ function InspectionDashboard({
                                 {template.description}
                             </p>
 
-                            <div className="mt-4 flex justify-between border-t border-slate-100 pt-3 text-xs text-slate-500">
-                                <span>{template.category}</span>
-                                <span>{template.checklist.length} questions</span>
-                                <span>{template.estimatedMinutes} min</span>
+                            <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 text-xs text-slate-500">
+                                <div className="flex gap-3">
+                                    <span>{template.category}</span>
+                                    <span>{template.checklist.length} questions</span>
+                                    <span>{template.estimatedMinutes} min</span>
+                                </div>
+                                {canManage && template.isActive && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setPreselectedTemplateId(template.id)
+                                            setIsCreateModalOpen(true)
+                                        }}
+                                        className="rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 transition hover:bg-blue-100"
+                                    >
+                                        Use Template
+                                    </button>
+                                )}
                             </div>
                         </div>
                     ))}
@@ -1291,11 +1420,22 @@ function InspectionDashboard({
                                         {finding.description}
                                     </p>
 
-                                    <div className="mt-3 flex flex-wrap gap-4 text-xs text-slate-500">
-                                        <span>{finding.location}</span>
-                                        <span>{finding.status}</span>
-                                        <span>Reported {formatDate(finding.createdAt)}</span>
-                                        <span>Action: {action?.status ?? 'Not assigned'}</span>
+                                    <div className="mt-3 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
+                                        <div className="flex flex-wrap gap-4">
+                                            <span>{finding.location}</span>
+                                            <span>{finding.status}</span>
+                                            <span>Reported {formatDate(finding.createdAt)}</span>
+                                            <span>Action: {action?.status ?? 'Not assigned'}</span>
+                                        </div>
+                                        {visibleInspections.some(i => i.id === finding.inspectionId) && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setSelectedInspectionId(finding.inspectionId)}
+                                                className="rounded-md border border-blue-200 px-2.5 py-1 font-semibold text-blue-700 transition hover:bg-blue-50"
+                                            >
+                                                View Inspection
+                                            </button>
+                                        )}
                                     </div>
                                 </div>
                             )
@@ -1314,14 +1454,22 @@ function InspectionDashboard({
                 <CreateInspectionModal
                     currentUser={currentUser}
                     users={users}
-                    onClose={() => setIsCreateModalOpen(false)}
+                    onClose={() => {
+                        setIsCreateModalOpen(false)
+                        setPreselectedTemplateId(undefined)
+                    }}
                     onCreate={handleCreateInspection}
+                    initialTemplateId={preselectedTemplateId}
                     sites={(remoteSites.length > 0 ? remoteSites : DEMO_SITES).filter(
-                        site =>
-                            currentUser.role !== 'supervisor' &&
-                            currentUser.role !== 'reviewer'
+                        site => {
+                            if (currentUser.role === 'manager' && remoteSites.length > 0) {
+                                return remoteSites.some(r => r.id === site.id)
+                            }
+                            return currentUser.role !== 'supervisor' &&
+                                currentUser.role !== 'reviewer'
                                 ? true
-                                : getPermittedSiteIds(currentUser).includes(site.id),
+                                : getPermittedSiteIds(currentUser).includes(site.id)
+                        },
                     )}
                 />
             )}

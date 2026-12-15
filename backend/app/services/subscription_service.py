@@ -35,7 +35,6 @@ from app.schemas.subscriptions import (
     SubscriptionRequestResponse,
     SubscriptionRevokeInput,
 )
-from app.services.audit_service import AuditService
 
 
 def _utcnow() -> datetime:
@@ -178,21 +177,9 @@ def _record_audit(
     subscription_id: Optional[uuid.UUID],
     details: Dict[str, Any],
 ) -> None:
-    merged: Dict[str, Any] = {
-        "category": "subscriptions",
-        "companyId": str(company.id) if company else None,
-        "companyName": company.name if company else None,
-    }
-    merged.update(details)
-    AuditService.record_event(
-        db,
-        action=action,
-        entity_type="subscription_request",
-        entity_id=subscription_id,
-        user_id=actor.id,
-        details=merged,
-        commit=False,
-    )
+    # Audit log persistence was removed alongside the audit_logs table.
+    _ = (db, action, actor, company, subscription_id, details)
+    return
 
 
 def _rows_for_company(db: Session, company_id: uuid.UUID) -> List[Subscription]:

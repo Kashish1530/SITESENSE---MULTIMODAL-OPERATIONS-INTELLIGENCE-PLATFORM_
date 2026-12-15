@@ -200,7 +200,6 @@ def test_agent_audit_trail_api_reconstructs_past_run_and_enforces_rbac(monkeypat
                 user_id=field_user.id,
                 user_message="Compare forklift policy with detections at Site 7.",
                 assistant_response="Forklifts must park safely [Forklift_Policy.pdf, Page 10]. Site 7 has 1 detection.",
-                final_agent_reply="Forklifts must park safely [Forklift_Policy.pdf, Page 10]. Site 7 has 1 detection.",
             )
         )
         db.commit()

@@ -69,9 +69,12 @@ describe('Field Supervisor Dashboard (EmployeeDashboard)', () => {
             />,
         )
 
-        fireEvent.click(
-            screen.getByRole('button', { name: 'Open Field AI Agent Chatbot' }),
-        )
+        const launcher = screen.getByRole('button', { name: 'Open Field AI Agent Chatbot' })
+        // Mobile: circle icon-only launcher (label hidden below sm)
+        expect(launcher.className).toContain('max-sm:h-14')
+        expect(launcher.className).toContain('max-sm:w-14')
+        expect(screen.getByText('Ask SiteSense AI Agent').className).toContain('max-sm:hidden')
+        fireEvent.click(launcher)
 
         expect(
             screen.getByRole('dialog', { name: 'SiteSense AI Agent Chatbot' }),
@@ -114,26 +117,26 @@ describe('Field Supervisor Dashboard (EmployeeDashboard)', () => {
         const select = screen.getByLabelText('Select inspection site') as HTMLSelectElement
         expect(Array.from(select.options).map(o => o.value)).toEqual(['SITE-001'])
         expect(screen.getByText('INS-9001')).toBeInTheDocument()
-        expect(screen.getByText('INS-9003')).toBeInTheDocument()
+        expect(screen.queryByText('INS-9003')).not.toBeInTheDocument()
         expect(screen.queryByText('INS-9002')).not.toBeInTheDocument()
     })
 
-    it('includes all permitted sites when siteIds has multiple assignments', () => {
+    it('includes all permitted sites when siteIds has multiple assignments and still isolates assigned tasks', () => {
         const user = { ...fieldSupervisor, siteId: 'SITE-001', siteIds: ['SITE-001', 'SITE-002'] }
-        const mk = (id: string, title: string, siteId: string): InspectionRecord => ({
+        const mk = (id: string, title: string, siteId: string, assignedToUserId = user.id): InspectionRecord => ({
             ...INSPECTIONS[0],
             id,
             title,
             siteId,
-            assignedToUserId: 'USER-999',
+            assignedToUserId,
         })
         render(
             <EmployeeDashboard
                 currentUser={user}
                 inspections={[
-                    mk('INS-9001', 'At Site One', 'SITE-001'),
-                    mk('INS-9002', 'At Site Two', 'SITE-002'),
-                    mk('INS-9003', 'At Site Three', 'SITE-003'),
+                    mk('INS-9001', 'At Site One', 'SITE-001', user.id),
+                    mk('INS-9002', 'At Site Two', 'SITE-002', user.id),
+                    mk('INS-9003', 'Teammate At Site Two', 'SITE-002', 'USER-999'),
                 ]}
                 onNavigate={vi.fn()}
             />,
@@ -239,5 +242,57 @@ describe('Field Supervisor Dashboard (EmployeeDashboard)', () => {
         expect(
             screen.getByRole('dialog', { name: 'Inspection details' }),
         ).toBeInTheDocument()
+    })
+
+    it('isolates field inspector dashboard to strictly their own assigned inspections and surfaces task alerts', async () => {
+        const onNavigate = vi.fn()
+        sessionStorage.setItem('sitesense_access_token', 'fake-token')
+        vi.spyOn(apiClient, 'getSitesApi').mockResolvedValue([])
+        vi.spyOn(apiClient, 'getNotificationsApi').mockResolvedValue({
+            items: [
+                {
+                    id: 'notif-task-1',
+                    title: 'New Inspection Task Assigned',
+                    message: 'Manager assigned you Bay 1 Safety Audit.',
+                    notification_type: 'task_assigned',
+                    status: 'unread',
+                    is_read: false,
+                    created_at: new Date().toISOString(),
+                },
+            ],
+            total: 1,
+            unread_count: 1,
+        })
+
+        const myTask: InspectionRecord = {
+            ...INSPECTIONS[0],
+            id: 'INS-9901',
+            siteId: fieldSupervisor.siteId || 'SITE-001',
+            assignedToUserId: fieldSupervisor.id,
+        }
+        const coworkerTaskSameSite: InspectionRecord = {
+            ...INSPECTIONS[1],
+            id: 'INS-9902',
+            siteId: fieldSupervisor.siteId || 'SITE-001',
+            assignedToUserId: 'USER-OTHER-FIELD',
+        }
+
+        render(
+            <EmployeeDashboard
+                currentUser={fieldSupervisor}
+                inspections={[myTask, coworkerTaskSameSite]}
+                onNavigate={onNavigate}
+            />,
+        )
+
+        expect(
+            await screen.findByText(/Manager assigned you Bay 1 Safety Audit\./i),
+        ).toBeInTheDocument()
+        expect(screen.getByText('INS-9901')).toBeInTheDocument()
+        expect(screen.queryByText('INS-9902')).not.toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Perform Task' }))
+        expect(onNavigate).toHaveBeenCalledWith('My Tasks')
+        sessionStorage.removeItem('sitesense_access_token')
     })
 })

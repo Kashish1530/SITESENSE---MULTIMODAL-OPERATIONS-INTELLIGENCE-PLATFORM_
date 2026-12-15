@@ -241,6 +241,12 @@ class DetectionReportService:
     ) -> DetectionReportEvidence:
         metadata = detection.metadata_json if isinstance(detection.metadata_json, dict) else {}
         raw_timestamp = metadata.get("timestamp_sec")
+        if raw_timestamp is None:
+            raw_timestamp = metadata.get("timestamp_seconds")
+        if raw_timestamp is None and detection.timestamp_seconds is not None and (
+            float(detection.timestamp_seconds) > 0.0 or media.type == "video"
+        ):
+            raw_timestamp = detection.timestamp_seconds
         try:
             timestamp_sec = float(raw_timestamp) if raw_timestamp is not None else None
         except (TypeError, ValueError):

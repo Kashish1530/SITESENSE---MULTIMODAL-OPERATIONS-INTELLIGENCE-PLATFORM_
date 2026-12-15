@@ -175,8 +175,7 @@ class PolicyIngestionService:
                 pass
 
             admin_name = (
-                (getattr(current_user, "full_name", None) or "").strip()
-                or (getattr(current_user, "name", None) or "").strip()
+                (getattr(current_user, "full_name", None) or getattr(current_user, "name", None) or "").strip()
                 or f"{getattr(current_user, 'first_name', '') or ''} {getattr(current_user, 'last_name', '') or ''}".strip()
                 or getattr(current_user, "email", None)
             ) if current_user is not None else None
@@ -184,13 +183,13 @@ class PolicyIngestionService:
             policy = Policy(
                 id=policy_id,
                 company_id=company_id,
-                admin_name=admin_name,
                 title=title.strip(),
                 version=version.strip(),
                 source_file=original_name,
                 effective_date=effective_date,
                 file_path=relative_path,
                 description=description,
+                admin_name=admin_name,
                 status="active",
             )
 

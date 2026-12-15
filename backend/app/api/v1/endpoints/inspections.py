@@ -17,11 +17,14 @@ from app.schemas.inspections import (
     InspectionCreate,
     InspectionDetailResponse,
     InspectionListItem,
+    InspectionSubmitRequest,
 )
 from app.schemas.media import MediaResponse, MediaUploadResponse
 from app.services.inspection_service import InspectionService
 from app.services.media_service import MediaService
 from app.schemas.detection import DetectionRunRequest, InspectionDetectionRunResponse
+from app.schemas.detection_report import DetectionReportResponse
+from app.services.detection_report_service import DetectionReportService
 from app.services.detection_service import DetectionService
 
 router = APIRouter()
@@ -70,6 +73,24 @@ def get_inspection(
 ) -> InspectionDetailResponse:
     """Retrieve full inspection details."""
     return InspectionService.get_inspection_detail(db, inspection_id, current_user)
+
+
+@router.get(
+    "/{inspection_id}/detections/{detection_id}/report",
+    response_model=DetectionReportResponse,
+    summary="Get Per-Detection Report",
+    description="Returns the generated report for a single detection: observation, compliance interpretation, policy reference, recommendation, and linked evidence.",
+)
+def get_detection_report(
+    inspection_id: uuid.UUID,
+    detection_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> DetectionReportResponse:
+    """Retrieve the per-detection report (6.12)."""
+    return DetectionReportService.get_detection_report(
+        db, inspection_id, detection_id, current_user
+    )
 
 
 @router.post(
@@ -158,6 +179,27 @@ def run_inspection_detection(
         iou_threshold=payload.iou_threshold,
     )
     return InspectionDetectionRunResponse(**result)
+
+
+@router.post(
+    "/{inspection_id}/submit",
+    response_model=InspectionListItem,
+    summary="Submit Assigned Inspection Task for Review",
+    description="Marks an inspection task as under review and notifies the assigning manager/admin.",
+)
+def submit_inspection_for_review(
+    inspection_id: uuid.UUID,
+    payload: InspectionSubmitRequest = InspectionSubmitRequest(),
+    current_user: User = Depends(require_field),
+    db: Session = Depends(get_db),
+) -> InspectionListItem:
+    """Submit an assigned inspection task back to the assigner for review."""
+    return InspectionService.submit_inspection_for_review(
+        db,
+        inspection_id=inspection_id,
+        current_user=current_user,
+        notes=payload.notes,
+    )
 
 
 @router.post(

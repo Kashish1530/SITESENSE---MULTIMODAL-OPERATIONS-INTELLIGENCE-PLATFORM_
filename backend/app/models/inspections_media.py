@@ -97,6 +97,25 @@ class Inspection(Base):
         index=True,
         doc="Uploading field user / inspector",
     )
+    assigned_to_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        doc="Field inspector explicitly assigned to perform this inspection task",
+    )
+    assigned_by_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        doc="Manager or Admin who assigned this inspection task",
+    )
+    due_date: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        doc="Optional due timestamp for the assigned inspection task",
+    )
 
     def __init__(self, **kwargs: Any) -> None:
         if "inspection_id" in kwargs and "id" not in kwargs:

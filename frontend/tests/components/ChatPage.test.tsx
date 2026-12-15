@@ -1124,3 +1124,23 @@ describe('ChatPage Human Approval Gate (Feature 4.8)', () => {
         })
     })
 })
+
+describe('ChatPage mobile history second sidebar', () => {
+    it('toggles the chat history drawer from the header button', async () => {
+        const { container } = render(<ChatPage currentUser={admin} />)
+
+        const rail = container.querySelector('aside')
+        expect(rail?.className).toContain('max-xl:-translate-x-full')
+
+        const toggle = screen.getByRole('button', { name: 'Open chat history' })
+        expect(toggle).toHaveAttribute('aria-expanded', 'false')
+        fireEvent.click(toggle)
+
+        expect(rail?.className).toContain('max-xl:translate-x-0')
+        expect(rail?.className).not.toContain('max-xl:-translate-x-full')
+        expect(toggle).toHaveAttribute('aria-expanded', 'true')
+
+        fireEvent.click(screen.getByRole('button', { name: 'Close chat history' }))
+        expect(rail?.className).toContain('max-xl:-translate-x-full')
+    })
+})

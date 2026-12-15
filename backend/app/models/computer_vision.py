@@ -186,6 +186,11 @@ class Detection(Base):
         kwargs["frame_no"] = int(kwargs["frame_no"]) if kwargs.get("frame_no") is not None else 0
         kwargs["track_id"] = int(kwargs["track_id"]) if kwargs.get("track_id") is not None else 0
         raw_ts = kwargs.get("timestamp_seconds")
+        if raw_ts is None and isinstance(kwargs.get("metadata_json"), dict):
+            meta_in = kwargs["metadata_json"]
+            raw_ts = meta_in.get("timestamp_seconds")
+            if raw_ts is None:
+                raw_ts = meta_in.get("timestamp_sec")
         kwargs["timestamp_seconds"] = round(float(raw_ts), 2) if raw_ts is not None else 0.0
         if "metadata_json" in kwargs:
             kwargs["metadata_json"] = self._clean_metadata(kwargs["metadata_json"])

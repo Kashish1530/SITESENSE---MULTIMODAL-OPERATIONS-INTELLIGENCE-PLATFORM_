@@ -275,6 +275,11 @@ describe('Users Table Full-Column Integration & Demo Removal', () => {
 
     expect(screen.getByText('Edit User Record')).toBeInTheDocument()
     expect((screen.getByPlaceholderText('e.g. Admin User') as HTMLInputElement).value).toBe('Admin User')
+    // Admin must be able to assign any role, including Reviewer (regression:
+    // the admin edit form previously offered only Manager/Admin)
+    expect(screen.getByRole('option', { name: 'Reviewer / Supervisor' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'Field Inspector' })).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText(/^Role$/i), { target: { value: 'reviewer' } })
     fireEvent.change(screen.getByLabelText(/^City$/i), { target: { value: 'Leeds' } })
     fireEvent.click(screen.getByRole('button', { name: /Save Changes/i }))
 
@@ -284,6 +289,7 @@ describe('Users Table Full-Column Integration & Demo Removal', () => {
         expect.objectContaining({
           first_name: 'Sam',
           last_name: 'Operator',
+          role: 'reviewer',
           city: 'Leeds',
         }),
       )
@@ -291,6 +297,8 @@ describe('Users Table Full-Column Integration & Demo Removal', () => {
 
     // Open Add User form and create new DB user
     fireEvent.click(screen.getByRole('button', { name: /Add User/i }))
+    expect(screen.getByRole('option', { name: 'Reviewer / Supervisor' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'Field Inspector' })).toBeInTheDocument()
     fireEvent.change(screen.getByPlaceholderText('e.g. Jordan'), { target: { value: 'Nadia' } })
     fireEvent.change(screen.getByPlaceholderText('e.g. Smith'), { target: { value: 'Kaur' } })
     fireEvent.change(screen.getByPlaceholderText('jordan.smith@company.io'), { target: { value: 'nadia.kaur@company.io' } })

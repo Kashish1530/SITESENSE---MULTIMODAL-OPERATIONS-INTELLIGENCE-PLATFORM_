@@ -58,13 +58,13 @@ class SiteService:
             else:
                 query = query.filter(Site.user_id == current_user.id)
         elif user_role == "manager":
+            accessible_ids = get_accessible_site_ids(db, current_user)
+            if accessible_ids is not None:
+                query = query.filter(Site.id.in_(accessible_ids) if accessible_ids else False)
             if company_id is not None:
                 query = query.filter(Site.company_id == company_id)
             else:
-                assigned_ids = [s.id for s in get_user_assigned_sites(db, current_user)]
-                query = query.filter(
-                    or_(Site.user_id == current_user.id, Site.id.in_(assigned_ids) if assigned_ids else False)
-                )
+                query = query.filter(Site.company_id.is_(None))
         else:
             accessible_ids = get_accessible_site_ids(db, current_user)
             if accessible_ids is not None:

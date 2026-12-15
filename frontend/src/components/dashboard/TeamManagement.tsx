@@ -209,11 +209,18 @@ export default function TeamManagement({
                 [formatFullName(currentUser).trim().toLowerCase(), (currentUser.name || '').trim().toLowerCase()]
                     .filter(Boolean),
             )
-            return base.filter(
-                user =>
-                    (user.role === 'reviewer' || user.role === 'supervisor' || user.role === 'employee') &&
-                    managerNames.has((user.supervision || '').trim().toLowerCase()),
-            )
+            return base.filter(user => {
+                if (currentUser.companyId && user.companyId && user.companyId !== currentUser.companyId) {
+                    return false
+                }
+                const isTeamRole =
+                    user.role === 'reviewer' || user.role === 'supervisor' || user.role === 'employee'
+                if (!isTeamRole) return false
+                return (
+                    managerNames.has((user.supervision || '').trim().toLowerCase()) ||
+                    user.managerId === currentUser.id
+                )
+            })
         }
         return base
     }, [isLiveSynced, organizationUsers, users, isManagerActor, currentUser])
@@ -597,7 +604,7 @@ export default function TeamManagement({
     }
 
     return (
-        <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-hidden">
+        <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-hidden max-lg:overflow-visible">
             {loadError && (
                 <ScreenState
                     kind={loadError.kind}
@@ -731,7 +738,12 @@ export default function TeamManagement({
                                     className={inputClass}
                                 >
                                     {isAdminActor ? (
-                                        <option value="manager">Manager</option>
+                                        <>
+                                            <option value="field">Field Inspector</option>
+                                            <option value="manager">Manager</option>
+                                            <option value="reviewer">Reviewer / Supervisor</option>
+                                            <option value="admin">Admin</option>
+                                        </>
                                     ) : isManagerActor ? (
                                         <>
                                             <option value="field">Field Inspector</option>
@@ -883,7 +895,7 @@ export default function TeamManagement({
                 </div>
             )}
 
-            <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+            <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm max-lg:flex-none max-lg:overflow-visible">
                 <div className="shrink-0 border-b border-slate-100 p-5">
                     <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
                         <div>
@@ -936,7 +948,7 @@ export default function TeamManagement({
                     </div>
                 </div>
 
-                <div className="min-h-0 flex-1 overflow-x-auto overflow-y-auto">
+                <div className="min-h-0 flex-1 overflow-x-auto overflow-y-auto max-lg:overflow-y-visible">
                     <table className="w-full min-w-[820px] text-left text-sm">
                         <thead className="sticky top-0 z-10 bg-slate-50 text-xs uppercase tracking-wide text-slate-400 shadow-[0_1px_0_0_rgb(241,245,249)]">
                             <tr>
@@ -1026,7 +1038,10 @@ export default function TeamManagement({
                                                         <Pencil size={13} /> Edit
                                                     </button>
                                                 )}
-                                                {user.role !== 'admin' && (
+                                                {user.role !== 'admin' &&
+                                                    (!isManagerActor ||
+                                                        (user.role !== 'manager' &&
+                                                            user.id !== currentUser?.id)) && (
                                                     <button
                                                         type="button"
                                                         onClick={() => onPreviewUser(user)}
@@ -1138,7 +1153,9 @@ export default function TeamManagement({
                                 >
                                     {isAdminActor ? (
                                         <>
+                                            <option value="field">Field Inspector</option>
                                             <option value="manager">Manager</option>
+                                            <option value="reviewer">Reviewer / Supervisor</option>
                                             <option value="admin">Admin</option>
                                         </>
                                     ) : isManagerActor ? (

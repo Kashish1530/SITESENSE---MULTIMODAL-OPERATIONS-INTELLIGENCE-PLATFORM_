@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type 
 import {
     AlertTriangle,
     CheckCircle2,
+    ChevronDown,
     ClipboardCheck,
     FileSearch,
     History,
@@ -138,6 +139,7 @@ function ReviewQueue({
     const [myReviewsOnly, setMyReviewsOnly] = useState(filterMyReviews)
     const [queueItems, setQueueItems] = useState<BackendReviewQueueItem[]>([])
     const [hasMoreQueue, setHasMoreQueue] = useState(false)
+    const [queueListCollapsed, setQueueListCollapsed] = useState(false)
     const [isLoadingMoreQueue, setIsLoadingMoreQueue] = useState(false)
     const [historyItems, setHistoryItems] = useState<BackendReviewRecord[]>([])
     const [selectedItemId, setSelectedItemId] = useState<string>(initialSelectedItemId ?? '')
@@ -512,6 +514,7 @@ function ReviewQueue({
                 ),
             )
             setInspectionReviewNotes('')
+            window.dispatchEvent(new CustomEvent('sitesense-notifications-refresh'))
             setInspectionFeedback({
                 type: 'success',
                 message: 'Inspection approved and recorded.',
@@ -559,6 +562,7 @@ function ReviewQueue({
                 ),
             )
             setInspectionReviewNotes('')
+            window.dispatchEvent(new CustomEvent('sitesense-notifications-refresh'))
             setInspectionFeedback({
                 type: 'success',
                 message: 'Changes requested. Task returned to inspector.',
@@ -771,16 +775,42 @@ function ReviewQueue({
                                     <h3 className="text-sm font-bold text-slate-900">
                                         Review Queue ({filteredQueueItems.length})
                                     </h3>
-                                    {aiFilter !== 'all' && (
+                                    <div className="flex items-center gap-1">
+                                        {aiFilter !== 'all' && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setAiFilter('all')}
+                                                className="text-xs font-semibold text-indigo-600 hover:text-indigo-800"
+                                            >
+                                                View All &rarr;
+                                            </button>
+                                        )}
                                         <button
                                             type="button"
-                                            onClick={() => setAiFilter('all')}
-                                            className="text-xs font-semibold text-indigo-600 hover:text-indigo-800"
+                                            aria-label={
+                                                queueListCollapsed
+                                                    ? 'Expand review queue'
+                                                    : 'Collapse review queue'
+                                            }
+                                            aria-expanded={!queueListCollapsed}
+                                            onClick={() =>
+                                                setQueueListCollapsed(collapsed => !collapsed)
+                                            }
+                                            className="rounded-full p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 lg:hidden"
                                         >
-                                            View All &rarr;
+                                            <ChevronDown
+                                                size={16}
+                                                className={`transition-transform duration-200 ${
+                                                    queueListCollapsed ? 'rotate-180' : ''
+                                                }`}
+                                            />
                                         </button>
-                                    )}
+                                    </div>
                                 </div>
+                                <div
+                                    data-testid="review-queue-list"
+                                    className={`space-y-2.5 ${queueListCollapsed ? 'hidden lg:block' : ''}`}
+                                >
                                 {filteredQueueItems.map(item => {
                                     const active = item.id === selectedAiItem?.id
                                     const proposed = getProposedDisplayValue(item)
@@ -846,6 +876,7 @@ function ReviewQueue({
                                         {isLoadingMoreQueue ? 'Loading more items…' : 'Load more pending items'}
                                     </button>
                                 )}
+                                </div>
                             </div>
 
                             {/* Side-by-Side Source Media + Proposed Value Workbench */}

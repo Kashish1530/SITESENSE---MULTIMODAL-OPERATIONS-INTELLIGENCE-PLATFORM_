@@ -401,3 +401,136 @@ class NotificationService:
             },
             commit=commit,
         )
+
+    @classmethod
+    def notify_task_assigned(
+        cls,
+        db: Session,
+        inspection: Inspection,
+        assignee: User,
+        *,
+        assigner: Optional[User] = None,
+        site_name: Optional[str] = None,
+        commit: bool = True,
+    ) -> Dict[str, Any]:
+        """Notify the assigned field inspector when an inspection task is created for them."""
+        assigner_label = (
+            getattr(assigner, "name", None)
+            or getattr(assigner, "full_name", None)
+            or getattr(assigner, "email", None)
+            or "Your manager"
+        )
+        site_label = site_name or f"Site {str(inspection.site_id)[:8]}"
+        task_label = (inspection.summary or f"Inspection {str(inspection.id)[:8]}").strip()
+        due_txt = (
+            f" (Due: {inspection.due_date.strftime('%d-%m-%Y')})"
+            if getattr(inspection, "due_date", None)
+            else ""
+        )
+        return cls.emit_notification(
+            db,
+            recipients=[assignee],
+            title="New Inspection Task Assigned",
+            message=f"{assigner_label} assigned you an inspection task at {site_label}: {task_label}{due_txt}.",
+            notification_type="task_assigned",
+            metadata={
+                "inspection_id": str(inspection.id),
+                "site_id": str(inspection.site_id),
+                "assigned_to_user_id": str(assignee.id),
+                "assigned_by_user_id": str(assigner.id) if assigner else None,
+            },
+            commit=commit,
+        )
+
+    @classmethod
+    def notify_task_submitted_for_review(
+        cls,
+        db: Session,
+        inspection: Inspection,
+        *,
+        actor: User,
+        site_name: Optional[str] = None,
+        notes: Optional[str] = None,
+        commit: bool = True,
+    ) -> Dict[str, Any]:
+        """Notify the task assigner (and owner fallback) that the inspector submitted work for review."""
+        recipients: List[User] = []
+        assigner_id = getattr(inspection, "assigned_by_user_id", None) or inspection.user_id
+        if assigner_id:
+            assigner_user = (
+                db.query(User)
+                .filter(User.id == assigner_id, User.is_active.is_(True))
+                .first()
+            )
+            if assigner_user is not None:
+                recipients.append(assigner_user)
+        if not recipients:
+            recipients.extend(
+                cls._resolve_recipients_by_roles(db, ["manager", "admin"], site_id=inspection.site_id)
+            )
+
+        actor_label = (
+            getattr(actor, "name", None)
+            or getattr(actor, "full_name", None)
+            or getattr(actor, "email", None)
+            or "Field Inspector"
+        )
+        site_label = site_name or f"Site {str(inspection.site_id)[:8]}"
+        task_label = (inspection.summary or f"Inspection {str(inspection.id)[:8]}").strip()
+        note_txt = f" Note: {notes.strip()}" if notes and notes.strip() else ""
+        return cls.emit_notification(
+            db,
+            recipients=recipients,
+            title="Inspection Task Completed · Review Required",
+            message=f"{actor_label} completed and submitted '{task_label}' ({site_label}) for your review.{note_txt}",
+            notification_type="task_submitted_review",
+            metadata={
+                "inspection_id": str(inspection.id),
+                "site_id": str(inspection.site_id),
+                "submitted_by_user_id": str(actor.id),
+            },
+            commit=commit,
+        )
+
+    @classmethod
+    def notify_task_review_decision(
+        cls,
+        db: Session,
+        inspection: Inspection,
+        *,
+        reviewer: User,
+        action: str,
+        notes: Optional[str] = None,
+        commit: bool = True,
+    ) -> Dict[str, Any]:
+        """Notify the assigned inspector when their submitted inspection is approved or needs changes."""
+        target_id = getattr(inspection, "assigned_to_user_id", None) or inspection.user_id
+        if not target_id or target_id == reviewer.id:
+            return {"notifications_created": 0, "notification_ids": [], "recipient_ids": [], "emails_sent": 0, "webhooks_sent": 0}
+        assignee = db.query(User).filter(User.id == target_id, User.is_active.is_(True)).first()
+        if assignee is None:
+            return {"notifications_created": 0, "notification_ids": [], "recipient_ids": [], "emails_sent": 0, "webhooks_sent": 0}
+
+        reviewer_label = getattr(reviewer, "name", None) or getattr(reviewer, "email", None) or "Reviewer"
+        task_label = (inspection.summary or f"Inspection {str(inspection.id)[:8]}").strip()
+        approved = action == "accepted"
+        title = "Inspection Task Approved" if approved else "Inspection Changes Requested"
+        note_txt = f" Feedback: {notes.strip()}" if notes and notes.strip() else ""
+        message = (
+            f"{reviewer_label} approved '{task_label}'."
+            if approved
+            else f"{reviewer_label} requested changes on '{task_label}'.{note_txt}"
+        )
+        return cls.emit_notification(
+            db,
+            recipients=[assignee],
+            title=title,
+            message=message,
+            notification_type="task_assigned" if not approved else "inspection_complete",
+            metadata={
+                "inspection_id": str(inspection.id),
+                "site_id": str(inspection.site_id),
+                "action": action,
+            },
+            commit=commit,
+        )

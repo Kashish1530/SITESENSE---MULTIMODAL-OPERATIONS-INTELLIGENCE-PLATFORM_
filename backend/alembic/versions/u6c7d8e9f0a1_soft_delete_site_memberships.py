@@ -13,9 +13,13 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
+    bind = op.get_bind()
+    inspector = sa.inspect(bind)
+    if not inspector.has_table("site_memberships", schema="public"):
+        return
     columns = {
         column["name"]
-        for column in sa.inspect(op.get_bind()).get_columns("site_memberships", schema="public")
+        for column in inspector.get_columns("site_memberships", schema="public")
     }
     if "is_active" not in columns:
         op.add_column(
@@ -26,9 +30,13 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    bind = op.get_bind()
+    inspector = sa.inspect(bind)
+    if not inspector.has_table("site_memberships", schema="public"):
+        return
     columns = {
         column["name"]
-        for column in sa.inspect(op.get_bind()).get_columns("site_memberships", schema="public")
+        for column in inspector.get_columns("site_memberships", schema="public")
     }
     if "is_active" in columns:
         op.drop_column("site_memberships", "is_active", schema="public")

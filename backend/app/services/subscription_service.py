@@ -13,6 +13,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import BadRequestError, ConflictError, ForbiddenError, NotFoundError
+from app.core.logging import get_logger
+
+logger = get_logger("app.subscriptions")
 from app.models.subscriptions import (
     APPROVED_STATUSES,
     SINGLE_SUBSCRIPTION_DESCRIPTION,
@@ -35,7 +38,6 @@ from app.schemas.subscriptions import (
     SubscriptionRequestResponse,
     SubscriptionRevokeInput,
 )
-from app.services.audit_service import AuditService
 
 
 def _utcnow() -> datetime:
@@ -184,14 +186,12 @@ def _record_audit(
         "companyName": company.name if company else None,
     }
     merged.update(details)
-    AuditService.record_event(
-        db,
-        action=action,
-        entity_type="subscription_request",
-        entity_id=subscription_id,
-        user_id=actor.id,
-        details=merged,
-        commit=False,
+    logger.info(
+        "Subscription event action=%s subscription_id=%s actor=%s details=%s",
+        action,
+        subscription_id,
+        getattr(actor, "id", None),
+        merged,
     )
 
 

@@ -83,6 +83,7 @@ class PolicySummaryResponse(BaseModel):
     is_active: bool = True
     chunks_count: int = 0
     company_id: Optional[uuid.UUID] = None
+    admin_name: Optional[str] = None
     file_path: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
@@ -134,6 +135,7 @@ def list_policies(
                 is_active=bool(p.is_active if p.is_active is not None else True),
                 chunks_count=chunk_counts.get(p.id, 0),
                 company_id=p.company_id,
+                admin_name=p.admin_name,
                 file_path=p.file_path,
             ).model_dump(mode="json")
         )
@@ -307,6 +309,7 @@ def get_policy(
         is_active=bool(policy.is_active if policy.is_active is not None else True),
         chunks_count=chunks_count,
         company_id=policy.company_id,
+        admin_name=policy.admin_name,
         file_path=policy.file_path,
     ).model_dump(mode="json")
 

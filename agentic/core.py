@@ -855,6 +855,7 @@ class SiteSenseAgent:
                         visual_detections=resolved_dets,
                         obstacle_classification=obs_cls,
                         policy_clauses=policy_clauses,
+                        tool_context=tool_context,
                     )
                     if vqa_span is not None:
                         vqa_span.set_attribute("vision_provider", vqa_res.get("vision_provider"))

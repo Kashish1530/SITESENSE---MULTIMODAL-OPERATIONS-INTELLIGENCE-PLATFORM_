@@ -147,3 +147,56 @@ def test_m3_1_policy_ingest_scanned_pdf_stores_section_heading_and_search_return
     assert hit["section"] == "2. PPE Helmet Mandate"
     assert hit["section_heading"] == "2. PPE Helmet Mandate"
     assert "2. PPE Helmet Mandate" in hit["citation"]
+
+
+def test_m3_1_policy_ingest_sets_admin_name(tmp_path, monkeypatch):
+    from app.models.knowledge_compliance import Policy
+    from app.models.users_sites import Company
+
+    pdf_path = tmp_path / "Admin_Policy.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "1. Site PPE Rule\nHelmets and vests are mandatory.")
+    doc.save(str(pdf_path))
+    doc.close()
+
+    class _DummyEmbed:
+        def encode(self, texts, **kwargs):
+            return [[0.03] * 384 for _ in texts]
+
+    monkeypatch.setattr("app.services.policy_ingestion_service.get_embedding_model", lambda: _DummyEmbed())
+    monkeypatch.setattr("genai.embeddings.embedding_services.generate_embeddings", lambda model, chunks: [[0.03] * 384 for _ in chunks])
+    monkeypatch.setattr("genai.embeddings.embedding_services.build_embedding_records", lambda chunks, vecs: [{"embedding": v} for v in vecs])
+
+    class _FakeUpload:
+        def __init__(self, p: Path):
+            self.filename = p.name
+            self.file = io.BytesIO(p.read_bytes())
+
+    with SessionLocal() as db:
+        suffix = uuid.uuid4().hex[:6]
+        comp = Company(id=uuid.uuid4(), name=f"KS Test {suffix}", code=f"KST{suffix}".upper())
+        admin = User(
+            id=uuid.uuid4(),
+            name="Kashish Sharma",
+            email=f"kashish_{suffix}@sitesense.io",
+            role="admin",
+            company_id=comp.id,
+            password_hash=hash_password("x"),
+        )
+        db.add_all([comp, admin])
+        db.commit()
+
+        res = PolicyIngestionService.ingest(
+            db=db,
+            company_id=comp.id,
+            current_user=admin,
+            upload=_FakeUpload(pdf_path),
+            title="KS Safety Policy",
+            version="1.0",
+        )
+        assert res["admin_name"] == "Kashish Sharma"
+        pol = db.query(Policy).filter(Policy.id == uuid.UUID(res["policy_id"])).first()
+        assert pol is not None
+        assert pol.admin_name == "Kashish Sharma"
+

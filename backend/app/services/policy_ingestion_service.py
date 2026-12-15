@@ -173,6 +173,12 @@ class PolicyIngestionService:
             except Exception:
                 pass
 
+            uploader_name = (
+                (getattr(current_user, "name", None) or "").strip()
+                or f"{getattr(current_user, 'first_name', '') or ''} {getattr(current_user, 'last_name', '') or ''}".strip()
+                or getattr(current_user, "email", None)
+            ) if current_user is not None else None
+
             policy = Policy(
                 id=policy_id,
                 company_id=company_id,
@@ -183,6 +189,7 @@ class PolicyIngestionService:
                 file_path=relative_path,
                 description=description,
                 status="active",
+                admin_name=uploader_name,
             )
 
             db.add(policy)
@@ -238,6 +245,7 @@ class PolicyIngestionService:
             return {
                 "policy_id": str(policy_id),
                 "company_id": str(company_id),
+                "admin_name": uploader_name,
                 "title": title,
                 "filename": original_name,
                 "pages_extracted": len(pages),

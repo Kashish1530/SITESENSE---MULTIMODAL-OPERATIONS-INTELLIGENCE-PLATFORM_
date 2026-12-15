@@ -246,6 +246,12 @@ TOOL_POLICIES: Dict[str, ToolPolicy] = {
     # policy, and the function never accepts caller identity from arguments.
     "commentary": ToolPolicy(),
     "generate_report": ToolPolicy(allowed_roles=frozenset(REPORT_ROLES)),
+    "generate_detection_report": ToolPolicy(
+        allowed_roles=frozenset(REPORT_ROLES | {"supervisor", "super_admin"})
+    ),
+    "generate_period_report": ToolPolicy(
+        allowed_roles=frozenset(REPORT_ROLES | {"supervisor", "super_admin"})
+    ),
     "raise_ticket": ToolPolicy(allowed_roles=frozenset(TICKET_ROLES)),
     "review_extractions": ToolPolicy(allowed_roles=frozenset(REVIEW_ROLES)),
     "summarize_cross_site": ToolPolicy(allowed_roles=frozenset(DB_ROLES)),

@@ -1,0 +1,530 @@
+"""Feature 4.12: Agent workflow for generating a report per detection."""
+
+from pathlib import Path
+import sys
+import uuid
+
+from fastapi.testclient import TestClient
+from PIL import Image
+from sqlalchemy.orm import Session
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from agentic.core import SiteSenseAgent
+from app.config.settings import get_settings
+from app.core.security import hash_password
+from app.db.session import SessionLocal
+from app.models.computer_vision import Detection
+from app.models.inspections_media import Inspection, Media
+from app.models.knowledge_compliance import Finding, Rule
+from app.models.system import Report
+from app.models.users_sites import Company, Site, User
+
+settings = get_settings()
+BASE = f"{settings.API_V1_PREFIX}"
+PASSWORD = "SiteSense@2026"
+
+
+def _login(client: TestClient, email: str) -> dict:
+    resp = client.post(f"{BASE}/auth/login", json={"email": email, "password": PASSWORD})
+    assert resp.status_code == 200, resp.text
+    return {"Authorization": f"Bearer {resp.json()['token']}"}
+
+
+def _seed_detection_workflow_fixture(tmp_path: Path) -> dict:
+    session: Session = SessionLocal()
+    suffix = uuid.uuid4().hex[:8]
+    pw_hash = hash_password(PASSWORD)
+    try:
+        company = Company(name=f"M412 Corp {suffix}", code=f"M412{suffix[:4].upper()}")
+        other_company = Company(name=f"Other Corp {suffix}", code=f"OTH{suffix[:4].upper()}")
+        session.add_all([company, other_company])
+        session.flush()
+
+        site = Site(
+            name=f"Warehouse North {suffix}",
+            type="warehouse",
+            company_id=company.id,
+            active=True,
+        )
+        other_site = Site(
+            name=f"Other Warehouse {suffix}",
+            type="warehouse",
+            company_id=other_company.id,
+            active=True,
+        )
+        session.add_all([site, other_site])
+        session.flush()
+
+        manager = User(
+            name=f"M412 Manager {suffix}",
+            email=f"m412_mgr_{suffix}@sitesense.test",
+            role="manager",
+            company_id=company.id,
+            site_id=site.id,
+            password_hash=pw_hash,
+        )
+        field_user = User(
+            name=f"M412 Field {suffix}",
+            email=f"m412_fld_{suffix}@sitesense.test",
+            role="field",
+            company_id=company.id,
+            site_id=site.id,
+            password_hash=pw_hash,
+        )
+        other_mgr = User(
+            name=f"Other Manager {suffix}",
+            email=f"m412_oth_{suffix}@sitesense.test",
+            role="manager",
+            company_id=other_company.id,
+            site_id=other_site.id,
+            password_hash=pw_hash,
+        )
+        session.add_all([manager, field_user, other_mgr])
+        session.flush()
+
+        inspection = Inspection(
+            site_id=site.id,
+            user_id=manager.id,
+            status="completed",
+            summary="M4.12 per-detection workflow inspection",
+        )
+        session.add(inspection)
+        session.flush()
+
+        img_file = tmp_path / f"evidence_{suffix}.jpg"
+        Image.new("RGB", (320, 240), color=(40, 90, 150)).save(img_file)
+
+        visual_media = Media(
+            inspection_id=inspection.id,
+            type="image",
+            path=str(img_file),
+            filename=img_file.name,
+            mime_type="image/jpeg",
+        )
+        doc_media = Media(
+            inspection_id=inspection.id,
+            type="doc",
+            path=str(tmp_path / f"permit_{suffix}.pdf"),
+            filename=f"permit_{suffix}.pdf",
+            mime_type="application/pdf",
+        )
+        session.add_all([visual_media, doc_media])
+        session.flush()
+
+        det_helmet = Detection(
+            media_id=visual_media.id,
+            site_id=site.id,
+            class_name="person",
+            bbox=[50.0, 40.0, 180.0, 210.0],
+            confidence=0.91,
+            zone="Loading Bay A",
+            frame_no=0,
+            model_version="yolo11s_best3",
+        )
+        det_pallet = Detection(
+            media_id=visual_media.id,
+            site_id=site.id,
+            class_name="pallet",
+            bbox=[190.0, 110.0, 300.0, 220.0],
+            confidence=0.86,
+            zone="Emergency Walkway",
+            frame_no=0,
+            model_version="yolo11s_best3",
+        )
+        det_ineligible = Detection(
+            media_id=doc_media.id,
+            site_id=site.id,
+            class_name="text_block",
+            bbox=[10.0, 10.0, 50.0, 40.0],
+            confidence=0.77,
+            zone="Document",
+            frame_no=0,
+            model_version="ocr",
+        )
+        session.add_all([det_helmet, det_pallet, det_ineligible])
+        session.flush()
+
+        rule_ppe = Rule(
+            name=f"PPE Helmet Rule {suffix}",
+            description="Workers must wear safety helmets in Loading Bay A.",
+            rule_type="required_object",
+            parameters={"recommendation": "Issue and verify safety helmet before entry."},
+            policy_ref="OSHA 1926.100(a)",
+            severity="critical",
+            is_active=True,
+        )
+        rule_walkway = Rule(
+            name=f"Walkway Clearance Rule {suffix}",
+            description="Keep emergency walkways free of pallets.",
+            rule_type="prohibited_zone",
+            parameters={},
+            policy_ref="WHP-004 Walkway Clearance",
+            severity="high",
+            is_active=True,
+        )
+        session.add_all([rule_ppe, rule_walkway])
+        session.flush()
+
+        finding_ppe = Finding(
+            inspection_id=inspection.id,
+            media_id=visual_media.id,
+            rule_id=rule_ppe.id,
+            status="fail",
+            severity="critical",
+            reasoning="Worker in Loading Bay A observed without helmet.",
+            evidence_ids=[str(det_helmet.id)],
+        )
+        finding_walkway = Finding(
+            inspection_id=inspection.id,
+            media_id=visual_media.id,
+            rule_id=rule_walkway.id,
+            status="fail",
+            severity="high",
+            reasoning="Pallet blocking emergency walkway.",
+            evidence_ids=[str(det_pallet.id)],
+        )
+        session.add_all([finding_ppe, finding_walkway])
+        session.commit()
+
+        return {
+            "company_id": company.id,
+            "site_id": site.id,
+            "inspection_id": inspection.id,
+            "media_id": visual_media.id,
+            "det_helmet_id": det_helmet.id,
+            "det_pallet_id": det_pallet.id,
+            "det_ineligible_id": det_ineligible.id,
+            "manager_id": manager.id,
+            "manager_email": manager.email,
+            "field_email": field_user.email,
+            "other_manager_email": other_mgr.email,
+        }
+    finally:
+        session.close()
+
+
+def _mock_workflow_tools(monkeypatch):
+    from agentic.tools import registry
+
+    def _fake_analyse_media(site_id=None, inspection_id=None, class_name=None, media_id=None):
+        return {
+            "success": True,
+            "found": True,
+            "count": 1,
+            "detections": [{"site_id": site_id, "inspection_id": inspection_id, "class_name": class_name}],
+        }
+
+    def _fake_search_policies(query, clause_id=None, policy_type=None):
+        return {
+            "found": True,
+            "count": 1,
+            "results": [
+                {
+                    "source_file": "Warehouse_Safety_Handbook.pdf",
+                    "page_number": 4,
+                    "section_heading": "PPE & Walkway Controls",
+                    "summary": "Maintain 1.2m clear walkways and wear approved hardhats in active zones.",
+                }
+            ],
+        }
+
+    monkeypatch.setattr("agentic.tools.analyse_media.analyse_media", _fake_analyse_media)
+    monkeypatch.setattr("agentic.tools.search_policies.search_policies", _fake_search_policies)
+    monkeypatch.setitem(registry._tools, "analyse_media", _fake_analyse_media)
+    monkeypatch.setitem(registry._tools, "search_policies", _fake_search_policies)
+
+
+def test_single_detection_agent_report_persists_links_and_trace(
+    client: TestClient, tmp_path: Path, monkeypatch
+):
+    _mock_workflow_tools(monkeypatch)
+    data = _seed_detection_workflow_fixture(tmp_path)
+    headers = _login(client, data["manager_email"])
+
+    resp = client.post(
+        f"{BASE}/inspections/{data['inspection_id']}/detections/{data['det_helmet_id']}/report",
+        headers=headers,
+        json={"export_pdf": True},
+    )
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+
+    assert body["eligible"] is True
+    assert body["status"] == "generated"
+    assert body["detection_id"] == str(data["det_helmet_id"])
+    assert body["inspection_id"] == str(data["inspection_id"])
+    assert body["site_id"] == str(data["site_id"])
+    assert body["report_id"] is not None
+    assert body["agent_run_id"]
+    assert body["trace_id"]
+    assert "OSHA 1926.100(a)" in (body["policy_reference"] or "")
+    assert "Warehouse_Safety_Handbook.pdf, Page 4" in (body["policy_reference"] or "")
+    assert body["tools_used"] == [
+        "analyse_media",
+        "search_policies",
+        "generate_detection_report",
+    ]
+    assert any("Warehouse_Safety_Handbook.pdf, Page 4" in src for src in body["sources_used"])
+    assert any(str(data["media_id"]) in src for src in body["sources_used"])
+    assert body["evidence"]["media_id"] == str(data["media_id"])
+
+    # Verify DB persistence directly in `reports`
+    sess = SessionLocal()
+    try:
+        rep = sess.query(Report).filter(Report.id == uuid.UUID(body["report_id"])).first()
+        assert rep is not None
+        assert rep.detection_id == data["det_helmet_id"]
+        assert rep.inspection_id == data["inspection_id"]
+        assert rep.site_id == data["site_id"]
+        assert "OSHA 1926.100(a)" in (rep.policy_reference or "")
+        assert isinstance(rep.evidence, dict) and rep.evidence["media_id"] == str(data["media_id"])
+        assert isinstance(rep.agent_run_trace, dict)
+        assert rep.agent_run_trace["tools_used"] == [
+            "analyse_media",
+            "search_policies",
+            "generate_detection_report",
+        ]
+        assert Path(rep.file_path).is_file()
+    finally:
+        sess.close()
+
+    # Verify GET endpoint reflects the stored agent report record
+    get_resp = client.get(
+        f"{BASE}/inspections/{data['inspection_id']}/detections/{data['det_helmet_id']}/report",
+        headers=headers,
+    )
+    assert get_resp.status_code == 200, get_resp.text
+    get_body = get_resp.json()
+    assert get_body["report_id"] == body["report_id"]
+    assert get_body["site_id"] == str(data["site_id"])
+    assert get_body["agent_run_id"] == body["agent_run_id"]
+    assert get_body["tools_used"] == body["tools_used"]
+
+
+def test_batch_inspection_triggers_one_agent_run_per_eligible_detection(
+    client: TestClient, tmp_path: Path, monkeypatch
+):
+    _mock_workflow_tools(monkeypatch)
+    data = _seed_detection_workflow_fixture(tmp_path)
+    headers = _login(client, data["manager_email"])
+
+    resp = client.post(
+        f"{BASE}/inspections/{data['inspection_id']}/detections/reports/generate",
+        headers=headers,
+        json={"export_pdf": True},
+    )
+    assert resp.status_code == 201, resp.text
+    batch = resp.json()
+
+    assert batch["total_detections"] == 3
+    assert batch["eligible_count"] == 2
+    assert batch["generated_count"] == 2
+    assert batch["skipped_count"] == 1
+    assert batch["failed_count"] == 0
+
+    generated = [item for item in batch["items"] if item["status"] == "generated"]
+    skipped = [item for item in batch["items"] if item["status"] == "skipped_ineligible"]
+    assert len(generated) == 2
+    assert len(skipped) == 1
+    assert skipped[0]["detection_id"] == str(data["det_ineligible_id"])
+
+    # Each eligible detection received its own unique report_id and agent_run_id
+    assert len({item["report_id"] for item in generated}) == 2
+    assert len({item["agent_run_id"] for item in generated}) == 2
+    assert all(item["trace_id"] for item in generated)
+    assert {item["detection_id"] for item in generated} == {
+        str(data["det_helmet_id"]),
+        str(data["det_pallet_id"]),
+    }
+
+    sess = SessionLocal()
+    try:
+        rows = (
+            sess.query(Report)
+            .filter(Report.inspection_id == data["inspection_id"], Report.detection_id.isnot(None))
+            .all()
+        )
+        assert len(rows) == 2
+        assert {r.detection_id for r in rows} == {data["det_helmet_id"], data["det_pallet_id"]}
+        assert all(r.site_id == data["site_id"] for r in rows)
+    finally:
+        sess.close()
+
+
+def test_detection_report_workflow_enforces_rbac_and_agent_entrypoint(
+    client: TestClient, tmp_path: Path, monkeypatch
+):
+    _mock_workflow_tools(monkeypatch)
+    data = _seed_detection_workflow_fixture(tmp_path)
+
+    field_headers = _login(client, data["field_email"])
+    forbidden_field = client.post(
+        f"{BASE}/inspections/{data['inspection_id']}/detections/{data['det_helmet_id']}/report",
+        headers=field_headers,
+        json={"export_pdf": False},
+    )
+    assert forbidden_field.status_code == 403
+
+    other_headers = _login(client, data["other_manager_email"])
+    forbidden_cross_tenant = client.post(
+        f"{BASE}/inspections/{data['inspection_id']}/detections/{data['det_helmet_id']}/report",
+        headers=other_headers,
+        json={"export_pdf": False},
+    )
+    assert forbidden_cross_tenant.status_code == 403
+
+    # Direct SiteSenseAgent workflow invocation
+    agent = SiteSenseAgent()
+    res = agent.run_detection_report_workflow(
+        data["det_pallet_id"],
+        user_id=str(data["manager_id"]),
+        user_role="manager",
+        company_id=str(data["company_id"]),
+        site_ids=[str(data["site_id"])],
+        export_pdf=False,
+        log_run=False,
+    )
+    assert res["success"] is True
+    assert res["detection_id"] == str(data["det_pallet_id"])
+    assert res["inspection_id"] == str(data["inspection_id"])
+    assert res["site_id"] == str(data["site_id"])
+    assert "WHP-004 Walkway Clearance" in res["policy_reference"]
+    assert res["tools_used"] == ["analyse_media", "search_policies", "generate_detection_report"]
+
+
+def test_agent_generate_period_report_supports_specific_date_week_and_month(
+    tmp_path: Path, monkeypatch
+):
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    import json
+    from agentic.router import route_query
+    from agentic.security import ToolContext, reset_tool_context, set_tool_context
+    from agentic.tools.generate_report import generate_period_report, resolve_report_date_range
+
+    # 1. Router fast-path handles date/week/month report prompts without LLM
+    assert route_query("Generate report for December 2026")["route"] == "hybrid"
+    assert route_query("Give me the weekly report for last week")["route"] == "hybrid"
+
+    # 2. Seed inspections across two dates & two months
+    data = _seed_detection_workflow_fixture(tmp_path)
+    sess = SessionLocal()
+    try:
+        dec_dt = datetime(2026, 12, 10, 10, 0, tzinfo=timezone.utc)
+        nov_dt = datetime(2026, 11, 15, 10, 0, tzinfo=timezone.utc)
+
+        insp_dec = Inspection(
+            site_id=data["site_id"],
+            user_id=data["manager_id"],
+            status="completed",
+            summary="Dec 10 inspection",
+            created_at=dec_dt,
+        )
+        insp_nov = Inspection(
+            site_id=data["site_id"],
+            user_id=data["manager_id"],
+            status="completed",
+            summary="Nov 15 inspection",
+            created_at=nov_dt,
+        )
+        sess.add_all([insp_dec, insp_nov])
+        sess.commit()
+    finally:
+        sess.close()
+
+    # Date parser checks
+    w_day = resolve_report_date_range(date="2026-12-10")
+    assert w_day["period_code"] == "2026-12-10"
+    w_month = resolve_report_date_range(period="November 2026")
+    assert w_month["period_code"] == "2026-11"
+    w_week = resolve_report_date_range(period="last week", now_utc=datetime(2026, 12, 15, tzinfo=timezone.utc))
+    assert w_week["period_code"] == "last_week"
+
+    # 3. Direct tool check for a specific date & specific month
+    ctx = ToolContext.create(
+        str(data["manager_id"]),
+        "admin",
+        site_ids=[str(data["site_id"])],
+        company_id=str(data["company_id"]),
+    )
+    tok = set_tool_context(ctx)
+    try:
+        dec_res = generate_period_report(date="2026-12-10", export_pdf=True)
+        assert dec_res["success"] is True
+        assert dec_res["period"] == "2026-12-10"
+        assert dec_res["metrics"]["inspections"] == 1
+        assert Path(dec_res["pdf_path"]).is_file()
+
+        nov_res = generate_period_report(period="November 2026", export_pdf=False)
+        assert nov_res["success"] is True
+        assert nov_res["period"] == "2026-11"
+        assert nov_res["metrics"]["inspections"] == 1
+    finally:
+        reset_tool_context(tok)
+
+    # 4. Field role denied
+    field_ctx = ToolContext.create(
+        str(uuid.uuid4()),
+        "field",
+        site_ids=[str(data["site_id"])],
+        company_id=str(data["company_id"]),
+    )
+    tok_f = set_tool_context(field_ctx)
+    try:
+        denied = generate_period_report(period="last week", export_pdf=False)
+        assert denied["success"] is False
+        assert denied["authorization_denied"] is True
+    finally:
+        reset_tool_context(tok_f)
+
+    # 5. Conversational SiteSenseAgent calls generate_period_report for admin request
+    monkeypatch.setattr("agentic.core.has_indexed_knowledge_pdfs", lambda: False)
+    monkeypatch.setattr("agentic.core.log_agent_run_to_neon", lambda *a, **kw: None)
+
+    class _PeriodReportAgentLLM:
+        def __init__(self):
+            self.step = 0
+
+        @property
+        def chat(self):
+            outer = self
+
+            class _Completions:
+                @staticmethod
+                def create(**kwargs):
+                    outer.step += 1
+                    if outer.step == 1:
+                        tc = SimpleNamespace(
+                            id="call_period_1",
+                            function=SimpleNamespace(
+                                name="generate_period_report",
+                                arguments=json.dumps({"period": "December 2026", "export_pdf": True}),
+                            ),
+                        )
+                        return SimpleNamespace(
+                            choices=[SimpleNamespace(message=SimpleNamespace(content="", tool_calls=[tc]))],
+                            usage=SimpleNamespace(total_tokens=45),
+                        )
+                    return SimpleNamespace(
+                        choices=[SimpleNamespace(message=SimpleNamespace(content="Generated the December 2026 compliance report PDF.", tool_calls=None))],
+                        usage=SimpleNamespace(total_tokens=40),
+                    )
+
+            return SimpleNamespace(completions=_Completions)
+
+    agent = SiteSenseAgent(llm_client=_PeriodReportAgentLLM())
+    out = agent.run(
+        "Generate a compliance report for December 2026",
+        session_id="test_period_agent",
+        user_id=str(data["manager_id"]),
+        user_role="admin",
+        company_id=str(data["company_id"]),
+        site_ids=[str(data["site_id"])],
+        use_cache=False,
+        log_run=False,
+    )
+    assert any(t["tool"] == "generate_period_report" for t in out["tools_called"])
+    assert "December 2026" in out["answer"]

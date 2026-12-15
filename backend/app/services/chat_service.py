@@ -2732,9 +2732,12 @@ class ChatService:
 
         db.flush()
 
+        from app.config.settings import get_settings as _get_chat_settings
         from app.services.chat_summary_service import ChatSummaryService
 
-        # Sync current session summary via TOON (including detection summaries) & 5-session batches into chat_analysis
+        inline_llm_summary = bool(getattr(_get_chat_settings(), "TOON_PER_TURN_LLM_SUMMARY", False))
+
+        # Sync current session summary via TOON (extractive <1ms per turn unless TOON_PER_TURN_LLM_SUMMARY=True)
         if db_session and (prior_count >= 1 or bool(chat_media_to_link)):
             try:
                 from agentic.toon import summarize_session_with_toon
@@ -2758,13 +2761,14 @@ class ChatService:
                             turn_dicts,
                             session_title=db_session.title,
                             prior_session_summary=db_session.summary,
+                            use_llm=inline_llm_summary,
                         )
                         if toon_res.get("summary"):
                             db_session.summary = str(toon_res["summary"])
             except Exception:
                 pass
 
-        ChatSummaryService.sync_user_chat_analysis_batches(db, user.id)
+        ChatSummaryService.sync_user_chat_analysis_batches(db, user.id, use_llm=inline_llm_summary)
 
         if agent_job is not None:
             from app.services.job_service import JobService

@@ -58,6 +58,9 @@ class SiteService:
             else:
                 query = query.filter(Site.user_id == current_user.id)
         elif user_role == "manager":
+            accessible_ids = get_accessible_site_ids(db, current_user)
+            if accessible_ids is not None:
+                query = query.filter(Site.id.in_(accessible_ids) if accessible_ids else False)
             if company_id is not None:
                 query = query.filter(Site.company_id == company_id)
             else:

@@ -640,6 +640,15 @@ class ConversationMemory:
                 except Exception:
                     pass
 
+    @staticmethod
+    def _use_per_turn_llm_summary() -> bool:
+        try:
+            from app.config.settings import get_settings
+
+            return bool(getattr(get_settings(), "TOON_PER_TURN_LLM_SUMMARY", False))
+        except Exception:
+            return False
+
     def get_previous_session_summary(
         self, user_id: Optional[str], current_session_id: Optional[str]
     ) -> Optional[Dict[str, str]]:
@@ -712,7 +721,9 @@ class ConversationMemory:
                 prev_turns = [dict(r) for r in (cur.fetchall() or [])]
                 if prev_turns:
                     toon_res = summarize_session_with_toon(
-                        prev_turns, session_title=prev_row.get("title")
+                        prev_turns,
+                        session_title=prev_row.get("title"),
+                        use_llm=self._use_per_turn_llm_summary(),
                     )
                     summary_txt = str(toon_res.get("summary") or "").strip()
 
@@ -829,7 +840,10 @@ class ConversationMemory:
         else:
             turns = self._history_to_turns(history)
             if turns:
-                toon_res = summarize_session_with_toon(turns)
+                toon_res = summarize_session_with_toon(
+                    turns,
+                    use_llm=self._use_per_turn_llm_summary(),
+                )
                 toon_summary_text = str(toon_res.get("summary") or "").strip() or None
                 toon_payload = str(toon_res.get("toon") or "").strip()
                 if toon_summary_text:

@@ -735,3 +735,897 @@ def summarize_cross_site(limit_inspections: int = 20) -> Dict[str, Any]:
         site_ids=site_ids,
         company_id=company_id,
     )
+
+
+def evaluate_detection_eligibility(
+    detection: Any,
+    media: Any,
+    finding: Any = None,
+    *,
+    min_confidence: float = 0.0,
+    only_violations: bool = False,
+) -> Dict[str, Any]:
+    """Determine whether a detection is eligible for per-detection agent report generation."""
+    if detection is None:
+        return {"eligible": False, "reason": "Detection record not found."}
+    if media is None:
+        return {"eligible": False, "reason": "No source media linked to detection."}
+
+    mtype = str(getattr(media, "type", None) or getattr(media, "media_type", None) or "").lower()
+    has_visual = mtype in ("image", "photo", "video") and bool(
+        getattr(media, "path", None) or getattr(media, "annotated_path", None)
+    )
+    if not has_visual:
+        return {
+            "eligible": False,
+            "reason": f"Detection media type '{mtype or 'unknown'}' has no renderable visual evidence.",
+        }
+
+    conf = float(getattr(detection, "confidence", 0.0) or 0.0)
+    if conf < float(min_confidence or 0.0):
+        return {
+            "eligible": False,
+            "reason": f"Detection confidence {conf:.2f} is below minimum threshold {min_confidence:.2f}.",
+        }
+
+    if only_violations:
+        f_status = str(getattr(finding, "status", "") or "").lower() if finding is not None else ""
+        if f_status not in ("fail", "review"):
+            return {
+                "eligible": False,
+                "reason": "Detection is not linked to a fail/review compliance finding.",
+            }
+
+    return {"eligible": True, "reason": None}
+
+
+def export_detection_report_to_pdf(report_data: Dict[str, Any], output_path: Path) -> str:
+    """Render a per-detection agent report with embedded visual evidence and policy context to PDF."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+
+    c_primary = (0.05, 0.2, 0.45)
+    c_dark = (0.1, 0.1, 0.15)
+    c_gray = (0.4, 0.45, 0.5)
+    y = 50
+
+    def _ensure_space(needed: int = 36) -> None:
+        nonlocal page, y
+        if y + needed > 785:
+            page = doc.new_page(width=595, height=842)
+            y = 50
+
+    def _draw_wrapped(
+        x: float,
+        text_val: str,
+        fontsize: float = 8.5,
+        color=c_dark,
+        width_chars: int = 92,
+        step: float = 12,
+    ) -> None:
+        nonlocal y
+        for raw_line in str(text_val or "").splitlines() or [""]:
+            for wrapped in textwrap.wrap(raw_line, width=width_chars) or [""]:
+                _ensure_space(int(step) + 4)
+                page.insert_text(fitz.Point(x, y), wrapped, fontsize=fontsize, fontname="helv", color=color)
+                y += step
+
+    def _section_header(title: str) -> None:
+        nonlocal y
+        _ensure_space(34)
+        y += 8
+        page.draw_rect(fitz.Rect(50, y - 12, 545, y + 6), fill=(0.94, 0.96, 0.99), color=None)
+        page.insert_text(fitz.Point(56, y), title, fontsize=10, fontname="helv", color=c_primary)
+        y += 16
+
+    # Header banner
+    page.draw_rect(fitz.Rect(0, 0, 595, 76), fill=c_primary)
+    page.insert_text(fitz.Point(50, 32), "SiteSense Per-Detection Compliance Report", fontsize=16, fontname="helv", color=(1, 1, 1))
+    page.insert_text(
+        fitz.Point(50, 52),
+        f"Report Code: {report_data.get('report_code', 'DET-REPORT')}  |  Detection: {str(report_data.get('detection_id', ''))[:8]}  |  Site: {report_data.get('site_name', 'Site')}",
+        fontsize=9,
+        fontname="helv",
+        color=(0.86, 0.91, 0.98),
+    )
+    y = 96
+
+    _draw_wrapped(50, f"Detection ID: {report_data.get('detection_id')}", fontsize=8.5, color=c_dark)
+    _draw_wrapped(50, f"Inspection ID: {report_data.get('inspection_id')}  |  Site ID: {report_data.get('site_id')}", fontsize=8.5, color=c_dark)
+    _draw_wrapped(50, f"Detected Class: {report_data.get('class_name')} ({float(report_data.get('confidence') or 0.0) * 100:.1f}% confidence)  |  Zone: {report_data.get('zone') or 'General Site Area'}", fontsize=8.5, color=c_dark)
+    _draw_wrapped(50, f"Policy Reference: {report_data.get('policy_reference') or 'Site Safety Standard'}", fontsize=8.5, color=c_primary)
+
+    _section_header("1. DETECTION OBSERVATION & SUMMARY")
+    _draw_wrapped(55, str(report_data.get("observation") or ""), fontsize=9)
+    if report_data.get("summary"):
+        _draw_wrapped(55, str(report_data["summary"]), fontsize=8.5, color=c_gray)
+
+    _section_header("2. POLICY CONTEXT & COMPLIANCE DETERMINATION")
+    _draw_wrapped(55, f"Governing Policy Reference: {report_data.get('policy_reference') or 'Not specified'}", fontsize=8.5)
+    if report_data.get("compliance_status"):
+        _draw_wrapped(
+            55,
+            f"Finding Status: {str(report_data.get('compliance_status')).upper()}  |  Severity: {report_data.get('severity') or 'N/A'}  |  Rule: {report_data.get('rule_name') or 'Compliance Rule'}",
+            fontsize=8.5,
+        )
+    if report_data.get("policy_context"):
+        _draw_wrapped(55, str(report_data["policy_context"]), fontsize=8.5, color=c_gray)
+
+    _section_header("3. RECOMMENDED CORRECTIVE ACTION")
+    _draw_wrapped(55, str(report_data.get("recommendation") or "Review detection evidence and confirm site controls."), fontsize=8.5)
+
+    _section_header("4. VISUAL EVIDENCE")
+    ev = report_data.get("evidence") or {}
+    img_bytes = _resolve_evidence_image_bytes(ev) if isinstance(ev, dict) else None
+    if img_bytes:
+        _ensure_space(215)
+        box_top = y
+        page.draw_rect(fitz.Rect(50, box_top, 545, box_top + 195), fill=(0.985, 0.99, 0.995), color=(0.82, 0.85, 0.9), width=0.7)
+        page.insert_text(
+            fitz.Point(60, box_top + 16),
+            f"Media ID: {str(ev.get('media_id') or '')[:8]}  |  File: {ev.get('filename') or 'evidence.jpg'}  |  BBox: {ev.get('bbox') or []}"[:92],
+            fontsize=8,
+            fontname="helv",
+            color=c_primary,
+        )
+        page.insert_image(fitz.Rect(60, box_top + 24, 535, box_top + 188), stream=img_bytes, keep_proportion=True)
+        y = box_top + 206
+    else:
+        _draw_wrapped(
+            55,
+            f"Media ID: {ev.get('media_id')} | File: {ev.get('filename') or ev.get('media_path')} | BBox: {ev.get('bbox') or []}",
+            fontsize=8.5,
+            color=c_gray,
+        )
+
+    sources = report_data.get("sources_used") or []
+    if sources:
+        _section_header("5. AGENT TOOLS & SOURCES USED")
+        tools_txt = ", ".join(report_data.get("tools_used") or ["analyse_media", "search_policies", "generate_detection_report"])
+        _draw_wrapped(55, f"Tools Executed: {tools_txt}", fontsize=8.5)
+        for src in sources[:8]:
+            _draw_wrapped(60, f"- {src}", fontsize=8, color=c_gray)
+
+    doc.save(str(output_path))
+    doc.close()
+    return str(output_path)
+
+
+def generate_detection_report_impl(
+    detection_id: str,
+    *,
+    policy_reference: Optional[str] = None,
+    policy_context: Optional[str] = None,
+    sources_used: Optional[List[str]] = None,
+    tools_used: Optional[List[str]] = None,
+    evidence_context: Optional[Dict[str, Any]] = None,
+    export_pdf: bool = True,
+    min_confidence: float = 0.0,
+    only_violations: bool = False,
+    agent_run_id: Optional[str] = None,
+    trace_id: Optional[str] = None,
+    db: Any = None,
+) -> Dict[str, Any]:
+    """Core DB-grounded per-detection report generation & persistence (Feature 4.12)."""
+    ctx = get_tool_context()
+    denial = authorization_error("generate_detection_report", ctx)
+    if denial:
+        return denial
+
+    try:
+        det_uuid = uuid.UUID(str(detection_id).strip())
+    except (ValueError, TypeError):
+        return {"success": False, "eligible": False, "error": f"Invalid detection_id '{detection_id}'."}
+
+    from app.db.session import SessionLocal
+    from app.models.computer_vision import Detection
+    from app.models.inspections_media import Inspection, Media
+    from app.models.system import Report
+    from app.models.users_sites import Site
+    from app.services.detection_report_service import DetectionReportService
+
+    owns_session = db is None
+    sess = db if db is not None else SessionLocal()
+    try:
+        with trace_span("tool", "tool.generate_detection_report", {"detection_id": str(det_uuid)}) as det_span:
+            row = (
+                sess.query(Detection, Media, Inspection, Site)
+                .join(Media, Media.id == Detection.media_id)
+                .join(Inspection, Inspection.id == Media.inspection_id)
+                .join(Site, Site.id == Inspection.site_id)
+                .filter(Detection.id == det_uuid)
+                .first()
+            )
+            if not row:
+                return {"success": False, "eligible": False, "error": f"Detection '{detection_id}' not found."}
+
+            detection, media, inspection, site = row
+            if (
+                ctx
+                and ctx.company_id
+                and not ctx.is_super_admin
+                and str(site.company_id or "").strip() != str(ctx.company_id).strip()
+            ):
+                return {
+                    "success": False,
+                    "authorization_denied": True,
+                    "error": "Access denied: detection belongs to a company outside your authorized scope.",
+                }
+            if ctx and not ctx.can_access_site(site.id, site_company_id=site.company_id):
+                return {
+                    "success": False,
+                    "authorization_denied": True,
+                    "error": "Access denied: detection belongs to a site outside your authorized scope.",
+                }
+
+            finding, rule = DetectionReportService._resolve_finding(sess, inspection.id, detection)
+            elig = evaluate_detection_eligibility(
+                detection,
+                media,
+                finding=finding,
+                min_confidence=min_confidence,
+                only_violations=only_violations,
+            )
+            if not elig["eligible"]:
+                return {
+                    "success": False,
+                    "eligible": False,
+                    "detection_id": str(detection.id),
+                    "inspection_id": str(inspection.id),
+                    "site_id": str(site.id),
+                    "error": elig["reason"],
+                }
+
+            observation = DetectionReportService._build_observation(detection)
+            recommendation, rec_source = DetectionReportService._build_recommendation(finding, rule)
+
+            rule_policy_ref = getattr(rule, "policy_ref", None) if rule is not None else None
+            resolved_policy_ref = (
+                str(policy_reference or "").strip()
+                or str(rule_policy_ref or "").strip()
+                or f"Site Safety Policy ({str(detection.class_name or 'object').replace('_', ' ').title()})"
+            )
+
+            extra_ev = dict(evidence_context) if isinstance(evidence_context, dict) else {}
+            evidence_payload: Dict[str, Any] = {
+                "detection_id": str(detection.id),
+                "media_id": str(media.id),
+                "media_type": media.type,
+                "filename": media.filename or Path(str(media.annotated_path or media.path or "evidence.jpg")).name,
+                "media_path": media.path,
+                "annotated_path": media.annotated_path,
+                "is_annotated": bool(media.annotated_path),
+                "bbox": list(detection.bbox or []),
+                "zone": detection.zone or "General Site Area",
+                "confidence": round(float(detection.confidence or 0.0), 4),
+                "frame_no": detection.frame_no,
+                "timestamp_seconds": detection.timestamp_seconds,
+                "track_id": detection.track_id,
+            }
+            for k, v in extra_ev.items():
+                if k not in evidence_payload and v is not None:
+                    evidence_payload[k] = v
+
+            resolved_tools = list(
+                dict.fromkeys(
+                    tools_used or ["analyse_media", "search_policies", "generate_detection_report"]
+                )
+            )
+            resolved_sources = list(
+                dict.fromkeys(
+                    [s for s in (sources_used or []) if s]
+                    + [f"media:{media.id} ({evidence_payload['filename']})"]
+                    + ([f"policy:{resolved_policy_ref}"] if resolved_policy_ref else [])
+                )
+            )
+
+            report_uuid = uuid.uuid4()
+            report_code = f"DET-{str(detection.id)[:8].upper()}"
+            summary_bits = [
+                f"Agent detection report {report_code} for {detection.class_name} ({float(detection.confidence or 0.0) * 100:.1f}%) at {site.name}",
+                f"zone={detection.zone or 'General Site Area'}",
+                f"policy_ref={resolved_policy_ref}",
+            ]
+            if finding is not None:
+                summary_bits.append(f"finding={finding.status} ({finding.severity})")
+            summary_text = " | ".join(summary_bits) + "."
+
+            pdf_path_str: Optional[str] = None
+            download_url: Optional[str] = None
+            file_path_val = f"storage/reports/{report_code}-{str(report_uuid)[:8]}.json"
+            if export_pdf:
+                pdf_filename = f"{report_code}-{str(report_uuid)[:8]}.pdf"
+                pdf_path = REPORT_OUTPUT_DIR / pdf_filename
+                pdf_path_str = str(pdf_path)
+                file_path_val = pdf_path_str
+                download_url = f"/api/v1/reports/files/{pdf_filename}"
+
+            report_doc_payload: Dict[str, Any] = {
+                "report_id": str(report_uuid),
+                "report_code": report_code,
+                "detection_id": str(detection.id),
+                "inspection_id": str(inspection.id),
+                "site_id": str(site.id),
+                "site_name": site.name,
+                "class_name": detection.class_name,
+                "confidence": detection.confidence,
+                "zone": detection.zone,
+                "observation": observation,
+                "compliance_status": finding.status if finding is not None else None,
+                "severity": finding.severity if finding is not None else None,
+                "rule_name": rule.name if rule is not None else None,
+                "policy_reference": resolved_policy_ref,
+                "policy_context": policy_context or (finding.reasoning if finding is not None else None),
+                "recommendation": recommendation,
+                "recommendation_source": rec_source,
+                "summary": summary_text,
+                "evidence": evidence_payload,
+                "tools_used": resolved_tools,
+                "sources_used": resolved_sources,
+            }
+            if export_pdf and pdf_path_str:
+                export_detection_report_to_pdf(report_doc_payload, Path(pdf_path_str))
+
+            generated_by_uuid = None
+            if ctx and ctx.user_id:
+                try:
+                    generated_by_uuid = uuid.UUID(str(ctx.user_id))
+                except (ValueError, TypeError):
+                    generated_by_uuid = None
+
+            trace_record = {
+                "agent_run_id": agent_run_id,
+                "trace_id": trace_id,
+                "tools_used": resolved_tools,
+                "sources_used": resolved_sources,
+                "observation": observation,
+                "recommendation": recommendation,
+                "recommendation_source": rec_source,
+                "policy_context": policy_context or "",
+                "finding_id": str(finding.id) if finding is not None else None,
+                "finding_status": finding.status if finding is not None else None,
+                "download_url": download_url,
+            }
+
+            report_row = Report(
+                id=report_uuid,
+                detection_id=detection.id,
+                inspection_id=inspection.id,
+                site_id=site.id,
+                generated_by=generated_by_uuid,
+                format="detection_pdf" if export_pdf else "json",
+                file_path=file_path_val,
+                status="completed",
+                summary=summary_text,
+                policy_reference=resolved_policy_ref,
+                evidence=evidence_payload,
+                agent_run_trace=trace_record,
+            )
+            sess.add(report_row)
+            sess.commit()
+            sess.refresh(report_row)
+
+            if det_span is not None:
+                det_span.set_attribute("report_id", str(report_row.id))
+                det_span.set_attribute("site_id", str(site.id))
+                det_span.set_attribute("policy_reference", resolved_policy_ref)
+
+            return {
+                "success": True,
+                "eligible": True,
+                "report_id": str(report_row.id),
+                "report_code": report_code,
+                "detection_id": str(detection.id),
+                "inspection_id": str(inspection.id),
+                "site_id": str(site.id),
+                "media_id": str(media.id),
+                "policy_reference": resolved_policy_ref,
+                "evidence": evidence_payload,
+                "sources_used": resolved_sources,
+                "tools_used": resolved_tools,
+                "download_url": download_url,
+                "pdf_path": pdf_path_str,
+                "summary": summary_text,
+                "observation": observation,
+                "recommendation": recommendation,
+                "agent_run_trace": trace_record,
+            }
+    except Exception as exc:
+        try:
+            sess.rollback()
+        except Exception:
+            pass
+        return {"success": False, "eligible": False, "error": str(exc)}
+    finally:
+        if owns_session:
+            try:
+                sess.close()
+            except Exception:
+                pass
+
+
+@registry.register(
+    name="generate_detection_report",
+    description="Generate and persist a detection-level compliance report linked to detection_id, inspection_id, site_id, visual evidence, and governing policy reference (Feature 4.12).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "detection_id": {
+                "type": "string",
+                "description": "UUID of the eligible detection to generate a stored report for."
+            },
+            "policy_reference": {
+                "type": "string",
+                "description": "Resolved governing policy reference or clause citation (e.g. 'OSHA 1926.100(a) | PPE_Policy.pdf p.2')."
+            },
+            "policy_context": {
+                "type": "string",
+                "description": "Supporting policy passage or compliance guidance retrieved via search_policies."
+            },
+            "sources_used": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "List of policy document citations and media evidence sources used."
+            },
+            "export_pdf": {
+                "type": "boolean",
+                "description": "Whether to render and save a PDF report file (default True)."
+            }
+        },
+        "required": ["detection_id"]
+    },
+)
+def generate_detection_report(
+    detection_id: str,
+    policy_reference: Optional[str] = None,
+    policy_context: Optional[str] = None,
+    sources_used: Optional[List[str]] = None,
+    export_pdf: bool = True,
+) -> Dict[str, Any]:
+    """Generate and persist a compliance report for one eligible detection."""
+    return generate_detection_report_impl(
+        detection_id=detection_id,
+        policy_reference=policy_reference,
+        policy_context=policy_context,
+        sources_used=sources_used,
+        export_pdf=export_pdf,
+    )
+
+
+def resolve_report_date_range(
+    *,
+    period: Optional[str] = None,
+    date: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    now_utc: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Parse a natural or explicit date, week, month, or rolling period into UTC bounds."""
+    import calendar
+    from datetime import date as DateOnly, datetime, time as TimeOnly, timedelta, timezone
+
+    ref_now = now_utc or datetime.now(timezone.utc)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=timezone.utc)
+    today = ref_now.date()
+
+    def _bounds(d1: DateOnly, d2: DateOnly, code: str, label: str) -> Dict[str, Any]:
+        s_dt = datetime.combine(d1, TimeOnly.min, tzinfo=timezone.utc)
+        e_dt = datetime.combine(d2, TimeOnly.max, tzinfo=timezone.utc)
+        date_range = (
+            d1.strftime("%d %b %Y")
+            if d1 == d2
+            else f"{d1.strftime('%d %b %Y')} - {d2.strftime('%d %b %Y')}"
+        )
+        return {
+            "start_dt": s_dt,
+            "end_dt": e_dt,
+            "period_code": str(code)[:20],
+            "period_label": label,
+            "date_range_label": date_range,
+        }
+
+    def _parse_single_date(raw_str: str) -> Optional[DateOnly]:
+        s = " ".join(str(raw_str or "").strip().split())
+        if not s:
+            return None
+        low = s.lower()
+        if low == "today":
+            return today
+        if low == "yesterday":
+            return today - timedelta(days=1)
+        for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d", "%d %b %Y", "%d %B %Y", "%b %d %Y", "%B %d %Y", "%b %d, %Y", "%B %d, %Y"):
+            try:
+                return datetime.strptime(s, fmt).date()
+            except ValueError:
+                continue
+        return None
+
+    if start_date and end_date:
+        d1 = _parse_single_date(start_date)
+        d2 = _parse_single_date(end_date)
+        if d1 is not None and d2 is not None:
+            if d2 < d1:
+                d1, d2 = d2, d1
+            return _bounds(d1, d2, f"{d1.strftime('%Y%m%d')}_{d2.strftime('%Y%m%d')}", f"Custom Range ({d1.isoformat()} to {d2.isoformat()})")
+
+    raw_expr = " ".join(str(date or period or start_date or "7d").strip().split())
+    low = raw_expr.lower()
+
+    # Exact calendar date
+    single_d = _parse_single_date(raw_expr)
+    if single_d is not None:
+        return _bounds(single_d, single_d, single_d.isoformat(), f"Daily Report ({single_d.strftime('%d %b %Y')})")
+
+    # Rolling presets matching PERIOD_WINDOW_MAP
+    rolling_days = {
+        "1d": 1, "1 day": 1, "1_day": 1, "daily": 1, "last 24 hours": 1,
+        "7d": 7, "1w": 7, "1 week": 7, "1_week": 7, "week": 7, "weekly": 7,
+        "15d": 15, "15 days": 15, "15_days": 15,
+        "30d": 30, "1m": 30, "1 month": 30, "1_month": 30, "monthly": 30,
+        "90d": 90, "3m": 90, "3 months": 90, "3_months": 90,
+    }
+    if low in rolling_days:
+        days = rolling_days[low]
+        d1 = today - timedelta(days=days - 1) if days > 1 else today
+        return _bounds(d1, today, f"{days}d", f"Last {days} Day(s)")
+
+    if low in ("this week", "current week"):
+        d1 = today - timedelta(days=today.weekday())
+        return _bounds(d1, today, "this_week", f"This Week ({d1.strftime('%d %b')} - {today.strftime('%d %b %Y')})")
+
+    if low in ("last week", "previous week", "prior week"):
+        this_mon = today - timedelta(days=today.weekday())
+        last_mon = this_mon - timedelta(days=7)
+        last_sun = this_mon - timedelta(days=1)
+        return _bounds(last_mon, last_sun, "last_week", f"Last Week ({last_mon.strftime('%d %b')} - {last_sun.strftime('%d %b %Y')})")
+
+    if low in ("this month", "current month", "month"):
+        d1 = today.replace(day=1)
+        return _bounds(d1, today, today.strftime("%Y-%m"), f"{today.strftime('%B %Y')} (MTD)")
+
+    if low in ("last month", "previous month", "prior month"):
+        first_this = today.replace(day=1)
+        last_prev = first_this - timedelta(days=1)
+        first_prev = last_prev.replace(day=1)
+        return _bounds(first_prev, last_prev, first_prev.strftime("%Y-%m"), first_prev.strftime("%B %Y"))
+
+    # Specific YYYY-MM or Month YYYY (e.g. "2026-12", "December 2026", "Dec 2026", "December")
+    for fmt in ("%Y-%m", "%Y/%m", "%B %Y", "%b %Y"):
+        try:
+            parsed_m = datetime.strptime(raw_expr, fmt).date()
+            last_day = calendar.monthrange(parsed_m.year, parsed_m.month)[1]
+            d1 = parsed_m.replace(day=1)
+            d2 = parsed_m.replace(day=last_day)
+            return _bounds(d1, d2, d1.strftime("%Y-%m"), d1.strftime("%B %Y"))
+        except ValueError:
+            continue
+
+    for fmt in ("%B", "%b"):
+        try:
+            parsed_m = datetime.strptime(raw_expr, fmt).date()
+            yr = today.year
+            last_day = calendar.monthrange(yr, parsed_m.month)[1]
+            d1 = DateOnly(yr, parsed_m.month, 1)
+            d2 = DateOnly(yr, parsed_m.month, last_day)
+            return _bounds(d1, d2, d1.strftime("%Y-%m"), d1.strftime("%B %Y"))
+        except ValueError:
+            continue
+
+    raise ValueError(
+        f"Unrecognized date/period '{raw_expr}'. Use YYYY-MM-DD, YYYY-MM, 'December 2026', 'today', 'yesterday', 'this week', 'last week', 'this month', 'last month', or 1d/7d/15d/30d/90d."
+    )
+
+
+@registry.register(
+    name="generate_period_report",
+    description=(
+        "Generate a database-grounded compliance report PDF for a specific date (e.g. '2026-12-15', 'today', 'yesterday'), "
+        "week ('this week', 'last week', '7d'), month ('2026-12', 'December 2026', 'this month', 'last month', '30d'), "
+        "or custom start_date..end_date range, optionally scoped to a site."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "period": {
+                "type": "string",
+                "description": "Date, week, month, or rolling period (e.g. '2026-12-15', '2026-12', 'December 2026', 'this week', 'last week', 'this month', 'last month', '7d', '30d').",
+            },
+            "date": {
+                "type": "string",
+                "description": "Optional specific calendar date (e.g. '2026-12-15', 'today', 'yesterday').",
+            },
+            "start_date": {
+                "type": "string",
+                "description": "Optional range start date (YYYY-MM-DD).",
+            },
+            "end_date": {
+                "type": "string",
+                "description": "Optional range end date (YYYY-MM-DD).",
+            },
+            "site_id": {
+                "type": "string",
+                "description": "Optional site UUID or site name to filter the report to one site.",
+            },
+            "export_pdf": {
+                "type": "boolean",
+                "description": "Whether to render and save a PDF deliverable (default True).",
+            },
+        },
+    },
+)
+def generate_period_report(
+    period: Optional[str] = None,
+    date: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    site_id: Optional[str] = None,
+    export_pdf: bool = True,
+) -> Dict[str, Any]:
+    """Generate and persist a compliance PDF/JSON report for a date, week, month, or period."""
+    ctx = get_tool_context()
+    denial = authorization_error("generate_period_report", ctx)
+    if denial:
+        return denial
+
+    try:
+        window = resolve_report_date_range(
+            period=period,
+            date=date,
+            start_date=start_date,
+            end_date=end_date,
+        )
+    except ValueError as err:
+        return {"success": False, "error": str(err)}
+
+    from sqlalchemy import or_
+    from app.db.session import SessionLocal
+    from app.models.agent_review import Ticket
+    from app.models.computer_vision import Detection
+    from app.models.inspections_media import Inspection, Media
+    from app.models.knowledge_compliance import Extraction, Finding, Rule
+    from app.models.system import Report
+    from app.models.users_sites import Site, User
+    from app.services.report_service import ReportService
+
+    sess = SessionLocal()
+    try:
+        with trace_span(
+            "report",
+            "report.generate_period_pdf",
+            {
+                "period_code": window["period_code"],
+                "period_label": window["period_label"],
+                "site_filter": str(site_id or "all")[:64],
+            },
+        ) as rep_span:
+            site_q = sess.query(Site).filter(Site.active.is_(True))
+            if ctx and ctx.company_id and not ctx.is_super_admin:
+                try:
+                    site_q = site_q.filter(Site.company_id == uuid.UUID(str(ctx.company_id)))
+                except (ValueError, TypeError):
+                    return {"success": False, "error": "Invalid company context."}
+            if ctx and not ctx.all_sites:
+                allowed_site_uuids = []
+                for sid in ctx.site_ids:
+                    try:
+                        allowed_site_uuids.append(uuid.UUID(str(sid)))
+                    except (ValueError, TypeError):
+                        pass
+                site_q = site_q.filter(Site.id.in_(allowed_site_uuids) if allowed_site_uuids else False)
+
+            resolved_site_uuid: Optional[uuid.UUID] = None
+            if site_id:
+                raw_site = str(site_id).strip()
+                try:
+                    resolved_site_uuid = uuid.UUID(raw_site)
+                    site_q = site_q.filter(Site.id == resolved_site_uuid)
+                except (ValueError, TypeError):
+                    site_q = site_q.filter(Site.name.ilike(f"%{raw_site}%"))
+
+            site_rows = site_q.all()
+            if site_id and not site_rows:
+                return {"success": False, "error": f"Site '{site_id}' not found or outside your authorized scope."}
+            if len(site_rows) == 1 and site_id:
+                resolved_site_uuid = site_rows[0].id
+
+            site_ids = [s.id for s in site_rows]
+            start_dt = window["start_dt"]
+            end_dt = window["end_dt"]
+
+            inspections: List[Inspection] = []
+            findings: List[Finding] = []
+            media_items: List[Media] = []
+            detections: List[Detection] = []
+            extractions: List[Extraction] = []
+            tickets: List[Ticket] = []
+
+            if site_ids:
+                inspections = (
+                    sess.query(Inspection)
+                    .filter(
+                        Inspection.site_id.in_(site_ids),
+                        Inspection.is_active.is_(True),
+                        Inspection.created_at >= start_dt,
+                        Inspection.created_at <= end_dt,
+                    )
+                    .order_by(Inspection.created_at.desc())
+                    .all()
+                )
+                insp_ids = [i.id for i in inspections]
+
+                finding_conds = [Finding.site_id.in_(site_ids)]
+                if insp_ids:
+                    finding_conds.append(Finding.inspection_id.in_(insp_ids))
+                findings = (
+                    sess.query(Finding)
+                    .filter(or_(*finding_conds), Finding.created_at >= start_dt, Finding.created_at <= end_dt)
+                    .order_by(Finding.created_at.desc())
+                    .all()
+                )
+
+                media_conds = [Media.site_id.in_(site_ids)]
+                if insp_ids:
+                    media_conds.append(Media.inspection_id.in_(insp_ids))
+                media_items = (
+                    sess.query(Media)
+                    .filter(Media.is_active.is_(True), or_(*media_conds), Media.created_at >= start_dt, Media.created_at <= end_dt)
+                    .order_by(Media.created_at.desc())
+                    .all()
+                )
+                media_ids = [m.id for m in media_items]
+
+                det_conds = [Detection.site_id.in_(site_ids)]
+                if media_ids:
+                    det_conds.append(Detection.media_id.in_(media_ids))
+                detections = (
+                    sess.query(Detection)
+                    .filter(or_(*det_conds), Detection.created_at >= start_dt, Detection.created_at <= end_dt)
+                    .order_by(Detection.created_at.asc())
+                    .all()
+                )
+
+                if media_ids:
+                    extractions = (
+                        sess.query(Extraction)
+                        .filter(Extraction.media_id.in_(media_ids))
+                        .order_by(Extraction.created_at.desc())
+                        .all()
+                    )
+
+                finding_ids = [f.id for f in findings]
+                ticket_conds = []
+                if finding_ids:
+                    ticket_conds.append(Ticket.finding_id.in_(finding_ids))
+                if insp_ids:
+                    ticket_conds.append(Ticket.inspection_id.in_(insp_ids))
+                if ticket_conds:
+                    tickets = (
+                        sess.query(Ticket)
+                        .filter(or_(*ticket_conds), Ticket.created_at >= start_dt, Ticket.created_at <= end_dt)
+                        .order_by(Ticket.created_at.desc())
+                        .all()
+                    )
+
+            rule_ids = {f.rule_id for f in findings if f.rule_id}
+            rules_by_id = (
+                {r.id: r for r in sess.query(Rule).filter(Rule.id.in_(rule_ids)).all()}
+                if rule_ids
+                else {}
+            )
+
+            if resolved_site_uuid and site_rows:
+                site_name = site_rows[0].name
+                site_location = site_rows[0].city or site_rows[0].state or site_rows[0].country or "N/A"
+            else:
+                site_name = f"All Accessible Sites ({len(site_rows)})" if site_rows else "Company Portfolio"
+                cities = sorted({s.city for s in site_rows if s.city})
+                site_location = ", ".join(cities[:3]) if cities else "Multi-Site"
+
+            inspector_name = "SiteSense Agent"
+            generated_by_uuid: Optional[uuid.UUID] = None
+            if ctx and ctx.user_id:
+                try:
+                    generated_by_uuid = uuid.UUID(str(ctx.user_id))
+                    u = sess.query(User).filter(User.id == generated_by_uuid).first()
+                    if u:
+                        inspector_name = u.name or u.email
+                except (ValueError, TypeError):
+                    generated_by_uuid = None
+
+            report_uuid = uuid.uuid4()
+            safe_tag = "".join(ch if ch.isalnum() else "_" for ch in window["period_code"].upper()).strip("_") or "PERIOD"
+            report_code = f"PER-{safe_tag[:12]}-{str(report_uuid)[:8].upper()}"
+
+            compiled = ReportService._build_combined_sections(
+                findings=findings,
+                rules_by_id=rules_by_id,
+                media_items=media_items,
+                detections=detections,
+                extractions=extractions,
+                tickets=tickets,
+                site_name=site_name,
+                site_location=site_location,
+                inspector_name=inspector_name,
+                report_code=report_code,
+                inspection_date_str=start_dt.strftime("%d-%m-%Y"),
+                inspections_count=len(inspections),
+                period_label=window["period_label"],
+                date_range_label=window["date_range_label"],
+            )
+
+            pdf_path_str: Optional[str] = None
+            download_url: Optional[str] = None
+            file_path_val = str(REPORT_OUTPUT_DIR / f"{report_code}.json")
+            if export_pdf:
+                pdf_filename = f"{report_code}.pdf"
+                pdf_path = REPORT_OUTPUT_DIR / pdf_filename
+                pdf_path_str = str(pdf_path)
+                file_path_val = pdf_path_str
+                download_url = f"/api/v1/reports/files/{pdf_filename}"
+                export_report_to_pdf(compiled["pdf_payload"], pdf_path)
+            else:
+                import json as _json
+
+                Path(file_path_val).parent.mkdir(parents=True, exist_ok=True)
+                with open(file_path_val, "w", encoding="utf-8") as fh:
+                    _json.dump(compiled["pdf_payload"], fh, indent=2, default=str)
+
+            file_size = Path(file_path_val).stat().st_size if Path(file_path_val).exists() else 0
+            report_row = Report(
+                id=report_uuid,
+                inspection_id=None,
+                site_id=resolved_site_uuid,
+                period=window["period_code"],
+                format="pdf" if export_pdf else "json",
+                file_path=file_path_val,
+                file_size_bytes=file_size,
+                summary=compiled["summary_text"],
+                generated_by=generated_by_uuid,
+            )
+            sess.add(report_row)
+            sess.commit()
+            sess.refresh(report_row)
+
+            metrics = {
+                "inspections": len(inspections),
+                "findings": compiled["total_findings"],
+                "passed": compiled["passed_findings"],
+                "failed": compiled["failed_findings"],
+                "review": compiled["review_findings"],
+                "pass_rate": compiled["pass_rate_val"],
+                "detections": len(detections),
+                "media": len(media_items),
+                "tickets": len(tickets),
+            }
+            if rep_span is not None:
+                rep_span.set_attribute("report_id", str(report_row.id))
+                rep_span.set_attribute("inspections", len(inspections))
+
+            return {
+                "success": True,
+                "report_id": str(report_row.id),
+                "report_code": report_code,
+                "period": window["period_code"],
+                "period_label": window["period_label"],
+                "date_range": window["date_range_label"],
+                "site": site_name,
+                "site_id": str(resolved_site_uuid) if resolved_site_uuid else None,
+                "download_url": download_url,
+                "pdf_path": pdf_path_str,
+                "document_location": download_url or file_path_val,
+                "summary": compiled["summary_text"],
+                "metrics": metrics,
+            }
+    except Exception as exc:
+        try:
+            sess.rollback()
+        except Exception:
+            pass
+        return {"success": False, "error": str(exc)}
+    finally:
+        try:
+            sess.close()
+        except Exception:
+            pass

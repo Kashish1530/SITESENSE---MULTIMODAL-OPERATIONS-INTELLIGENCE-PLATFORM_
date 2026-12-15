@@ -13,10 +13,14 @@ from sqlalchemy import (
     Text,
     Uuid,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base
 
+JSONVariant = JSON().with_variant(JSONB(), "postgresql")
+
 if TYPE_CHECKING:
+    from app.models.computer_vision import Detection
     from app.models.users_sites import Site, User
     from app.models.inspections_media import Inspection
 
@@ -52,10 +56,26 @@ class Report(Base):
     summary: Mapped[Optional[str]] = mapped_column(
         Text, nullable=True, doc="Consolidated executive summary across findings, rules, detections, media, and tickets"
     )
+    policy_reference: Mapped[Optional[str]] = mapped_column(
+        Text, nullable=True, doc="Governing policy standard or clause citation linked to the report"
+    )
+    evidence: Mapped[Optional[Dict[str, Any]]] = mapped_column(
+        JSONVariant, nullable=True, doc="Visual and operational evidence metadata linked to the detection/report"
+    )
+    agent_run_trace: Mapped[Optional[Dict[str, Any]]] = mapped_column(
+        JSONVariant, nullable=True, doc="Agent run ID, trace ID, tools used, and sources cited during generation"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow, nullable=False
     )
     # Foreign keys at end of table
+    detection_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("detections.detection_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+        doc="Detection ownership for per-detection agent report generation (Feature 4.12)",
+    )
     inspection_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("inspections.inspection_id", ondelete="CASCADE"),
@@ -112,6 +132,7 @@ class Report(Base):
         return self.created_at
 
     # Relationships
+    detection: Mapped[Optional["Detection"]] = relationship("Detection", foreign_keys=[detection_id])
     inspection: Mapped[Optional["Inspection"]] = relationship("Inspection", back_populates="reports")
     site: Mapped[Optional["Site"]] = relationship(
         "Site", back_populates="reports", foreign_keys=[site_id]

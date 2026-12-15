@@ -285,14 +285,22 @@ export default function ManagerDashboard({
         if (!hasToken) return
         let cancelled = false
 
+        // Fetch tickets independently so slow/unmocked secondary endpoints never block ticket approvals.
+        getTicketsApi()
+            .then((tks) => {
+                if (!cancelled && Array.isArray(tks)) {
+                    setRemoteTickets(tks)
+                }
+            })
+            .catch(() => [])
+
         Promise.all([
             getSitesApi().catch(() => []),
             getInspectionsApi().catch(() => null),
             getFindingsApi().catch(() => []),
-            getTicketsApi().catch(() => []),
             getReviewQueueApi().catch(() => []),
             getRulesApi().catch(() => []),
-        ]).then(([sites, insps, fnds, tks, queue, rules]) => {
+        ]).then(([sites, insps, fnds, queue, rules]) => {
             if (cancelled) return
             if (Array.isArray(sites)) {
                 setRemoteSites(sites)
@@ -307,10 +315,10 @@ export default function ManagerDashboard({
                                 : statusLow === 'under_review' ||
                                     statusLow === 'submitted' ||
                                     statusLow === 'review'
-                                  ? 'Under Review'
-                                  : statusLow === 'processing' || statusLow === 'in_progress'
-                                    ? 'In Progress'
-                                    : 'Scheduled'
+                                    ? 'Under Review'
+                                    : statusLow === 'processing' || statusLow === 'in_progress'
+                                        ? 'In Progress'
+                                        : 'Scheduled'
                         const rawSummary = String(item.summary || '').trim()
                         const summaryHead = rawSummary.split(':')[0].trim()
                         const parsedTitle =
@@ -345,8 +353,8 @@ export default function ManagerDashboard({
                             dueDate: item.due_date
                                 ? String(item.due_date).slice(0, 10)
                                 : item.created_at
-                                  ? String(item.created_at).slice(0, 10)
-                                  : new Date().toISOString().slice(0, 10),
+                                    ? String(item.created_at).slice(0, 10)
+                                    : new Date().toISOString().slice(0, 10),
                             answers: [],
                             observations: [],
                             findingIds: [],
@@ -355,17 +363,14 @@ export default function ManagerDashboard({
                                 mappedStatus === 'Completed'
                                     ? 'Approved'
                                     : mappedStatus === 'Under Review'
-                                      ? 'Pending'
-                                      : undefined,
+                                        ? 'Pending'
+                                        : undefined,
                         }
                     }),
                 )
             }
             if (Array.isArray(fnds)) {
                 setRemoteFindings(fnds)
-            }
-            if (Array.isArray(tks)) {
-                setRemoteTickets(tks)
             }
             if (Array.isArray(queue)) {
                 setRemoteReviewCount(queue.length)
@@ -467,8 +472,8 @@ export default function ManagerDashboard({
                         typeof sr.pass_rate === 'number'
                             ? Math.round(sr.pass_rate)
                             : total > 0
-                              ? Math.round(((total - sr.failed_inspections) / total) * 100)
-                              : 0
+                                ? Math.round(((total - sr.failed_inspections) / total) * 100)
+                                : 0
                     return {
                         siteId: sr.site_id,
                         siteName: sr.site_name,
@@ -792,10 +797,10 @@ export default function ManagerDashboard({
                         : insp.status === 'Under Review' ||
                             insp.status === 'Submitted' ||
                             insp.reviewStatus === 'Pending'
-                          ? 'Review'
-                          : insp.status === 'In Progress'
-                            ? 'In Progress'
-                            : 'Pending'
+                            ? 'Review'
+                            : insp.status === 'In Progress'
+                                ? 'In Progress'
+                                : 'Pending'
                 return {
                     id: formatInspectionDisplayId(insp),
                     title: insp.title || `Inspection at ${getSiteLabel(insp.siteId, insp.siteName)}`,
@@ -844,16 +849,16 @@ export default function ManagerDashboard({
                     row.status === 'Pass'
                         ? `${row.displayId} completed`
                         : row.status === 'Fail'
-                          ? `${row.displayId} flagged violations`
-                          : `${row.displayId} ongoing / awaiting review`,
+                            ? `${row.displayId} flagged violations`
+                            : `${row.displayId} ongoing / awaiting review`,
                 detail: `${row.siteName}${row.compliance !== null ? ` · ${row.compliance}% compliance` : ''}`,
                 time: row.dateLabel,
                 type:
                     row.status === 'Pass'
                         ? 'success'
                         : row.status === 'Fail'
-                          ? 'warning'
-                          : 'info',
+                            ? 'warning'
+                            : 'info',
             }))
         }
 
@@ -1006,19 +1011,19 @@ export default function ManagerDashboard({
                         uiStateMode === 'loading'
                             ? 'Loading team performance & task assignments...'
                             : uiStateMode === 'empty'
-                              ? 'No team tasks or assignments yet'
-                              : uiStateMode === 'no_results'
-                                ? 'No team tasks match selected filter'
-                                : uiStateMode === 'service_unavailable'
-                                  ? 'Manager dashboard service unavailable'
-                                  : 'Manager workspace permission denied'
+                                ? 'No team tasks or assignments yet'
+                                : uiStateMode === 'no_results'
+                                    ? 'No team tasks match selected filter'
+                                    : uiStateMode === 'service_unavailable'
+                                        ? 'Manager dashboard service unavailable'
+                                        : 'Manager workspace permission denied'
                     }
                     actionLabel={
                         uiStateMode === 'no_results'
                             ? 'Clear filter'
                             : uiStateMode === 'service_unavailable'
-                              ? 'Retry'
-                              : 'Return to live view'
+                                ? 'Retry'
+                                : 'Return to live view'
                     }
                     onAction={() => {
                         setTaskStatusFilter('all')
@@ -1128,16 +1133,15 @@ export default function ManagerDashboard({
                             onKeyDown={
                                 interactive
                                     ? (e) => {
-                                          if (e.key === 'Enter' || e.key === ' ') {
-                                              e.preventDefault()
-                                              kpi.onClick?.()
-                                          }
-                                      }
+                                        if (e.key === 'Enter' || e.key === ' ') {
+                                            e.preventDefault()
+                                            kpi.onClick?.()
+                                        }
+                                    }
                                     : undefined
                             }
-                            className={`flex items-center gap-4 rounded-2xl border border-[#dce6f7] bg-white/95 p-5 shadow-[0_4px_16px_-6px_rgba(30,64,124,0.08)] transition hover:-translate-y-0.5 hover:shadow-md ${
-                                interactive ? 'cursor-pointer' : ''
-                            }`}
+                            className={`flex items-center gap-4 rounded-2xl border border-[#dce6f7] bg-white/95 p-5 shadow-[0_4px_16px_-6px_rgba(30,64,124,0.08)] transition hover:-translate-y-0.5 hover:shadow-md ${interactive ? 'cursor-pointer' : ''
+                                }`}
                         >
                             <div
                                 className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border ${kpi.iconClass}`}
@@ -1186,8 +1190,8 @@ export default function ManagerDashboard({
                                     site.compliance >= 85
                                         ? 'bg-[#22c55e]'
                                         : site.compliance >= 70
-                                          ? 'bg-[#facc15]'
-                                          : 'bg-[#ef4444]'
+                                            ? 'bg-[#facc15]'
+                                            : 'bg-[#ef4444]'
                                 const isSelected = selectedSiteId === site.siteId
                                 return (
                                     <button
@@ -1198,9 +1202,8 @@ export default function ManagerDashboard({
                                                 prev === site.siteId ? 'all' : site.siteId,
                                             )
                                         }
-                                        className={`flex w-full items-center gap-3 rounded-xl px-2 py-1.5 text-left transition hover:bg-slate-50 ${
-                                            isSelected ? 'bg-blue-50/70 ring-1 ring-blue-200' : ''
-                                        }`}
+                                        className={`flex w-full items-center gap-3 rounded-xl px-2 py-1.5 text-left transition hover:bg-slate-50 ${isSelected ? 'bg-blue-50/70 ring-1 ring-blue-200' : ''
+                                            }`}
                                     >
                                         <span className="w-28 shrink-0 truncate text-sm font-medium text-slate-700 sm:w-36">
                                             {site.siteName}
@@ -1296,9 +1299,8 @@ export default function ManagerDashboard({
                                         type="button"
                                         onMouseEnter={() => setHoveredViolation(seg.label)}
                                         onMouseLeave={() => setHoveredViolation(null)}
-                                        className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition hover:bg-slate-50 ${
-                                            hoveredViolation === seg.label ? 'bg-slate-50' : ''
-                                        }`}
+                                        className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition hover:bg-slate-50 ${hoveredViolation === seg.label ? 'bg-slate-50' : ''
+                                            }`}
                                     >
                                         <span className="flex min-w-0 items-center gap-2.5">
                                             <span
@@ -1370,9 +1372,8 @@ export default function ManagerDashboard({
                                                     ? () => onNavigate('Inspections')
                                                     : undefined
                                             }
-                                            className={`transition hover:bg-slate-50/80 max-lg:block max-lg:rounded-xl max-lg:border max-lg:border-slate-200 max-lg:bg-slate-50/60 max-lg:p-4 max-lg:shadow-xs ${
-                                                onNavigate ? 'cursor-pointer' : ''
-                                            }`}
+                                            className={`transition hover:bg-slate-50/80 max-lg:block max-lg:rounded-xl max-lg:border max-lg:border-slate-200 max-lg:bg-slate-50/60 max-lg:p-4 max-lg:shadow-xs ${onNavigate ? 'cursor-pointer' : ''
+                                                }`}
                                         >
                                             <td data-label="Inspection ID" className={`px-6 py-3.5 font-semibold text-slate-900 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                                                 {row.displayId}
@@ -1515,9 +1516,8 @@ export default function ManagerDashboard({
                                 className="flex items-center gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs transition hover:-translate-y-0.5 hover:shadow-md"
                             >
                                 <div
-                                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-sm font-bold ${
-                                        employeeColors[index % employeeColors.length]
-                                    }`}
+                                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-sm font-bold ${employeeColors[index % employeeColors.length]
+                                        }`}
                                 >
                                     {employee.name
                                         .split(' ')
@@ -1598,43 +1598,42 @@ export default function ManagerDashboard({
                                                 <ScreenState
                                                     kind="no_results"
                                                     compact
-                                                    actionLabel="Clear filter"
-                                                    onAction={() => setTaskStatusFilter('all')}
+                                                    actionLabel={taskStatusFilter !== 'all' ? 'Clear filter' : undefined}
+                                                    onAction={taskStatusFilter !== 'all' ? () => setTaskStatusFilter('all') : undefined}
                                                 />
                                             </td>
                                         </tr>
                                     ) : (
                                         visibleTasks.map((task) => (
-                                        <tr
-                                            key={task.id}
-                                            className="transition hover:bg-slate-50/70 max-lg:block max-lg:rounded-xl max-lg:border max-lg:border-slate-200 max-lg:bg-slate-50/60 max-lg:p-4 max-lg:shadow-xs"
-                                        >
-                                            <td data-label="Task" className={`px-6 py-3.5 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
-                                                <p className="font-semibold text-slate-900">
-                                                    {task.title}
-                                                </p>
-                                                <p className="mt-0.5 text-xs text-slate-400">
-                                                    {task.id}
-                                                </p>
-                                            </td>
-                                            <td data-label="Assignee" className={`px-4 py-3.5 text-slate-600 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
-                                                {task.assignee}
-                                            </td>
-                                            <td data-label="Due" className={`px-4 py-3.5 text-slate-500 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
-                                                {task.due}
-                                            </td>
-                                            <td data-label="Status" className={`px-6 py-3.5 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
-                                                <span
-                                                    className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold ${
-                                                        taskStyles[task.status] ??
-                                                        taskStyles.Pending
-                                                    }`}
-                                                >
-                                                    {task.status}
-                                                </span>
-                                            </td>
-                                        </tr>
-                                    )))}
+                                            <tr
+                                                key={task.id}
+                                                className="transition hover:bg-slate-50/70 max-lg:block max-lg:rounded-xl max-lg:border max-lg:border-slate-200 max-lg:bg-slate-50/60 max-lg:p-4 max-lg:shadow-xs"
+                                            >
+                                                <td data-label="Task" className={`px-6 py-3.5 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
+                                                    <p className="font-semibold text-slate-900">
+                                                        {task.title}
+                                                    </p>
+                                                    <p className="mt-0.5 text-xs text-slate-400">
+                                                        {task.id}
+                                                    </p>
+                                                </td>
+                                                <td data-label="Assignee" className={`px-4 py-3.5 text-slate-600 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
+                                                    {task.assignee}
+                                                </td>
+                                                <td data-label="Due" className={`px-4 py-3.5 text-slate-500 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
+                                                    {task.due}
+                                                </td>
+                                                <td data-label="Status" className={`px-6 py-3.5 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
+                                                    <span
+                                                        className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold ${taskStyles[task.status] ??
+                                                            taskStyles.Pending
+                                                            }`}
+                                                    >
+                                                        {task.status}
+                                                    </span>
+                                                </td>
+                                            </tr>
+                                        )))}
                                 </tbody>
                             </table>
                         </div>
@@ -1655,15 +1654,15 @@ export default function ManagerDashboard({
                             {activities.map((activity) => {
                                 const Icon =
                                     activityIcons[
-                                        activity.type as keyof typeof activityIcons
+                                    activity.type as keyof typeof activityIcons
                                     ]
 
                                 const iconStyle =
                                     activity.type === 'success'
                                         ? 'bg-emerald-50 text-emerald-600'
                                         : activity.type === 'warning'
-                                          ? 'bg-amber-50 text-amber-600'
-                                          : 'bg-blue-50 text-blue-600'
+                                            ? 'bg-amber-50 text-amber-600'
+                                            : 'bg-blue-50 text-blue-600'
 
                                 return (
                                     <div key={activity.id} className="flex gap-3 py-4">
@@ -1723,11 +1722,10 @@ export default function ManagerDashboard({
                         <div className="max-h-[60vh] space-y-3 overflow-y-auto p-6">
                             {ticketActionMessage && (
                                 <div
-                                    className={`rounded-xl border px-4 py-2.5 text-xs font-semibold ${
-                                        ticketActionMessage.type === 'success'
+                                    className={`rounded-xl border px-4 py-2.5 text-xs font-semibold ${ticketActionMessage.type === 'success'
                                             ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                                             : 'border-rose-200 bg-rose-50 text-rose-800'
-                                    }`}
+                                        }`}
                                 >
                                     {ticketActionMessage.message}
                                 </div>

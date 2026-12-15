@@ -65,6 +65,7 @@ class PeriodReportGenerateRequest(BaseModel):
 
 class ReportResponse(BaseModel):
     id: uuid.UUID
+    detection_id: Optional[uuid.UUID] = None
     inspection_id: Optional[uuid.UUID] = None
     site_id: Optional[uuid.UUID] = None
     period: Optional[str] = None
@@ -72,6 +73,9 @@ class ReportResponse(BaseModel):
     file_path: str
     file_size_bytes: int
     summary: Optional[str] = None
+    policy_reference: Optional[str] = None
+    evidence: Optional[Dict[str, Any]] = None
+    agent_run_trace: Optional[Dict[str, Any]] = None
     generated_by: Optional[uuid.UUID] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None

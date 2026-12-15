@@ -291,6 +291,10 @@ class Settings(BaseSettings):
     )
 
     # GenAI LLM, Grounded Q&A, Extraction & Agentic Layer
+    LLM_PROVIDER: str = Field(
+        default="auto",
+        description="LLM provider preference ('auto', 'ollama', 'gemini', 'groq', or comma-separated fallback order)",
+    )
     GROQ_MODEL: str = Field(
         default="openai/gpt-oss-120b", description="Default Groq LLM model identifier for Q&A, extraction, and agent"
     )
@@ -299,6 +303,16 @@ class Settings(BaseSettings):
     )
     AGENT_MODEL: str = Field(
         default="openai/gpt-oss-20b", description="Primary Groq model identifier for the ReAct SiteSenseAgent loop"
+    )
+    GEMINI_MODEL: str = Field(
+        default="gemini-3.5-flash-lite", description="Default Gemini text/tool-calling model identifier (free AI Studio fallback)"
+    )
+    OPENAI_MODEL: str = Field(
+        default="gpt-4o-mini", description="Default OpenAI text/tool-calling model identifier"
+    )
+    TOON_PER_TURN_LLM_SUMMARY: bool = Field(
+        default=False,
+        description="When False, build_dual_memory_context uses fast extractive TOON per turn (zero LLM calls)",
     )
     AGENT_MAX_ITERATIONS: int = Field(
         default=6, ge=1, le=20, description="Maximum ReAct tool-calling iterations per agent turn"
@@ -336,7 +350,7 @@ class Settings(BaseSettings):
         default=0.85, ge=0.0, le=1.0, description="Structured document extraction confidence below which human review is flagged"
     )
     GEMINI_VLM_MODEL: str = Field(
-        default="gemini-2.0-flash", description="Vision-capable Gemini model for multimodal VQA"
+        default="gemini-3.5-flash-lite", description="Vision-capable Gemini model for multimodal VQA"
     )
     OPENAI_VLM_MODEL: str = Field(
         default="gpt-4o-mini", description="Vision-capable OpenAI model for multimodal VQA"

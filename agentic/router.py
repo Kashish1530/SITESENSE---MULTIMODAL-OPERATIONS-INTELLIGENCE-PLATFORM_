@@ -26,6 +26,7 @@ if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 from app.config.settings import get_settings as _get_settings
 from agentic.tracing_bridge import trace_span
+from genai.llm_client import build_llm_targets, call_chat_completion
 from genai.prompts.prompt_manager import prompt_manager
 
 ROUTER_PROMPT = prompt_manager.get_prompt("query_router")
@@ -78,9 +79,38 @@ def route_query(
     has_site_num = bool(re.search(r"\bsite\s+\d+\b", q))
     has_policy = any(w in q for w in policy_keywords)
     has_site = has_site_num or any(w in q for w in site_evidence_keywords)
-    has_db = any(w in q for w in db_keywords)
+    has_db_entity_list = bool(
+        re.search(
+            r"\b(list|show|get|who\s+are)\s+(all\s+|of\s+|the\s+|my\s+)?(users?|employees?|staff|members?|sites?|companies|inspections?|tickets?|audits?)\b",
+            q,
+        )
+    )
+    has_db = has_db_entity_list or any(w in q for w in db_keywords)
     has_ticket_action = any(w in q for w in ["remediation ticket", "raise a ticket", "raise ticket", "create a ticket", "create ticket", "create a remediation ticket"])
-    has_report_action = any(w in q for w in ["generate report", "generate a report", "generate an inspection report", "produce a report", "produce report", "create report", "create a report", "compliance report", "inspection report", "cross-site summary", "cross site summary"])
+    has_report_action = any(
+        w in q
+        for w in [
+            "generate report",
+            "generate a report",
+            "generate an inspection report",
+            "generate compliance report",
+            "generate a compliance report",
+            "generate period report",
+            "produce a report",
+            "produce report",
+            "create report",
+            "create a report",
+            "compliance report",
+            "inspection report",
+            "monthly report",
+            "weekly report",
+            "daily report",
+            "report for ",
+            "report of ",
+            "cross-site summary",
+            "cross site summary",
+        ]
+    )
 
     # Short greeting / pleasantry shortcut - saves an LLM roundtrip
     greetings = ["hi", "hello", "hey", "good morning", "good afternoon", "good evening", "thanks", "thank you"]
@@ -125,59 +155,57 @@ def route_query(
 
     s = _get_settings()
     api_key = groq_api_key or s.GROQ_API_KEY or os.getenv("GROQ_API_KEY")
-    if not api_key:
+
+    # Model classification for complex/ambiguous queries across Groq -> Gemini -> Ollama
+    router_groq_models: List[str] = []
+    env_model = s.GROQ_ROUTER_MODEL or os.getenv("GROQ_ROUTER_MODEL")
+    if env_model:
+        router_groq_models.append(env_model)
+    for m in [s.AGENT_MODEL, "openai/gpt-oss-20b", s.GROQ_MODEL]:
+        if m and m not in router_groq_models:
+            router_groq_models.append(m)
+
+    targets = build_llm_targets(
+        groq_api_key=api_key or "",
+        groq_models=router_groq_models,
+        include_groq=bool(api_key),
+        timeout=10.0,
+    )
+    if not targets:
         if has_policy:
             return {"route": "policy", "confidence": 0.88, "reasoning": "Heuristic match: policy question."}
         if any(w in q for w in ["detected", "detections", "bounding box", "seen", "camera", "photo", "pallet", "box", "spill", "zone", "walkway"]):
             return {"route": "vision", "confidence": 0.85, "reasoning": "Heuristic match: vision detections query."}
         return {"route": "general", "confidence": 0.70, "reasoning": "Default heuristic route."}
 
-    # Model classification for complex/ambiguous queries using fast available Groq models
-    router_models = []
-    env_model = s.GROQ_ROUTER_MODEL or os.getenv("GROQ_ROUTER_MODEL")
-    if env_model:
-        router_models.append(env_model)
-    for m in [s.AGENT_MODEL, "openai/gpt-oss-20b", s.GROQ_MODEL]:
-        if m and m not in router_models:
-            router_models.append(m)
-
-    client = Groq(api_key=api_key, timeout=10.0, max_retries=0)
-    last_err = None
-    for model in router_models:
-        try:
-            with trace_span(
-                "model",
-                f"model.groq.{model}",
-                {"model": model, "phase": "router"},
-            ) as model_span:
-                router_input = (
-                    f"Prior user context: {prior_user_text[:300]}\nCurrent question: {question}"
-                    if prior_user_text
-                    else f"User question: {question}"
-                )
-                resp = client.chat.completions.create(
-                    messages=[
-                        {"role": "system", "content": ROUTER_PROMPT},
-                        {"role": "user", "content": router_input}
-                    ],
-                    model=model,
-                    response_format={"type": "json_object"},
-                    temperature=s.QA_TEMPERATURE
-                )
-                if model_span is not None and hasattr(resp, "usage") and resp.usage:
-                    model_span.set_attribute("tokens", resp.usage.total_tokens)
-            parsed = json.loads(resp.choices[0].message.content)
-            route_val = str(parsed.get("route", "hybrid")).strip().lower()
-            if route_val not in {"vision", "policy", "database", "multimodal", "hybrid", "general"}:
-                route_val = "hybrid"
-            parsed["route"] = route_val
-            return parsed
-        except Exception as err:
-            last_err = err
-            continue
-
-    return {
-        "route": "hybrid",
-        "confidence": 0.75,
-        "reasoning": f"Router API fallback due to: {str(last_err)}"
-    }
+    router_input = (
+        f"Prior user context: {prior_user_text[:300]}\nCurrent question: {question}"
+        if prior_user_text
+        else f"User question: {question}"
+    )
+    try:
+        resp, _target = call_chat_completion(
+            targets,
+            messages=[
+                {"role": "system", "content": ROUTER_PROMPT},
+                {"role": "user", "content": router_input},
+            ],
+            temperature=s.QA_TEMPERATURE,
+            response_format={"type": "json_object"},
+            trace_phase="router",
+        )
+        raw_content = (resp.choices[0].message.content or "").strip()
+        if raw_content.startswith("```"):
+            raw_content = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_content, flags=re.DOTALL).strip()
+        parsed = json.loads(raw_content)
+        route_val = str(parsed.get("route", "hybrid")).strip().lower()
+        if route_val not in {"vision", "policy", "database", "multimodal", "hybrid", "general"}:
+            route_val = "hybrid"
+        parsed["route"] = route_val
+        return parsed
+    except Exception as err:
+        return {
+            "route": "hybrid",
+            "confidence": 0.75,
+            "reasoning": f"Router API fallback due to: {str(err)}"
+        }

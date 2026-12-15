@@ -311,13 +311,18 @@ class DocumentExtractor:
 
         t0 = time.perf_counter()
         tokens_used = 0
-        client = (
-            Groq(api_key=self.api_key, timeout=15.0, max_retries=0)
-            if (use_llm and not completion_fn and self.api_key)
-            else None
-        )
+        targets = []
+        if use_llm and not completion_fn:
+            from genai.llm_client import build_llm_targets
 
-        if completion_fn is None and client is None:
+            targets = build_llm_targets(
+                groq_api_key=self.api_key or "",
+                groq_models=[self.model_name, "openai/gpt-oss-20b", "openai/gpt-oss-120b"],
+                include_groq=bool(self.api_key),
+                timeout=15.0,
+            )
+
+        if completion_fn is None and not targets:
             return self._fallback_rule_extractor(
                 text,
                 media_id=media_id,
@@ -340,22 +345,19 @@ class DocumentExtractor:
                     ):
                         raw_content = completion_fn(messages, self.model_name)
                 else:
-                    with trace_span(
-                        "model",
-                        f"model.groq.{self.model_name}",
-                        {"model": self.model_name, "phase": "document_extraction", "attempt": attempt + 1},
-                    ) as model_span:
-                        response = client.chat.completions.create(
-                            model=self.model_name,
-                            messages=messages,
-                            temperature=self.temperature,
-                            response_format={"type": "json_object"},
-                        )
-                        if hasattr(response, "usage") and response.usage:
-                            tokens_used += int(getattr(response.usage, "total_tokens", 0) or 0)
-                            if model_span is not None:
-                                model_span.set_attribute("tokens", response.usage.total_tokens)
-                        raw_content = response.choices[0].message.content or ""
+                    from genai.llm_client import call_chat_completion
+
+                    response, _target = call_chat_completion(
+                        targets,
+                        messages=messages,
+                        temperature=self.temperature,
+                        response_format={"type": "json_object"},
+                        trace_phase="document_extraction",
+                        trace_attrs={"attempt": attempt + 1},
+                    )
+                    if hasattr(response, "usage") and response.usage:
+                        tokens_used += int(getattr(response.usage, "total_tokens", 0) or 0)
+                    raw_content = response.choices[0].message.content or ""
 
                 raw_json = json.loads(raw_content)
                 fields_raw = raw_json.get("fields", raw_json) if isinstance(raw_json, dict) else {}

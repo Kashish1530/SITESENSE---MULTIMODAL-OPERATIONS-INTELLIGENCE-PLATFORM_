@@ -805,7 +805,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                   ? 'Clear your search query to view available standards.'
                   : 'Upload your company safety manual or warehouse standards using the top-right button to begin.'
               }
-              actionLabel={searchQuery ? 'Clear filters' : undefined}
+              actionLabel={searchQuery ? 'Clear search' : undefined}
               onAction={
                 searchQuery ? () => setSearchQuery('') : undefined
               }

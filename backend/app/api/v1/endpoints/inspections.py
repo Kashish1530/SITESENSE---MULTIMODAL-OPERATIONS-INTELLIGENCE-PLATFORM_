@@ -10,6 +10,7 @@ from app.api.deps import (
     limit_upload_requests,
     require_admin,
     require_field,
+    require_report_generator,
 )
 from app.models.users_sites import User
 from app.schemas.common import PaginatedResponse
@@ -23,7 +24,12 @@ from app.schemas.media import MediaResponse, MediaUploadResponse
 from app.services.inspection_service import InspectionService
 from app.services.media_service import MediaService
 from app.schemas.detection import DetectionRunRequest, InspectionDetectionRunResponse
-from app.schemas.detection_report import DetectionReportResponse
+from app.schemas.detection_report import (
+    DetectionAgentReportItem,
+    DetectionAgentReportRunRequest,
+    DetectionReportResponse,
+    InspectionDetectionAgentReportBatchResponse,
+)
 from app.services.detection_report_service import DetectionReportService
 from app.services.detection_service import DetectionService
 
@@ -218,6 +224,54 @@ def complete_inspection(
         db=db,
         inspection_id=inspection_id,
         current_user=current_user,
+    )
+
+
+@router.post(
+    "/{inspection_id}/detections/{detection_id}/report",
+    response_model=DetectionAgentReportItem,
+    status_code=status.HTTP_201_CREATED,
+    summary="Generate Per-Detection Agent Report (Feature 4.12)",
+    description="Triggers an agent run for an eligible detection, retrieves visual evidence and policy context, generates a detection report, and stores it linked to detection_id, inspection_id, and site_id.",
+)
+def generate_detection_agent_report(
+    inspection_id: uuid.UUID,
+    detection_id: uuid.UUID,
+    payload: DetectionAgentReportRunRequest = DetectionAgentReportRunRequest(),
+    current_user: User = Depends(require_report_generator),
+    _rate_limit: User = Depends(limit_report_requests),
+    db: Session = Depends(get_db),
+) -> DetectionAgentReportItem:
+    """Run the Feature 4.12 agent workflow for a single detection."""
+    return DetectionReportService.generate_agent_report_for_detection(
+        db=db,
+        inspection_id=inspection_id,
+        detection_id=detection_id,
+        current_user=current_user,
+        payload=payload,
+    )
+
+
+@router.post(
+    "/{inspection_id}/detections/reports/generate",
+    response_model=InspectionDetectionAgentReportBatchResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Generate Agent Reports For All Eligible Detections (Feature 4.12)",
+    description="Triggers one dedicated agent run for every eligible detection in the inspection and stores each report linked to its detection_id, inspection_id, site_id, evidence, and policy reference.",
+)
+def generate_inspection_detection_reports(
+    inspection_id: uuid.UUID,
+    payload: DetectionAgentReportRunRequest = DetectionAgentReportRunRequest(),
+    current_user: User = Depends(require_report_generator),
+    _rate_limit: User = Depends(limit_report_requests),
+    db: Session = Depends(get_db),
+) -> InspectionDetectionAgentReportBatchResponse:
+    """Run the Feature 4.12 per-detection agent workflow across all eligible detections in an inspection."""
+    return DetectionReportService.generate_agent_reports_for_inspection(
+        db=db,
+        inspection_id=inspection_id,
+        current_user=current_user,
+        payload=payload,
     )
 
 

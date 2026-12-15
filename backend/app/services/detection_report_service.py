@@ -6,9 +6,11 @@ linked to its compliance interpretation through ``Finding.evidence_ids``, which
 stores detection id strings.
 """
 
-import uuid
 from datetime import datetime, timezone
-from typing import List, Optional
+from pathlib import Path
+import sys
+from typing import Any, Dict, List, Optional
+import uuid
 
 from sqlalchemy.orm import Session
 
@@ -17,11 +19,15 @@ from app.core.exceptions import NotFoundError
 from app.models.computer_vision import Detection
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Finding, Rule
+from app.models.system import Report
 from app.models.users_sites import User
 from app.schemas.detection_report import (
+    DetectionAgentReportItem,
+    DetectionAgentReportRunRequest,
     DetectionReportCompliance,
     DetectionReportEvidence,
     DetectionReportResponse,
+    InspectionDetectionAgentReportBatchResponse,
 )
 
 _FAIL_STATUS_ORDER = {"fail": 0, "review": 1, "pass": 2}
@@ -81,10 +87,29 @@ class DetectionReportService:
         evidence = cls._build_evidence(media, detection)
         report_status, message = cls._resolve_status(finding, evidence)
 
+        stored_report = (
+            db.query(Report)
+            .filter(Report.detection_id == detection.id)
+            .order_by(Report.created_at.desc())
+            .first()
+        )
+        trace_meta: Dict[str, Any] = (
+            dict(stored_report.agent_run_trace)
+            if stored_report is not None and isinstance(stored_report.agent_run_trace, dict)
+            else {}
+        )
+        stored_policy_ref = (
+            stored_report.policy_reference
+            if stored_report is not None and stored_report.policy_reference
+            else (compliance.policy_reference if compliance else None)
+        )
+
         return DetectionReportResponse(
             detection_id=detection.id,
             inspection_id=inspection_id,
+            site_id=inspection.site_id,
             media_id=detection.media_id,
+            report_id=stored_report.id if stored_report is not None else None,
             class_name=detection.class_name,
             confidence=detection.confidence,
             zone=detection.zone,
@@ -101,7 +126,162 @@ class DetectionReportService:
             report_status=report_status,
             message=message,
             evidence=evidence,
-            generated_at=datetime.now(timezone.utc),
+            policy_reference=stored_policy_ref,
+            agent_run_id=trace_meta.get("agent_run_id"),
+            trace_id=trace_meta.get("trace_id"),
+            tools_used=list(trace_meta.get("tools_used") or []),
+            sources_used=list(trace_meta.get("sources_used") or []),
+            download_url=trace_meta.get("download_url"),
+            stored_summary=stored_report.summary if stored_report is not None else None,
+            agent_run_trace=trace_meta or None,
+            generated_at=stored_report.created_at if stored_report is not None else datetime.now(timezone.utc),
+        )
+
+    @classmethod
+    def _ensure_agent_workflow_loaded(cls) -> None:
+        repo_root = str(Path(__file__).resolve().parents[3])
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+
+    @classmethod
+    def generate_agent_report_for_detection(
+        cls,
+        db: Session,
+        inspection_id: uuid.UUID,
+        detection_id: uuid.UUID,
+        current_user: User,
+        payload: Optional[DetectionAgentReportRunRequest] = None,
+    ) -> DetectionAgentReportItem:
+        """Run the Feature 4.12 agent workflow for one detection and return the stored report."""
+        inspection = (
+            db.query(Inspection)
+            .filter(Inspection.id == inspection_id)
+            .first()
+        )
+        if not inspection:
+            raise NotFoundError(message=f"Inspection '{inspection_id}' not found.")
+
+        verify_site_access(inspection.site_id, current_user, db)
+
+        row = (
+            db.query(Detection, Media)
+            .join(Media, Media.id == Detection.media_id)
+            .filter(
+                Detection.id == detection_id,
+                Media.inspection_id == inspection_id,
+            )
+            .first()
+        )
+        if not row:
+            raise NotFoundError(
+                message=(
+                    f"Detection '{detection_id}' not found in inspection "
+                    f"'{inspection_id}'."
+                )
+            )
+
+        cls._ensure_agent_workflow_loaded()
+        from agentic.detection_report_workflow import run_detection_report_for_detection
+        from agentic.security import ToolContext
+
+        req = payload or DetectionAgentReportRunRequest()
+        ctx = ToolContext.from_user(current_user, session_site_id=inspection.site_id)
+        res = run_detection_report_for_detection(
+            detection_id,
+            tool_context=ctx,
+            export_pdf=req.export_pdf,
+            min_confidence=req.min_confidence,
+            only_violations=req.only_violations,
+            force=req.force,
+            db=db,
+        )
+        full_report = (
+            cls.get_detection_report(db, inspection_id, detection_id, current_user)
+            if res.get("success")
+            else None
+        )
+        return DetectionAgentReportItem(
+            detection_id=detection_id,
+            inspection_id=inspection_id,
+            site_id=inspection.site_id,
+            eligible=bool(res.get("eligible", False)),
+            reason=res.get("reason") or res.get("error"),
+            status=str(res.get("status") or ("generated" if res.get("success") else "failed")),
+            report_id=uuid.UUID(str(res["report_id"])) if res.get("report_id") else None,
+            policy_reference=res.get("policy_reference"),
+            evidence=res.get("evidence"),
+            download_url=res.get("download_url"),
+            summary=res.get("summary"),
+            agent_run_id=res.get("agent_run_id"),
+            trace_id=res.get("trace_id"),
+            tools_used=list(res.get("tools_used") or []),
+            sources_used=list(res.get("sources_used") or []),
+            report=full_report,
+        )
+
+    @classmethod
+    def generate_agent_reports_for_inspection(
+        cls,
+        db: Session,
+        inspection_id: uuid.UUID,
+        current_user: User,
+        payload: Optional[DetectionAgentReportRunRequest] = None,
+    ) -> InspectionDetectionAgentReportBatchResponse:
+        """Run one Feature 4.12 agent workflow per eligible detection in an inspection."""
+        inspection = (
+            db.query(Inspection)
+            .filter(Inspection.id == inspection_id)
+            .first()
+        )
+        if not inspection:
+            raise NotFoundError(message=f"Inspection '{inspection_id}' not found.")
+
+        verify_site_access(inspection.site_id, current_user, db)
+
+        cls._ensure_agent_workflow_loaded()
+        from agentic.detection_report_workflow import run_inspection_detection_reports_workflow
+        from agentic.security import ToolContext
+
+        req = payload or DetectionAgentReportRunRequest()
+        ctx = ToolContext.from_user(current_user, session_site_id=inspection.site_id)
+        batch = run_inspection_detection_reports_workflow(
+            inspection_id,
+            tool_context=ctx,
+            export_pdf=req.export_pdf,
+            min_confidence=req.min_confidence,
+            only_violations=req.only_violations,
+            force=req.force,
+            db=db,
+        )
+        items = [
+            DetectionAgentReportItem(
+                detection_id=uuid.UUID(str(item["detection_id"])),
+                inspection_id=inspection_id,
+                site_id=inspection.site_id,
+                eligible=bool(item.get("eligible", False)),
+                reason=item.get("reason") or item.get("error"),
+                status=str(item.get("status") or "failed"),
+                report_id=uuid.UUID(str(item["report_id"])) if item.get("report_id") else None,
+                policy_reference=item.get("policy_reference"),
+                evidence=item.get("evidence"),
+                download_url=item.get("download_url"),
+                summary=item.get("summary"),
+                agent_run_id=item.get("agent_run_id"),
+                trace_id=item.get("trace_id"),
+                tools_used=list(item.get("tools_used") or []),
+                sources_used=list(item.get("sources_used") or []),
+            )
+            for item in (batch.get("items") or [])
+        ]
+        return InspectionDetectionAgentReportBatchResponse(
+            inspection_id=inspection_id,
+            site_id=inspection.site_id,
+            total_detections=int(batch.get("total_detections", 0)),
+            eligible_count=int(batch.get("eligible_count", 0)),
+            generated_count=int(batch.get("generated_count", 0)),
+            skipped_count=int(batch.get("skipped_count", 0)),
+            failed_count=int(batch.get("failed_count", 0)),
+            items=items,
         )
 
     @classmethod

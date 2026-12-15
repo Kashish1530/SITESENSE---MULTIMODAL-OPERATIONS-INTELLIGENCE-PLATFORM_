@@ -729,7 +729,9 @@ export interface DetectionReportEvidence {
 export interface DetectionReport {
   detection_id: string
   inspection_id: string
+  site_id?: string | null
   media_id: string
+  report_id?: string | null
   class_name: string
   confidence: number
   zone?: string | null
@@ -744,7 +746,43 @@ export interface DetectionReport {
   report_status: string
   message?: string | null
   evidence?: DetectionReportEvidence | null
+  policy_reference?: string | null
+  agent_run_id?: string | null
+  trace_id?: string | null
+  tools_used?: string[]
+  sources_used?: string[]
+  download_url?: string | null
+  stored_summary?: string | null
   generated_at: string
+}
+
+export interface DetectionAgentReportItem {
+  detection_id: string
+  inspection_id: string
+  site_id?: string | null
+  eligible: boolean
+  reason?: string | null
+  status: string
+  report_id?: string | null
+  policy_reference?: string | null
+  download_url?: string | null
+  summary?: string | null
+  agent_run_id?: string | null
+  trace_id?: string | null
+  tools_used: string[]
+  sources_used: string[]
+  report?: DetectionReport | null
+}
+
+export interface InspectionDetectionAgentReportBatchResponse {
+  inspection_id: string
+  site_id?: string | null
+  total_detections: number
+  eligible_count: number
+  generated_count: number
+  skipped_count: number
+  failed_count: number
+  items: DetectionAgentReportItem[]
 }
 
 export async function getDetectionReportApi(
@@ -753,6 +791,37 @@ export async function getDetectionReportApi(
 ): Promise<DetectionReport> {
   return await apiFetch<DetectionReport>(
     `/inspections/${encodeURIComponent(inspectionId)}/detections/${encodeURIComponent(detectionId)}/report`,
+  )
+}
+
+export async function generateDetectionAgentReportApi(
+  inspectionId: string,
+  detectionId: string,
+  options: { export_pdf?: boolean; force?: boolean } = {},
+): Promise<DetectionAgentReportItem> {
+  return await apiFetch<DetectionAgentReportItem>(
+    `/inspections/${encodeURIComponent(inspectionId)}/detections/${encodeURIComponent(detectionId)}/report`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ export_pdf: options.export_pdf ?? true, force: options.force ?? true }),
+    },
+  )
+}
+
+export async function generateInspectionDetectionReportsApi(
+  inspectionId: string,
+  options: { export_pdf?: boolean; force?: boolean; only_violations?: boolean } = {},
+): Promise<InspectionDetectionAgentReportBatchResponse> {
+  return await apiFetch<InspectionDetectionAgentReportBatchResponse>(
+    `/inspections/${encodeURIComponent(inspectionId)}/detections/reports/generate`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        export_pdf: options.export_pdf ?? true,
+        force: options.force ?? true,
+        only_violations: options.only_violations ?? false,
+      }),
+    },
   )
 }
 

@@ -518,6 +518,7 @@ def summarize_session_with_toon(
     prior_session_summary: Optional[str] = None,
     groq_api_key: Optional[str] = None,
     model: Optional[str] = None,
+    use_llm: bool = True,
 ) -> Dict[str, Any]:
     """Encode turns using TOON and produce a crisp short-term session summary."""
     toon_text = format_session_turns_toon(
@@ -541,46 +542,52 @@ def summarize_session_with_toon(
         }
 
     api_key = groq_api_key if groq_api_key is not None else os.getenv("GROQ_API_KEY")
-    if api_key and not os.getenv("PYTEST_CURRENT_TEST"):
+    if use_llm and not os.getenv("PYTEST_CURRENT_TEST"):
         try:
-            from groq import Groq
+            from genai.llm_client import build_llm_targets, call_chat_completion
 
             chosen_model = model or os.getenv("GROQ_MODEL") or "openai/gpt-oss-20b"
-            client = Groq(api_key=api_key, timeout=30, max_retries=1)
-            resp = client.chat.completions.create(
-                model=chosen_model,
-                temperature=0.2,
-                max_tokens=1000,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": (
-                            "You are writing a short-term session memory for SiteSense from compact TOON conversation turns. "
-                            "Write ONE cohesive plain-text paragraph of 2 to 5 complete natural sentences ending with proper punctuation. "
-                            "STRICTLY DO NOT use Markdown tables, pipes, bold text, headings, bullet points, or section labels "
-                            "(no 'User Goals', 'Sites', 'Findings', 'Decisions', or 'Element | Details'). "
-                            "Start immediately with the exact words 'The user has discussed about ' and seamlessly capture ALL key parts "
-                            "that occurred across the session: what the user asked or uploaded, computer-vision detections (when present), "
-                            "violations/findings/remediation tickets proposed or submitted, RAG policy citations, database query outcomes, "
-                            "risk level and safety actions, pending follow-ups, and communication tone so a future assistant understands "
-                            "the entire session at a glance. Do not invent facts."
-                        ),
-                    },
-                    {
-                        "role": "user",
-                        "content": f"Summarize this session represented in TOON format:\n\n{toon_text}",
-                    },
-                ],
+            targets = build_llm_targets(
+                groq_api_key=api_key or "",
+                groq_models=[chosen_model, "openai/gpt-oss-20b", "openai/gpt-oss-120b"],
+                include_groq=bool(api_key),
+                timeout=30.0,
             )
-            llm_summary = (resp.choices[0].message.content or "").strip()
-            if llm_summary:
-                return {
-                    "success": True,
-                    "toon": toon_text,
-                    "summary": ensure_short_term_summary_prefix(llm_summary),
-                    "turn_count": len(turns),
-                    "method": "toon_llm",
-                }
+            if targets:
+                resp, target = call_chat_completion(
+                    targets,
+                    temperature=0.2,
+                    max_tokens=1000,
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": (
+                                "You are writing a short-term session memory for SiteSense from compact TOON conversation turns. "
+                                "Write ONE cohesive plain-text paragraph of 2 to 5 complete natural sentences ending with proper punctuation. "
+                                "STRICTLY DO NOT use Markdown tables, pipes, bold text, headings, bullet points, or section labels "
+                                "(no 'User Goals', 'Sites', 'Findings', 'Decisions', or 'Element | Details'). "
+                                "Start immediately with the exact words 'The user has discussed about ' and seamlessly capture ALL key parts "
+                                "that occurred across the session: what the user asked or uploaded, computer-vision detections (when present), "
+                                "violations/findings/remediation tickets proposed or submitted, RAG policy citations, database query outcomes, "
+                                "risk level and safety actions, pending follow-ups, and communication tone so a future assistant understands "
+                                "the entire session at a glance. Do not invent facts."
+                            ),
+                        },
+                        {
+                            "role": "user",
+                            "content": f"Summarize this session represented in TOON format:\n\n{toon_text}",
+                        },
+                    ],
+                )
+                llm_summary = (resp.choices[0].message.content or "").strip()
+                if llm_summary:
+                    return {
+                        "success": True,
+                        "toon": toon_text,
+                        "summary": ensure_short_term_summary_prefix(llm_summary),
+                        "turn_count": len(turns),
+                        "method": f"toon_llm_{target.provider}",
+                    }
         except Exception:
             pass
 

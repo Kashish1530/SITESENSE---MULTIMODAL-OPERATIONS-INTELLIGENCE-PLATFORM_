@@ -1,5 +1,6 @@
 from datetime import datetime, time as dt_time, timezone
 import inspect
+import logging
 import socket
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -19,6 +20,7 @@ from app.services.quality_gate_service import FLAGGED_QUALITY_STATES, QualityGat
 from app.services.storage_service import storage_service
 
 settings = get_settings()
+logger = logging.getLogger("app.media")
 
 
 class MediaService:
@@ -631,6 +633,14 @@ class MediaService:
             media_type = media.mime_type or "application/octet-stream"
 
         abs_path = storage_service.get_absolute_path(target_path_str)
+
+        if annotated and media_type == "video/mp4":
+            try:
+                from app.services.video_service import VideoService
+
+                VideoService.ensure_browser_playable_mp4(abs_path, relative_path=target_path_str)
+            except Exception as exc:
+                logger.warning(f"Annotated MP4 compatibility check failed for media '{media_id}': {exc}")
 
         return FileResponse(
             path=str(abs_path),

@@ -116,6 +116,49 @@ def _ensure_classification_table() -> None:
         logger.warning(f"Classification table check skipped: {exc}")
 
 
+def _ensure_report_detection_columns() -> None:
+    """Idempotently ensure per-detection report columns exist on `reports` (Feature 4.12)."""
+    try:
+        from sqlalchemy import inspect, text
+
+        inspector = inspect(engine)
+        if not inspector.has_table("reports"):
+            return
+        cols = {c["name"] for c in inspector.get_columns("reports")}
+        is_pg = engine.dialect.name == "postgresql"
+        with engine.begin() as conn:
+            if "detection_id" not in cols:
+                conn.execute(text(
+                    "ALTER TABLE reports ADD COLUMN IF NOT EXISTS detection_id UUID REFERENCES detections(detection_id) ON DELETE CASCADE"
+                    if is_pg
+                    else "ALTER TABLE reports ADD COLUMN detection_id CHAR(36)"
+                ))
+                if is_pg:
+                    conn.execute(text(
+                        "CREATE INDEX IF NOT EXISTS ix_reports_detection_id ON reports (detection_id)"
+                    ))
+            if "policy_reference" not in cols:
+                conn.execute(text(
+                    "ALTER TABLE reports ADD COLUMN IF NOT EXISTS policy_reference TEXT"
+                    if is_pg
+                    else "ALTER TABLE reports ADD COLUMN policy_reference TEXT"
+                ))
+            if "evidence" not in cols:
+                conn.execute(text(
+                    "ALTER TABLE reports ADD COLUMN IF NOT EXISTS evidence JSONB"
+                    if is_pg
+                    else "ALTER TABLE reports ADD COLUMN evidence JSON"
+                ))
+            if "agent_run_trace" not in cols:
+                conn.execute(text(
+                    "ALTER TABLE reports ADD COLUMN IF NOT EXISTS agent_run_trace JSONB"
+                    if is_pg
+                    else "ALTER TABLE reports ADD COLUMN agent_run_trace JSON"
+                ))
+    except Exception as exc:
+        logger.warning(f"Reports detection columns check skipped: {exc}")
+
+
 def _ensure_policy_admin_name_column() -> None:
     """Idempotently ensure `policies.admin_name` exists and replace legacy `uploaded_by`."""
     try:
@@ -269,6 +312,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             _ensure_media_columns()
             _ensure_classification_table()
             _ensure_policy_admin_name_column()
+            _ensure_report_detection_columns()
             _ensure_platform_sync_schema()
             _ensure_inspections_assignment_schema()
             _ensure_cv_mirror_trigger()

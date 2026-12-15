@@ -879,33 +879,30 @@ class GroundedPolicyQA:
         ]
 
         raw_answer = ""
-        if self.api_key:
-            try:
-                from groq import Groq
+        try:
+            from genai.llm_client import build_llm_targets, call_chat_completion
 
-                client = Groq(api_key=self.api_key)
+            targets = build_llm_targets(
+                groq_api_key=self.api_key or "",
+                groq_models=[self.model_name, "openai/gpt-oss-120b", "openai/gpt-oss-20b"],
+                include_groq=bool(self.api_key),
+                timeout=float(REQUEST_TIMEOUT),
+            )
+            if targets:
                 prompt = GROUNDED_QA_USER_TEMPLATE.format(context=context_str, question=query)
-                models_to_try = list(
-                    dict.fromkeys([self.model_name, "openai/gpt-oss-120b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile"])
+                completion, _target = call_chat_completion(
+                    targets,
+                    messages=[
+                        {"role": "system", "content": GROUNDED_QA_SYSTEM_PROMPT},
+                        {"role": "user", "content": prompt},
+                    ],
+                    temperature=self.temperature,
+                    max_tokens=self.max_tokens,
+                    trace_phase="grounded_qa",
                 )
-                for model_candidate in models_to_try:
-                    try:
-                        completion = client.chat.completions.create(
-                            model=model_candidate,
-                            messages=[
-                                {"role": "system", "content": GROUNDED_QA_SYSTEM_PROMPT},
-                                {"role": "user", "content": prompt},
-                            ],
-                            temperature=self.temperature,
-                            max_tokens=self.max_tokens,
-                        )
-                        raw_answer = (completion.choices[0].message.content or "").strip()
-                        if raw_answer:
-                            break
-                    except Exception:
-                        continue
-            except Exception:
-                raw_answer = ""
+                raw_answer = (completion.choices[0].message.content or "").strip()
+        except Exception:
+            raw_answer = ""
 
         if raw_answer:
             validation = self.validate_citations(raw_answer, citations)

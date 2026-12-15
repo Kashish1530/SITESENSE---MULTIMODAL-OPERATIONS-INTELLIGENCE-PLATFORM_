@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 import uuid
 
 from pydantic import BaseModel, Field
@@ -46,7 +46,9 @@ class DetectionReportResponse(BaseModel):
 
     detection_id: uuid.UUID
     inspection_id: uuid.UUID
+    site_id: Optional[uuid.UUID] = None
     media_id: uuid.UUID
+    report_id: Optional[uuid.UUID] = None
     class_name: str
     confidence: float
     zone: Optional[str] = None
@@ -71,4 +73,55 @@ class DetectionReportResponse(BaseModel):
     message: Optional[str] = None
 
     evidence: Optional[DetectionReportEvidence] = None
+    policy_reference: Optional[str] = None
+    agent_run_id: Optional[str] = None
+    trace_id: Optional[str] = None
+    tools_used: List[str] = Field(default_factory=list)
+    sources_used: List[str] = Field(default_factory=list)
+    download_url: Optional[str] = None
+    stored_summary: Optional[str] = None
+    agent_run_trace: Optional[Dict[str, Any]] = None
     generated_at: datetime
+
+
+class DetectionAgentReportRunRequest(BaseModel):
+    """Optional overrides when triggering per-detection agent report generation (Feature 4.12)."""
+
+    export_pdf: bool = Field(default=True, description="Render and store detection-level PDF artifact")
+    min_confidence: float = Field(default=0.0, ge=0.0, le=1.0, description="Minimum confidence threshold for eligibility")
+    only_violations: bool = Field(default=False, description="When true, generate reports only for detections linked to fail/review findings")
+    force: bool = Field(default=True, description="Generate a fresh agent report even if one already exists")
+
+
+class DetectionAgentReportItem(BaseModel):
+    """Result for one detection processed by the Feature 4.12 agent workflow."""
+
+    detection_id: uuid.UUID
+    inspection_id: uuid.UUID
+    site_id: Optional[uuid.UUID] = None
+    eligible: bool
+    reason: Optional[str] = None
+    status: str = Field(..., description="generated | skipped_ineligible | skipped_existing | failed")
+    report_id: Optional[uuid.UUID] = None
+    policy_reference: Optional[str] = None
+    evidence: Optional[Dict[str, Any]] = None
+    download_url: Optional[str] = None
+    summary: Optional[str] = None
+    agent_run_id: Optional[str] = None
+    trace_id: Optional[str] = None
+    tools_used: List[str] = Field(default_factory=list)
+    sources_used: List[str] = Field(default_factory=list)
+    report: Optional[DetectionReportResponse] = None
+
+
+class InspectionDetectionAgentReportBatchResponse(BaseModel):
+    """Summary of per-detection agent report generation across an inspection (Feature 4.12)."""
+
+    inspection_id: uuid.UUID
+    site_id: Optional[uuid.UUID] = None
+    total_detections: int
+    eligible_count: int
+    generated_count: int
+    skipped_count: int
+    failed_count: int
+    items: List[DetectionAgentReportItem] = Field(default_factory=list)

@@ -239,6 +239,18 @@ class DetectionReportService:
         media: Media,
         detection: Detection,
     ) -> DetectionReportEvidence:
+        metadata = detection.metadata_json if isinstance(detection.metadata_json, dict) else {}
+        raw_timestamp = metadata.get("timestamp_sec")
+        if raw_timestamp is None:
+            raw_timestamp = metadata.get("timestamp_seconds")
+        if raw_timestamp is None and detection.timestamp_seconds is not None and (
+            float(detection.timestamp_seconds) > 0.0 or media.type == "video"
+        ):
+            raw_timestamp = detection.timestamp_seconds
+        try:
+            timestamp_sec = float(raw_timestamp) if raw_timestamp is not None else None
+        except (TypeError, ValueError):
+            timestamp_sec = None
         return DetectionReportEvidence(
             media_id=media.id,
             media_type=media.type,
@@ -248,6 +260,7 @@ class DetectionReportService:
             annotated_available=bool(media.annotated_path),
             original_available=bool(media.path),
             frame_no=detection.frame_no,
+            timestamp_sec=timestamp_sec,
             bbox=list(detection.bbox or []),
         )
 

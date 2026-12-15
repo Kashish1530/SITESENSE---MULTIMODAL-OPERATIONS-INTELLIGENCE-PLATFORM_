@@ -24,6 +24,7 @@ import {
     updateSiteApi,
     updateZoneApi,
     type BackendUserRecord,
+    uploadChatAttachmentApi,
 } from '../../api/client'
 import BackgroundAssetEditor from './BackgroundAssetEditor'
 import ZoneDrawingEditor from './ZoneDrawingEditor'
@@ -278,9 +279,24 @@ export default function SitesZonesPage({ currentUser }: Props) {
 
                 const zonesByCamera = new Map<string, ZoneDefinition[]>()
                 const linesByCamera = new Map<string, CountingLineDefinition[]>()
+                const backgroundByCamera = new Map<string, BackgroundAsset>()
                 const classIdsByCamera = new Map<string, Set<string>>()
                 const backendIdsByCamera = new Map<string, Set<string>>()
                 const discoveredCameraIds = new Set<string>()
+
+                const captureBackgroundRef = (camId: string, rulesConfig: any) => {
+                    const ref = rulesConfig?.background
+                    if (!ref || backgroundByCamera.has(camId)) return
+                    const url = ref.download_url || ref.url
+                    if (!url) return
+                    backgroundByCamera.set(camId, {
+                        id: String(ref.id || ref.name || `BACKGROUND-${camId}`),
+                        name: ref.name || 'Saved background',
+                        type: 'image',
+                        mimeType: ref.mime_type || ref.mimeType || 'image/png',
+                        url: String(url),
+                    })
+                }
 
                 const ensureCamBucket = (camId: string) => {
                     if (!zonesByCamera.has(camId)) zonesByCamera.set(camId, [])
@@ -291,6 +307,7 @@ export default function SitesZonesPage({ currentUser }: Props) {
 
                 for (const bz of backendZones) {
                     const camId = (bz.camera_id && String(bz.camera_id).trim()) || defaultCamId
+                    captureBackgroundRef(camId, bz.rules_config)
                     discoveredCameraIds.add(camId)
                     ensureCamBucket(camId)
                     const uiClassIds = (Array.isArray(bz.applicable_classes) ? bz.applicable_classes : [])
@@ -310,6 +327,7 @@ export default function SitesZonesPage({ currentUser }: Props) {
 
                 for (const bl of backendLines) {
                     const camId = (bl.camera_id && String(bl.camera_id).trim()) || defaultCamId
+                    captureBackgroundRef(camId, bl.rules_config)
                     discoveredCameraIds.add(camId)
                     ensureCamBucket(camId)
                     const pts = parseCoordinatePoints(bl.coordinates)
@@ -391,6 +409,7 @@ export default function SitesZonesPage({ currentUser }: Props) {
                         )
                         return {
                             ...cfg,
+                            background: backgroundByCamera.get(cfg.cameraId) ?? cfg.background,
                             zones: zonesByCamera.get(cfg.cameraId) ?? [],
                             countingLines: linesByCamera.get(cfg.cameraId) ?? [],
                             detectionClasses: createClassSnapshots(mergedClassIds, cfg.modelVersion),
@@ -617,16 +636,9 @@ export default function SitesZonesPage({ currentUser }: Props) {
         setSaveMessage('')
 
         if (!token) {
-            const savedState = saveWorkingCopy(
-                workingCopy,
-                new Date().toISOString(),
+            setSaveError(
+                'Authentication required to save zone configuration. Please sign in again, then save.',
             )
-            setConfigurations(previous => previous.map(configuration =>
-                configuration.id === savedState.saved.id
-                    ? savedState.saved
-                    : configuration,
-            ))
-            setWorkingCopy(null)
             return
         }
 
@@ -638,6 +650,42 @@ export default function SitesZonesPage({ currentUser }: Props) {
             const defaultCameraClasses = currentConfig.detectionClasses.map(c =>
                 toBackendClassName(c.id),
             )
+
+            // Persist a browser-only (data URL) background through the existing
+            // media upload flow; keep the reference in each zone's existing
+            // rules_config JSON — no schema change. Already-persisted
+            // backgrounds (protected attachment URL) are re-referenced as-is.
+            let backgroundRef: Record<string, string> | null = null
+            const bg = currentConfig.background
+            if (bg && bg.url.startsWith('data:')) {
+                if (currentConfig.zones.length > 0 || currentConfig.countingLines.length > 0) {
+                    const blob = await (await fetch(bg.url)).blob()
+                    const file = new File(
+                        [blob],
+                        bg.name.toLowerCase().endsWith('.png') || blob.type === 'image/png'
+                            ? 'zone-background.png'
+                            : bg.name,
+                        { type: bg.mimeType || blob.type || 'image/png' },
+                    )
+                    const uploaded = await uploadChatAttachmentApi(file)
+                    backgroundRef = {
+                        id: String(uploaded.id),
+                        name: uploaded.name,
+                        mime_type: uploaded.mime_type,
+                        path: uploaded.path,
+                        download_url: uploaded.download_url,
+                    }
+                }
+            } else if (bg && bg.url.includes('/chat/attachments/')) {
+                backgroundRef = {
+                    id: bg.id,
+                    name: bg.name,
+                    mime_type: bg.mimeType,
+                    path: '',
+                    download_url: bg.url,
+                }
+            }
+            const backgroundConfig = backgroundRef ? { background: backgroundRef } : {}
 
             const syncedZones: ZoneDefinition[] = []
             for (const zone of currentConfig.zones) {
@@ -655,6 +703,7 @@ export default function SitesZonesPage({ currentUser }: Props) {
                         coordinate_space: 'normalized_100',
                         clear_required: true,
                         zone_type: 'exclusion',
+                        ...backgroundConfig,
                         ...(zone.description ? { description: zone.description } : {}),
                     },
                     is_active: zone.enabled,
@@ -685,6 +734,7 @@ export default function SitesZonesPage({ currentUser }: Props) {
                     rules_config: {
                         coordinate_space: 'normalized_100',
                         direction: line.direction,
+                        ...backgroundConfig,
                     },
                     is_active: line.enabled,
                 }
@@ -708,6 +758,13 @@ export default function SitesZonesPage({ currentUser }: Props) {
                 ...workingCopy,
                 working: {
                     ...currentConfig,
+                    background: backgroundRef && currentConfig.background
+                        ? {
+                              ...currentConfig.background,
+                              id: backgroundRef.id,
+                              url: backgroundRef.download_url,
+                          }
+                        : currentConfig.background,
                     zones: syncedZones,
                     countingLines: syncedLines,
                 },

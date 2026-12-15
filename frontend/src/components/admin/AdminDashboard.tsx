@@ -14,13 +14,17 @@ import {
   Cpu,
 } from 'lucide-react'
 import {
+  getAdminCompaniesApi,
+  getAdminSettingsSyncApi,
   getAdminStatsApi,
   getHealthApi,
   getPoliciesApi,
   getRulesApi,
   getSitesApi,
   getStoredAccessToken,
+  type BackendAdminCompany,
   type BackendHealthStatus,
+  type BackendPlatformGovernanceSummary,
 } from '../../api/client'
 import type { DemoSite, DemoUser } from '../../data/users'
 import type { InspectionRecord } from '../../inspections/types'
@@ -182,6 +186,12 @@ export default function AdminDashboard({
   const [policiesCount, setPoliciesCount] = useState<number>(0)
   const [rulesCount, setRulesCount] = useState<number>(0)
   const [health, setHealth] = useState<BackendHealthStatus | null>(null)
+  const [platformGovernance, setPlatformGovernance] =
+    useState<BackendPlatformGovernanceSummary | null>(null)
+  const [syncCompanies, setSyncCompanies] = useState<BackendAdminCompany[]>([])
+  const [syncActivities] = useState<
+    { id: string; title: string; time: string }[]
+  >([])
   const [showAddSiteModal, setShowAddSiteModal] = useState(false)
   const [siteCreatedBanner, setSiteCreatedBanner] = useState('')
 
@@ -194,7 +204,9 @@ export default function AdminDashboard({
       getPoliciesApi().catch(() => []),
       getRulesApi().catch(() => []),
       getHealthApi().catch(() => null),
-    ]).then(([st, siteList, policies, rules, hlth]) => {
+      getAdminCompaniesApi().catch(() => []),
+      getAdminSettingsSyncApi().catch(() => null),
+    ]).then(([st, siteList, policies, rules, hlth, companies, settingsSync]) => {
       if (isCancelled?.()) return
       if (st) setStats(st)
       if (Array.isArray(siteList)) {
@@ -208,6 +220,10 @@ export default function AdminDashboard({
       if (Array.isArray(policies)) setPoliciesCount(policies.length)
       if (Array.isArray(rules)) setRulesCount(rules.length)
       if (hlth) setHealth(hlth)
+      if (Array.isArray(companies)) setSyncCompanies(companies)
+      if (settingsSync?.platform_settings) {
+        setPlatformGovernance(settingsSync.platform_settings)
+      }
     })
   }
 
@@ -368,6 +384,96 @@ export default function AdminDashboard({
           )
         })}
       </section>
+
+      {/* Synced Super Admin Platform Governance & Registered Companies */}
+      {(platformGovernance || syncCompanies.length > 0) && (
+        <section className="rounded-2xl border border-indigo-100/80 bg-white p-6 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-lg font-bold text-slate-900">
+                Platform Sync Summary
+              </h3>
+              <p className="text-xs text-slate-500">
+                Live updates propagated from Super Admin settings and company registry
+              </p>
+            </div>
+            {onNavigate && (
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('Settings')}
+                  className="text-xs font-semibold text-indigo-600 hover:text-indigo-800"
+                >
+                  View governance &rarr;
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('Audit Logs')}
+                  className="text-xs font-semibold text-indigo-600 hover:text-indigo-800"
+                >
+                  View all logs
+                </button>
+              </div>
+            )}
+          </div>
+          {platformGovernance && (
+            <div className="mt-4 flex flex-wrap gap-3 text-xs text-slate-600">
+              <span className="rounded-lg bg-indigo-50 px-3 py-1.5 font-semibold text-indigo-700">
+                Platform: {platformGovernance.platform_name}
+              </span>
+              <span className="rounded-lg bg-slate-100 px-3 py-1.5 font-medium text-slate-700">
+                Invite Validity: {platformGovernance.company_admin_invitation_validity_days}d
+              </span>
+              <span className="rounded-lg bg-slate-100 px-3 py-1.5 font-medium text-slate-700">
+                Date Format: {platformGovernance.date_format}
+              </span>
+              <span className="rounded-lg bg-slate-100 px-3 py-1.5 font-medium text-slate-700">
+                Density: {platformGovernance.dashboard_density}
+              </span>
+            </div>
+          )}
+          {syncCompanies.length > 0 && (
+            <div className="mt-4 flex flex-wrap gap-2">
+              {syncCompanies.map((company) => {
+                const isActive =
+                  (company as any).is_active !== undefined
+                    ? Boolean((company as any).is_active)
+                    : company.active_site_count > 0
+                return (
+                  <span
+                    key={company.id}
+                    className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold ${
+                      isActive
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                        : 'border-slate-200 bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    <span>{company.name} ({company.code})</span>
+                    <span>{isActive ? 'Active' : 'Inactive'}</span>
+                  </span>
+                )
+              })}
+            </div>
+          )}
+          {syncActivities.length > 0 && (
+            <div className="mt-4 divide-y divide-slate-100 border-t border-slate-100 pt-2">
+              {syncActivities.map((act) => (
+                <div
+                  key={act.id}
+                  className="flex items-center justify-between gap-3 py-2.5 first:pt-1 last:pb-1"
+                >
+                  <span className="truncate text-sm font-medium text-slate-700">
+                    {act.title}
+                  </span>
+                  <span className="shrink-0 text-xs font-medium text-slate-400">
+                    {act.time}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Middle Row: Inspection Trend + Quick Actions */}
       <section className="grid gap-6 lg:grid-cols-2">

@@ -30,6 +30,9 @@ import ReviewQueue from '../../src/components/inspections/ReviewQueue'
 import ReportViewer from '../../src/components/reports/ReportViewer'
 import SitesZonesPage from '../../src/components/zones/SitesZonesPage'
 import ChatPage from '../../src/components/chat/ChatPage'
+import AdminSettings from '../../src/components/admin/AdminSettings'
+import HelpSupportPage from '../../src/components/common/HelpSupportPage'
+import AgentTraceViewer from '../../src/components/agents/AgentTraceViewer'
 
 const admin = DEMO_USERS.find(u => u.role === 'admin')!
 const supervisor = DEMO_USERS.find(u => u.role === 'supervisor')!
@@ -170,6 +173,20 @@ const MAIN_SCREENS: Array<{ name: string; renderScreen: () => React.ReactNode }>
     {
         name: 'ChatPage',
         renderScreen: () => <ChatPage currentUser={admin} />,
+    },
+    {
+        name: 'AdminSettings',
+        renderScreen: () => <AdminSettings onNavigate={vi.fn()} />,
+    },
+    {
+        name: 'HelpSupportPage',
+        renderScreen: () => (
+            <HelpSupportPage currentUser={admin} onNavigate={vi.fn()} />
+        ),
+    },
+    {
+        name: 'AgentTraceViewer',
+        renderScreen: () => <AgentTraceViewer currentUser={admin} />,
     },
 ]
 

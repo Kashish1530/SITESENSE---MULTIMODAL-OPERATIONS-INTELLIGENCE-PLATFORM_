@@ -52,6 +52,30 @@ describe('Header', () => {
         expect(screen.getByText(admin.role)).toBeInTheDocument()
     })
 
+    it('shows the connected company name for every role in the profile menu', () => {
+        const companyName = 'Apex Logistics Group'
+        for (const role of ['admin', 'supervisor', 'manager', 'reviewer', 'employee'] as const) {
+            cleanup()
+            const user = { ...admin, role, companyName }
+            renderHeader({ currentUser: user })
+            fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }))
+            // Role line reads e.g. "manager @ Apex Logistics Group", plus a dedicated company line.
+            expect(
+                screen.getByText((content) => content.includes(`@ ${companyName}`)),
+            ).toBeInTheDocument()
+            expect(screen.getAllByText(companyName).length).toBeGreaterThan(0)
+            expect(screen.getByText(/Preview identity/i)).toBeInTheDocument()
+        }
+    })
+
+    it('omits the company line when the user has no connected company', () => {
+        renderHeader({ currentUser: { ...admin, companyName: null } })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }))
+        expect(screen.getByText(admin.role)).toBeInTheDocument()
+        expect(screen.queryByText(new RegExp(`${admin.role} @`))).not.toBeInTheDocument()
+    })
+
     it('renders the current user initials', () => {
         renderHeader()
 

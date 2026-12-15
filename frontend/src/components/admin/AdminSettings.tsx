@@ -9,6 +9,8 @@ import {
   saveOrganizationSettingsApi,
   type BackendPlatformGovernanceSummary,
 } from '../../api/client'
+import { useUiState } from '../../contexts/UiStateContext'
+import ScreenState from '../common/ScreenState'
 
 type AdminSettingsState = {
   organizationName: string
@@ -126,6 +128,47 @@ export default function AdminSettings({ onNavigate }: AdminSettingsProps) {
       return
     }
     setSavedMessage('Organization settings saved successfully.')
+  }
+
+  const { mode: uiStateMode, resetMode } = useUiState()
+
+  if (uiStateMode !== 'normal') {
+    return (
+      <div className="space-y-6 pb-8">
+        <ScreenState
+          kind={uiStateMode}
+          title={
+            uiStateMode === 'loading'
+              ? 'Loading settings...'
+              : uiStateMode === 'empty'
+                ? 'No settings configured yet'
+                : uiStateMode === 'no_results'
+                  ? 'No settings match your search'
+                  : uiStateMode === 'service_unavailable'
+                    ? 'Settings service unavailable'
+                    : 'Settings permission denied'
+          }
+          description={
+            uiStateMode === 'loading'
+              ? 'Synchronizing organization and platform settings.'
+              : uiStateMode === 'empty'
+                ? 'Organization settings will appear here once configured.'
+                : uiStateMode === 'no_results'
+                  ? 'No settings sections matched the active search.'
+                  : uiStateMode === 'service_unavailable'
+                    ? 'Unable to reach the settings service. Please retry.'
+                    : 'Only administrators can access system settings.'
+          }
+          actionLabel={
+            uiStateMode === 'service_unavailable' ? 'Retry' : 'Return to live view'
+          }
+          onAction={() => {
+            resetMode()
+            if (uiStateMode === 'service_unavailable') void syncFromBackend()
+          }}
+        />
+      </div>
+    )
   }
 
   return (

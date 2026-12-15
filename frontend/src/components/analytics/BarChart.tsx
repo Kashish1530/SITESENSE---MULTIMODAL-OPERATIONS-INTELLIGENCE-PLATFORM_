@@ -51,6 +51,11 @@ export default function BarChart({
         ...chartData.map(item => item.value),
     )
 
+    const totalValue = chartData.reduce((sum, item) => sum + item.value, 0)
+
+    const percentageOf = (value: number) =>
+        totalValue > 0 ? ((value / totalValue) * 100).toFixed(1) : '0.0'
+
     const chartHeight = Math.max(
         100,
         chartData.length * ROW_HEIGHT + TOP_PADDING * 2,
@@ -106,7 +111,7 @@ export default function BarChart({
                                         key={itemId}
                                         role="button"
                                         tabIndex={0}
-                                        aria-label={`${item.label}: ${item.value}${valueSuffix}`}
+                                        aria-label={`${item.label}: ${item.value}${valueSuffix} (${percentageOf(item.value)}%)`}
                                         onMouseEnter={() => setActiveId(itemId)}
                                         onMouseLeave={() => setActiveId(null)}
                                         onFocus={() => setActiveId(itemId)}
@@ -171,7 +176,7 @@ export default function BarChart({
                                 {selectedItem.label}
                             </span>
                             {' — '}
-                            {selectedItem.value}{valueSuffix}
+                            {selectedItem.value}{valueSuffix} ({percentageOf(selectedItem.value)}% of total)
                         </div>
                     )}
                 </>

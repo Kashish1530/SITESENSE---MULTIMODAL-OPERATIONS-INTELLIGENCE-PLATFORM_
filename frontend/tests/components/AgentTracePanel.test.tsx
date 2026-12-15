@@ -83,4 +83,43 @@ describe('AgentTracePanel end-to-end span waterfall (7.4)', () => {
         expect(screen.getByText('model.groq.qwen/qwen3.8-27b')).toBeInTheDocument()
         expect(screen.getByText('Fallback to secondary model after 429')).toBeInTheDocument()
     })
+
+    it('shows Unavailable instead of $0.0000 when no cost was calculated', () => {
+        const message: ChatMessage = {
+            id: 'msg-trace-2',
+            role: 'assistant',
+            content: 'Reply without a calculated cost.',
+            createdAt: '2026-12-07T12:00:00Z',
+            route: 'direct',
+            totalTokens: 0,
+            latencyMs: 120,
+        }
+
+        render(<AgentTracePanel message={message} />)
+
+        // Collapsed chip shows Unavailable, never a fake $0.0000
+        expect(screen.getByRole('button', { name: /Agent Trace/i })).toHaveTextContent('Unavailable')
+        expect(screen.queryByText(/\$0\.0000/)).not.toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: /Agent Trace/i }))
+        expect(screen.getByText('Unavailable')).toBeInTheDocument()
+    })
+
+    it('labels live-stream fallback steps as missing real arguments/results', () => {
+        const message: ChatMessage = {
+            id: 'msg-trace-3',
+            role: 'assistant',
+            content: 'Reply from live steps only.',
+            createdAt: '2026-12-07T12:00:00Z',
+            route: 'hybrid',
+            liveToolSteps: [
+                { step: 1, tool: 'search_policies', phase: 'complete', label: 'Completed search_policies (12 ms)', status: 'success', latencyMs: 12 },
+            ],
+        }
+
+        render(<AgentTracePanel message={message} />)
+        fireEvent.click(screen.getByRole('button', { name: /Agent Trace/i }))
+
+        expect(screen.getByText(/Live-stream steps only/i)).toBeInTheDocument()
+    })
 })

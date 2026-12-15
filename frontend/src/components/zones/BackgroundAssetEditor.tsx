@@ -8,6 +8,54 @@ import {
 } from 'lucide-react'
 
 import type { BackgroundAsset } from '../../zones/zoneConfiguration'
+import { API_BASE_URL, getStoredAccessToken } from '../../api/client'
+
+/** Resolve a background URL for <img>: data/blob/absolute URLs pass through;
+ *  protected API URLs (e.g. persisted chat attachments) are fetched with the
+ *  auth token and returned as a blob object URL. */
+export function useAuthenticatedImageSrc(rawUrl?: string | null): string {
+    const [resolvedSrc, setResolvedSrc] = useState('')
+
+    useEffect(() => {
+        if (!rawUrl) {
+            setResolvedSrc('')
+            return
+        }
+        if (
+            rawUrl.startsWith('data:') ||
+            rawUrl.startsWith('blob:') ||
+            rawUrl.startsWith('http://') ||
+            rawUrl.startsWith('https://')
+        ) {
+            setResolvedSrc(rawUrl)
+            return
+        }
+        const token = getStoredAccessToken()
+        if (!token) {
+            setResolvedSrc('')
+            return
+        }
+        let cancelled = false
+        let objectUrl = ''
+        const fullUrl = `${API_BASE_URL}${rawUrl.startsWith('/') ? '' : '/'}${rawUrl}`
+        fetch(fullUrl, { headers: { Authorization: `Bearer ${token}` } })
+            .then(res => (res.ok ? res.blob() : null))
+            .then(blob => {
+                if (!blob || cancelled) return
+                objectUrl = URL.createObjectURL(blob)
+                setResolvedSrc(objectUrl)
+            })
+            .catch(() => {
+                if (!cancelled) setResolvedSrc('')
+            })
+        return () => {
+            cancelled = true
+            if (objectUrl) URL.revokeObjectURL(objectUrl)
+        }
+    }, [rawUrl])
+
+    return resolvedSrc
+}
 
 type Props = {
     currentBackground: BackgroundAsset | null
@@ -55,6 +103,7 @@ export default function BackgroundAssetEditor({
     const [videoDuration, setVideoDuration] = useState(0)
     const [error, setError] = useState('')
     const [message, setMessage] = useState('')
+    const previewSrc = useAuthenticatedImageSrc(currentBackground?.url)
 
     useEffect(() => {
         return () => {
@@ -171,11 +220,17 @@ export default function BackgroundAssetEditor({
                     </p>
 
                     <div className="overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
-                        <img
-                            src={currentBackground.url}
-                            alt={currentBackground.name}
-                            className="block max-h-72 w-full object-contain"
-                        />
+                        {previewSrc ? (
+                            <img
+                                src={previewSrc}
+                                alt={currentBackground.name}
+                                className="block max-h-72 w-full object-contain"
+                            />
+                        ) : (
+                            <p className="px-3 py-6 text-center text-xs text-slate-500">
+                                Loading saved background…
+                            </p>
+                        )}
                     </div>
 
                     <p className="text-xs text-slate-500">
@@ -267,8 +322,8 @@ export default function BackgroundAssetEditor({
             )}
 
             <p className="text-xs text-slate-400">
-                Demo only: files are held in browser memory and are not uploaded to a server.
-                Maximum file size: 25 MB.
+                Background files are uploaded to server storage when the configuration is saved
+                and reload with the saved zones. Maximum file size: 25 MB.
             </p>
         </div>
     )

@@ -493,7 +493,7 @@ describe('ChatPage Chat History sidebar', () => {
         expect(deleteAttempts).toBe(2)
     })
 
-    it('opens Agent Audit Trail drawer and reconstructs past run details from /chat/agent-runs', async () => {
+    it('routes trace actions to the Agent Trace page instead of a drawer', async () => {
         sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
 
         const runSummary = {
@@ -550,21 +550,16 @@ describe('ChatPage Chat History sidebar', () => {
             return new Response(JSON.stringify({}), { status: 404 })
         })
 
-        render(<ChatPage currentUser={admin} />)
+        const onOpenAgentTrace = vi.fn()
+        render(<ChatPage currentUser={admin} onOpenAgentTrace={onOpenAgentTrace} />)
 
-        fireEvent.click(screen.getByRole('button', { name: /audit trail/i }))
+        fireEvent.click(screen.getByRole('button', { name: 'Agent Trace' }))
+
+        expect(onOpenAgentTrace).toHaveBeenCalledTimes(1)
+        expect(onOpenAgentTrace.mock.calls[0]).toHaveLength(0)
         expect(
-            await screen.findByRole('complementary', { name: 'Agent audit trail' }),
-        ).toBeInTheDocument()
-
-        const runItemBtn = await screen.findByText(/Did Site 7 pass the walkway clearance rule\?/i)
-        fireEvent.click(runItemBtn)
-
-        expect(await screen.findByText(/Run ID: run-411-abc/i)).toBeInTheDocument()
-        expect(screen.getByText('420')).toBeInTheDocument()
-        expect(screen.getByText(/1\. search_policies/i)).toBeInTheDocument()
-        expect(screen.getByText(/2\. analyse_media/i)).toBeInTheDocument()
-        expect(screen.getByText(/Site 7 failed walkway clearance/i)).toBeInTheDocument()
+            screen.queryByRole('complementary', { name: 'Agent audit trail' }),
+        ).not.toBeInTheDocument()
     })
 
     it('streams intermediate tool steps and tokens progressively over SSE in ChatPage', async () => {
@@ -674,7 +669,7 @@ describe('ChatPage Chat History sidebar', () => {
         controllerRef!.close()
 
         expect(await screen.findByText(/Safety helmets are mandatory\./i)).toBeInTheDocument()
-        expect(await screen.findByRole('button', { name: /audit trace/i })).toBeInTheDocument()
+        expect(await screen.findByRole('button', { name: /Agent Trace · policy/ })).toBeInTheDocument()
     })
 
     it('submits a question with an attached image, streams an answer citing policy and visual content, shows inline thumbnails, and opens clickable citation', async () => {
@@ -932,7 +927,7 @@ describe('ChatPage Chat History sidebar', () => {
         fireEvent.click(await screen.findByRole('button', { name: /^site 7 walkway check/i }))
         expect(await screen.findByText('Site 7 had one pallet obstruction in Zone B.')).toBeInTheDocument()
 
-        const traceToggle = screen.getByRole('button', { name: /agent trace/i })
+        const traceToggle = screen.getByRole('button', { name: /Agent Tracehybrid/ })
         expect(traceToggle).toHaveAttribute('aria-expanded', 'false')
 
         fireEvent.click(traceToggle)
@@ -1127,5 +1122,25 @@ describe('ChatPage Human Approval Gate (Feature 4.8)', () => {
             expect(adminGate).not.toHaveTextContent('APPROVED')
             expect(screen.getByRole('alert')).toHaveTextContent(/403|forbidden/i)
         })
+    })
+})
+
+describe('ChatPage mobile history second sidebar', () => {
+    it('toggles the chat history drawer from the header button', async () => {
+        const { container } = render(<ChatPage currentUser={admin} />)
+
+        const rail = container.querySelector('aside')
+        expect(rail?.className).toContain('max-xl:-translate-x-full')
+
+        const toggle = screen.getByRole('button', { name: 'Open chat history' })
+        expect(toggle).toHaveAttribute('aria-expanded', 'false')
+        fireEvent.click(toggle)
+
+        expect(rail?.className).toContain('max-xl:translate-x-0')
+        expect(rail?.className).not.toContain('max-xl:-translate-x-full')
+        expect(toggle).toHaveAttribute('aria-expanded', 'true')
+
+        fireEvent.click(screen.getByRole('button', { name: 'Close chat history' }))
+        expect(rail?.className).toContain('max-xl:-translate-x-full')
     })
 })

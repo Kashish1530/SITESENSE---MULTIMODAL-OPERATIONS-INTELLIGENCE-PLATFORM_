@@ -68,9 +68,9 @@ describe('DonutChart', () => {
     it('highlights a segment when its legend item is clicked', () => {
         const { container } = render(<DonutChart data={sampleData} />)
 
-        const completedButton = screen.getByRole('button', {
-            name: /Completed/,
-        })
+        const completedButton = screen
+            .getAllByRole('button', { name: /Completed/ })
+            .find(el => el.tagName === 'BUTTON')!
 
         const completedSegment = container.querySelectorAll('svg circle')[1]
 
@@ -82,12 +82,23 @@ describe('DonutChart', () => {
         expect(screen.getByText(/6 records/)).toBeInTheDocument()
     })
 
+    it('highlights a segment and shows its detail on segment hover', () => {
+        const { container } = render(<DonutChart data={sampleData} />)
+
+        const pendingSegment = container.querySelectorAll('svg circle')[2]
+
+        fireEvent.mouseEnter(pendingSegment)
+
+        expect(pendingSegment).toHaveAttribute('stroke-width', '29')
+        expect(screen.getByText(/4 records \(40\.0%\)/)).toBeInTheDocument()
+    })
+
     it('removes the highlight when the active legend item is clicked again', () => {
         const { container } = render(<DonutChart data={sampleData} />)
 
-        const completedButton = screen.getByRole('button', {
-            name: /Completed/,
-        })
+        const completedButton = screen
+            .getAllByRole('button', { name: /Completed/ })
+            .find(el => el.tagName === 'BUTTON')!
 
         const completedSegment = container.querySelectorAll('svg circle')[1]
 

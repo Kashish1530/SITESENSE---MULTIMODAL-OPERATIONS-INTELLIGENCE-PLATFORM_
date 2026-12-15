@@ -36,7 +36,7 @@ import MetricCard from '../dashboard/MetricCard'
 import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
 import { useUiState } from '../../contexts/UiStateContext'
 import LineChart from '../analytics/LineChart'
-import DonutChart from '../analytics/DonutChart'
+import PieChart from '../analytics/PieChart'
 import BarChart from '../analytics/BarChart'
 import CreateInspectionModal from './CreateInspectionModal'
 import InspectionDetail from './InspectionDetail'
@@ -126,6 +126,9 @@ function InspectionDashboard({
     const [activeTab, setActiveTab] = useState<InspectionTab>('Overview')
     const [search, setSearch] = useState('')
     const [statusFilter, setStatusFilter] = useState('All')
+    const [siteFilter, setSiteFilter] = useState('all')
+    const [startDate, setStartDate] = useState('')
+    const [endDate, setEndDate] = useState('')
     const [selectedPeriod, setSelectedPeriod] = useState<{ weekKey: string; label: string } | null>(null)
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false)
     const [uploadNotice, setUploadNotice] = useState<string | null>(null)
@@ -318,8 +321,40 @@ function InspectionDashboard({
         )
         : []
 
+    // Single filtered set driving BOTH the charts/KPIs and the table, so
+    // chart totals always match table totals under the active filters.
+    const filteredInspections = useMemo(
+        () =>
+            visibleInspections.filter(inspection => {
+                const matchesSearch =
+                    inspection.title.toLowerCase().includes(search.toLowerCase()) ||
+                    inspection.id.toLowerCase().includes(search.toLowerCase())
+
+                const matchesStatus =
+                    statusFilter === 'All' || inspection.status === statusFilter
+
+                const matchesPeriod =
+                    !selectedPeriod || weeklyBucketKey(inspection.createdAt) === selectedPeriod.weekKey
+
+                const matchesSite =
+                    siteFilter === 'all' || inspection.siteId === siteFilter
+
+                let matchesDateRange = true
+                if (startDate || endDate) {
+                    const day = (inspection.createdAt || '').slice(0, 10)
+                    matchesDateRange =
+                        Boolean(day) &&
+                        (!startDate || day >= startDate) &&
+                        (!endDate || day <= endDate)
+                }
+
+                return matchesSearch && matchesStatus && matchesPeriod && matchesSite && matchesDateRange
+            }),
+        [visibleInspections, search, statusFilter, selectedPeriod, siteFilter, startDate, endDate],
+    )
+
     const metrics = useMemo(() => {
-        const analyticsRecords = visibleInspections.map(inspection => ({
+        const analyticsRecords = filteredInspections.map(inspection => ({
             id: inspection.id,
             siteId: inspection.siteId,
             status: inspection.status,
@@ -329,10 +364,10 @@ function InspectionDashboard({
         }))
 
         return calculateInspectionMetrics(analyticsRecords)
-    }, [visibleInspections])
+    }, [filteredInspections])
 
     const weeklyTrend = useMemo(() => {
-        const analyticsRecords = visibleInspections.map(inspection => ({
+        const analyticsRecords = filteredInspections.map(inspection => ({
             id: inspection.id,
             siteId: inspection.siteId,
             status: inspection.status,
@@ -342,25 +377,11 @@ function InspectionDashboard({
         }))
 
         return calculateWeeklyInspectionTrend(analyticsRecords)
-    }, [visibleInspections])
-
-    const filteredInspections = visibleInspections.filter(inspection => {
-        const matchesSearch =
-            inspection.title.toLowerCase().includes(search.toLowerCase()) ||
-            inspection.id.toLowerCase().includes(search.toLowerCase())
-
-        const matchesStatus =
-            statusFilter === 'All' || inspection.status === statusFilter
-
-        const matchesPeriod =
-            !selectedPeriod || weeklyBucketKey(inspection.createdAt) === selectedPeriod.weekKey
-
-        return matchesSearch && matchesStatus && matchesPeriod
-    })
+    }, [filteredInspections])
 
     const statusCounts = Object.keys(statusColors).map(status => ({
         label: status,
-        value: visibleInspections.filter(
+        value: filteredInspections.filter(
             inspection => inspection.status === status,
         ).length,
         color: statusColors[status],
@@ -373,10 +394,35 @@ function InspectionDashboard({
         completed: week.completed,
     }))
 
+    const chartSiteOptions = Array.from(
+        new Map(
+            visibleInspections
+                .filter(inspection => inspection.siteId)
+                .map(inspection => [inspection.siteId, inspection.siteName || inspection.siteId]),
+        ).entries(),
+    ).map(([id, name]) => ({ id, name }))
+
+    const hasChartFilters =
+        siteFilter !== 'all' ||
+        Boolean(startDate) ||
+        Boolean(endDate) ||
+        Boolean(search) ||
+        statusFilter !== 'All' ||
+        Boolean(selectedPeriod)
+
+    const clearChartFilters = () => {
+        setSiteFilter('all')
+        setStartDate('')
+        setEndDate('')
+        setSearch('')
+        setStatusFilter('All')
+        setSelectedPeriod(null)
+    }
+
     const [remoteSites, setRemoteSites] = useState<DemoSite[]>([])
 
     const performanceChart = useMemo(() => {
-        const completedInspections = visibleInspections.filter(
+        const completedInspections = filteredInspections.filter(
             inspection => inspection.status === 'Completed',
         )
 
@@ -458,7 +504,7 @@ function InspectionDashboard({
                 },
             ],
         }
-    }, [visibleInspections, currentUser, users, metrics])
+    }, [filteredInspections, currentUser, users, metrics, remoteSites])
 
     const canManage = currentUser.role !== 'employee'
 
@@ -685,10 +731,15 @@ function InspectionDashboard({
             )
         }
 
+        // Table on desktop; the same rows restyle into stacked cards below lg
+        // (no horizontal dragging on mobile, all fields visible in the card).
+        const mobileLabel =
+            'max-lg:before:block max-lg:before:text-[11px] max-lg:before:font-semibold max-lg:before:uppercase max-lg:before:tracking-wide max-lg:before:text-slate-400 max-lg:before:content-[attr(data-label)]'
+
         return (
-            <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                    <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500">
+            <div className="overflow-x-auto max-lg:overflow-x-visible">
+                <table className="w-full text-left text-sm max-lg:block">
+                    <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500 max-lg:hidden">
                         <tr>
                             {isAdmin && (
                                 <th className="w-10 px-4 py-3">
@@ -714,7 +765,7 @@ function InspectionDashboard({
                         </tr>
                     </thead>
 
-                    <tbody className="divide-y divide-slate-100">
+                    <tbody className="divide-y divide-slate-100 max-lg:block max-lg:space-y-3 max-lg:p-4 max-lg:divide-y-0">
                         {records.map(inspection => {
                             const assignee = users.find(
                                 user => user.id === inspection.assignedToUserId,
@@ -726,10 +777,12 @@ function InspectionDashboard({
                             return (
                                 <tr
                                     key={inspection.id}
-                                    className={isSelected ? 'bg-blue-50/50 hover:bg-blue-50/70' : 'hover:bg-slate-50'}
+                                    className={`max-lg:block max-lg:rounded-2xl max-lg:border max-lg:border-slate-200 max-lg:bg-white max-lg:p-4 max-lg:shadow-sm ${
+                                        isSelected ? 'bg-blue-50/50 hover:bg-blue-50/70' : 'hover:bg-slate-50'
+                                    }`}
                                 >
                                     {isAdmin && (
-                                        <td className="w-10 px-4 py-4">
+                                        <td className="w-10 px-4 py-4 max-lg:block max-lg:w-auto max-lg:px-0 max-lg:py-1">
                                             <input
                                                 type="checkbox"
                                                 aria-label={`Select ${inspection.title}`}
@@ -739,7 +792,7 @@ function InspectionDashboard({
                                             />
                                         </td>
                                     )}
-                                    <td className="px-5 py-4">
+                                    <td data-label="Inspection" className={`px-5 py-4 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                                         <p className="font-medium text-slate-900">
                                             {inspection.title}
                                         </p>
@@ -748,7 +801,7 @@ function InspectionDashboard({
                                         </p>
                                     </td>
 
-                                    <td className="px-5 py-4">
+                                    <td data-label="Site / Zone" className={`px-5 py-4 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                                         <p className="text-slate-700">
                                             {siteNameDisplay}
                                         </p>
@@ -757,15 +810,15 @@ function InspectionDashboard({
                                         </p>
                                     </td>
 
-                                    <td className="px-5 py-4 text-slate-600">
+                                    <td data-label="Assigned to" className={`px-5 py-4 text-slate-600 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                                         {assignee?.name ?? 'Unassigned'}
                                     </td>
 
-                                    <td className="px-5 py-4 text-slate-600">
+                                    <td data-label="Due date" className={`px-5 py-4 text-slate-600 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                                         {formatDate(inspection.dueDate)}
                                     </td>
 
-                                    <td className="px-5 py-4">
+                                    <td data-label="Status" className={`px-5 py-4 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                                         <span
                                             className="rounded-full px-2.5 py-1 text-xs font-medium"
                                             style={{
@@ -777,8 +830,8 @@ function InspectionDashboard({
                                         </span>
                                     </td>
 
-                                    <td className="px-5 py-4">
-                                        <div className="flex items-center gap-2">
+                                    <td className="px-5 py-4 max-lg:block max-lg:px-0 max-lg:pt-2">
+                                        <div className="flex flex-wrap items-center gap-2">
                                             <button
                                                 type="button"
                                                 onClick={() => setSelectedInspectionId(inspection.id)}
@@ -819,7 +872,7 @@ function InspectionDashboard({
                             <tr>
                                 <td
                                     colSpan={isAdmin ? 7 : 6}
-                                    className="p-4"
+                                    className="p-4 max-lg:block"
                                 >
                                     <ScreenState
                                         kind={visibleInspections.length === 0 ? 'empty' : 'no_results'}
@@ -958,6 +1011,49 @@ function InspectionDashboard({
 
             {activeTab === 'Overview' && (
                 <>
+                    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3">
+                        <span className="text-xs font-semibold text-slate-700">Chart filters:</span>
+                        <select
+                            aria-label="Filter charts by site"
+                            value={siteFilter}
+                            onChange={event => setSiteFilter(event.target.value)}
+                            className="rounded-lg border border-slate-200 px-2 py-1.5 text-xs"
+                        >
+                            <option value="all">All Sites</option>
+                            {chartSiteOptions.map(site => (
+                                <option key={site.id} value={site.id}>
+                                    {site.name}
+                                </option>
+                            ))}
+                        </select>
+                        <input
+                            type="date"
+                            aria-label="From date"
+                            value={startDate}
+                            onChange={event => setStartDate(event.target.value)}
+                            className="rounded-lg border border-slate-200 px-2 py-1.5 text-xs"
+                        />
+                        <input
+                            type="date"
+                            aria-label="To date"
+                            value={endDate}
+                            onChange={event => setEndDate(event.target.value)}
+                            className="rounded-lg border border-slate-200 px-2 py-1.5 text-xs"
+                        />
+                        {hasChartFilters && (
+                            <button
+                                type="button"
+                                onClick={clearChartFilters}
+                                className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+                            >
+                                Clear filters
+                            </button>
+                        )}
+                        <span className="ml-auto text-xs text-slate-500">
+                            Showing {filteredInspections.length} of {visibleInspections.length} inspections
+                        </span>
+                    </div>
+
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
                         <MetricCard
                             title="Total Inspections"
@@ -1028,12 +1124,10 @@ function InspectionDashboard({
                         </div>
 
                         <div className="rounded-xl border border-slate-200 bg-white p-5">
-                            <DonutChart
+                            <PieChart
                                 title="Inspection Status"
                                 description="Current status distribution"
                                 data={statusCounts}
-                                centerLabel="Total"
-                                centerValue={String(metrics.total)}
                             />
                         </div>
                     </div>

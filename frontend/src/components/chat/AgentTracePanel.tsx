@@ -5,12 +5,14 @@ import type { ChatMessage } from '../../chat/types'
 
 type AgentTracePanelProps = {
     message: ChatMessage
-    onOpenAuditDrawer?: (runId: string) => void
+    onOpenAgentTrace?: (runId?: string) => void
 }
 
-function formatCost(cost?: number) {
-    const val = typeof cost === 'number' && Number.isFinite(cost) ? cost : 0
-    return `$${val.toFixed(4)}`
+function formatCost(cost?: number | null) {
+    // Honest cost display: only a positive calculated cost is shown; a missing
+    // or zero default means the run has no calculated cost, not that it was free.
+    if (typeof cost !== 'number' || !Number.isFinite(cost) || cost <= 0) return 'Unavailable'
+    return `$${cost.toFixed(4)}`
 }
 
 function formatLatencyMs(ms?: number) {
@@ -21,7 +23,7 @@ function formatLatencyMs(ms?: number) {
 
 export default function AgentTracePanel({
     message,
-    onOpenAuditDrawer,
+    onOpenAgentTrace,
 }: AgentTracePanelProps) {
     const [expanded, setExpanded] = useState(false)
     const [loading, setLoading] = useState(false)
@@ -31,7 +33,7 @@ export default function AgentTracePanel({
 
     const effectiveRoute = fetchedRun?.route || message.route || (message.citations?.length ? 'policy' : 'direct')
     const effectiveCost =
-        fetchedRun?.estimated_cost_usd ?? message.estimatedCostUsd ?? 0
+        fetchedRun?.estimated_cost_usd ?? message.estimatedCostUsd ?? null
     const effectiveLatency = fetchedRun?.latency_ms ?? message.latencyMs ?? 0
     const effectiveTokens = fetchedRun?.total_tokens ?? message.totalTokens ?? 0
     const effectiveTraceId = fetchedRun?.trace_id ?? message.traceId
@@ -64,6 +66,11 @@ export default function AgentTracePanel({
         : messageTools.length > 0
           ? messageTools
           : liveFallbackTools
+
+    // True only when showing live-stream steps whose real arguments/results
+    // have not (yet) been loaded from the persisted run.
+    const isLiveFallbackTools =
+        !fetchedRun && messageTools.length === 0 && liveFallbackTools.length > 0
 
     async function handleToggle() {
         const nextOpen = !expanded
@@ -149,14 +156,14 @@ export default function AgentTracePanel({
                             )}
                         </div>
 
-                        {message.auditRunId && onOpenAuditDrawer && (
+                        {message.auditRunId && onOpenAgentTrace && (
                             <button
                                 type="button"
-                                onClick={() => onOpenAuditDrawer(message.auditRunId!)}
+                                onClick={() => onOpenAgentTrace(message.auditRunId)}
                                 className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 hover:underline"
                             >
                                 <Activity size={11} />
-                                Open in Audit Drawer
+                                Open in Agent Trace
                             </button>
                         )}
                     </div>
@@ -246,6 +253,12 @@ export default function AgentTracePanel({
                                 </p>
                             ) : (
                                 <div className="mt-3 space-y-2.5">
+                                    {isLiveFallbackTools && (
+                                        <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">
+                                            Live-stream steps only — arguments and returned outputs are unavailable
+                                            until the persisted run trace loads.
+                                        </p>
+                                    )}
                                     {rawTools.map((tc, idx) => {
                                         const toolName = String(tc.tool || tc.name || `tool_${idx + 1}`)
                                         const tcStatus = String(tc.status || 'success')

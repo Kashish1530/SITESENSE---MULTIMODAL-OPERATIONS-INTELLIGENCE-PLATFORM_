@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { FileText, ImageOff } from 'lucide-react'
 import {
     API_BASE_URL,
     generatePeriodReportApi,
@@ -25,6 +26,9 @@ import {
     getVisibleReportInspections,
 } from '../../reports/reportUtils'
 import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
+import PieChart from '../analytics/PieChart'
+import BarChart from '../analytics/BarChart'
+import DetectionReportPage from '../detections/DetectionReportPage'
 import { useUiState } from '../../contexts/UiStateContext'
 
 type Props = {
@@ -34,7 +38,13 @@ type Props = {
     findings: InspectionFinding[]
     evidence: InspectionEvidence[]
     correctiveActions: CorrectiveAction[]
+    /** Inspection to preselect (e.g. opened from the dashboard chart list). */
+    initialInspectionId?: string | null
+    /** Hop from a detection report into the review queue for that detection. */
+    onOpenReviewQueue?: (detectionId: string) => void
 }
+
+type ReportTab = 'inspection' | 'detections'
 
 function formatDate(value?: string) {
     return formatStandardDateTime(value, 'Not recorded')
@@ -64,6 +74,8 @@ export default function ReportViewer({
     findings,
     evidence,
     correctiveActions,
+    initialInspectionId,
+    onOpenReviewQueue,
 }: Props) {
     const visibleInspections = useMemo(
         () => getVisibleReportInspections(currentUser, users, inspections),
@@ -96,7 +108,8 @@ export default function ReportViewer({
         }
     }, [canGeneratePeriodReport])
 
-    const [selectedId, setSelectedId] = useState('')
+    const [selectedId, setSelectedId] = useState(initialInspectionId ?? '')
+    const [activeReportTab, setActiveReportTab] = useState<ReportTab>('inspection')
     const [searchQuery, setSearchQuery] = useState('')
     const [liveDetail, setLiveDetail] = useState<any | null>(null)
     const [isLoadingDetail, setIsLoadingDetail] = useState(false)
@@ -120,6 +133,10 @@ export default function ReportViewer({
     const selectedInspection =
         filteredInspections.find(item => item.id === selectedId) ??
         filteredInspections[0]
+
+    useEffect(() => {
+        if (initialInspectionId) setSelectedId(initialInspectionId)
+    }, [initialInspectionId])
 
     useEffect(() => {
         const token = getStoredAccessToken()
@@ -312,6 +329,23 @@ export default function ReportViewer({
             answer => answer.result === 'Not Applicable',
         ).length ?? 0
 
+    const severityColors: Record<string, string> = {
+        Critical: '#ef4444',
+        High: '#f97316',
+        Medium: '#eab308',
+        Low: '#3b82f6',
+    }
+    const findingsBySeverity = ['Critical', 'High', 'Medium', 'Low']
+        .map(severity => ({
+            id: severity,
+            label: severity,
+            value:
+                report?.findings.filter(finding => finding.severity === severity)
+                    .length ?? 0,
+            color: severityColors[severity],
+        }))
+        .filter(item => item.value > 0)
+
     const handlePrint = () => {
         window.print()
     }
@@ -320,7 +354,13 @@ export default function ReportViewer({
         if (!selectedInspection) return
         const token = getStoredAccessToken()
         if (!token) {
-            window.print()
+            // Never silently fall back to browser print: the exported PDF must
+            // be the backend-generated file with embedded evidence images.
+            setExportStatus({
+                kind: 'error',
+                message:
+                    'Authentication required to export the PDF report. Please sign in again, then use Export PDF.',
+            })
             return
         }
         setExportingPdf(true)
@@ -410,8 +450,44 @@ export default function ReportViewer({
         }
     }
 
+    const reportTabs: { id: ReportTab; label: string }[] = [
+        { id: 'inspection', label: 'Inspection Report' },
+        { id: 'detections', label: 'Detection Report' },
+    ]
+
     return (
         <div className="space-y-6">
+            <div
+                role="tablist"
+                aria-label="Report views"
+                className="flex flex-wrap gap-2 border-b border-slate-200 pb-3"
+            >
+                {reportTabs.map(tab => (
+                    <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={activeReportTab === tab.id}
+                        onClick={() => setActiveReportTab(tab.id)}
+                        className={`rounded-lg px-4 py-2 text-sm font-semibold transition ${
+                            activeReportTab === tab.id
+                                ? 'bg-slate-900 text-white shadow-xs'
+                                : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                    >
+                        {tab.label}
+                    </button>
+                ))}
+            </div>
+
+            {activeReportTab === 'detections' ? (
+                <DetectionReportPage
+                    key={selectedInspection?.id ?? 'detections'}
+                    initialInspectionId={selectedInspection?.id}
+                    onOpenReviewQueue={onOpenReviewQueue}
+                />
+            ) : (
+            <>
             {canGeneratePeriodReport && (
                 <div className="report-controls rounded-xl border border-blue-200 bg-gradient-to-br from-blue-50/70 to-white p-5">
                     <div className="flex flex-wrap items-start justify-between gap-4">
@@ -520,7 +596,6 @@ export default function ReportViewer({
                     )}
                 </div>
             )}
-
             <div className="report-controls flex flex-wrap items-center justify-end gap-2">
                 <button
                     type="button"
@@ -783,6 +858,24 @@ export default function ReportViewer({
                             </div>
                         </div>
 
+                        <div className="mb-5 grid grid-cols-1 gap-5 lg:grid-cols-2">
+                            <PieChart
+                                title="Checklist outcomes"
+                                description="Distribution of answers for this inspection — matches the counts above"
+                                data={[
+                                    { label: 'Passed', value: passedCount, color: '#22c55e' },
+                                    { label: 'Failed', value: failedCount, color: '#ef4444' },
+                                    { label: 'Not applicable', value: notApplicableCount, color: '#94a3b8' },
+                                ]}
+                            />
+                            <BarChart
+                                title="Severity breakdown"
+                                description="Findings in this report grouped by severity"
+                                data={findingsBySeverity}
+                                emptyMessage="No findings recorded for this inspection."
+                            />
+                        </div>
+
                         {report.inspection.answers.length === 0 ? (
                             <p className="text-sm text-slate-500">
                                 No checklist answers recorded.
@@ -848,6 +941,13 @@ export default function ReportViewer({
                                         <p className="mt-1 text-sm text-slate-600">
                                             Recommended action: {finding.recommendedAction}
                                         </p>
+                                        <button
+                                            type="button"
+                                            onClick={() => setActiveReportTab('detections')}
+                                            className="mt-2 inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 transition hover:bg-indigo-100"
+                                        >
+                                            View detection reports
+                                        </button>
                                         {findingEvidence.length > 0 && (
                                             <div className="mt-3 border-t border-slate-100 pt-3">
                                                 <p className="text-xs font-semibold text-slate-600">
@@ -933,11 +1033,38 @@ export default function ReportViewer({
                                                 alt={item.caption || item.fileName}
                                                 className="mb-3 max-h-64 w-full rounded-lg object-contain"
                                             />
+                                        ) : item.previewUrl && item.type === 'Video' ? (
+                                            <video
+                                                src={item.previewUrl}
+                                                controls
+                                                playsInline
+                                                preload="metadata"
+                                                aria-label={`Video evidence: ${item.fileName}`}
+                                                className="mb-3 max-h-64 w-full rounded-lg bg-black object-contain"
+                                            />
+                                        ) : item.previewUrl && item.type === 'Document' ? (
+                                            <div className="mb-3 flex min-h-24 flex-col items-center justify-center gap-1.5 rounded-lg bg-slate-50 px-3 py-4 text-center text-sm text-slate-600">
+                                                <FileText size={22} className="text-slate-400" />
+                                                <a
+                                                    href={item.previewUrl}
+                                                    target="_blank"
+                                                    rel="noreferrer"
+                                                    className="break-all font-medium text-blue-600 hover:underline"
+                                                >
+                                                    Open document: {item.fileName}
+                                                </a>
+                                            </div>
                                         ) : (
-                                            <div className="mb-3 flex min-h-24 items-center justify-center rounded-lg bg-slate-50 text-sm text-slate-500">
-                                                {item.type === 'Photo'
-                                                    ? 'Photo preview unavailable'
-                                                    : `${item.type} preview unavailable`}
+                                            <div className="mb-3 flex min-h-24 flex-col items-center justify-center gap-1 rounded-lg bg-slate-50 px-3 py-4 text-center text-sm text-slate-500">
+                                                <ImageOff size={20} className="text-slate-400" />
+                                                <span className="font-medium text-slate-600">
+                                                    {item.type === 'Photo'
+                                                        ? 'Photo preview unavailable'
+                                                        : `${item.type} preview unavailable`}
+                                                </span>
+                                                <span className="text-xs">
+                                                    No preview file is attached to this evidence record.
+                                                </span>
                                             </div>
                                         )}
                                         <p className="break-all text-sm font-semibold text-slate-800">
@@ -993,6 +1120,8 @@ export default function ReportViewer({
                         Generated from SiteSense Operations Intelligence Platform · Inspection ID: {report.inspection.id}
                     </footer>
                 </article>
+            )}
+            </>
             )}
         </div>
     )

@@ -4,14 +4,11 @@ import {
     Building2,
     ClipboardCheck,
     FilePlus2,
-    FileSearch,
     FileText,
     HardHat,
     HelpCircle,
-    History,
     LayoutDashboard,
     MessageSquare,
-    ScanSearch,
     Settings,
     ShieldCheck,
     Sparkles,
@@ -41,14 +38,11 @@ const iconMap = {
     Upload,
     'Policies & Knowledge': BookOpen,
     'Review Queue': ShieldCheck,
-    'Detections Review': ScanSearch,
-    'Document Review': FileSearch,
-    'My Reviews': ClipboardCheck,
-    'Review History': History,
     'Intelligence Chat': MessageSquare,
     'Report Viewer': FileText,
     'Sites & Zones': Building2,
     Team: Users,
+    'Agent Trace': Activity,
     Settings,
     'My Tasks': FilePlus2,
     'My History': FileText,
@@ -197,6 +191,7 @@ export default function Sidebar({
     const isManager = currentUser.role === 'manager'
     const isFieldSupervisor = currentUser.role === 'employee'
     const roleLabel = isFieldSupervisor ? 'Field Supervisor' : roleConfig.name || currentUser.role
+    const companyName = currentUser.companyName?.trim() || null
 
     const renderNavButton = (item: string) => {
         const Icon =
@@ -362,6 +357,15 @@ export default function Sidebar({
                             )}
                             <span className="truncate">{roleLabel}</span>
                         </div>
+                        {companyName && (
+                            <p
+                                className="mt-2 flex items-center gap-1.5 px-1 text-xs font-medium text-white/70"
+                                title={companyName}
+                            >
+                                <Building2 size={13} className="shrink-0" />
+                                <span className="truncate">{companyName}</span>
+                            </p>
+                        )}
                     </div>
                 )}
 

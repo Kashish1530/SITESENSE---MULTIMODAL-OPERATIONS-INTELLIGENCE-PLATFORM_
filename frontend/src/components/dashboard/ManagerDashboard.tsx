@@ -21,12 +21,14 @@ import {
     approveTicketApi,
     getFindingsApi,
     getInspectionsApi,
+    getManagementDashboardApi,
     getReviewQueueApi,
     getRulesApi,
     getSitesApi,
     getStoredAccessToken,
     getTicketsApi,
     rejectTicketApi,
+    type BackendManagementDashboard,
 } from '../../api/client'
 import {
     CORRECTIVE_ACTIONS,
@@ -188,7 +190,6 @@ function computeInspectionCompliance(
         return Math.round((resolvedCount / matchedLocal.length) * 100)
     }
 
-    if (record.status === 'Completed') return 100
     return null
 }
 
@@ -241,6 +242,37 @@ export default function ManagerDashboard({
     const [remoteTickets, setRemoteTickets] = useState<BackendTicket[]>([])
     const [remoteReviewCount, setRemoteReviewCount] = useState<number>(0)
     const [ruleNameMap, setRuleNameMap] = useState<Record<string, string>>({})
+    const [liveMetrics, setLiveMetrics] = useState<BackendManagementDashboard | null>(null)
+    const [liveMetricsError, setLiveMetricsError] = useState<string | null>(null)
+    const [startDate, setStartDate] = useState('')
+    const [endDate, setEndDate] = useState('')
+
+    // DB-backed management figures (same endpoint as the admin Overview):
+    // pass/fail rates, failing rules, site risk, pending reviews.
+    useEffect(() => {
+        if (!hasToken) return
+        let cancelled = false
+        getManagementDashboardApi({
+            siteId: selectedSiteId,
+            fromDate: startDate || undefined,
+            toDate: endDate || undefined,
+        })
+            .then(data => {
+                if (!cancelled && data && typeof data.total === 'number') {
+                    setLiveMetrics(data)
+                    setLiveMetricsError(null)
+                }
+            })
+            .catch((err: any) => {
+                if (!cancelled) {
+                    setLiveMetrics(null)
+                    setLiveMetricsError(err?.message || 'Live management metrics unavailable.')
+                }
+            })
+        return () => {
+            cancelled = true
+        }
+    }, [hasToken, selectedSiteId, startDate, endDate])
 
     useEffect(() => {
         if (!hasToken) return
@@ -361,10 +393,17 @@ export default function ManagerDashboard({
 
     const filteredInspections = useMemo(
         () =>
-            selectedSiteId === 'all'
-                ? activeInspections
-                : activeInspections.filter((i) => i.siteId === selectedSiteId),
-        [activeInspections, selectedSiteId],
+            activeInspections.filter((i) => {
+                if (selectedSiteId !== 'all' && i.siteId !== selectedSiteId) return false
+                if (startDate || endDate) {
+                    const day = (i.createdAt || '').slice(0, 10)
+                    if (!day) return false
+                    if (startDate && day < startDate) return false
+                    if (endDate && day > endDate) return false
+                }
+                return true
+            }),
+        [activeInspections, selectedSiteId, startDate, endDate],
     )
 
     const filteredInspectionIds = useMemo(
@@ -382,8 +421,30 @@ export default function ManagerDashboard({
         return map
     }, [remoteFindings])
 
-    // Compute per-site compliance rows
+    // Compute per-site compliance rows (DB figures when available)
     const sitePerformanceRows = useMemo<SiteComplianceRow[]>(() => {
+        if (liveMetrics) {
+            return liveMetrics.site_risks
+                .map((sr) => {
+                    const total = sr.total_inspections ?? 0
+                    const compliance =
+                        typeof sr.pass_rate === 'number'
+                            ? Math.round(sr.pass_rate)
+                            : total > 0
+                              ? Math.round(((total - sr.failed_inspections) / total) * 100)
+                              : 0
+                    return {
+                        siteId: sr.site_id,
+                        siteName: sr.site_name,
+                        compliance,
+                        inspectionsCount: total,
+                        violationsCount: sr.failed_findings,
+                        pendingCount: sr.pending_reviews,
+                    }
+                })
+                .sort((a, b) => b.compliance - a.compliance || a.siteName.localeCompare(b.siteName))
+        }
+
         const siteIds = new Set<string>()
         for (const s of siteDirectory) {
             if (s.active !== false) siteIds.add(s.id)
@@ -410,7 +471,7 @@ export default function ManagerDashboard({
             const avgCompliance =
                 scores.length > 0
                     ? Math.round(scores.reduce((sum, v) => sum + v, 0) / scores.length)
-                    : 100
+                    : 0
 
             const siteInspIds = new Set(siteInsps.map((i) => i.id))
             const remoteViolations = remoteFindings.filter(
@@ -448,6 +509,7 @@ export default function ManagerDashboard({
 
         return rows.sort((a, b) => b.compliance - a.compliance || a.siteName.localeCompare(b.siteName))
     }, [
+        liveMetrics,
         siteDirectory,
         activeInspections,
         remoteSites.length,
@@ -458,6 +520,18 @@ export default function ManagerDashboard({
 
     // Compute Violation Distribution slices
     const violationSlices = useMemo<ViolationSlice[]>(() => {
+        // DB-backed: most frequently failing rules from the management endpoint
+        if (liveMetrics && liveMetrics.failed_rules.length > 0) {
+            const top = [...liveMetrics.failed_rules].sort((a, b) => b.count - a.count).slice(0, 5)
+            const total = top.reduce((sum, r) => sum + r.count, 0)
+            return top.map((r, idx) => ({
+                label: r.rule_name,
+                count: r.count,
+                percentage: total > 0 ? Math.round((r.count / total) * 100) : 0,
+                color: VIOLATION_COLORS[idx % VIOLATION_COLORS.length],
+            }))
+        }
+
         const counts = new Map<string, number>()
 
         if (remoteFindings.length > 0) {
@@ -506,6 +580,7 @@ export default function ManagerDashboard({
         )
         return ordered
     }, [
+        liveMetrics,
         remoteFindings,
         selectedSiteId,
         filteredInspectionIds,
@@ -519,8 +594,11 @@ export default function ManagerDashboard({
         [violationSlices],
     )
 
-    // Compute Overall Compliance KPI
+    // Compute Overall Compliance KPI (DB pass rate when live metrics are in)
     const overallCompliance = useMemo(() => {
+        if (liveMetrics) {
+            return Math.round(liveMetrics.pass_rate)
+        }
         const scores = filteredInspections
             .map((insp) =>
                 computeInspectionCompliance(
@@ -534,13 +612,14 @@ export default function ManagerDashboard({
         if (scores.length > 0) {
             return Math.round(scores.reduce((sum, v) => sum + v, 0) / scores.length)
         }
-        return filteredInspections.length === 0 ? 100 : 86
-    }, [filteredInspections, findingsByInspection, activeLocalFindings])
+        return 0
+    }, [liveMetrics, filteredInspections, findingsByInspection, activeLocalFindings])
 
     const activeSitesCount = useMemo(() => {
+        if (liveMetrics) return liveMetrics.site_risks.length
         const active = siteDirectory.filter((s) => s.active !== false)
         return active.length > 0 ? active.length : sitePerformanceRows.length
-    }, [siteDirectory, sitePerformanceRows])
+    }, [liveMetrics, siteDirectory, sitePerformanceRows])
 
     const pendingTickets = useMemo(
         () =>
@@ -553,6 +632,9 @@ export default function ManagerDashboard({
     )
 
     const pendingApprovalsCount = useMemo(() => {
+        if (liveMetrics) {
+            return liveMetrics.pending_reviews + pendingTickets.length
+        }
         if (hasToken) {
             return pendingTickets.length + remoteReviewCount
         }
@@ -565,6 +647,7 @@ export default function ManagerDashboard({
         ).length
         return pendingReviews || openActions
     }, [
+        liveMetrics,
         hasToken,
         pendingTickets.length,
         remoteReviewCount,
@@ -814,14 +897,14 @@ export default function ManagerDashboard({
         },
         {
             label: 'Total Violations',
-            value: String(totalViolations),
+            value: String(liveMetrics ? liveMetrics.failed_findings : totalViolations),
             icon: AlertTriangle,
             iconClass: 'border-rose-200/80 bg-rose-50 text-rose-600',
             onClick: onNavigate ? () => onNavigate('Inspections') : undefined,
         },
         {
             label: 'Inspections',
-            value: String(filteredInspections.length),
+            value: String(liveMetrics ? liveMetrics.total : filteredInspections.length),
             icon: ClipboardList,
             iconClass: 'border-blue-200/80 bg-blue-50 text-blue-600',
             onClick: onNavigate ? () => onNavigate('Inspections') : undefined,
@@ -910,13 +993,32 @@ export default function ManagerDashboard({
                         ))}
                     </select>
 
-                    {selectedSiteId !== 'all' && (
+                    <input
+                        type="date"
+                        aria-label="From date"
+                        value={startDate}
+                        onChange={(e) => setStartDate(e.target.value)}
+                        className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 outline-none transition focus:border-blue-500"
+                    />
+                    <input
+                        type="date"
+                        aria-label="To date"
+                        value={endDate}
+                        onChange={(e) => setEndDate(e.target.value)}
+                        className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 outline-none transition focus:border-blue-500"
+                    />
+
+                    {(selectedSiteId !== 'all' || startDate || endDate) && (
                         <button
                             type="button"
-                            onClick={() => setSelectedSiteId('all')}
+                            onClick={() => {
+                                setSelectedSiteId('all')
+                                setStartDate('')
+                                setEndDate('')
+                            }}
                             className="inline-flex items-center gap-1 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100"
                         >
-                            Clear filter
+                            Clear filters
                             <X size={13} />
                         </button>
                     )}
@@ -927,6 +1029,15 @@ export default function ManagerDashboard({
                     </div>
                 </div>
             </section>
+
+            {hasToken && liveMetricsError && (
+                <div
+                    role="status"
+                    className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-800"
+                >
+                    Live management metrics unavailable ({liveMetricsError}) — showing local aggregates.
+                </div>
+            )}
 
             {/* Top 5 KPI Summary Cards */}
             <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">

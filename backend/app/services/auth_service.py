@@ -175,7 +175,9 @@ class AuthService:
         )
         db.add(db_refresh_token)
         db.commit()
-        db.refresh(user)
+        # No db.refresh(user): all summary fields are already in memory, and
+        # refreshing can force-load relationships (e.g. site_memberships)
+        # whose absence would fail an otherwise successful login.
 
         portal_name = "super_admin" if (user.role or "").strip().lower() == "super_admin" else "standard"
         log_flow_step(

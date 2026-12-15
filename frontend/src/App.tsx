@@ -23,6 +23,7 @@ import { UiStateProvider } from './contexts/UiStateContext'
 import PlatformLogin from './components/auth/PlatformLogin'
 import PlatformLayout from './components/platform/PlatformLayout'
 import AdminSettings from './components/admin/AdminSettings'
+import AgentTraceViewer from './components/agents/AgentTraceViewer'
 import { SubscriptionRequiredScreen } from './components/admin/AdminSubscription'
 import {
   authenticatePlatformAdmin,
@@ -173,6 +174,21 @@ function getDefaultPage(user: DemoUser): string {
   return 'Overview'
 }
 
+/** URL hash for a page, e.g. #/Review%20Queue — deep-linkable without a router dependency. */
+function hashForPage(page: string): string {
+  return `#/${encodeURIComponent(page)}`
+}
+
+function pageFromHash(): string | null {
+  try {
+    const hash = window.location.hash.replace(/^#\/?/, '')
+    if (!hash) return null
+    return decodeURIComponent(hash)
+  } catch {
+    return null
+  }
+}
+
 function getNextNumber(
   users: DemoUser[],
   field: 'id' | 'employeeId',
@@ -227,7 +243,6 @@ function AppContent() {
   // Company users may only use the app with an active subscription.
   // 'unknown' (demo/no-token/preview/backend unreachable) never blocks.
   const [subscriptionAccess, setSubscriptionAccess] = useState<'unknown' | 'active' | 'blocked'>('unknown')
-  const [platformAuditEvents, setPlatformAuditEvents] = useState<PlatformAuditEvent[]>([])
   const [platformSettings, setPlatformSettings] = useState<PlatformSettings>(getDefaultPlatformSettings)
   const [platformCompanyInvitations, setPlatformCompanyInvitations] = useState<PlatformCompanyAdminInvitation[]>([])
   const [backendAuthTick, setBackendAuthTick] = useState(0)
@@ -268,8 +283,16 @@ function AppContent() {
   const [needsOnboarding, setNeedsOnboarding] = useState<boolean>(() => isOnboardingPending())
   const [previewUserId, setPreviewUserId] = useState<string | null>(null)
   const [loginError, setLoginError] = useState('')
-  const [selectedPage, setSelectedPage] = useState('Overview')
+  // Deep-link support: on a fresh page load the URL hash selects the initial
+  // page (role guard below still applies). Login handlers override this with
+  // the role default, so a previous user's hash never leaks into a new login.
+  const [selectedPage, setSelectedPage] = useState<string>(() => pageFromHash() ?? 'Overview')
   const [openTeamAddUserForm, setOpenTeamAddUserForm] = useState(false)
+  // Cross-screen workflow targets (6.13): inspection opened from the chart
+  // list, and inspection whose detection reports were opened from a report.
+  const [reportInspectionId, setReportInspectionId] = useState<string | null>(null)
+  const [reviewTargetDetectionId, setReviewTargetDetectionId] = useState<string | null>(null)
+  const [agentTraceRunId, setAgentTraceRunId] = useState<string | null>(null)
   const [chatMounted, setChatMounted] = useState(false)
   const [uploadMounted, setUploadMounted] = useState(false)
 
@@ -295,6 +318,34 @@ function AppContent() {
       : effectiveUser
         ? getDefaultPage(effectiveUser)
         : 'Overview'
+
+  // URL ↔ page sync with a role guard: the hash may only select a page the
+  // signed-in (real backend) user's role is allowed to see; otherwise
+  // activePage above already falls back to the role default and the effect
+  // below rewrites the hash to that safe page.
+  // Sync FROM the URL only on mount and on external hash changes (deep link /
+  // back-forward). It must not depend on selectedPage: re-running it after a
+  // sidebar click would read the stale pre-click hash and revert the page,
+  // fighting the hash-writing effect below in a render loop (flicker).
+  useEffect(() => {
+    if (!effectiveUser) return
+    const syncFromHash = () => {
+      const page = pageFromHash()
+      if (page) setSelectedPage(prev => (page !== prev ? page : prev))
+    }
+    window.addEventListener('hashchange', syncFromHash)
+    return () => window.removeEventListener('hashchange', syncFromHash)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveUser?.id, effectiveUser?.role, previewUserId])
+
+  useEffect(() => {
+    if (!effectiveUser) return
+    const hash = hashForPage(activePage)
+    if (window.location.hash !== hash) {
+      window.history.replaceState(null, '', hash)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveUser?.id, effectiveUser?.role, activePage, selectedPage])
 
   const refreshSubscriptionAccess = useCallback(async () => {
     if (!apiUser || previewUserId || !getStoredAccessToken()) {
@@ -327,19 +378,6 @@ function AppContent() {
     return () => window.removeEventListener('focus', onFocus)
   }, [refreshSubscriptionAccess])
 
-  function recordPlatformAuditEvent(event: NewPlatformAuditEvent) {
-    setPlatformAuditEvents(previous => [createPlatformAuditEvent(event), ...previous])
-  }
-
-  async function refreshPlatformAuditLogs() {
-    if (!isPlatformSynced || !getStoredAccessToken()) return
-    try {
-      const logs = await getPlatformAuditLogsApi(100)
-      setPlatformAuditEvents(logs)
-    } catch {
-      // Keep existing logs if background refresh fails
-    }
-  }
   async function loadPlatformBootstrap() {
     if (!isPlatformSynced || !getStoredAccessToken()) return
     const data = await getPlatformBootstrapApi()
@@ -467,7 +505,6 @@ function AppContent() {
     payload: SubscriptionApprovalInput,
   ): Promise<PlatformCompanyRequest> {
     const updated = await approvePlatformSubscriptionRequestApi(request.id, payload)
-    await refreshPlatformAuditLogs()
     return mapSubscriptionRequestToCompanyRequest(updated)
   }
 
@@ -480,7 +517,6 @@ function AppContent() {
       rejectionReason,
       internalReviewNote,
     })
-    await refreshPlatformAuditLogs()
     return mapSubscriptionRequestToCompanyRequest(updated)
   }
 
@@ -490,7 +526,6 @@ function AppContent() {
   ): Promise<PlatformCompanyRequest> {
     if (!request.subscriptionId) throw new Error('This request has no subscription to update.')
     const updated = await updatePlatformSubscriptionDatesApi(request.subscriptionId, payload)
-    await refreshPlatformAuditLogs()
     return mapSubscriptionRequestToCompanyRequest(updated)
   }
 
@@ -500,7 +535,6 @@ function AppContent() {
   ): Promise<PlatformCompanyRequest> {
     if (!request.subscriptionId) throw new Error('This request has no subscription to revoke.')
     const updated = await revokePlatformSubscriptionApi(request.subscriptionId, reason)
-    await refreshPlatformAuditLogs()
     return mapSubscriptionRequestToCompanyRequest(updated)
   }
 
@@ -517,14 +551,12 @@ function AppContent() {
   }) {
     const created = await createPlatformSubscriptionPlanApi(input)
     setPlatformSubscriptionPlans(current => [...current, created])
-    await refreshPlatformAuditLogs()
     return created
   }
 
   async function handleUpdatePlatformSubscriptionPlan(planId: string, input: { isActive: boolean }) {
     const updated = await updatePlatformSubscriptionPlanApi(planId, input)
     setPlatformSubscriptionPlans(current => current.map(plan => (plan.id === planId ? updated : plan)))
-    await refreshPlatformAuditLogs()
     return updated
   }
 
@@ -832,6 +864,14 @@ function AppContent() {
     }
 
     reportUiEventApi(page, 'standard')
+
+    // Drop stale cross-screen targets when navigating elsewhere via menu;
+    // the workflow handlers below set the target then navigate, preserving it.
+    if (page !== 'Report Viewer') setReportInspectionId(null)
+    if (page !== 'Agent Trace') setAgentTraceRunId(null)
+    if (page !== 'Review Queue') {
+      setReviewTargetDetectionId(null)
+    }
     setSelectedPage(page)
   }
 
@@ -1294,27 +1334,17 @@ function AppContent() {
           setEvidence={setEvidence}
           correctiveActions={correctiveActions}
           setCorrectiveActions={setCorrectiveActions}
+          onOpenReport={inspectionId => {
+            setReportInspectionId(inspectionId)
+            handleNavigate('Report Viewer')
+          }}
         />
       )
     }
 
-    if (
-      activePage === 'Review Queue' ||
-      activePage === 'Detections Review' ||
-      activePage === 'Document Review' ||
-      activePage === 'My Reviews' ||
-      activePage === 'Review History'
-    ) {
-      const initialTab =
-        activePage === 'My Reviews' || activePage === 'Review History'
-          ? 'history'
-          : 'ai_queue'
-      const initialFilter =
-        activePage === 'Detections Review'
-          ? 'detection'
-          : activePage === 'Document Review'
-            ? 'extraction'
-            : 'all'
+    // Single review surface: type filtering (all/detections/documents) and
+    // the history tab live inside ReviewQueue itself.
+    if (activePage === 'Review Queue') {
       return (
         <ReviewQueue
           currentUser={user}
@@ -1324,9 +1354,7 @@ function AppContent() {
           evidence={evidence}
           findings={findings}
           correctiveActions={correctiveActions}
-          initialTab={initialTab}
-          initialFilter={initialFilter}
-          filterMyReviews={activePage === 'My Reviews'}
+          initialSelectedItemId={reviewTargetDetectionId ?? undefined}
         />
       )
     }
@@ -1351,8 +1379,16 @@ function AppContent() {
           findings={findings}
           evidence={evidence}
           correctiveActions={correctiveActions}
+          initialInspectionId={reportInspectionId}
+          onOpenReviewQueue={detectionId => {
+            setReviewTargetDetectionId(detectionId)
+            handleNavigate('Review Queue')
+          }}
         />
       )
+    }
+    if (activePage === 'Agent Trace') {
+      return <AgentTraceViewer currentUser={user} initialRunId={agentTraceRunId} />
     }
     if (
       activePage === 'Settings' &&
@@ -1604,7 +1640,13 @@ function AppContent() {
       )}
       {(chatMounted || showChatPage) && canUseChat && (
         <div className={showChatPage ? 'block' : 'hidden'}>
-          <ChatPage currentUser={effectiveUser} />
+          <ChatPage
+            currentUser={effectiveUser}
+            onOpenAgentTrace={runId => {
+              setAgentTraceRunId(runId ?? null)
+              handleNavigate('Agent Trace')
+            }}
+          />
         </div>
       )}
     </AppLayout>

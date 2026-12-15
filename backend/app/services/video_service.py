@@ -3,6 +3,8 @@ import gc
 import logging
 import math
 import os
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -41,6 +43,122 @@ _REPO_ROOT = _SERVICE_DIR.parent.parent.parent
 _SRC_DIR = str(_REPO_ROOT / "src")
 if _SRC_DIR not in sys.path:
     sys.path.insert(0, _SRC_DIR)
+
+
+def _resolve_ffmpeg_exe() -> Optional[str]:
+    """Return path to an ffmpeg executable via imageio-ffmpeg or system PATH."""
+    try:
+        import imageio_ffmpeg  # type: ignore
+
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        if exe and os.path.exists(exe):
+            return exe
+    except Exception:
+        pass
+    return shutil.which("ffmpeg")
+
+
+class _FFmpegH264VideoWriter:
+    """Drop-in cv2.VideoWriter replacement that encodes browser-playable H.264 MP4 via ffmpeg."""
+
+    def __init__(self, output_path: str, fps: float, width: int, height: int, ffmpeg_exe: str) -> None:
+        self._output_path = str(output_path)
+        self._width = max(2, int(width))
+        self._height = max(2, int(height))
+        safe_fps = float(fps) if (math.isfinite(fps) and fps > 0.0) else 25.0
+        cmd = [
+            ffmpeg_exe,
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "rawvideo",
+            "-vcodec",
+            "rawvideo",
+            "-pix_fmt",
+            "bgr24",
+            "-s",
+            f"{self._width}x{self._height}",
+            "-r",
+            f"{safe_fps:.6f}",
+            "-i",
+            "-",
+            "-an",
+            "-vf",
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-preset",
+            "veryfast",
+            "-movflags",
+            "+faststart",
+            self._output_path,
+        ]
+        self._proc: Optional[subprocess.Popen] = None
+        self._closed = False
+        try:
+            self._proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+        except Exception as exc:
+            logger.warning(f"Failed to launch ffmpeg H.264 writer ({ffmpeg_exe}): {exc}")
+            self._proc = None
+
+    def isOpened(self) -> bool:
+        return (
+            not self._closed
+            and self._proc is not None
+            and self._proc.poll() is None
+            and self._proc.stdin is not None
+        )
+
+    def write(self, frame: np.ndarray) -> None:
+        if not self.isOpened() or frame is None:
+            return
+        arr = frame
+        if arr.shape[1] != self._width or arr.shape[0] != self._height:
+            arr = cv2.resize(arr, (self._width, self._height))
+        if arr.ndim == 2:
+            arr = cv2.cvtColor(arr, cv2.COLOR_GRAY2BGR)
+        if arr.dtype != np.uint8:
+            arr = np.clip(arr, 0, 255).astype(np.uint8)
+        arr = np.ascontiguousarray(arr)
+        try:
+            assert self._proc is not None and self._proc.stdin is not None
+            self._proc.stdin.write(arr.tobytes())
+        except (BrokenPipeError, OSError):
+            pass
+
+    def release(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
+        try:
+            if proc.stdin is not None:
+                proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            _, stderr_bytes = proc.communicate(timeout=60)
+            if proc.returncode not in (0, None):
+                err_msg = (stderr_bytes or b"").decode("utf-8", errors="replace").strip()
+                logger.warning(
+                    f"ffmpeg H.264 writer exited with code {proc.returncode} for {self._output_path}: {err_msg}"
+                )
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+        except Exception:
+            pass
 
 
 class VideoProcessingError(RuntimeError):
@@ -289,16 +407,16 @@ class VideoService:
             pass
 
     @staticmethod
-    def _open_video_writer(output_path: str, fps: float, width: int, height: int) -> cv2.VideoWriter:
+    def _open_video_writer(output_path: str, fps: float, width: int, height: int) -> Any:
         """Open an MP4/AVI VideoWriter preferring browser-playable H.264 codecs before legacy fallbacks."""
-        candidates: List[Tuple[Optional[int], str]] = []
+        h264_candidates: List[Tuple[Optional[int], str]] = []
         if os.name == "nt" and hasattr(cv2, "CAP_MSMF"):
             # Windows Media Foundation writes standard Constrained Baseline H.264 (avc1) without OpenH264 DLL issues
-            candidates.extend([(cv2.CAP_MSMF, "avc1"), (cv2.CAP_MSMF, "H264")])
-        for codec in ("avc1", "H264", "X264", "h264", "mp4v", "XVID"):
-            candidates.append((None, codec))
+            h264_candidates.extend([(cv2.CAP_MSMF, "avc1"), (cv2.CAP_MSMF, "H264")])
+        for codec in ("avc1", "H264", "X264", "h264"):
+            h264_candidates.append((None, codec))
 
-        for api_preference, codec in candidates:
+        for api_preference, codec in h264_candidates:
             fourcc = cv2.VideoWriter_fourcc(*codec)
             writer = (
                 cv2.VideoWriter(output_path, api_preference, fourcc, fps, (width, height))
@@ -308,6 +426,22 @@ class VideoService:
             if writer.isOpened():
                 return writer
             writer.release()
+
+        # Cross-platform H.264 fallback via ffmpeg/libx264 (works on headless OpenCV, Windows, Linux, Docker)
+        ffmpeg_exe = _resolve_ffmpeg_exe()
+        if ffmpeg_exe:
+            ff_writer = _FFmpegH264VideoWriter(output_path, fps, width, height, ffmpeg_exe)
+            if ff_writer.isOpened():
+                return ff_writer
+            ff_writer.release()
+
+        for codec in ("mp4v", "XVID"):
+            fourcc = cv2.VideoWriter_fourcc(*codec)
+            writer = cv2.VideoWriter(output_path, fourcc, fps, (width, height))
+            if writer.isOpened():
+                return writer
+            writer.release()
+
         raise VideoProcessingError(
             f"Unable to initialize VideoWriter for {output_path} ({width}x{height} @ {fps:.2f}fps).",
             stage="video_writer_init",

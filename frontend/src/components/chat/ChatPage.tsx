@@ -49,6 +49,7 @@ import type {
     ChatAttachment,
     ChatCitation,
     ChatMessage,
+    ChatTicketMeta,
 } from '../../chat/types'
 import type { DemoUser } from '../../data/users'
 import { formatStandardDateTime } from '../../data/platformSettings'
@@ -819,42 +820,114 @@ function ChatPage({
                 loading: boolean
                 approver?: string
                 time?: string
+                dispatchedTo?: string
+                dispatchedToRole?: string
                 error?: string
             }
         >
     >({})
 
-    const canApproveTickets = ['admin', 'manager', 'supervisor'].includes(
-        (currentUser?.role || '').toLowerCase(),
+    const normalizedUserRole = (currentUser?.role || '').toLowerCase()
+    const canApproveTickets = ['admin', 'super_admin', 'manager', 'supervisor'].includes(
+        normalizedUserRole,
     )
+    const canApproveHumanReviewTickets = [
+        'admin',
+        'super_admin',
+        'manager',
+        'supervisor',
+        'field',
+        'employee',
+    ].includes(normalizedUserRole)
 
-    async function handleApproveTicket(ticketId: string) {
-        if (!canApproveTickets) {
+    function extractTicketMeta(rawMeta: any): ChatTicketMeta | undefined {
+        if (!Array.isArray(rawMeta)) return undefined
+        const entry = rawMeta.find((item: any) => item && item.kind === 'ticket' && item.ticket_id)
+        if (!entry) return undefined
+        const rawStatus = String(entry.status || 'proposed').toLowerCase()
+        const status: ChatTicketMeta['status'] =
+            rawStatus === 'approved' || rawStatus === 'rejected' || rawStatus === 'resolved'
+                ? rawStatus
+                : 'proposed'
+        return {
+            ticketId: String(entry.ticket_id),
+            code: String(entry.code || `TCK-${String(entry.ticket_id).slice(0, 8).toUpperCase()}`),
+            title: entry.title ? String(entry.title) : undefined,
+            status,
+            priority: entry.priority ? String(entry.priority) : undefined,
+            ticketType: entry.ticket_type === 'human_review' ? 'human_review' : 'remediation',
+            approverName: entry.approver_name ? String(entry.approver_name) : undefined,
+            approvedAt: entry.approved_at ? String(entry.approved_at) : undefined,
+            dispatchedTo: entry.dispatched_to ? String(entry.dispatched_to) : undefined,
+            dispatchedToRole: entry.dispatched_to_role ? String(entry.dispatched_to_role) : undefined,
+            lowConfidenceCount:
+                typeof entry.low_confidence_count === 'number' ? entry.low_confidence_count : undefined,
+            minConfidence:
+                typeof entry.min_confidence === 'number' ? entry.min_confidence : undefined,
+            detectionSummary: entry.detection_summary ? String(entry.detection_summary) : undefined,
+        }
+    }
+
+    async function handleApproveTicket(
+        ticketId: string,
+        ticketType: 'human_review' | 'remediation' = 'remediation',
+    ) {
+        const existing = ticketState[ticketId]
+        if (existing?.loading || existing?.status === 'approved' || existing?.status === 'rejected') {
+            return
+        }
+        const canAct = ticketType === 'human_review' ? canApproveHumanReviewTickets : canApproveTickets
+        if (!canAct) {
             setTicketState(prev => ({
                 ...prev,
                 [ticketId]: {
                     status: 'proposed',
                     loading: false,
-                    error: 'Manager or Admin role is required to approve proposed tickets.',
+                    error:
+                        ticketType === 'human_review'
+                            ? 'You are not authorized to approve this human review ticket.'
+                            : 'Manager or Admin role is required to approve proposed tickets.',
                 },
             }))
             return
         }
         setTicketState(prev => ({ ...prev, [ticketId]: { status: 'proposed', loading: true } }))
         try {
-            const res = await approveTicketApi(ticketId)
+            const notes =
+                ticketType === 'human_review'
+                    ? 'Approved in Intelligence Chat for Reviewer Queue human verification'
+                    : 'Approved via In-Chat Approval Gate'
+            const res = await approveTicketApi(ticketId, notes)
             const timeLabel = formatStandardDateTime(res?.approved_at || new Date())
+            const defaultDispatched =
+                ticketType === 'human_review'
+                    ? 'Reviewer & Manager (Review Queue)'
+                    : 'Site Safety Manager'
             setTicketState(prev => ({
                 ...prev,
                 [ticketId]: {
                     status: res?.status === 'rejected' ? 'rejected' : 'approved',
                     loading: false,
-                    approver: res?.approver_name || currentUser?.name || 'Authorized Manager',
+                    approver: res?.approver_name || currentUser?.name || 'Authorized User',
                     time: timeLabel,
+                    dispatchedTo: res?.dispatched_to || defaultDispatched,
+                    dispatchedToRole: res?.dispatched_to_role || undefined,
                 },
             }))
         } catch (err: any) {
             console.error('Approve failed:', err)
+            const msg = String(err?.message || '')
+            if (err?.status === 409 || /already\s+'?(approved|rejected|resolved)'?/i.test(msg)) {
+                const lockedStatus = /rejected/i.test(msg) ? 'rejected' : 'approved'
+                setTicketState(prev => ({
+                    ...prev,
+                    [ticketId]: {
+                        status: lockedStatus,
+                        loading: false,
+                    },
+                }))
+                return
+            }
             setTicketState(prev => ({
                 ...prev,
                 [ticketId]: {
@@ -866,33 +939,60 @@ function ChatPage({
         }
     }
 
-    async function handleRejectTicket(ticketId: string) {
-        if (!canApproveTickets) {
+    async function handleRejectTicket(
+        ticketId: string,
+        ticketType: 'human_review' | 'remediation' = 'remediation',
+    ) {
+        const existing = ticketState[ticketId]
+        if (existing?.loading || existing?.status === 'approved' || existing?.status === 'rejected') {
+            return
+        }
+        const canAct = ticketType === 'human_review' ? canApproveHumanReviewTickets : canApproveTickets
+        if (!canAct) {
             setTicketState(prev => ({
                 ...prev,
                 [ticketId]: {
                     status: 'proposed',
                     loading: false,
-                    error: 'Manager or Admin role is required to reject proposed tickets.',
+                    error:
+                        ticketType === 'human_review'
+                            ? 'You are not authorized to reject this human review ticket.'
+                            : 'Manager or Admin role is required to reject proposed tickets.',
                 },
             }))
             return
         }
         setTicketState(prev => ({ ...prev, [ticketId]: { status: 'proposed', loading: true } }))
         try {
-            const res = await rejectTicketApi(ticketId)
+            const notes =
+                ticketType === 'human_review'
+                    ? 'Rejected in Intelligence Chat — not sent to Reviewer Queue'
+                    : 'Rejected via In-Chat Approval Gate'
+            const res = await rejectTicketApi(ticketId, notes)
             const timeLabel = formatStandardDateTime(res?.approved_at || new Date())
             setTicketState(prev => ({
                 ...prev,
                 [ticketId]: {
                     status: 'rejected',
                     loading: false,
-                    approver: res?.approver_name || currentUser?.name || 'Authorized Manager',
+                    approver: res?.approver_name || currentUser?.name || 'Authorized User',
                     time: timeLabel,
                 },
             }))
         } catch (err: any) {
             console.error('Reject failed:', err)
+            const msg = String(err?.message || '')
+            if (err?.status === 409 || /already\s+'?(approved|rejected|resolved)'?/i.test(msg)) {
+                const lockedStatus = /approved/i.test(msg) ? 'approved' : 'rejected'
+                setTicketState(prev => ({
+                    ...prev,
+                    [ticketId]: {
+                        status: lockedStatus,
+                        loading: false,
+                    },
+                }))
+                return
+            }
             setTicketState(prev => ({
                 ...prev,
                 [ticketId]: {
@@ -912,6 +1012,66 @@ function ChatPage({
 
     useEffect(() => {
         bottomRef.current?.scrollIntoView?.({ behavior: 'smooth' })
+    }, [messages])
+
+    // Hydrate terminal ticket states (approved/rejected/resolved) from loaded messages so
+    // already-decided tickets remain locked and non-clickable across reloads and session switches.
+    useEffect(() => {
+        const updates: Record<
+            string,
+            {
+                status: 'proposed' | 'approved' | 'rejected'
+                loading: boolean
+                approver?: string
+                time?: string
+                dispatchedTo?: string
+                dispatchedToRole?: string
+            }
+        > = {}
+        for (const msg of messages) {
+            const tm = msg.ticketMeta
+            if (tm && (tm.status === 'approved' || tm.status === 'rejected' || tm.status === 'resolved')) {
+                updates[tm.ticketId] = {
+                    status: tm.status === 'rejected' ? 'rejected' : 'approved',
+                    loading: false,
+                    approver: tm.approverName,
+                    time: tm.approvedAt ? formatStandardDateTime(tm.approvedAt) : undefined,
+                    dispatchedTo: tm.dispatchedTo,
+                    dispatchedToRole: tm.dispatchedToRole,
+                }
+            }
+            for (const tc of msg.toolsCalled || []) {
+                if ((tc?.tool === 'raise_ticket' || tc?.name === 'raise_ticket') && tc?.result?.ticket_id) {
+                    const tid = String(tc.result.ticket_id)
+                    const st = String(tc.result.status || '').toLowerCase()
+                    if (st === 'approved' || st === 'rejected' || st === 'resolved') {
+                        updates[tid] = {
+                            status: st === 'rejected' ? 'rejected' : 'approved',
+                            loading: false,
+                            approver: tc.result.approver_name ? String(tc.result.approver_name) : undefined,
+                            time: tc.result.approved_at ? formatStandardDateTime(tc.result.approved_at) : undefined,
+                            dispatchedTo: tc.result.dispatched_to ? String(tc.result.dispatched_to) : undefined,
+                            dispatchedToRole: tc.result.dispatched_to_role ? String(tc.result.dispatched_to_role) : undefined,
+                        }
+                    }
+                }
+            }
+        }
+        const updateKeys = Object.keys(updates)
+        if (updateKeys.length === 0) return
+        setTicketState(prev => {
+            let changed = false
+            const next = { ...prev }
+            for (const tid of updateKeys) {
+                const cur = prev[tid]
+                const incoming = updates[tid]
+                if (!cur || cur.status === 'proposed') {
+                    next[tid] = incoming
+                    changed = true
+                }
+            }
+            return changed ? next : prev
+        })
     }, [messages])
 
     useEffect(() => {
@@ -1151,6 +1311,7 @@ function ChatPage({
             attachments: userAttachments.length > 0 ? userAttachments : undefined,
             citations: mappedCitations.length > 0 ? mappedCitations : undefined,
             violationSnapshots: isAssistant ? mapViolationSnapshots(rawMeta) : undefined,
+            ticketMeta: isAssistant ? extractTicketMeta(rawMeta) : undefined,
             auditRunId: dto.audit_run_id ?? undefined,
             route: dto.route ?? undefined,
             totalTokens: dto.total_tokens ?? undefined,
@@ -1518,6 +1679,9 @@ function ChatPage({
                         const violationSnapshots = mapViolationSnapshots(
                             result.assistant_message.attachment_metadata,
                         )
+                        const ticketMeta = extractTicketMeta(
+                            result.assistant_message.attachment_metadata,
+                        )
 
                         setMessages(previous =>
                             previous.map(message =>
@@ -1527,6 +1691,7 @@ function ChatPage({
                                         content: result.assistant_message.content,
                                         citations: mappedCitations,
                                         violationSnapshots,
+                                        ticketMeta,
                                         auditRunId: result.audit_run_id,
                                         route: result.route,
                                         totalTokens: result.total_tokens,
@@ -2189,20 +2354,59 @@ function ChatPage({
                                                 tc?.result?.success &&
                                                 tc?.result?.ticket_id,
                                         )
-                                        const match = message.content?.match(/Proposed Remediation Ticket:\s*`([^`]+)`\s*\(Ticket ID:\s*`([a-f0-9\-]{36})`\)/i)
+                                        const ticketMeta = message.ticketMeta
+                                        const match = message.content?.match(/Proposed (?:Human Review|Remediation) Ticket:\s*`([^`]+)`\s*\(Ticket ID:\s*`([a-f0-9\-]{36})`\)/i)
                                             || message.content?.match(/`?(TCK-[A-Z0-9]+)`?.*?(?:Ticket ID:\s*`?([a-f0-9\-]{36})`?)/i)
                                             || message.content?.match(/`?(TCK-[A-Z0-9]+)`?/i)
 
-                                        if (!raiseToolCall && !match) return null
+                                        if (!ticketMeta && !raiseToolCall && !match) return null
 
                                         const toolRes = raiseToolCall?.result || {}
-                                        const ticketId = String(toolRes.ticket_id || match?.[2] || match?.[1] || '')
+                                        const ticketId = String(ticketMeta?.ticketId || toolRes.ticket_id || match?.[2] || match?.[1] || '')
                                         const ticketCode = String(
-                                            toolRes.ticket_code || match?.[1] || (ticketId ? `TCK-${ticketId.slice(0, 8).toUpperCase()}` : 'TCK-PROPOSED'),
+                                            ticketMeta?.code || toolRes.ticket_code || match?.[1] || (ticketId ? `TCK-${ticketId.slice(0, 8).toUpperCase()}` : 'TCK-PROPOSED'),
                                         )
                                         if (!ticketId) return null
-                                        const ticketPriority = String(toolRes.priority || 'high').toUpperCase()
+                                        const isHumanReviewTicket =
+                                            ticketMeta?.ticketType === 'human_review'
+                                            || toolRes.ticket_type === 'human_review'
+                                            || /Proposed Human Review Ticket/i.test(message.content || '')
+                                        const ticketType: 'human_review' | 'remediation' = isHumanReviewTicket
+                                            ? 'human_review'
+                                            : 'remediation'
+                                        const canActOnThisTicket = isHumanReviewTicket
+                                            ? canApproveHumanReviewTickets
+                                            : canApproveTickets
+                                        const ticketPriority = String(ticketMeta?.priority || toolRes.priority || 'high').toUpperCase()
                                         const currentTicket = ticketState[ticketId]
+                                        const persistedStatus =
+                                            ticketMeta?.status === 'approved' || ticketMeta?.status === 'resolved'
+                                                ? 'approved'
+                                                : ticketMeta?.status === 'rejected'
+                                                ? 'rejected'
+                                                : toolRes.status === 'approved' || toolRes.status === 'resolved'
+                                                ? 'approved'
+                                                : toolRes.status === 'rejected'
+                                                ? 'rejected'
+                                                : undefined
+                                        const effectiveStatus = currentTicket?.status && currentTicket.status !== 'proposed'
+                                            ? currentTicket.status
+                                            : (persistedStatus || currentTicket?.status || 'proposed')
+                                        const isDecided = effectiveStatus === 'approved' || effectiveStatus === 'rejected'
+                                        const approverLabel = currentTicket?.approver || ticketMeta?.approverName || toolRes.approver_name
+                                        const approvedTimeLabel =
+                                            currentTicket?.time
+                                            || (ticketMeta?.approvedAt ? formatStandardDateTime(ticketMeta.approvedAt) : undefined)
+                                            || (toolRes.approved_at ? formatStandardDateTime(toolRes.approved_at) : undefined)
+                                        const dispatchedToLabel =
+                                            currentTicket?.dispatchedTo
+                                            || ticketMeta?.dispatchedTo
+                                            || toolRes.dispatched_to
+                                            || (effectiveStatus === 'approved'
+                                                ? (isHumanReviewTicket
+                                                    ? 'Reviewer & Manager (Review Queue)'
+                                                    : 'Site Safety Manager')
+                                                : undefined)
 
                                         return (
                                             <div
@@ -2216,23 +2420,27 @@ function ChatPage({
                                                         </span>
                                                         <div>
                                                             <h4 className="text-xs font-bold uppercase tracking-wider text-amber-950">
-                                                                Human Approval Gate (Excel Feature 4.8)
+                                                                {isHumanReviewTicket
+                                                                    ? 'Human Approval Gate (Excel Feature 4.8) — Low-Confidence Human Review'
+                                                                    : 'Human Approval Gate (Excel Feature 4.8)'}
                                                             </h4>
                                                             <p className="text-xs text-amber-800">
-                                                                AI Agent proposed a safety remediation ticket. Manager review and explicit approval required.
+                                                                {isHumanReviewTicket
+                                                                    ? 'Low-confidence detection flagged. Approve to dispatch with evidence image to Reviewer & Manager Review Queue, or Reject to dismiss.'
+                                                                    : 'AI Agent proposed a safety remediation ticket. Manager review and explicit approval required.'}
                                                             </p>
                                                         </div>
                                                     </div>
                                                     <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold tracking-wide uppercase ${
-                                                        currentTicket?.status === 'approved'
+                                                        effectiveStatus === 'approved'
                                                             ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                                                            : currentTicket?.status === 'rejected'
+                                                            : effectiveStatus === 'rejected'
                                                             ? 'bg-red-100 text-red-800 border border-red-300'
                                                             : 'bg-amber-200/90 text-amber-900 border border-amber-300'
                                                     }`}>
-                                                        {currentTicket?.status === 'approved'
+                                                        {effectiveStatus === 'approved'
                                                             ? 'APPROVED'
-                                                            : currentTicket?.status === 'rejected'
+                                                            : effectiveStatus === 'rejected'
                                                             ? 'REJECTED'
                                                             : 'PROPOSED'}
                                                     </span>
@@ -2247,53 +2455,82 @@ function ChatPage({
                                                         <span className="ml-2.5 font-semibold text-red-600">
                                                             • Priority: {ticketPriority}
                                                         </span>
-                                                        {currentTicket?.status === 'approved' && currentTicket.approver && (
-                                                            <div className="mt-1 text-[11px] font-medium text-emerald-700">
-                                                                ✓ Approved by {currentTicket.approver} at {currentTicket.time}
+                                                        {effectiveStatus === 'approved' && (approverLabel || dispatchedToLabel) && (
+                                                            <div className="mt-1 space-y-0.5 text-[11px] font-medium text-emerald-700">
+                                                                {approverLabel && (
+                                                                    <div>
+                                                                        ✓ Approved by {approverLabel}{approvedTimeLabel ? ` at ${approvedTimeLabel}` : ''}
+                                                                    </div>
+                                                                )}
+                                                                {dispatchedToLabel && (
+                                                                    <div
+                                                                        data-testid={`ticket-dispatched-to-${ticketId}`}
+                                                                        className="text-emerald-800"
+                                                                    >
+                                                                        Passed / Dispatched to:{' '}
+                                                                        <span className="font-semibold">{dispatchedToLabel}</span>
+                                                                    </div>
+                                                                )}
                                                             </div>
                                                         )}
-                                                        {currentTicket?.status === 'rejected' && currentTicket.approver && (
+                                                        {effectiveStatus === 'rejected' && approverLabel && (
                                                             <div className="mt-1 text-[11px] font-medium text-red-700">
-                                                                Rejected by {currentTicket.approver} at {currentTicket.time}
+                                                                Rejected by {approverLabel}{approvedTimeLabel ? ` at ${approvedTimeLabel}` : ''}
                                                             </div>
                                                         )}
-                                                        {currentTicket?.error && (
+                                                        {currentTicket?.error && !isDecided && (
                                                             <div role="alert" className="mt-1 text-[11px] font-medium text-red-700">
                                                                 {currentTicket.error}
                                                             </div>
                                                         )}
-                                                        {!canApproveTickets && !currentTicket?.error && currentTicket?.status !== 'approved' && currentTicket?.status !== 'rejected' && (
+                                                        {!canActOnThisTicket && !currentTicket?.error && !isDecided && (
                                                             <div className="mt-1 text-[11px] text-amber-800">
-                                                                Manager or Admin role required for final ticket approval.
+                                                                {isHumanReviewTicket
+                                                                    ? 'Field User, Manager, or Admin role required to act on this human review ticket.'
+                                                                    : 'Manager or Admin role required for final ticket approval.'}
                                                             </div>
                                                         )}
                                                     </div>
 
                                                     <div className="flex items-center gap-2">
-                                                        {currentTicket?.status === 'approved' ? (
-                                                            <span className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs">
+                                                        {effectiveStatus === 'approved' ? (
+                                                            <span
+                                                                aria-disabled="true"
+                                                                className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs select-none"
+                                                            >
                                                                 <CheckCircle2 size={13} />
-                                                                Ticket Activated & Dispatched
+                                                                {isHumanReviewTicket
+                                                                    ? 'Sent to Review Queue for Verification'
+                                                                    : 'Ticket Activated & Dispatched'}
                                                             </span>
-                                                        ) : currentTicket?.status === 'rejected' ? (
-                                                            <span className="rounded-lg bg-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600">
-                                                                Dismissed by Manager
+                                                        ) : effectiveStatus === 'rejected' ? (
+                                                            <span
+                                                                aria-disabled="true"
+                                                                className="rounded-lg bg-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600 select-none"
+                                                            >
+                                                                {isHumanReviewTicket
+                                                                    ? 'Rejected — Not Sent to Review Queue'
+                                                                    : 'Dismissed by Manager'}
                                                             </span>
                                                         ) : (
                                                             <>
                                                                 <button
                                                                     type="button"
-                                                                    onClick={() => handleApproveTicket(ticketId)}
-                                                                    disabled={currentTicket?.loading || !canApproveTickets}
+                                                                    onClick={() => handleApproveTicket(ticketId, ticketType)}
+                                                                    disabled={currentTicket?.loading || !canActOnThisTicket || isDecided}
                                                                     className="flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed px-3.5 py-1.5 text-xs font-bold text-white shadow-xs transition cursor-pointer"
                                                                 >
                                                                     <Check size={13} />
-                                                                    {currentTicket?.loading ? 'Approving...' : 'Approve Ticket'}
+                                                                    {currentTicket?.loading
+                                                                        ? 'Approving...'
+                                                                        : isHumanReviewTicket
+                                                                        ? 'Approve for Review'
+                                                                        : 'Approve Ticket'}
                                                                 </button>
                                                                 <button
                                                                     type="button"
-                                                                    onClick={() => handleRejectTicket(ticketId)}
-                                                                    disabled={currentTicket?.loading || !canApproveTickets}
+                                                                    onClick={() => handleRejectTicket(ticketId, ticketType)}
+                                                                    disabled={currentTicket?.loading || !canActOnThisTicket || isDecided}
                                                                     className="rounded-lg border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed px-3 py-1.5 text-xs font-medium text-slate-700 transition cursor-pointer"
                                                                 >
                                                                     Reject

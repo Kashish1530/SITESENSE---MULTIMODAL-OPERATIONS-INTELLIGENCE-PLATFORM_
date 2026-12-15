@@ -4,8 +4,8 @@ from typing import Any, Dict, List, Optional, Tuple
 import uuid
 from sqlalchemy.orm import Session
 from app.api.deps import get_accessible_site_ids
-from app.core.exceptions import BadRequestError, ConflictError, NotFoundError
-from app.models.agent_review import Review
+from app.core.exceptions import BadRequestError, ConflictError, ForbiddenError, NotFoundError
+from app.models.agent_review import Review, Ticket
 from app.models.computer_vision import Detection
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Extraction, Finding
@@ -140,6 +140,14 @@ class ReviewService:
             )
 
         permitted_site_ids = cls._permitted_site_ids(db, current_user)
+        caller_role = (
+            str(getattr(current_user, "role", "") or "").strip().lower()
+            if current_user is not None
+            else ""
+        )
+        can_access_chat_human_review = (
+            current_user is None or caller_role in {"reviewer", "manager"}
+        )
 
         items: List[ReviewQueueItem] = []
         site_cache: Dict[uuid.UUID, str] = {}
@@ -196,19 +204,97 @@ class ReviewService:
             det_query = db.query(Detection).filter(Detection.confidence < 0.65)
             if reviewed_detection_ids:
                 det_query = det_query.filter(Detection.id.notin_(reviewed_detection_ids))
-            detections = (
-                det_query.order_by(Detection.confidence.asc(), Detection.created_at.desc())
-                # Cover the merged window the caller is paging through, instead
-                # of a fixed 30 that truncates deeper pages.
-                .limit(max(30, offset + limit))
+            raw_detections = (
+                det_query.order_by(Detection.created_at.desc(), Detection.confidence.asc())
                 .all()
             )
+            approved_chat_dets = []
+            standard_dets = []
+            for det in raw_detections:
+                meta = det.metadata_json if isinstance(det.metadata_json, dict) else {}
+                gate_status = str(meta.get("chat_review_gate") or "").strip().lower()
+                if gate_status in ("pending_approval", "rejected"):
+                    continue
+                if gate_status == "approved":
+                    if can_access_chat_human_review:
+                        approved_chat_dets.append(det)
+                else:
+                    standard_dets.append(det)
+            # Prioritize chat-approved human-review detections first, then lowest-confidence standard detections
+            standard_dets.sort(key=lambda d: (float(d.confidence or 0.0), -(d.created_at.timestamp() if d.created_at else 0.0)))
+            detections = approved_chat_dets + standard_dets[:max(30, offset + limit)]
+
+            chat_ticket_map: Dict[str, Ticket] = {}
+            ticket_uuids: List[uuid.UUID] = []
+            for det in detections:
+                meta = det.metadata_json if isinstance(det.metadata_json, dict) else {}
+                raw_tid = meta.get("chat_ticket_id")
+                if raw_tid:
+                    try:
+                        ticket_uuids.append(uuid.UUID(str(raw_tid)))
+                    except (ValueError, TypeError):
+                        pass
+            if ticket_uuids:
+                for t_row in db.query(Ticket).filter(Ticket.id.in_(ticket_uuids)).all():
+                    chat_ticket_map[str(t_row.id)] = t_row
+
             for det in detections:
                 media_ctx = cls._build_media_context(db, det.media, site_cache)
                 if site_id and media_ctx.get("site_id") != site_id:
                     continue
                 if permitted_site_ids is not None and media_ctx.get("site_id") not in permitted_site_ids:
                     continue
+                meta = det.metadata_json if isinstance(det.metadata_json, dict) else {}
+                is_chat_approved = str(meta.get("chat_review_gate") or "").strip().lower() == "approved"
+                payload_dict: Dict[str, Any] = {
+                    "class_name": det.class_name,
+                    "zone": det.zone,
+                    "media_id": str(det.media_id),
+                }
+                det_bbox = meta.get("bbox")
+                if det_bbox is None:
+                    det_bbox = getattr(det, "bounding_box", None)
+                if det_bbox is not None:
+                    payload_dict["bbox"] = det_bbox
+                chat_ticket_id_str = str(meta["chat_ticket_id"]) if meta.get("chat_ticket_id") else None
+                linked_ticket = chat_ticket_map.get(chat_ticket_id_str) if chat_ticket_id_str else None
+                tck_code = f"TCK-{chat_ticket_id_str[:8].upper()}" if chat_ticket_id_str else None
+                if chat_ticket_id_str:
+                    payload_dict["chat_ticket_id"] = chat_ticket_id_str
+                    payload_dict["ticket_code"] = tck_code
+                if meta.get("approved_for_review_by_name"):
+                    payload_dict["approved_by"] = str(meta["approved_for_review_by_name"])
+                if meta.get("approved_for_review_at"):
+                    payload_dict["approved_at"] = str(meta["approved_for_review_at"])
+                if linked_ticket is not None:
+                    from app.services.ticket_service import TicketService
+
+                    payload_dict["ticket_title"] = linked_ticket.title
+                    payload_dict["ticket_description"] = linked_ticket.description
+                    payload_dict["ticket_priority"] = linked_ticket.priority
+                    dispatched_to, _, _ = TicketService.resolve_dispatched_recipients(
+                        db, linked_ticket, True
+                    )
+                    payload_dict["dispatched_to"] = dispatched_to
+
+                flagged_reason = (
+                    "Approved from Intelligence Chat for human review verification"
+                    if is_chat_approved
+                    else "Vision detection confidence score is low"
+                )
+                item_title = (
+                    f"[{tck_code}] Low-Confidence Object: {det.class_name}"
+                    if is_chat_approved and tck_code
+                    else f"Low-Confidence Object: {det.class_name}"
+                )
+                conf_pct = round(float(det.confidence or 0.0) * 100, 1)
+                if is_chat_approved and linked_ticket is not None and linked_ticket.description:
+                    item_desc = (
+                        f"Confidence {conf_pct}% below auto-verification threshold. "
+                        f"{linked_ticket.description}"
+                    )
+                else:
+                    item_desc = f"Confidence {conf_pct}% below auto-verification threshold"
                 items.append(
                     ReviewQueueItem(
                         id=det.id,
@@ -223,15 +309,12 @@ class ReviewService:
                         annotated_media_url=media_ctx.get("annotated_media_url"),
                         field_label="Detected Object",
                         proposed_value=det.class_name,
-                        title=f"Low-Confidence Object: {det.class_name}",
-                        description=f"Confidence {round(det.confidence * 100, 1)}% below auto-verification threshold",
+                        title=item_title,
+                        description=item_desc,
+                        severity=linked_ticket.priority if linked_ticket else None,
                         confidence_score=det.confidence,
-                        original_payload={
-                            "class_name": det.class_name,
-                            "zone": det.zone,
-                            "media_id": str(det.media_id),
-                        },
-                        flagged_reason="Vision detection confidence score is low",
+                        original_payload=payload_dict,
+                        flagged_reason=flagged_reason,
                         created_at=det.created_at,
                     )
                 )
@@ -245,6 +328,19 @@ class ReviewService:
                 .all()
             )
             for f in findings:
+                linked_ticket = (
+                    db.query(Ticket)
+                    .filter(Ticket.finding_id == f.id)
+                    .order_by(Ticket.created_at.desc())
+                    .first()
+                )
+                is_chat_hr_finding = False
+                if linked_ticket is not None:
+                    from app.services.ticket_service import TicketService
+
+                    is_chat_hr_finding = TicketService.is_human_review_ticket(linked_ticket)
+                if is_chat_hr_finding and not can_access_chat_human_review:
+                    continue
                 insp = db.query(Inspection).filter(Inspection.id == f.inspection_id).first()
                 resolved_media = cls._resolve_media_for_finding(db, f)
                 media_ctx = cls._build_media_context(
@@ -254,6 +350,23 @@ class ReviewService:
                     continue
                 if permitted_site_ids is not None and media_ctx.get("site_id") not in permitted_site_ids:
                     continue
+                finding_payload: Dict[str, Any] = {
+                    "status": f.status,
+                    "rule_id": str(f.rule_id),
+                    "evidence": f.evidence_ids,
+                }
+                if is_chat_hr_finding and linked_ticket is not None:
+                    tck_code = f"TCK-{str(linked_ticket.id)[:8].upper()}"
+                    finding_payload["chat_ticket_id"] = str(linked_ticket.id)
+                    finding_payload["ticket_code"] = tck_code
+                    finding_payload["ticket_title"] = linked_ticket.title
+                    finding_payload["ticket_description"] = linked_ticket.description
+                    finding_payload["ticket_priority"] = linked_ticket.priority
+                    if linked_ticket.approver is not None:
+                        finding_payload["approved_by"] = (
+                            getattr(linked_ticket.approver, "full_name", None)
+                            or getattr(linked_ticket.approver, "email", None)
+                        )
                 items.append(
                     ReviewQueueItem(
                         id=f.id,
@@ -271,11 +384,7 @@ class ReviewService:
                         title="Compliance Finding Pending Verification",
                         description=f.reasoning or "Rule evaluation flagged for human compliance verification",
                         severity=f.severity,
-                        original_payload={
-                            "status": f.status,
-                            "rule_id": str(f.rule_id),
-                            "evidence": f.evidence_ids,
-                        },
+                        original_payload=finding_payload,
                         flagged_reason="Evaluation outcome uncertain; requires human sign-off",
                         created_at=f.created_at,
                     )
@@ -471,6 +580,24 @@ class ReviewService:
                 message=f"Review target '{payload.item_id}' ({item_type}) was not found."
             )
 
+        # Enforce Reviewer / Manager only for human-review items dispatched from Intelligence Chat
+        reviewer_role = str(getattr(current_user, "role", "") or "").strip().lower()
+        is_chat_dispatched_target = False
+        if isinstance(target, Detection):
+            t_meta = target.metadata_json if isinstance(target.metadata_json, dict) else {}
+            if str(t_meta.get("chat_review_gate") or "").strip().lower() == "approved" or t_meta.get("chat_ticket_id"):
+                is_chat_dispatched_target = True
+        elif isinstance(target, Finding):
+            linked_tck = db.query(Ticket).filter(Ticket.finding_id == target.id).first()
+            if linked_tck is not None:
+                from app.services.ticket_service import TicketService
+
+                is_chat_dispatched_target = TicketService.is_human_review_ticket(linked_tck)
+        if is_chat_dispatched_target and reviewer_role not in {"reviewer", "manager"}:
+            raise ForbiddenError(
+                message="Only Reviewer or Manager roles are permitted to approve or decide human review items dispatched from Intelligence Chat."
+            )
+
         if (
             payload.inspection_id is not None
             and target_inspection_id is not None
@@ -490,13 +617,16 @@ class ReviewService:
             .filter(
                 Review.item_type == item_type,
                 Review.item_id == payload.item_id,
-                Review.reviewer_id == current_user.id,
             )
             .first()
         )
         if existing is not None:
+            if existing.reviewer_id == current_user.id:
+                raise ConflictError(
+                    message="You have already submitted a decision for this item."
+                )
             raise ConflictError(
-                message="You have already submitted a decision for this item."
+                message="This item has already been reviewed by another reviewer."
             )
 
         try:
@@ -522,8 +652,47 @@ class ReviewService:
             )
             db.add(review)
             db.flush()
+
+            resolved_hr_ticket = cls._resolve_linked_human_review_ticket(
+                db,
+                target=target,
+                reviewer=current_user,
+                action=action,
+                notes=payload.reviewer_notes,
+            )
+
             db.commit()
             db.refresh(review)
+
+            if resolved_hr_ticket is not None and resolved_hr_ticket.created_by and resolved_hr_ticket.created_by != current_user.id:
+                try:
+                    from app.services.notification_service import NotificationService
+
+                    requester = db.query(User).filter(User.id == resolved_hr_ticket.created_by).first()
+                    if requester is not None:
+                        tck_code = f"TCK-{str(resolved_hr_ticket.id)[:8].upper()}"
+                        reviewer_label = getattr(current_user, "full_name", None) or current_user.email
+                        NotificationService.emit_notification(
+                            db,
+                            recipients=[requester],
+                            title=f"Human Review Resolved: {tck_code}",
+                            message=(
+                                f"{reviewer_label} marked {tck_code} as {action}."
+                                + (f" Notes: {payload.reviewer_notes}" if payload.reviewer_notes else "")
+                            ),
+                            notification_type="review_completed",
+                            metadata={
+                                "ticket_id": str(resolved_hr_ticket.id),
+                                "ticket_code": tck_code,
+                                "review_id": str(review.id),
+                                "action": action,
+                                "inspection_id": str(inspection_id) if inspection_id else None,
+                            },
+                            commit=True,
+                        )
+                except Exception:
+                    pass
+
             if isinstance(target, Inspection):
                 try:
                     from app.services.notification_service import NotificationService
@@ -541,6 +710,83 @@ class ReviewService:
         except Exception:
             db.rollback()
             raise
+
+    @classmethod
+    def _resolve_linked_human_review_ticket(
+        cls,
+        db: Session,
+        *,
+        target: Any,
+        reviewer: User,
+        action: str,
+        notes: Optional[str] = None,
+    ) -> Optional[Ticket]:
+        """Auto-resolve the linked human-review Ticket once its reviewed items are completed."""
+        from app.services.ticket_service import TicketService
+
+        linked_ticket: Optional[Ticket] = None
+        if isinstance(target, Detection):
+            t_meta = target.metadata_json if isinstance(target.metadata_json, dict) else {}
+            raw_tid = t_meta.get("chat_ticket_id")
+            if raw_tid:
+                try:
+                    linked_ticket = db.query(Ticket).filter(Ticket.id == uuid.UUID(str(raw_tid))).first()
+                except (ValueError, TypeError):
+                    linked_ticket = None
+        elif isinstance(target, Finding):
+            linked_ticket = (
+                db.query(Ticket)
+                .filter(Ticket.finding_id == target.id)
+                .order_by(Ticket.created_at.desc())
+                .first()
+            )
+
+        if linked_ticket is None or not TicketService.is_human_review_ticket(linked_ticket):
+            return None
+
+        if str(linked_ticket.status or "").strip().lower() not in ("approved", "proposed", "pending"):
+            return None
+
+        # If this ticket covers multiple low-confidence detections, wait until all of them are reviewed.
+        if isinstance(target, Detection) and linked_ticket.inspection_id is not None:
+            ticket_id_str = str(linked_ticket.id)
+            media_ids = [
+                row[0]
+                for row in db.query(Media.id)
+                .filter(Media.inspection_id == linked_ticket.inspection_id)
+                .all()
+            ]
+            if media_ids:
+                reviewed_det_ids = {
+                    row[0]
+                    for row in db.query(Review.item_id)
+                    .filter(Review.item_type == "detection")
+                    .all()
+                }
+                sibling_dets = (
+                    db.query(Detection)
+                    .filter(Detection.media_id.in_(media_ids))
+                    .all()
+                )
+                for sib in sibling_dets:
+                    sib_meta = sib.metadata_json if isinstance(sib.metadata_json, dict) else {}
+                    if str(sib_meta.get("chat_ticket_id") or "") == ticket_id_str:
+                        if sib.id not in reviewed_det_ids:
+                            return None
+
+        reviewer_label = getattr(reviewer, "full_name", None) or reviewer.email
+        summary_note = f"Reviewed ({action}) by {reviewer_label}"
+        if notes:
+            summary_note = f"{summary_note}: {notes}"
+        existing_notes = (linked_ticket.resolution_notes or "").strip()
+        linked_ticket.resolution_notes = (
+            f"{existing_notes}\n{summary_note}" if existing_notes else summary_note
+        )
+        linked_ticket.status = "resolved"
+        if linked_ticket.assigned_to is None:
+            linked_ticket.assigned_to = reviewer.id
+        db.flush()
+        return linked_ticket
 
     @classmethod
     def list_history(

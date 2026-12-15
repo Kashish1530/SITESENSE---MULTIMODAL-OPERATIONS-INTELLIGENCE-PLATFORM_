@@ -181,6 +181,10 @@ class Detection(Base):
         else:
             kwargs.pop("timestamp_sec", None)
 
+        if "bounding_box" not in kwargs and isinstance(kwargs.get("metadata_json"), dict):
+            meta_bbox = kwargs["metadata_json"].get("bbox")
+            if meta_bbox is not None:
+                kwargs["bounding_box"] = meta_bbox
         if "bounding_box" in kwargs:
             kwargs["bounding_box"] = self._normalize_bbox_value(kwargs["bounding_box"])
         kwargs["frame_no"] = int(kwargs["frame_no"]) if kwargs.get("frame_no") is not None else 0

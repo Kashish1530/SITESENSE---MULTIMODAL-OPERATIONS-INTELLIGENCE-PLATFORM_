@@ -9,17 +9,167 @@ from app.models.users_sites import User
 from app.schemas.tickets import TicketCreate, TicketResponse
 
 _FAILED_FINDING_STATUSES = {"fail", "failed", "non_compliant", "non-compliant", "violation"}
-_APPROVER_ROLES = {"admin", "manager", "supervisor"}
+_APPROVER_ROLES = {"admin", "super_admin", "manager", "supervisor"}
+_HUMAN_REVIEW_APPROVER_ROLES = {"admin", "super_admin", "manager", "supervisor", "field", "employee"}
+HUMAN_REVIEW_TICKET_MARKER = "[HUMAN_REVIEW_TICKET]"
+LOW_CONFIDENCE_DETECTION_THRESHOLD = 0.65
 
 
 class TicketService:
     """Service encapsulating database queries for Remediation Tickets."""
 
     @staticmethod
-    def _to_response(ticket: Ticket) -> TicketResponse:
+    def is_human_review_ticket(ticket: Ticket) -> bool:
+        desc = str(getattr(ticket, "description", "") or "")
+        title = str(getattr(ticket, "title", "") or "").lower()
+        return HUMAN_REVIEW_TICKET_MARKER in desc or "human review" in title
+
+    @classmethod
+    def resolve_dispatched_recipients(
+        cls,
+        db: Session,
+        ticket: Ticket,
+        is_human_review: bool,
+    ) -> Tuple[str, str, List[User]]:
+        """Resolve the exact site-assigned recipient(s) a ticket is dispatched to upon approval.
+
+        Strict site isolation:
+        - Human-review tickets go ONLY to active `reviewer` users assigned to that exact `site_id`.
+          (Only if no reviewer is assigned to that site yet, falls back to that exact site's manager.)
+        - Standard remediation tickets go ONLY to active `manager`/`supervisor` users assigned to that site.
+        - Never broadcasts to reviewers or managers from other sites or companies.
+        """
+        from app.models.inspections_media import Inspection
+        from app.models.users_sites import Site
+
+        resolved_site_id = ticket.site_id
+        if resolved_site_id is None and ticket.inspection_id is not None:
+            insp_row = db.query(Inspection).filter(Inspection.id == ticket.inspection_id).first()
+            resolved_site_id = insp_row.site_id if insp_row else None
+        if resolved_site_id is None and ticket.created_by is not None:
+            creator_row = db.query(User).filter(User.id == ticket.created_by).first()
+            resolved_site_id = getattr(creator_row, "site_id", None) if creator_row else None
+
+        target_roles = ["reviewer"] if is_human_review else ["manager", "supervisor"]
+        recipients: List[User] = []
+
+        if resolved_site_id is not None:
+            site = db.query(Site).filter(Site.id == resolved_site_id).first()
+            site_company_id = getattr(site, "company_id", None) if site is not None else None
+
+            def _same_company(u: User) -> bool:
+                u_comp = getattr(u, "company_id", None)
+                return site_company_id is None or u_comp is None or u_comp == site_company_id
+
+            if is_human_review:
+                # Strictly reviewers assigned to this exact site
+                site_reviewers = (
+                    db.query(User)
+                    .filter(
+                        User.role == "reviewer",
+                        User.site_id == resolved_site_id,
+                        User.is_active.is_(True),
+                    )
+                    .order_by(User.created_at.asc())
+                    .all()
+                )
+                recipients = [u for u in site_reviewers if _same_company(u)]
+
+                # Only if NO reviewer is assigned to this exact site, fall back to THIS site's manager
+                if not recipients:
+                    site_managers = (
+                        db.query(User)
+                        .filter(
+                            User.role == "manager",
+                            User.is_active.is_(True),
+                        )
+                        .order_by(User.created_at.asc())
+                        .all()
+                    )
+                    recipients = [
+                        u
+                        for u in site_managers
+                        if _same_company(u)
+                        and (
+                            getattr(u, "site_id", None) == resolved_site_id
+                            or (site is not None and site.user_id == u.id)
+                        )
+                    ]
+            else:
+                site_mgrs = (
+                    db.query(User)
+                    .filter(
+                        User.role.in_(["manager", "supervisor"]),
+                        User.is_active.is_(True),
+                    )
+                    .order_by(User.created_at.asc())
+                    .all()
+                )
+                recipients = [
+                    u
+                    for u in site_mgrs
+                    if _same_company(u)
+                    and (
+                        getattr(u, "site_id", None) == resolved_site_id
+                        or (site is not None and site.user_id == u.id)
+                    )
+                ]
+
+        if recipients:
+            role_order = {r: idx for idx, r in enumerate(["reviewer", "manager", "supervisor"])}
+            sorted_recipients = sorted(
+                recipients,
+                key=lambda u: (
+                    role_order.get(str(getattr(u, "role", "") or "").lower(), 99),
+                    str(getattr(u, "full_name", "") or getattr(u, "email", "") or ""),
+                ),
+            )
+            labels = []
+            seen_ids = set()
+            unique_recipients: List[User] = []
+            for u in sorted_recipients:
+                if u.id in seen_ids:
+                    continue
+                seen_ids.add(u.id)
+                unique_recipients.append(u)
+                u_name = getattr(u, "full_name", None) or getattr(u, "email", None) or "Assigned User"
+                u_role = str(getattr(u, "role", "") or "").strip().title()
+                labels.append(f"{u_name} ({u_role})" if u_role else u_name)
+            summary = ", ".join(labels[:3])
+            if len(labels) > 3:
+                summary += f" +{len(labels) - 3} more"
+            roles_str = ", ".join(
+                sorted({str(getattr(u, "role", "") or "").strip().lower() for u in unique_recipients if getattr(u, "role", None)})
+            )
+            return summary, roles_str or ", ".join(target_roles), unique_recipients
+
+        fallback_label = "No Reviewer Assigned for This Site" if is_human_review else "Site Safety Manager"
+        return fallback_label, ", ".join(target_roles), []
+
+    @classmethod
+    def _to_response(
+        cls,
+        ticket: Ticket,
+        *,
+        routed_to_review_queue: Optional[bool] = None,
+        dispatched_to: Optional[str] = None,
+        dispatched_to_role: Optional[str] = None,
+    ) -> TicketResponse:
         resp = TicketResponse.model_validate(ticket)
+        is_hr = cls.is_human_review_ticket(ticket)
+        resp.ticket_type = "human_review" if is_hr else "remediation"
+        if routed_to_review_queue is not None:
+            resp.routed_to_review_queue = routed_to_review_queue
+        else:
+            resp.routed_to_review_queue = bool(
+                is_hr and str(ticket.status or "").strip().lower() == "approved"
+            )
         if ticket.approver is not None:
             resp.approver_name = getattr(ticket.approver, "full_name", None) or getattr(ticket.approver, "email", None)
+        if dispatched_to is not None:
+            resp.dispatched_to = dispatched_to
+        if dispatched_to_role is not None:
+            resp.dispatched_to_role = dispatched_to_role
         return resp
 
     @classmethod
@@ -67,10 +217,17 @@ class TicketService:
                 )
 
         inspection_id = payload.inspection_id or finding.inspection_id
+        resolved_site_id = finding.site_id
+        if resolved_site_id is None and inspection_id is not None:
+            from app.models.inspections_media import Inspection
+
+            insp_row = db.query(Inspection).filter(Inspection.id == inspection_id).first()
+            resolved_site_id = insp_row.site_id if insp_row else None
 
         ticket = Ticket(
             finding_id=payload.finding_id,
             inspection_id=inspection_id,
+            site_id=resolved_site_id,
             title=payload.title,
             description=payload.description,
             priority=payload.priority or "medium",
@@ -116,16 +273,29 @@ class TicketService:
         approved: bool,
         resolution_notes: Optional[str] = None,
     ) -> TicketResponse:
-        """Human manager approval gate for AI-proposed tickets."""
+        """Human approval gate for AI-proposed tickets.
+
+        - Standard remediation tickets require manager/admin/supervisor role.
+        - Low-confidence human-review tickets may be approved/rejected by field users
+          (field/employee), managers, supervisors, or admins. Approving a human-review
+          ticket routes the linked low-confidence detection(s) to the Reviewer Queue.
+        """
         approver_role = str(approver.role or "").strip().lower()
-        if approver_role not in _APPROVER_ROLES:
-            raise ForbiddenError(
-                message=f"Role '{approver.role}' is not permitted to approve or reject tickets."
-            )
 
         ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
         if not ticket:
+            if approver_role not in _HUMAN_REVIEW_APPROVER_ROLES:
+                raise ForbiddenError(
+                    message=f"Role '{approver.role}' is not permitted to approve or reject tickets."
+                )
             raise NotFoundError(message=f"Ticket '{ticket_id}' not found.")
+
+        is_human_review = cls.is_human_review_ticket(ticket)
+        allowed_roles = _HUMAN_REVIEW_APPROVER_ROLES if is_human_review else _APPROVER_ROLES
+        if approver_role not in allowed_roles:
+            raise ForbiddenError(
+                message=f"Role '{approver.role}' is not permitted to approve or reject tickets."
+            )
 
         previous_status = str(ticket.status or "").strip().lower()
         if previous_status not in ("proposed", "pending"):
@@ -133,13 +303,155 @@ class TicketService:
                 message=f"Ticket '{ticket_id}' is already '{previous_status}' and cannot be modified by the approval gate."
             )
 
+        now_utc = datetime.now(timezone.utc)
         ticket.status = "approved" if approved else "rejected"
         ticket.approved_by = approver.id
-        ticket.approved_at = datetime.now(timezone.utc)
+        ticket.approved_at = now_utc
         if resolution_notes:
             ticket.resolution_notes = resolution_notes
-            ticket.description = f"{ticket.description}\n[Manager Notes]: {resolution_notes}"
+            ticket.description = f"{ticket.description}\n[Review Gate Notes]: {resolution_notes}"
+
+        linked_detection_ids: List[str] = []
+        routed_to_review_queue = False
+        if is_human_review:
+            from app.models.computer_vision import Detection
+            from app.models.inspections_media import Media
+
+            finding = (
+                db.query(Finding).filter(Finding.id == ticket.finding_id).first()
+                if ticket.finding_id
+                else None
+            )
+            evidence_id_set = {str(eid) for eid in (finding.evidence_ids or [])} if finding else set()
+
+            candidate_dets: List[Detection] = []
+            seen_det_ids = set()
+
+            if ticket.inspection_id is not None:
+                media_ids = [
+                    row[0]
+                    for row in db.query(Media.id)
+                    .filter(Media.inspection_id == ticket.inspection_id)
+                    .all()
+                ]
+                if media_ids:
+                    for det in (
+                        db.query(Detection)
+                        .filter(
+                            Detection.media_id.in_(media_ids),
+                            Detection.confidence < LOW_CONFIDENCE_DETECTION_THRESHOLD,
+                        )
+                        .all()
+                    ):
+                        if det.id not in seen_det_ids:
+                            seen_det_ids.add(det.id)
+                            candidate_dets.append(det)
+
+            if evidence_id_set:
+                ev_uuids = []
+                for raw_id in evidence_id_set:
+                    try:
+                        ev_uuids.append(uuid.UUID(raw_id))
+                    except (ValueError, TypeError):
+                        continue
+                if ev_uuids:
+                    for det in db.query(Detection).filter(Detection.id.in_(ev_uuids)).all():
+                        if det.id not in seen_det_ids:
+                            seen_det_ids.add(det.id)
+                            candidate_dets.append(det)
+
+            ticket_id_str = str(ticket.id)
+            linked_dets: List[Detection] = []
+            for det in candidate_dets:
+                meta = dict(det.metadata_json or {}) if isinstance(det.metadata_json, dict) else {}
+                det_ticket_id = str(meta.get("chat_ticket_id") or "")
+                gate_val = str(meta.get("chat_review_gate") or "").lower()
+                if (
+                    det_ticket_id == ticket_id_str
+                    or str(det.id) in evidence_id_set
+                    or gate_val == "pending_approval"
+                ):
+                    linked_dets.append(det)
+
+            for det in linked_dets:
+                meta = dict(det.metadata_json or {}) if isinstance(det.metadata_json, dict) else {}
+                meta["chat_ticket_id"] = ticket_id_str
+                if approved:
+                    meta["chat_review_gate"] = "approved"
+                    meta["approved_for_review_by"] = str(approver.id)
+                    meta["approved_for_review_by_name"] = getattr(approver, "full_name", None) or approver.email
+                    meta["approved_for_review_at"] = now_utc.isoformat()
+                else:
+                    meta["chat_review_gate"] = "rejected"
+                    meta["rejected_by"] = str(approver.id)
+                    meta["rejected_at"] = now_utc.isoformat()
+                det.metadata_json = meta
+                linked_detection_ids.append(str(det.id))
+
+            if finding is not None and str(finding.status or "").strip().lower() == "review_proposed":
+                if approved:
+                    # If linked low-confidence detections exist, they surface directly in Review Queue;
+                    # otherwise route the finding itself so the reviewer still receives the item.
+                    finding.status = "escalated" if linked_dets else "review"
+                else:
+                    finding.status = "dismissed"
+
+            routed_to_review_queue = bool(approved)
+
+        dispatched_to: Optional[str] = None
+        dispatched_to_role: Optional[str] = None
+        dispatched_recipients: List[User] = []
+        if ticket.site_id is None and ticket.inspection_id is not None:
+            from app.models.inspections_media import Inspection
+
+            insp_row = db.query(Inspection).filter(Inspection.id == ticket.inspection_id).first()
+            if insp_row is not None and insp_row.site_id is not None:
+                ticket.site_id = insp_row.site_id
+        if ticket.site_id is None and ticket.created_by is not None:
+            creator_row = db.query(User).filter(User.id == ticket.created_by).first()
+            if creator_row is not None and getattr(creator_row, "site_id", None) is not None:
+                ticket.site_id = creator_row.site_id
+        if approved:
+            dispatched_to, dispatched_to_role, dispatched_recipients = cls.resolve_dispatched_recipients(
+                db, ticket, is_human_review
+            )
+            if dispatched_recipients and ticket.assigned_to is None:
+                ticket.assigned_to = dispatched_recipients[0].id
 
         db.commit()
         db.refresh(ticket)
-        return cls._to_response(ticket)
+
+        if is_human_review and approved:
+            try:
+                from app.services.notification_service import NotificationService
+
+                if dispatched_recipients:
+                    tck_code = f"TCK-{str(ticket.id)[:8].upper()}"
+                    approver_label = getattr(approver, "full_name", None) or approver.email
+                    NotificationService.emit_notification(
+                        db,
+                        recipients=dispatched_recipients,
+                        title=f"Human Review Required: {tck_code}",
+                        message=(
+                            f"{approver_label} approved low-confidence detection ticket {tck_code} "
+                            f"for human review verification in the Review Queue."
+                        ),
+                        notification_type="review_needed",
+                        metadata={
+                            "ticket_id": str(ticket.id),
+                            "ticket_code": tck_code,
+                            "inspection_id": str(ticket.inspection_id) if ticket.inspection_id else None,
+                            "linked_detection_ids": linked_detection_ids,
+                            "dispatched_to": dispatched_to,
+                        },
+                        commit=True,
+                    )
+            except Exception:
+                pass
+
+        return cls._to_response(
+            ticket,
+            routed_to_review_queue=routed_to_review_queue,
+            dispatched_to=dispatched_to,
+            dispatched_to_role=dispatched_to_role,
+        )

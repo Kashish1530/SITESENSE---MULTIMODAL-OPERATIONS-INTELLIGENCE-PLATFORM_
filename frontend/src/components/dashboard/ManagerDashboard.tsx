@@ -257,6 +257,28 @@ export default function ManagerDashboard({
     // DB-backed management figures (same endpoint as the admin Overview):
     // pass/fail rates, failing rules, site risk, pending reviews.
     useEffect(() => {
+        const openApprovals = () => {
+            try {
+                sessionStorage.removeItem('sitesense_open_ticket_approvals')
+            } catch {
+                // Ignore storage errors
+            }
+            setShowTicketsModal(true)
+        }
+        try {
+            if (sessionStorage.getItem('sitesense_open_ticket_approvals') === '1') {
+                openApprovals()
+            }
+        } catch {
+            // Ignore storage errors
+        }
+        window.addEventListener('sitesense-open-ticket-approvals', openApprovals)
+        return () => {
+            window.removeEventListener('sitesense-open-ticket-approvals', openApprovals)
+        }
+    }, [])
+
+    useEffect(() => {
         if (!hasToken) return
         let cancelled = false
         getManagementDashboardApi({

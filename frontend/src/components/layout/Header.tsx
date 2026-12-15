@@ -10,6 +10,7 @@ import {
     Eye,
     HardHat,
     CheckCheck,
+    ChevronRight,
 } from 'lucide-react'
 import type { DemoUser } from '../../data/users'
 import {
@@ -97,8 +98,9 @@ export default function Header({
         if (!token) return
         setLoadingNotifications(true)
         try {
-            const data = await getNotificationsApi(20)
-            setNotifications(data.items)
+            const data = await getNotificationsApi(20, true)
+            const unreadItems = data.items.filter(item => !item.is_read && item.status !== 'read')
+            setNotifications(unreadItems)
             setUnreadCount(data.unread_count)
         } catch {
             // Leave current notifications empty if offline
@@ -157,11 +159,37 @@ export default function Header({
         }
     }
 
+    const getNotificationDestination = (n: BackendNotification): { page: string; openTicketApprovals?: boolean } => {
+        const typeLow = (n.notification_type || '').toLowerCase()
+        const textLow = `${n.title || ''} ${n.message || ''}`.toLowerCase()
+
+        if (typeLow === 'task_assigned') {
+            return { page: isFieldSupervisor ? 'My Tasks' : 'Inspections' }
+        }
+        if (typeLow === 'task_submitted_review') {
+            return { page: isFieldSupervisor ? 'My Tasks' : 'Review Queue' }
+        }
+        if (typeLow.includes('ticket') || textLow.includes('tck-') || textLow.includes('approval required')) {
+            if (isManager) {
+                return { page: 'Overview', openTicketApprovals: true }
+            }
+            if (isFieldSupervisor) {
+                return { page: 'My Tasks' }
+            }
+            return { page: 'Review Queue' }
+        }
+        if (typeLow.includes('review') || textLow.includes('review queue') || textLow.includes('human review')) {
+            return { page: isFieldSupervisor ? 'My Tasks' : 'Review Queue' }
+        }
+        if (typeLow.includes('inspection') || textLow.includes('inspection')) {
+            return { page: 'Inspections' }
+        }
+        return { page: isFieldSupervisor ? 'My Tasks' : 'Review Queue' }
+    }
+
     const handleNotificationClick = async (n: BackendNotification) => {
+        setNotifications(prev => prev.filter(item => item.id !== n.id))
         if (!n.is_read) {
-            setNotifications(prev =>
-                prev.map(item => (item.id === n.id ? { ...item, is_read: true, status: 'read' } : item)),
-            )
             setUnreadCount(prev => Math.max(0, prev - 1))
             if (getStoredAccessToken()) {
                 void markNotificationReadApi(n.id).catch(() => {})
@@ -169,21 +197,23 @@ export default function Header({
         }
         setNotificationsOpen(false)
         if (onNavigate) {
-            const typeLow = (n.notification_type || '').toLowerCase()
-            if (typeLow === 'task_assigned') {
-                onNavigate(isFieldSupervisor ? 'My Tasks' : 'Inspections')
-            } else if (typeLow === 'task_submitted_review' || typeLow.includes('ticket') || typeLow.includes('review')) {
-                onNavigate(isFieldSupervisor ? 'My Tasks' : 'Review Queue')
-            } else if (typeLow.includes('inspection')) {
-                onNavigate('Inspections')
-            } else {
-                onNavigate(isFieldSupervisor ? 'My Tasks' : 'Review Queue')
+            const dest = getNotificationDestination(n)
+            if (dest.openTicketApprovals) {
+                try {
+                    sessionStorage.setItem('sitesense_open_ticket_approvals', '1')
+                } catch {
+                    // Ignore storage errors
+                }
+            }
+            onNavigate(dest.page)
+            if (dest.openTicketApprovals) {
+                window.dispatchEvent(new CustomEvent('sitesense-open-ticket-approvals'))
             }
         }
     }
 
     const handleMarkAllRead = async () => {
-        setNotifications(prev => prev.map(n => ({ ...n, is_read: true, status: 'read' })))
+        setNotifications([])
         setUnreadCount(0)
         if (getStoredAccessToken()) {
             void markAllNotificationsReadApi().catch(() => {})
@@ -297,11 +327,11 @@ export default function Header({
                                         </span>
                                     )}
                                 </div>
-                                {notifications.length > 0 && unreadCount > 0 && (
+                                {notifications.length > 0 && (
                                     <button
                                         type="button"
                                         onClick={() => void handleMarkAllRead()}
-                                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:text-emerald-800"
+                                        className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:text-emerald-800"
                                     >
                                         <CheckCheck size={13} />
                                         Mark all read
@@ -317,41 +347,50 @@ export default function Header({
                                 ) : notifications.length === 0 ? (
                                     <div className="px-4 py-6 text-center">
                                         <p className="text-xs font-semibold text-slate-700">
-                                            No notifications yet
+                                            You're all caught up
                                         </p>
                                         <p className="mt-1 text-[11px] text-slate-500">
-                                            Alerts for ticket reviews, inspections, and compliance findings will appear here with title and message.
+                                            No unread notifications. Alerts for ticket approvals, reviews, and inspections will appear here.
                                         </p>
                                     </div>
                                 ) : (
-                                    notifications.map(n => (
-                                        <button
-                                            key={n.id}
-                                            type="button"
-                                            onClick={() => void handleNotificationClick(n)}
-                                            className={`flex w-full flex-col gap-1 px-4 py-3 text-left transition hover:bg-slate-50 ${
-                                                !n.is_read ? 'bg-emerald-50/40' : 'bg-white'
-                                            }`}
-                                        >
-                                            <div className="flex items-start justify-between gap-2">
-                                                <p className="text-xs font-semibold text-slate-900">
-                                                    {n.title}
+                                    notifications.map(n => {
+                                        const dest = getNotificationDestination(n)
+                                        return (
+                                            <button
+                                                key={n.id}
+                                                type="button"
+                                                onClick={() => void handleNotificationClick(n)}
+                                                className={`group flex w-full cursor-pointer flex-col gap-1 px-4 py-3 text-left transition hover:bg-slate-50 focus:bg-slate-50 focus:outline-none ${
+                                                    !n.is_read ? 'bg-emerald-50/40' : 'bg-white'
+                                                }`}
+                                            >
+                                                <div className="flex items-start justify-between gap-2">
+                                                    <p className="text-xs font-semibold text-slate-900 group-hover:text-indigo-700">
+                                                        {n.title}
+                                                    </p>
+                                                    <div className="flex shrink-0 items-center gap-1.5">
+                                                        {!n.is_read && (
+                                                            <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                                                        )}
+                                                        <ChevronRight
+                                                            size={14}
+                                                            className="text-slate-300 transition group-hover:translate-x-0.5 group-hover:text-indigo-500"
+                                                        />
+                                                    </div>
+                                                </div>
+                                                <p className="text-xs leading-relaxed text-slate-600">
+                                                    {n.message}
                                                 </p>
-                                                {!n.is_read && (
-                                                    <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
-                                                )}
-                                            </div>
-                                            <p className="text-xs leading-relaxed text-slate-600">
-                                                {n.message}
-                                            </p>
-                                            <div className="mt-0.5 flex items-center justify-between text-[10px] text-slate-400">
-                                                <span className="capitalize">
-                                                    {(n.notification_type || 'alert').replace(/_/g, ' ')}
-                                                </span>
-                                                <span>{formatTimeAgo(n.created_at)}</span>
-                                            </div>
-                                        </button>
-                                    ))
+                                                <div className="mt-0.5 flex items-center justify-between text-[10px] text-slate-400">
+                                                    <span className="capitalize">
+                                                        {(n.notification_type || 'alert').replace(/_/g, ' ')} · Open {dest.openTicketApprovals ? 'Ticket Approvals' : dest.page}
+                                                    </span>
+                                                    <span>{formatTimeAgo(n.created_at)}</span>
+                                                </div>
+                                            </button>
+                                        )
+                                    })
                                 )}
                             </div>
                         </div>

@@ -528,7 +528,9 @@ class ChatService:
         cls, db: Session, session_id: uuid.UUID, user: User, limit: int = 50, offset: int = 0
     ) -> Tuple[List[ChatMessageResponse], int]:
         """Get message history for a conversation thread (expanding turn rows into user/assistant turns)."""
+        from app.models.agent_review import Ticket
         from app.models.inspections_media import Media
+        from app.services.ticket_service import TicketService
 
         cls.get_session(db, session_id, user)
         rows = (
@@ -554,6 +556,34 @@ class ChatService:
         for m in linked_media:
             if m.chat_message_id:
                 by_chat_msg.setdefault(m.chat_message_id, []).append(m)
+
+        # Collect all ticket UUIDs referenced in assistant messages or tool calls so we can
+        # hydrate live approval/rejection state from the database (prevents re-clicking after reload).
+        ticket_id_re = re.compile(r"Ticket ID:\s*`?([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})`?", re.IGNORECASE)
+        referenced_ticket_uuids = set()
+        for r in rows:
+            a_raw = r.assistant_response or ""
+            for m_tid in ticket_id_re.findall(a_raw):
+                try:
+                    referenced_ticket_uuids.add(uuid.UUID(m_tid))
+                except ValueError:
+                    pass
+            for call in r.iter_tool_calls():
+                if isinstance(call, dict) and call.get("tool_name") == "raise_ticket":
+                    res = call.get("result")
+                    if isinstance(res, dict) and res.get("ticket_id"):
+                        try:
+                            referenced_ticket_uuids.add(uuid.UUID(str(res["ticket_id"])))
+                        except ValueError:
+                            pass
+
+        ticket_map: Dict[uuid.UUID, Ticket] = {}
+        if referenced_ticket_uuids:
+            try:
+                t_rows = db.query(Ticket).filter(Ticket.id.in_(list(referenced_ticket_uuids))).all()
+                ticket_map = {t.id: t for t in t_rows}
+            except Exception:
+                ticket_map = {}
 
         expanded: List[ChatMessageResponse] = []
         for m in rows:
@@ -600,17 +630,89 @@ class ChatService:
                     )
                 )
             if a_text:
-                run_tools = [
-                    {
-                        "tool": call.get("tool_name") or "agent_tool",
-                        "name": call.get("tool_name") or "agent_tool",
-                        "arguments": call.get("arguments") or {},
-                        "result": call.get("result"),
-                        "status": call.get("status") or "success",
-                        "latency_ms": float(call.get("latency_ms") or 0.0),
-                    }
-                    for call in m.iter_tool_calls()
-                ]
+                run_tools = []
+                msg_ticket_ids: List[uuid.UUID] = []
+                for call in m.iter_tool_calls():
+                    if not isinstance(call, dict):
+                        continue
+                    call_res = call.get("result")
+                    if call.get("tool_name") == "raise_ticket" and isinstance(call_res, dict) and call_res.get("ticket_id"):
+                        try:
+                            tid_uuid = uuid.UUID(str(call_res["ticket_id"]))
+                            msg_ticket_ids.append(tid_uuid)
+                            live_tck = ticket_map.get(tid_uuid)
+                            if live_tck is not None:
+                                call_res = dict(call_res)
+                                call_res["status"] = live_tck.status
+                                call_res["ticket_type"] = (
+                                    "human_review" if TicketService.is_human_review_ticket(live_tck) else "remediation"
+                                )
+                                if live_tck.approver is not None:
+                                    call_res["approver_name"] = (
+                                        getattr(live_tck.approver, "full_name", None)
+                                        or getattr(live_tck.approver, "email", None)
+                                    )
+                                if live_tck.approved_at is not None:
+                                    call_res["approved_at"] = live_tck.approved_at.isoformat()
+                        except ValueError:
+                            pass
+                    run_tools.append(
+                        {
+                            "tool": call.get("tool_name") or "agent_tool",
+                            "name": call.get("tool_name") or "agent_tool",
+                            "arguments": call.get("arguments") or {},
+                            "result": call_res,
+                            "status": call.get("status") or "success",
+                            "latency_ms": float(call.get("latency_ms") or 0.0),
+                        }
+                    )
+
+                for m_tid in ticket_id_re.findall(a_text):
+                    try:
+                        tid_uuid = uuid.UUID(m_tid)
+                        if tid_uuid not in msg_ticket_ids:
+                            msg_ticket_ids.append(tid_uuid)
+                    except ValueError:
+                        pass
+
+                assistant_att_meta: Optional[List[Dict[str, Any]]] = None
+                ticket_meta_entries: List[Dict[str, Any]] = []
+                for tid_uuid in msg_ticket_ids:
+                    live_tck = ticket_map.get(tid_uuid)
+                    if live_tck is None:
+                        continue
+                    approver_name = None
+                    if live_tck.approver is not None:
+                        approver_name = (
+                            getattr(live_tck.approver, "full_name", None)
+                            or getattr(live_tck.approver, "email", None)
+                        )
+                    is_hr = TicketService.is_human_review_ticket(live_tck)
+                    dispatched_to = None
+                    dispatched_to_role = None
+                    if str(live_tck.status or "").strip().lower() in ("approved", "resolved"):
+                        dispatched_to, dispatched_to_role, _ = TicketService.resolve_dispatched_recipients(
+                            db, live_tck, is_hr
+                        )
+                    ticket_meta_entries.append(
+                        {
+                            "kind": "ticket",
+                            "ticket_id": str(live_tck.id),
+                            "code": f"TCK-{str(live_tck.id)[:8].upper()}",
+                            "finding_id": str(live_tck.finding_id),
+                            "title": live_tck.title or "Remediation Ticket",
+                            "status": live_tck.status,
+                            "priority": live_tck.priority,
+                            "ticket_type": "human_review" if is_hr else "remediation",
+                            "approver_name": approver_name,
+                            "approved_at": live_tck.approved_at.isoformat() if live_tck.approved_at else None,
+                            "dispatched_to": dispatched_to,
+                            "dispatched_to_role": dispatched_to_role,
+                            "proposed_by_agent": bool(live_tck.proposed_by_agent),
+                        }
+                    )
+                if ticket_meta_entries:
+                    assistant_att_meta = ticket_meta_entries
 
                 expanded.append(
                     ChatMessageResponse(
@@ -619,7 +721,7 @@ class ChatService:
                         role="assistant",
                         content=a_text,
                         attached_media_id=m.attached_media_id,
-                        attachment_metadata=None,
+                        attachment_metadata=assistant_att_meta,
                         citations=m.citations,
                         created_at=m.started_at,
                         audit_run_id=m.id,
@@ -891,6 +993,173 @@ class ChatService:
         )
 
     @classmethod
+    def _gate_chat_low_confidence_detections(
+        cls,
+        db: Session,
+        media_id: uuid.UUID,
+    ) -> int:
+        """Hold chat-originated low-confidence detections behind the human-review ticket approval gate."""
+        from app.models.computer_vision import Detection
+        from app.services.ticket_service import LOW_CONFIDENCE_DETECTION_THRESHOLD
+
+        low_dets = (
+            db.query(Detection)
+            .filter(
+                Detection.media_id == media_id,
+                Detection.confidence < LOW_CONFIDENCE_DETECTION_THRESHOLD,
+            )
+            .all()
+        )
+        if not low_dets:
+            return 0
+        for det in low_dets:
+            meta = dict(det.metadata_json or {}) if isinstance(det.metadata_json, dict) else {}
+            if not meta.get("chat_review_gate"):
+                meta["chat_review_gate"] = "pending_approval"
+                det.metadata_json = meta
+        db.commit()
+        return len(low_dets)
+
+    @classmethod
+    def _propose_human_review_ticket_for_low_confidence(
+        cls,
+        db: Session,
+        *,
+        user: User,
+        session_obj: ChatSessionResponse,
+        chat_inspection_id: Optional[uuid.UUID],
+        media_ids: List[uuid.UUID],
+    ) -> Optional[Dict[str, Any]]:
+        """Raise a PROPOSED human-review ticket when low-confidence detections (< 0.65) occur in Intelligence Chat.
+
+        The ticket can be approved or rejected by field users, managers, or admins in Intelligence Chat.
+        Approving it routes the low-confidence detection(s) to the Reviewer Queue for human verification.
+        """
+        if not media_ids:
+            return None
+
+        from app.models.agent_review import Ticket
+        from app.models.computer_vision import Detection
+        from app.models.inspections_media import Inspection
+        from app.models.knowledge_compliance import Finding, Rule
+        from app.services.ticket_service import (
+            HUMAN_REVIEW_TICKET_MARKER,
+            LOW_CONFIDENCE_DETECTION_THRESHOLD,
+        )
+
+        low_dets = (
+            db.query(Detection)
+            .filter(
+                Detection.media_id.in_(media_ids),
+                Detection.confidence < LOW_CONFIDENCE_DETECTION_THRESHOLD,
+            )
+            .order_by(Detection.confidence.asc())
+            .all()
+        )
+        if not low_dets:
+            return None
+
+        resolved_inspection_id = chat_inspection_id
+        resolved_site_id = session_obj.site_id
+        if resolved_inspection_id is None and low_dets[0].media is not None:
+            resolved_inspection_id = low_dets[0].media.inspection_id
+        if resolved_site_id is None:
+            resolved_site_id = low_dets[0].site_id
+        if resolved_site_id is None and resolved_inspection_id is not None:
+            insp_row = db.query(Inspection).filter(Inspection.id == resolved_inspection_id).first()
+            if insp_row is not None:
+                resolved_site_id = insp_row.site_id
+        if resolved_site_id is None:
+            resolved_site_id = getattr(user, "site_id", None)
+
+        # Ensure a rule exists for low-confidence human review findings
+        rule = (
+            db.query(Rule)
+            .filter(Rule.rule_type == "confidence_review")
+            .first()
+        )
+        if rule is None:
+            rule = Rule(
+                name="Low-Confidence Detection Human Review",
+                description="Flags low-confidence computer vision detections (< 65%) for human review verification.",
+                rule_type="confidence_review",
+                severity="medium",
+                policy_ref="AI Confidence Threshold (<65%)",
+                is_active=True,
+                parameters={"min_confidence": LOW_CONFIDENCE_DETECTION_THRESHOLD},
+            )
+            db.add(rule)
+            db.flush()
+
+        class_counts: Dict[str, int] = {}
+        for det in low_dets:
+            cname = str(det.class_name or "object")
+            class_counts[cname] = class_counts.get(cname, 0) + 1
+        det_summary = ", ".join(
+            f"{cnt} {cname.replace('_', ' ')}" for cname, cnt in sorted(class_counts.items())
+        )
+        min_conf = min(float(d.confidence or 0.0) for d in low_dets)
+        priority = "high" if min_conf < 0.45 else "medium"
+
+        review_finding = Finding(
+            inspection_id=resolved_inspection_id,
+            site_id=resolved_site_id,
+            media_id=low_dets[0].media_id,
+            rule_id=rule.id,
+            status="review_proposed",
+            severity=priority,
+            reasoning=(
+                f"Low-confidence detection(s) in Intelligence Chat ({det_summary}; "
+                f"lowest confidence {min_conf:.1%}) awaiting human review ticket approval."
+            ),
+            evidence_ids=[str(d.id) for d in low_dets],
+        )
+        db.add(review_finding)
+        db.flush()
+
+        new_ticket = Ticket(
+            finding_id=review_finding.id,
+            inspection_id=resolved_inspection_id,
+            site_id=resolved_site_id,
+            title="Human Review Ticket: Low-Confidence Detection",
+            description=(
+                f"{HUMAN_REVIEW_TICKET_MARKER} Low-confidence detection(s) detected in Intelligence Chat "
+                f"({det_summary}; lowest confidence {min_conf:.1%}). "
+                f"Approve to send to the Reviewer in Review Queue for human review verification."
+            ),
+            priority=priority,
+            status="proposed",
+            proposed_by_agent=True,
+            created_by=user.id,
+        )
+        db.add(new_ticket)
+        db.flush()
+
+        ticket_id_str = str(new_ticket.id)
+        for det in low_dets:
+            meta = dict(det.metadata_json or {}) if isinstance(det.metadata_json, dict) else {}
+            meta["chat_review_gate"] = "pending_approval"
+            meta["chat_ticket_id"] = ticket_id_str
+            det.metadata_json = meta
+
+        db.commit()
+        db.refresh(new_ticket)
+
+        return {
+            "ticket_id": ticket_id_str,
+            "code": f"TCK-{ticket_id_str[:8].upper()}",
+            "finding_id": str(review_finding.id),
+            "title": new_ticket.title,
+            "status": "proposed",
+            "priority": priority,
+            "ticket_type": "human_review",
+            "low_confidence_count": len(low_dets),
+            "min_confidence": round(min_conf, 4),
+            "detection_summary": det_summary,
+            "proposed_by_agent": True,
+        }
+
+    @classmethod
     def send_message(
         cls,
         db: Session,
@@ -1150,6 +1419,7 @@ class ChatService:
             vqa_classifications: List[Dict[str, Any]] = []
             vqa_ocr_texts: List[str] = []
             chat_inspection_id: Optional[uuid.UUID] = None
+            chat_media_uuids: List[uuid.UUID] = []
             storage = storage_service
 
             for att in attachments_meta:
@@ -1205,6 +1475,12 @@ class ChatService:
                                 att["ocr_json_path"] = ocr_sum.get("json_path")
                                 if resolved_media_uuid is None:
                                     resolved_media_uuid = uuid.UUID(pipe["media_id"])
+                                try:
+                                    m_uuid = uuid.UUID(pipe["media_id"])
+                                    chat_media_uuids.append(m_uuid)
+                                    cls._gate_chat_low_confidence_detections(db, m_uuid)
+                                except Exception:
+                                    pass
 
                             # Parallel YOLO + ResNet-50 Obstacle Classification + OCR Ground Truth summary for the AI Agent
                             chat_conf = get_settings().YOLO_CHAT_CONFIDENCE_THRESHOLD
@@ -1492,6 +1768,12 @@ class ChatService:
                                 att["annotated_path"] = pipe.get("annotated_path")
                                 if resolved_media_uuid is None:
                                     resolved_media_uuid = uuid.UUID(pipe["media_id"])
+                                try:
+                                    m_uuid = uuid.UUID(pipe["media_id"])
+                                    chat_media_uuids.append(m_uuid)
+                                    cls._gate_chat_low_confidence_detections(db, m_uuid)
+                                except Exception:
+                                    pass
 
                                 vres = pipe.get("video_result") or {}
                                 top_snaps = vres.get("top_violation_snapshots") or []
@@ -2072,8 +2354,34 @@ class ChatService:
                     logger.warning(f"Multimodal agent call failed: {e}")
                     log_flow_step("ISSUE", f"Multimodal agent call failed: {type(e).__name__}: {e}", level="error")
 
-            # Excel Feature 4.8 Human Approval Gate: Auto-propose remediation ticket on violation
+            # Human Review Gate for Low-Confidence Detections (< 0.65) in Intelligence Chat
+            # Raised for field user, manager, and admin; approving routes to Reviewer Queue.
             proposed_ticket = None
+            if chat_media_uuids and not os.getenv("PYTEST_CURRENT_TEST"):
+                try:
+                    proposed_ticket = cls._propose_human_review_ticket_for_low_confidence(
+                        db,
+                        user=user,
+                        session_obj=session_obj,
+                        chat_inspection_id=chat_inspection_id,
+                        media_ids=chat_media_uuids,
+                    )
+                    if proposed_ticket:
+                        tck_code = proposed_ticket["code"]
+                        tck_id = proposed_ticket["ticket_id"]
+                        min_conf_pct = round(float(proposed_ticket.get("min_confidence", 0.0)) * 100, 1)
+                        det_sum_txt = proposed_ticket.get("detection_summary") or "low-confidence object(s)"
+                        tck_banner = (
+                            f"\n\n- **Proposed Human Review Ticket:** `{tck_code}` (Ticket ID: `{tck_id}`) — "
+                            f"**Status: PROPOSED (Awaiting Approval for Human Review Queue)** — "
+                            f"Low-confidence detection(s): {det_sum_txt} (lowest confidence {min_conf_pct}%)."
+                        )
+                        if tck_id not in assistant_content:
+                            assistant_content += tck_banner
+                except Exception as hr_tck_err:
+                    logger.warning(f"Could not auto-propose human review ticket: {hr_tck_err}")
+
+            # Excel Feature 4.8 Human Approval Gate: Auto-propose remediation ticket on violation
             has_detected_violation = (
                 "FAIL" in assistant_content
                 or "VIOLATION" in assistant_content.upper()
@@ -2082,7 +2390,7 @@ class ChatService:
                     for d in det_summary_items
                 )
             )
-            if has_detected_violation and not os.getenv("PYTEST_CURRENT_TEST"):
+            if not proposed_ticket and has_detected_violation and not os.getenv("PYTEST_CURRENT_TEST"):
                 try:
                     from app.models.agent_review import Ticket
                     from app.models.knowledge_compliance import Finding
@@ -2097,6 +2405,7 @@ class ChatService:
                         new_ticket = Ticket(
                             finding_id=f_row.id,
                             inspection_id=chat_inspection_id or f_row.inspection_id,
+                            site_id=session_obj.site_id or getattr(f_row, "site_id", None),
                             title="PPE Non-Compliance Remediation Ticket",
                             description="Automated visual audit detected safety violations. Proposing remediation ticket requiring supervisor approval.",
                             priority="high",
@@ -2114,6 +2423,7 @@ class ChatService:
                             "title": new_ticket.title,
                             "status": "proposed",
                             "priority": "high",
+                            "ticket_type": "remediation",
                             "proposed_by_agent": True,
                         }
                         tck_code = proposed_ticket["code"]

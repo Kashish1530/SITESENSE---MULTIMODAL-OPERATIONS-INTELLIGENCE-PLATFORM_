@@ -148,16 +148,28 @@ describe('Header', () => {
         ).toHaveAttribute('aria-expanded', 'false')
     })
 
-    it('renders notification controls without the global search button', () => {
+    it('renders a header search box in place of the Live (Normal) UI-state selector', () => {
         renderHeader()
 
-        expect(
-            screen.queryByRole('button', { name: 'Search' }),
-        ).not.toBeInTheDocument()
+        expect(screen.getByRole('searchbox', { name: 'Search' })).toBeInTheDocument()
+        expect(screen.queryByLabelText('UI state mode')).not.toBeInTheDocument()
+        expect(screen.queryByText('Live (Normal)')).not.toBeInTheDocument()
 
         expect(
             screen.getByRole('button', { name: 'Notifications' }),
         ).toBeInTheDocument()
+    })
+
+    it('submitting header search navigates to Intelligence Chat with the query prefilled', () => {
+        const onNavigate = vi.fn()
+        renderHeader({ onNavigate })
+
+        const input = screen.getByRole('searchbox', { name: 'Search' })
+        fireEvent.change(input, { target: { value: 'walkway clearance rule' } })
+        fireEvent.submit(input.closest('form')!)
+
+        expect(onNavigate).toHaveBeenCalledWith('Intelligence Chat')
+        expect(sessionStorage.getItem('sitesense_chat_prefill')).toBe('walkway clearance rule')
     })
 
     it('opens notifications panel showing notification title and message', async () => {

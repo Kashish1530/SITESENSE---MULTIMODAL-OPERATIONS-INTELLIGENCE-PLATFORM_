@@ -82,7 +82,7 @@ def resolve_token_cost_breakdown(
     completion_tokens: Optional[int] = None,
     total_tokens: Optional[int] = None,
     cost_usd: Optional[float] = None,
-    cost_per_1k_tokens: float = 0.003,
+    cost_per_1k_tokens: Optional[float] = None,
     provider_usage_seen: bool = False,
 ) -> Dict[str, Any]:
     """Compute non-null prompt/completion/total token counts, cost_usd, and provenance labels."""
@@ -127,18 +127,24 @@ def resolve_token_cost_breakdown(
 
     if cost_usd is not None:
         final_cost = round(float(cost_usd), 6)
-    elif tt > 0:
-        final_cost = round((tt / 1000.0) * float(cost_per_1k_tokens or 0.003), 6)
-    else:
+        cost_source = "estimated"
+    elif tt > 0 and cost_per_1k_tokens is not None:
+        final_cost = round((tt / 1000.0) * float(cost_per_1k_tokens), 6)
+        cost_source = "estimated"
+    elif tt == 0:
         final_cost = 0.0
-
-    cost_source = "estimated" if (tt > 0 or final_cost > 0) else "zero"
+        cost_source = "zero"
+    else:
+        # No provider cost and no explicitly configured rate: report cost as
+        # unavailable instead of inventing an estimate from a default rate.
+        final_cost = None
+        cost_source = "unavailable"
     return {
         "prompt_tokens": int(pt),
         "completion_tokens": int(ct),
         "total_tokens": int(tt),
         "token_source": token_source,
-        "cost_usd": float(final_cost),
+        "cost_usd": float(final_cost) if final_cost is not None else None,
         "cost_source": cost_source,
     }
 
@@ -342,9 +348,10 @@ class SiteSenseAgent:
             s.AGENT_TIMEOUT_SECONDS if timeout_seconds is None else float(timeout_seconds)
         )
         self.max_cost_usd = s.AGENT_MAX_COST_USD if max_cost_usd is None else float(max_cost_usd)
-        self.cost_per_1k_tokens = (
+        configured_rate = (
             s.AGENT_COST_PER_1K_TOKENS if cost_per_1k_tokens is None else float(cost_per_1k_tokens)
         )
+        self.cost_per_1k_tokens = float(configured_rate) if configured_rate is not None else None
         self.api_key = s.GROQ_API_KEY or os.getenv("GROQ_API_KEY")
         self.temperature = s.QA_TEMPERATURE
         self.llm_client = llm_client
@@ -1174,6 +1181,8 @@ class SiteSenseAgent:
             return ""
 
         def _current_cost() -> float:
+            if self.cost_per_1k_tokens is None:
+                return 0.0
             return round((total_tokens / 1000.0) * self.cost_per_1k_tokens, 6)
 
         while True:

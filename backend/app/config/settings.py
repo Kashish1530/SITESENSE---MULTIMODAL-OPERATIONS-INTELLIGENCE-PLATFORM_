@@ -294,8 +294,10 @@ class Settings(BaseSettings):
     AGENT_MAX_COST_USD: float = Field(
         default=0.10, ge=0.0001, description="Maximum estimated LLM cost ceiling in USD per agent run"
     )
-    AGENT_COST_PER_1K_TOKENS: float = Field(
-        default=0.003, ge=0.0, description="Estimated USD cost per 1,000 tokens for agent cost tracking and ceiling enforcement"
+    AGENT_COST_PER_1K_TOKENS: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        description="Trusted USD cost per 1,000 tokens for agent cost tracking. When unset, agent cost is reported as unavailable rather than estimated from a hardcoded rate.",
     )
     OLLAMA_BASE_URL: str = Field(
         default="http://localhost:11434", description="Local Ollama server URL for fallback/offline Q&A"

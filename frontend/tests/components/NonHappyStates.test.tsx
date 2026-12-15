@@ -15,7 +15,6 @@ import {
     INSPECTION_EVIDENCE,
     INSPECTION_FINDINGS,
 } from '../../src/data/inspectionData'
-import Header from '../../src/components/layout/Header'
 import Overview from '../../src/components/dashboard/Overview'
 import ManagerDashboard from '../../src/components/dashboard/ManagerDashboard'
 import SupervisorDashboard from '../../src/components/dashboard/SupervisorDashboard'
@@ -192,7 +191,7 @@ const MAIN_SCREENS: Array<{ name: string; renderScreen: () => React.ReactNode }>
 
 describe('Feature 6.10: Loading, empty and error states across every main screen', () => {
     it.each(MAIN_SCREENS)(
-        '$name demonstrates all 5 non-happy states on request via Header UI state switcher',
+        '$name demonstrates all 5 non-happy states on request via UiStateProvider',
         async ({ renderScreen }) => {
             vi.spyOn(apiClient, 'getStoredAccessToken').mockReturnValue(null)
             vi.spyOn(apiClient, 'getPoliciesApi').mockResolvedValue([])
@@ -205,29 +204,27 @@ describe('Feature 6.10: Loading, empty and error states across every main screen
                 offset: 0,
             })
 
-            const { container } = render(
-                <UiStateProvider initialMode="normal">
-                    <Header
-                        onMenuClick={vi.fn()}
-                        activePage="Overview"
-                        currentUser={admin}
-                        onLogout={vi.fn()}
-                    />
-                    {renderScreen()}
-                </UiStateProvider>,
-            )
-
-            const selector = screen.getByLabelText('UI state mode') as HTMLSelectElement
-
+            // The header UI-state selector was replaced with search; modes are
+            // now driven via UiStateProvider initialMode (same context the
+            // screens read, also settable via the ?uiState= URL parameter).
             for (const state of ALL_STATES) {
-                fireEvent.change(selector, { target: { value: state } })
+                const { container } = render(
+                    <UiStateProvider initialMode={state}>
+                        {renderScreen()}
+                    </UiStateProvider>,
+                )
                 await waitFor(() => {
                     const panel = container.querySelector(`[data-screen-state="${state}"]`)
                     expect(panel).not.toBeNull()
                 })
+                cleanup()
             }
 
-            fireEvent.change(selector, { target: { value: 'normal' } })
+            const { container } = render(
+                <UiStateProvider initialMode="normal">
+                    {renderScreen()}
+                </UiStateProvider>,
+            )
             await waitFor(() => {
                 expect(container.querySelector('[data-screen-state="permission_denied"]')).toBeNull()
             })

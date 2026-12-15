@@ -14,16 +14,28 @@ import agentic.core as core
 from agentic.core import SiteSenseAgent, resolve_token_cost_breakdown
 
 
-def test_cost_breakdown_uses_default_pricing_for_estimated_tokens():
+def test_cost_breakdown_uses_configured_pricing_for_estimated_tokens():
+    meta = resolve_token_cost_breakdown(
+        prompt_text="What was detected at Site 7?",
+        output_text="One forklift detection.",
+        total_tokens=1000,
+        cost_per_1k_tokens=0.003,
+    )
+    assert meta["total_tokens"] == 1000
+    assert meta["cost_usd"] == 0.003
+    assert meta["cost_source"] == "estimated"
+    assert meta["token_source"] == "estimated"
+
+
+def test_cost_breakdown_without_configured_rate_is_unavailable():
     meta = resolve_token_cost_breakdown(
         prompt_text="What was detected at Site 7?",
         output_text="One forklift detection.",
         total_tokens=1000,
     )
     assert meta["total_tokens"] == 1000
-    assert meta["cost_usd"] == 0.003
-    assert meta["cost_source"] == "estimated"
-    assert meta["token_source"] == "estimated"
+    assert meta["cost_usd"] is None
+    assert meta["cost_source"] == "unavailable"
 
 
 def test_cost_breakdown_uses_configured_pricing():
@@ -37,14 +49,14 @@ def test_cost_breakdown_uses_configured_pricing():
     assert meta["cost_source"] == "estimated"
 
 
-def test_zero_pricing_falls_back_to_default_rate():
+def test_zero_pricing_is_an_explicit_zero_rate():
     meta = resolve_token_cost_breakdown(
         prompt_text="question",
         output_text="answer",
         total_tokens=1000,
         cost_per_1k_tokens=0,
     )
-    assert meta["cost_usd"] == 0.003
+    assert meta["cost_usd"] == 0.0
 
 
 def test_zero_tokens_report_zero_cost():

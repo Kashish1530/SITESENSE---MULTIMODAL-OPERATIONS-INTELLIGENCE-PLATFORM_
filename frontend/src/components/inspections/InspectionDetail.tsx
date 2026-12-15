@@ -195,7 +195,7 @@ function MediaPane({
                                     href={resolvedSrc}
                                     target="_blank"
                                     rel="noreferrer"
-                                    className="mt-2 text-blue-600 hover:underline"
+                                    className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-100"
                                 >
                                     Open document
                                 </a>
@@ -968,7 +968,7 @@ function InspectionDetail({
                                                 href={resolveApiMediaUrl(item.previewUrl)}
                                                 target="_blank"
                                                 rel="noreferrer"
-                                                className="text-xs font-medium text-blue-600 hover:underline"
+                                                className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-100"
                                             >
                                                 Open preview
                                             </a>
@@ -1091,7 +1091,7 @@ function InspectionDetail({
                                                     <button
                                                         type="button"
                                                         onClick={() => handleJumpToMedia(det.mediaId)}
-                                                        className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline"
+                                                        className="inline-flex items-center gap-1 rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700 transition hover:bg-blue-100"
                                                     >
                                                         <ImageIcon size={12} />
                                                         {media?.fileName || det.mediaId.slice(0, 8)}
@@ -1168,7 +1168,7 @@ function InspectionDetail({
                                                 <button
                                                     type="button"
                                                     onClick={() => handleJumpToMedia(ext.mediaId)}
-                                                    className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline"
+                                                    className="inline-flex items-center gap-1 rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700 transition hover:bg-blue-100"
                                                 >
                                                     <FileText size={12} />
                                                     {media?.fileName || ext.mediaId.slice(0, 8)}

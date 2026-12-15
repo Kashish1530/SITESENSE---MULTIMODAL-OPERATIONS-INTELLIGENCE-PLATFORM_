@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
+    Activity,
     BookOpen,
     Camera,
     Check,
@@ -747,23 +748,16 @@ function HistoryAttachmentMedia({
 
 function ChatPage({
     currentUser,
+    onOpenAgentTrace,
 }: {
     currentUser?: DemoUser
+    onOpenAgentTrace?: () => void
 }) {
     const canOpenCitedPdf = ['admin', 'super_admin', 'supervisor'].includes(
         (currentUser?.role || '').toLowerCase()
     )
-    const [messages, setMessages] = useState<ChatMessage[]>([
-        {
-            id: createId(),
-            role: 'assistant',
-            content:
-                'Hello! I am your SiteSense Operations Agent. You can ask compliance questions, query warehouse policies, or attach photos, videos, PDFs, and Excel spreadsheets for automated multimodal auditing.',
-            createdAt: new Date().toISOString(),
-        },
-    ])
+    const [messages, setMessages] = useState<ChatMessage[]>([])
 
-    const [isLiveConnected, setIsLiveConnected] = useState(true)
     const [input, setInput] = useState('')
     const [attachments, setAttachments] = useState<ChatAttachment[]>([])
     const [selectedCitation, setSelectedCitation] =
@@ -1123,6 +1117,24 @@ function ChatPage({
         }
     }, [currentUser?.id])
 
+    // Header search hands its query over via sessionStorage + this event:
+    // prefill the composer (on mount, in case chat was not mounted yet, and
+    // whenever the event fires while chat is already mounted).
+    useEffect(() => {
+        const applyPrefill = () => {
+            try {
+                const query = sessionStorage.getItem('sitesense_chat_prefill')
+                if (query) {
+                    sessionStorage.removeItem('sitesense_chat_prefill')
+                    setInput(query)
+                }
+            } catch {}
+        }
+        applyPrefill()
+        window.addEventListener('sitesense-chat-prefill', applyPrefill)
+        return () => window.removeEventListener('sitesense-chat-prefill', applyPrefill)
+    }, [])
+
     function mapBackendMessage(dto: ChatMessageDto): ChatMessage {
         const mappedCitations = mapRawCitations(dto.citations || [])
         const isAssistant = dto.role === 'assistant'
@@ -1187,7 +1199,6 @@ function ChatPage({
                 setMessages(loadedMessages)
             }
 
-            setIsLiveConnected(true)
         } catch (err) {
             console.warn('Failed to load chat session messages:', err)
         } finally {
@@ -1536,7 +1547,6 @@ function ChatPage({
                                     : message,
                             ),
                         )
-                        setIsLiveConnected(true)
                         handledByLiveBackend = true
                         void refreshChatSessions()
                     }
@@ -1836,16 +1846,26 @@ function ChatPage({
                             <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-blue-600 via-indigo-500 to-teal-500 text-white shadow-xs">
                                 <Sparkles size={16} />
                             </div>
-                            <div className="flex items-baseline gap-2">
-                                <h2 className="text-base font-medium text-slate-800">
-                                    SiteSense Assistant
-                                </h2>
-                                <span className="text-xs text-slate-400">
-                                    {isLiveConnected ? 'Operations AI' : 'Demo'}
-                                </span>
-                            </div>
+                            <h2 className="text-base font-medium text-slate-800">
+                                SiteSense Assistant
+                            </h2>
                         </div>
 
+                        {/* Single Agent Trace entry point (6.5): opens the trace
+                            viewer. Icon-only on small phones so the header
+                            stays clean; labelled pill on larger screens. */}
+                        <div className="flex shrink-0 items-center gap-2">
+                            <button
+                                type="button"
+                                aria-label="Agent Trace"
+                                title="Agent Trace"
+                                onClick={() => onOpenAgentTrace?.()}
+                                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-[#F0F4F9] max-sm:px-2"
+                            >
+                                <Activity size={13} />
+                                <span className="max-sm:hidden">Agent Trace</span>
+                            </button>
+                        </div>
                     </div>
 
                     <div className="flex-1 overflow-y-auto px-6 py-4">
@@ -1858,49 +1878,13 @@ function ChatPage({
                             )}
 
                             {showGeminiHero && (
-                                <div className="py-6 sm:py-10">
+                                <div className="py-2 sm:py-4">
                                     <h1 className="bg-gradient-to-r from-[#1A73E8] via-[#6C47FF] to-[#0D9488] bg-clip-text text-3xl font-semibold tracking-tight text-transparent sm:text-4xl">
                                         Hello, {firstName}
                                     </h1>
                                     <p className="mt-2 text-lg font-normal text-slate-500 sm:text-xl">
                                         How can I help with safety & compliance today?
                                     </p>
-
-                                    <div className="mt-6 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                                        {[
-                                            {
-                                                title: 'Inspect PPE & helmet compliance',
-                                                prompt: 'Compare our PPE safety helmet policy with recent site detections.',
-                                            },
-                                            {
-                                                title: 'Summarize recent inspections',
-                                                prompt: 'How many sites and inspections are recorded right now?',
-                                            },
-                                            {
-                                                title: 'Search safety policies',
-                                                prompt: 'What are the mandatory walkway clearance and fire safety rules?',
-                                            },
-                                            {
-                                                title: 'Review latest site detections',
-                                                prompt: 'What was detected in the most recent visual inspection?',
-                                            },
-                                        ].map(chip => (
-                                            <button
-                                                key={chip.title}
-                                                type="button"
-                                                disabled={isStreaming}
-                                                onClick={() => void sendMessage(chip.prompt)}
-                                                className="group flex flex-col justify-between rounded-2xl bg-[#F0F4F9] p-4 text-left transition hover:bg-[#E3EBF6] disabled:opacity-50"
-                                            >
-                                                <span className="text-sm font-medium text-slate-800 group-hover:text-[#041E49]">
-                                                    {chip.title}
-                                                </span>
-                                                <span className="mt-1.5 line-clamp-1 text-xs text-slate-500">
-                                                    {chip.prompt}
-                                                </span>
-                                            </button>
-                                        ))}
-                                    </div>
                                 </div>
                             )}
 
@@ -2422,25 +2406,30 @@ function ChatPage({
                                             }}
                                         />
 
+                                        {/* Icon-only on mobile (label hidden below sm);
+                                            aria-label keeps the accessible name. */}
                                         <button
                                             type="button"
                                             onClick={() => fileInputRef.current?.click()}
                                             disabled={isStreaming || attachments.length >= 4}
-                                            className="inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:bg-white disabled:opacity-50"
+                                            className="inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:bg-white disabled:opacity-50 max-sm:px-2.5"
                                             title="Attach photos, videos, PDFs, or Excel spreadsheets at a time"
+                                            aria-label="Add Media / File (Photo, Video, PDF, Excel)"
                                         >
-                                            <Paperclip size={15} className="text-blue-600" />
-                                            Add Media / File (Photo, Video, PDF, Excel)
+                                            <Paperclip size={15} className="shrink-0 text-blue-600" />
+                                            <span className="max-sm:hidden">Add Media / File (Photo, Video, PDF, Excel)</span>
                                         </button>
 
                                         <button
                                             type="button"
                                             onClick={() => cameraInputRef.current?.click()}
                                             disabled={isStreaming || attachments.length >= 4}
-                                            className="inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:bg-white disabled:opacity-50"
+                                            className="inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:bg-white disabled:opacity-50 max-sm:px-2.5"
+                                            title="Capture a photo with the camera"
+                                            aria-label="Camera"
                                         >
-                                            <Camera size={15} className="text-slate-600" />
-                                            Camera
+                                            <Camera size={15} className="shrink-0 text-slate-600" />
+                                            <span className="max-sm:hidden">Camera</span>
                                         </button>
                                     </div>
 

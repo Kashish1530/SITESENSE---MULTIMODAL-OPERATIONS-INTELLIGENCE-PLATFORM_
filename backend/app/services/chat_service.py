@@ -2562,7 +2562,8 @@ class ChatService:
                 ])
             latency_val = round(float(agent_result.get("latency", latency_val)), 3)
             tokens_val = int(agent_result.get("tokens") or 0)
-            cost_val = float(agent_result.get("cost") or 0.0)
+            raw_cost = agent_result.get("cost")
+            cost_val = float(raw_cost) if raw_cost is not None else None
             if agent_result.get("stop_reason") in ("timeout", "cost_ceiling", "iteration_cap"):
                 run_status = str(agent_result["stop_reason"])
 
@@ -2608,6 +2609,7 @@ class ChatService:
             completion_tokens=(agent_result or {}).get("completion_tokens"),
             total_tokens=tokens_val if (agent_result and "tokens" in agent_result) else None,
             cost_usd=cost_val if (agent_result and "cost" in agent_result) else None,
+            cost_per_1k_tokens=get_settings().AGENT_COST_PER_1K_TOKENS,
             provider_usage_seen=((agent_result or {}).get("token_source") == "provider"),
         )
         turn_msg.total_tokens = usage_breakdown["total_tokens"]

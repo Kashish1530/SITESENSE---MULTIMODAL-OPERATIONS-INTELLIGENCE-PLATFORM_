@@ -10,6 +10,7 @@ Metrics are computed only over valid, evaluated cases:
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from evals.harness import (
@@ -18,6 +19,7 @@ from evals.harness import (
     FAILED,
     INVALID,
     PASSED,
+    SKIPPED,
     Timer,
     validate_case,
 )
@@ -29,21 +31,50 @@ def _normalise(value: Any) -> str:
     return " ".join(str(value or "").strip().lower().split())
 
 
+def _normalise_clause(value: Any) -> str:
+    text = _normalise(value)
+    if text.startswith("clause "):
+        text = text[len("clause "):].strip()
+    return text
+
+
 def _clause_id(hit: Any) -> Optional[str]:
     if isinstance(hit, dict):
         for key in ("clause_id", "clause", "id"):
             if hit.get(key):
-                return _normalise(hit[key])
+                return _normalise_clause(hit[key])
         return None
-    return _normalise(hit)
+    return _normalise_clause(hit)
 
 
 def _policy(hit: Any) -> Optional[str]:
     if isinstance(hit, dict):
-        for key in ("expected_policy", "policy", "policy_document", "document"):
+        for key in ("expected_policy", "policy", "policy_document", "document", "document_title"):
             if hit.get(key):
                 return _normalise(hit[key])
     return None
+
+
+def _source_key(source_file: Any, section_heading: Any, page_number: Any) -> str:
+    return "|".join(
+        [
+            _normalise(Path(str(source_file or "")).name),
+            _normalise(section_heading),
+            str(page_number or "").strip(),
+        ]
+    )
+
+
+def _hit_source_key(hit: Any) -> Optional[str]:
+    if not isinstance(hit, dict):
+        return None
+    if not (hit.get("source_file") or hit.get("file_path")):
+        return None
+    return _source_key(
+        hit.get("source_file") or hit.get("file_path"),
+        hit.get("section_heading"),
+        hit.get("page_number"),
+    )
 
 
 def evaluate_retrieval(
@@ -77,8 +108,21 @@ def evaluate_retrieval(
                 )
                 continue
 
-            expected_clause = _normalise(case.get("expected_clause_id"))
+            expected_clause = _normalise_clause(case.get("expected_clause_id"))
             if not expected_clause:
+                if case.get("should_refuse"):
+                    # Refusal behaviour is a QA-layer property; top-k retrieval
+                    # always returns candidates, so this case is not evaluable
+                    # here. Skip (excluded from the denominator) rather than
+                    # marking the golden case invalid.
+                    report.outcomes.append(
+                        CaseOutcome(
+                            case_id=case_id,
+                            status=SKIPPED,
+                            reason="refusal case (should_refuse); not evaluable by retrieval top-k harness",
+                        )
+                    )
+                    continue
                 report.outcomes.append(
                     CaseOutcome(
                         case_id=case_id,
@@ -87,6 +131,12 @@ def evaluate_retrieval(
                     )
                 )
                 continue
+
+            expected_sources = {
+                _source_key(src.get("source_file"), src.get("section_heading"), src.get("page_number"))
+                for src in (case.get("expected_sources") or [])
+                if isinstance(src, dict)
+            }
 
             question = str(case["question"])
             expected_policy = _normalise(case.get("expected_policy")) or None
@@ -105,11 +155,19 @@ def evaluate_retrieval(
                 continue
 
             clause_ids = [cid for cid in (_clause_id(hit) for hit in hits) if cid]
+            # The indexed corpus stores no clause ids on hits (only chunk_id,
+            # source_file, section_heading, page_number), so fall back to
+            # matching the case's expected_sources against hit identity.
+            source_keys = [_hit_source_key(hit) for hit in hits]
             rank = None
-            for position, cid in enumerate(clause_ids, start=1):
-                if cid == expected_clause:
+            for position, hit in enumerate(hits, start=1):
+                cid = _clause_id(hit)
+                skey = source_keys[position - 1]
+                if cid == expected_clause or (skey is not None and skey in expected_sources):
                     rank = position
                     break
+            if not clause_ids:
+                clause_ids = [skey for skey in source_keys if skey]
 
             if expected_policy is not None:
                 policy_found = any(

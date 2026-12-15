@@ -964,7 +964,7 @@ export default function ReportViewer({
                                                                     href={item.previewUrl}
                                                                     target="_blank"
                                                                     rel="noreferrer"
-                                                                    className="font-medium text-blue-600 hover:underline"
+                                                                    className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-100"
                                                                 >
                                                                     Open preview
                                                                 </a>
@@ -1051,7 +1051,7 @@ export default function ReportViewer({
                                                     href={item.previewUrl}
                                                     target="_blank"
                                                     rel="noreferrer"
-                                                    className="break-all font-medium text-blue-600 hover:underline"
+                                                    className="inline-flex max-w-full items-center gap-1.5 break-all rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-100"
                                                 >
                                                     Open document: {item.fileName}
                                                 </a>

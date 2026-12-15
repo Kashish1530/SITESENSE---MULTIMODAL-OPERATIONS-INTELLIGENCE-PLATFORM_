@@ -1155,7 +1155,7 @@ function ReviewQueue({
                                 <button
                                     type="button"
                                     onClick={() => setActiveTab('history')}
-                                    className="text-xs font-semibold text-indigo-600 hover:underline"
+                                    className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100"
                                 >
                                     View all ({historyItems.length})
                                 </button>

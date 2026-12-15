@@ -1,20 +1,18 @@
 {
   "name": "vision_dataset",
-  "started_at": "2026-12-08T14:22:59.837564+00:00",
-  "duration_ms": 34.91,
-  "total": 9,
-  "passed": 8,
-  "failed": 1,
+  "generated_at": "2026-12-15T11:32:42.851190+00:00",
+  "duration_seconds": 0.009626,
+  "threshold": null,
+  "threshold_metric": "accuracy",
+  "threshold_passed": null,
+  "accuracy": 1.0,
+  "accuracy_denominator": 9,
+  "passed": 9,
+  "failed": 0,
   "skipped": 0,
   "invalid": 0,
   "evaluated": 9,
-  "accuracy": 0.888889,
-  "accuracy_denominator": 9,
-  "accuracy_denominator_definition": "passed + failed (valid, non-skipped cases)",
-  "threshold": null,
-  "threshold_metric": "accuracy",
-  "threshold_value": null,
-  "threshold_passed": null,
+  "total": 9,
   "metrics": {
     "measured": false,
     "map50": null,
@@ -26,7 +24,7 @@
   "notes": [
     "No labelled detection ground truth or predictions are present; mAP, FPS, and latency are benchmark targets, not measured values."
   ],
-  "cases": [
+  "outcomes": [
     {
       "case_id": "classes_present",
       "status": "passed",
@@ -100,35 +98,13 @@
     },
     {
       "case_id": "detector_class_consistency",
-      "status": "failed",
+      "status": "passed",
       "expected": "same class set as detector",
       "actual": {
-        "only_in_golden": [
-          "empty-shelf",
-          "exit-sign",
-          "fire-hose",
-          "pallets",
-          "safet--fire-extinguisher",
-          "safety-cone",
-          "safety-helmet",
-          "safety-signage",
-          "safety-vest",
-          "vehicle/truck"
-        ],
-        "only_in_detector": [
-          "empty_shelf",
-          "exit_sign",
-          "fire_extinguisher",
-          "fire_hose",
-          "pallet",
-          "safety_cone",
-          "safety_helmet",
-          "safety_signage",
-          "safety_vest",
-          "vehicle"
-        ]
+        "only_in_golden": [],
+        "only_in_detector": []
       },
-      "reason": "class lists differ between the golden set and the detector",
+      "reason": null,
       "detail": {}
     }
   ]

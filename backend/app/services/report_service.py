@@ -310,7 +310,10 @@ class ReportService:
         rep_job: Optional[Any] = None,
     ) -> ReportResponse:
         findings = db.query(Finding).filter(Finding.inspection_id == payload.inspection_id).all()
-        reports_dir = Path(settings.MEDIA_STORAGE_PATH) / "reports"
+        # Read settings fresh (not the import-time captured instance) so the
+        # write root always matches the download resolver's lookup root,
+        # even if the settings cache is cleared/reloaded at runtime.
+        reports_dir = Path(get_settings().MEDIA_STORAGE_PATH) / "reports"
         reports_dir.mkdir(parents=True, exist_ok=True)
 
         target_format = (payload.format or "pdf").lower().strip()
@@ -716,7 +719,10 @@ class ReportService:
             date_range_label=date_range_label,
         )
 
-        reports_dir = Path(settings.MEDIA_STORAGE_PATH) / "reports"
+        # Read settings fresh (not the import-time captured instance) so the
+        # write root always matches the download resolver's lookup root,
+        # even if the settings cache is cleared/reloaded at runtime.
+        reports_dir = Path(get_settings().MEDIA_STORAGE_PATH) / "reports"
         reports_dir.mkdir(parents=True, exist_ok=True)
         target_format = (payload.format or "pdf").lower().strip()
 

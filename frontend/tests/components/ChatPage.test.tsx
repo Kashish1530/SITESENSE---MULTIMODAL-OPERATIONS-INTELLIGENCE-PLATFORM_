@@ -493,7 +493,7 @@ describe('ChatPage Chat History sidebar', () => {
         expect(deleteAttempts).toBe(2)
     })
 
-    it('does not render an Agent Trace button in Intelligence Chat', async () => {
+    it('renders a single header Agent Trace button (icon-only on mobile) that opens the trace viewer', async () => {
         sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
 
         const runSummary = {
@@ -550,10 +550,58 @@ describe('ChatPage Chat History sidebar', () => {
             return new Response(JSON.stringify({}), { status: 404 })
         })
 
+        const onOpenAgentTrace = vi.fn()
+        render(<ChatPage currentUser={admin} onOpenAgentTrace={onOpenAgentTrace} />)
+
+        // Exactly one Agent Trace button (header); label hidden on mobile
+        // (icon-only) so the header stays clean, aria-label keeps the name.
+        const headerButton = screen.getByRole('button', { name: 'Agent Trace' })
+        expect(headerButton.querySelector('span')?.className).toContain('max-sm:hidden')
+        expect(screen.queryByRole('region', { name: 'Agent trace details' })).not.toBeInTheDocument()
+
+        fireEvent.click(headerButton)
+        expect(onOpenAgentTrace).toHaveBeenCalledTimes(1)
+    })
+
+    it('shows icon-only Add Media and Camera buttons on mobile (labels hidden below sm)', async () => {
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+            const url = String(input)
+            if (url.includes('/chat/sessions')) {
+                return new Response(JSON.stringify({ items: [], total: 0, limit: 25, offset: 0 }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+            return new Response(JSON.stringify({}), { status: 404 })
+        })
+
+        // Header search hands its query over via this key (see Header.tsx).
+        sessionStorage.setItem('sitesense_chat_prefill', 'walkway clearance?')
+
         render(<ChatPage currentUser={admin} />)
 
-        expect(screen.queryByRole('button', { name: /^Agent Trace/ })).not.toBeInTheDocument()
-        expect(screen.queryByText('Agent Trace')).not.toBeInTheDocument()
+        // Prefilled from header search on mount.
+        expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('walkway clearance?')
+        expect(sessionStorage.getItem('sitesense_chat_prefill')).toBeNull()
+
+        const addMediaButton = await screen.findByRole('button', {
+            name: 'Add Media / File (Photo, Video, PDF, Excel)',
+        })
+        const cameraButton = screen.getByRole('button', { name: 'Camera' })
+
+        // Labels are present in the DOM/accessible name but visually hidden
+        // on mobile sizes, leaving only the icons in the composer.
+        expect(addMediaButton.querySelector('span')?.className).toContain('max-sm:hidden')
+        expect(cameraButton.querySelector('span')?.className).toContain('max-sm:hidden')
+
+        // Suggestion cards and the seeded Operations Agent greeting were
+        // removed to save screen space in chat.
+        expect(screen.queryByText(/SiteSense Operations Agent/i)).not.toBeInTheDocument()
+        expect(screen.queryByText('Operations AI')).not.toBeInTheDocument()
+        expect(screen.queryByText('Inspect PPE & helmet compliance')).not.toBeInTheDocument()
+        expect(screen.queryByText('Summarize recent inspections')).not.toBeInTheDocument()
+        expect(screen.queryByText('Search safety policies')).not.toBeInTheDocument()
+        expect(screen.queryByText('Review latest site detections')).not.toBeInTheDocument()
     })
 
     it('streams intermediate tool steps and tokens progressively over SSE in ChatPage', async () => {
@@ -663,7 +711,9 @@ describe('ChatPage Chat History sidebar', () => {
         controllerRef!.close()
 
         expect(await screen.findByText(/Safety helmets are mandatory\./i)).toBeInTheDocument()
-        expect(screen.queryByRole('button', { name: /Agent Trace/i })).not.toBeInTheDocument()
+        // Single header Agent Trace button remains the only trace entry point;
+        // no per-answer trace toggles clutter the completed answer.
+        expect(screen.getAllByRole('button', { name: /Agent Trace/i })).toHaveLength(1)
     })
 
     it('submits a question with an attached image, streams an answer citing policy and visual content, shows inline thumbnails, and opens clickable citation', async () => {
@@ -839,7 +889,7 @@ describe('ChatPage Chat History sidebar', () => {
         )
     })
 
-    it('shows historical assistant answers without an Agent Trace button or panel', async () => {
+    it('shows historical assistant answers with only the single header Agent Trace button (no per-answer clutter)', async () => {
         sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
 
         const sessionsPayload = {
@@ -921,7 +971,9 @@ describe('ChatPage Chat History sidebar', () => {
         fireEvent.click(await screen.findByRole('button', { name: /^site 7 walkway check/i }))
         expect(await screen.findByText('Site 7 had one pallet obstruction in Zone B.')).toBeInTheDocument()
 
-        expect(screen.queryByRole('button', { name: /Agent Trace/i })).not.toBeInTheDocument()
+        // Exactly one Agent Trace button in the whole chat (the header one);
+        // answers themselves carry no trace toggle/chip clutter.
+        expect(screen.getAllByRole('button', { name: /Agent Trace/i })).toHaveLength(1)
         expect(
             screen.queryByRole('region', { name: 'Agent trace details' }),
         ).not.toBeInTheDocument()

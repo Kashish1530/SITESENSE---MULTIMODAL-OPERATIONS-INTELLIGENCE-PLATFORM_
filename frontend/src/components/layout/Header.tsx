@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
     Bell,
     Bot,
@@ -20,7 +20,6 @@ import {
     type BackendNotification,
 } from '../../api/client'
 import { formatStandardDateTime } from '../../data/platformSettings'
-import { UI_STATE_LABELS, useUiState, type UiStateMode } from '../../contexts/UiStateContext'
 
 type HeaderProps = {
     onMenuClick: () => void
@@ -65,8 +64,20 @@ export default function Header({
     onNavigate,
     isPreview = false,
 }: HeaderProps) {
-    const { mode: uiStateMode, setMode: setUiStateMode } = useUiState()
     const [profileOpen, setProfileOpen] = useState(false)
+    const [searchQuery, setSearchQuery] = useState('')
+
+    const submitSearch = (event: FormEvent) => {
+        event.preventDefault()
+        const query = searchQuery.trim()
+        if (!query) return
+        try {
+            sessionStorage.setItem('sitesense_chat_prefill', query)
+        } catch {}
+        window.dispatchEvent(new Event('sitesense-chat-prefill'))
+        onNavigate?.('Intelligence Chat')
+        setSearchQuery('')
+    }
 
     // Notifications state
     const [notificationsOpen, setNotificationsOpen] = useState(false)
@@ -275,19 +286,21 @@ export default function Header({
             </div>
 
             <div className="flex items-center gap-2 sm:gap-3">
-                <select
-                    aria-label="UI state mode"
-                    value={uiStateMode}
-                    onChange={e => setUiStateMode(e.target.value as UiStateMode)}
-                    title="Preview non-happy states on this screen"
-                    className="hidden max-w-[170px] rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-600 outline-none transition focus:border-indigo-400 md:block"
-                >
-                    {(Object.keys(UI_STATE_LABELS) as UiStateMode[]).map(mode => (
-                        <option key={mode} value={mode}>
-                            {UI_STATE_LABELS[mode]}
-                        </option>
-                    ))}
-                </select>
+                <form onSubmit={submitSearch} role="search" className="relative hidden md:block">
+                    <Search
+                        size={14}
+                        className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400"
+                    />
+                    <input
+                        type="search"
+                        value={searchQuery}
+                        onChange={e => setSearchQuery(e.target.value)}
+                        placeholder="Search…"
+                        aria-label="Search"
+                        title="Search via Intelligence Chat"
+                        className="w-[170px] rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-2 text-xs font-medium text-slate-600 placeholder:text-slate-400 outline-none transition focus:border-indigo-400"
+                    />
+                </form>
                 {onNavigate && activePage !== 'Intelligence Chat' && (
                     <button
                         type="button"

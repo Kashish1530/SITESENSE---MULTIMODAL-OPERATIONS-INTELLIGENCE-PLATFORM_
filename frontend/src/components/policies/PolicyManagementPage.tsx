@@ -706,7 +706,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                 {searchQuery && (
                   <button
                     onClick={() => setSearchQuery('')}
-                    className="ml-2 font-medium text-blue-600 hover:underline"
+                    className="ml-2 inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 align-middle text-xs font-semibold text-blue-700 transition hover:bg-blue-100"
                   >
                     Clear Search Filter
                   </button>

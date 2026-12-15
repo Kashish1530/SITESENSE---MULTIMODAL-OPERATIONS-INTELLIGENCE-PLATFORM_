@@ -486,7 +486,7 @@ export default function AdminDashboard({
                 <button
                   type="button"
                   onClick={() => onNavigate('Settings')}
-                  className="text-xs font-semibold text-indigo-600 hover:text-indigo-800"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100"
                 >
                   View governance &rarr;
                 </button>
@@ -704,7 +704,7 @@ export default function AdminDashboard({
               <button
                 type="button"
                 onClick={() => onNavigate('Sites & Zones')}
-                className="text-xs font-semibold text-indigo-600 hover:text-indigo-800"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100"
               >
                 Manage Sites &rarr;
               </button>

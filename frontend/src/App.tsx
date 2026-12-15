@@ -335,8 +335,14 @@ function AppContent() {
       const page = pageFromHash()
       if (page) setSelectedPage(prev => (page !== prev ? page : prev))
     }
+    // hashchange covers desktop back/forward; popstate additionally covers
+    // mobile browsers/webviews where Back may fire only popstate.
     window.addEventListener('hashchange', syncFromHash)
-    return () => window.removeEventListener('hashchange', syncFromHash)
+    window.addEventListener('popstate', syncFromHash)
+    return () => {
+      window.removeEventListener('hashchange', syncFromHash)
+      window.removeEventListener('popstate', syncFromHash)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveUser?.id, effectiveUser?.role, previewUserId])
 
@@ -882,6 +888,14 @@ function AppContent() {
     }
     reportUiEventApi(page, 'standard')
     setSelectedPage(page)
+    // Push (not replace) a history entry so the mobile/browser Back button
+    // returns to the previous in-app screen instead of exiting the app.
+    // pushState does not fire hashchange, so the hash-sync effects above do
+    // not loop; on Back, hashchange/popstate syncs selectedPage back.
+    const hash = hashForPage(page)
+    if (window.location.hash !== hash) {
+      window.history.pushState(null, '', hash)
+    }
   }
 
   function handleLogin(identifier: string, password: string) {
@@ -1665,7 +1679,10 @@ function AppContent() {
       )}
       {(chatMounted || showChatPage) && canUseChat && (
         <div className={showChatPage ? 'block' : 'hidden'}>
-          <ChatPage currentUser={effectiveUser} />
+          <ChatPage
+            currentUser={effectiveUser}
+            onOpenAgentTrace={() => handleNavigate('Agent Trace')}
+          />
         </div>
       )}
     </AppLayout>

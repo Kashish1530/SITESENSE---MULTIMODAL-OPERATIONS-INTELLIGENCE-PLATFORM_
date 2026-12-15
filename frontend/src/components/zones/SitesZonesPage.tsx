@@ -983,7 +983,7 @@ export default function SitesZonesPage({ currentUser }: Props) {
                                 <button
                                     type="button"
                                     onClick={() => setShowAddCameraForm(true)}
-                                    className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-700"
+                                    className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100"
                                 >
                                     <Plus className="h-3.5 w-3.5" />
                                     Add camera

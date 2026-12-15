@@ -1151,7 +1151,7 @@ function InspectionDashboard({
                             <button
                                 type="button"
                                 onClick={() => setSelectedPeriod(null)}
-                                className="font-medium text-blue-700 hover:underline"
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-100"
                             >
                                 Clear period filter
                             </button>
@@ -1192,7 +1192,7 @@ function InspectionDashboard({
                                         <button
                                             type="button"
                                             onClick={() => setSelectedInspectionIds([])}
-                                            className="font-medium text-blue-700 hover:underline"
+                                            className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-100"
                                         >
                                             Clear selection
                                         </button>

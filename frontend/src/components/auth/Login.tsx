@@ -249,7 +249,7 @@ export default function Login({ onLogin, onForgotPassword, error, isLoading = fa
                                     <button
                                         type="button"
                                         onClick={openForgotMode}
-                                        className="text-xs font-semibold text-blue-600 transition hover:text-blue-700 hover:underline"
+                                        className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 transition hover:bg-blue-100"
                                     >
                                         Forgot password?
                                     </button>

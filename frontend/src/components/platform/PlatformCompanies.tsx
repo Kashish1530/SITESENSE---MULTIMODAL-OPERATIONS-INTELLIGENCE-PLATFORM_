@@ -1,4 +1,4 @@
-import { Building2, Eye, EyeOff, Mail, Pencil, Plus, RefreshCw, Search, ShieldCheck, Trash2, Users } from 'lucide-react'
+import { ArrowLeft, Building2, Eye, EyeOff, Mail, Pencil, Plus, RefreshCw, Search, ShieldCheck, Trash2, Users } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import type { CompanyAdminInvitationDelivery } from '../../api/client'
 import type { PlatformAdmin } from '../../data/platformAdmin'
@@ -513,8 +513,8 @@ export default function PlatformCompanies({
       {selectedCompany ? (
         <>
           <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-            <button type="button" onClick={() => setSelectedId(null)} className="text-sm font-medium text-blue-600 hover:underline">
-              Back to companies
+            <button type="button" onClick={() => setSelectedId(null)} className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-100">
+              <ArrowLeft size={14} /> Back to companies
             </button>
             <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
@@ -730,10 +730,10 @@ export default function PlatformCompanies({
                         <td data-label="Pincode" className={`px-4 py-3.5 font-mono text-xs text-slate-600 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>{company.pincode || '—'}</td>
                         <td data-label="Sites" className={`px-4 py-3.5 text-slate-600 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>{company.siteCount}</td>
                         <td className="px-4 py-3.5 max-lg:block max-lg:px-0 max-lg:pt-2">
-                          <div className="flex items-center gap-2">
-                            <button type="button" onClick={() => setSelectedId(company.id)} aria-label={`View ${company.name}`} className="text-xs font-semibold text-blue-600 hover:underline">View</button>
-                            <button type="button" onClick={() => startEdit(company)} aria-label={`Edit ${company.name}`} className="text-xs font-semibold text-slate-700 hover:underline">Edit</button>
-                            <button type="button" onClick={() => void deleteCompany(company)} aria-label={`Delete ${company.name}`} className="rounded p-1 text-red-600 hover:bg-red-50"><Trash2 size={14} /></button>
+                          <div className="flex flex-wrap items-center gap-1.5 max-lg:w-full">
+                            <button type="button" onClick={() => setSelectedId(company.id)} aria-label={`View ${company.name}`} className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-100 max-lg:flex-1 max-lg:justify-center max-lg:py-2"><Eye size={14} />View</button>
+                            <button type="button" onClick={() => startEdit(company)} aria-label={`Edit ${company.name}`} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 max-lg:flex-1 max-lg:justify-center max-lg:py-2"><Pencil size={14} />Edit</button>
+                            <button type="button" onClick={() => void deleteCompany(company)} aria-label={`Delete ${company.name}`} className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-600 transition hover:bg-red-100 max-lg:flex-1 max-lg:justify-center max-lg:py-2"><Trash2 size={14} />Delete</button>
                           </div>
                         </td>
                       </tr>

@@ -1430,6 +1430,51 @@ class ChatService:
                                     f"{worker_block}"
                                     f"Scene Assessment: {overall_status}.{cls_line}{ocr_line}"
                                 )
+
+                                # Still-image violation snapshot: mirror the video
+                                # branch by emitting the annotated image as inline
+                                # evidence when a violation was detected.
+                                annotated_rel = att.get("annotated_path")
+                                has_violation = bool(
+                                    obstacles_det or cls_is_obstacle or (persons and not all_compliant)
+                                )
+                                if annotated_rel and has_violation:
+                                    snap_id = str(uuid.uuid4())
+                                    try:
+                                        storage_service.register_chat_attachment(
+                                            relative_path=annotated_rel,
+                                            owner_id=user.id,
+                                            session_id=session_id,
+                                            filename=os.path.basename(annotated_rel),
+                                            media_type="image",
+                                            mime_type="image/jpeg",
+                                            attachment_id=uuid.UUID(snap_id),
+                                        )
+                                    except Exception:
+                                        pass
+                                    violation_snapshots_meta.append({
+                                        "id": snap_id,
+                                        "kind": "violation_snapshot",
+                                        "name": os.path.basename(annotated_rel),
+                                        "type": "image",
+                                        "storage_path": annotated_rel,
+                                        "preview_url": f"/api/v1/chat/attachments/{snap_id}",
+                                        "frame_no": 0,
+                                        "timestamp_sec": 0.0,
+                                        "severity": "HIGH",
+                                        "zone_name": (
+                                            (obstacles_det[0].get("zone") if obstacles_det else None)
+                                            or next((d.get("zone") for d in dets if d.get("zone")), None)
+                                            or "Safety Alert"
+                                        ),
+                                        "alert_type": "obstacle" if (obstacles_det or cls_is_obstacle) else "ppe_violation",
+                                        "class_name": (
+                                            "obstacle" if obstacles_det
+                                            else "person" if persons
+                                            else str((obstacle_cls or {}).get("predicted_class") or "")
+                                        ),
+                                        "track_id": None,
+                                    })
                             elif cls_line or (pipe and (pipe.get("ocr_summary") or {}).get("full_text")):
                                 from agentic.guardrails import sanitize_untrusted_content
                                 raw_ocr_text = ((pipe or {}).get("ocr_summary") or {}).get("full_text", "")
@@ -2030,6 +2075,7 @@ class ChatService:
                         obstacle_classification=vqa_classifications[0] if vqa_classifications else None,
                         ocr_text=" | ".join(vqa_ocr_texts) if vqa_ocr_texts else None,
                         policy_clauses=explicit_clauses,
+                        token_callback=lambda text: _emit({"type": "token", "text": text}) if text else None,
                         tool_context=tool_ctx,
                     )
                     vqa_ms = round(max(0.0, (datetime.now(timezone.utc) - vqa_t0).total_seconds() * 1000.0), 2)
@@ -2600,7 +2646,8 @@ class ChatService:
                 ])
             latency_val = round(float(agent_result.get("latency", latency_val)), 3)
             tokens_val = int(agent_result.get("tokens") or 0)
-            cost_val = float(agent_result.get("cost") or 0.0)
+            raw_cost = agent_result.get("cost")
+            cost_val = float(raw_cost) if raw_cost is not None else None
             if agent_result.get("stop_reason") in ("timeout", "cost_ceiling", "iteration_cap"):
                 run_status = str(agent_result["stop_reason"])
 
@@ -2646,6 +2693,7 @@ class ChatService:
             completion_tokens=(agent_result or {}).get("completion_tokens"),
             total_tokens=tokens_val if (agent_result and "tokens" in agent_result) else None,
             cost_usd=cost_val if (agent_result and "cost" in agent_result) else None,
+            cost_per_1k_tokens=get_settings().AGENT_COST_PER_1K_TOKENS,
             provider_usage_seen=((agent_result or {}).get("token_source") == "provider"),
         )
         turn_msg.total_tokens = usage_breakdown["total_tokens"]

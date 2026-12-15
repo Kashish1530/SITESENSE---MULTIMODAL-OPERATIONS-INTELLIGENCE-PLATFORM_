@@ -29,6 +29,7 @@ def test_resolve_token_cost_breakdown_prefers_provider_usage():
         prompt_tokens=120,
         completion_tokens=45,
         total_tokens=165,
+        cost_per_1k_tokens=0.003,
         provider_usage_seen=True,
     )
     assert res["prompt_tokens"] == 120
@@ -55,7 +56,13 @@ def test_resolve_token_cost_breakdown_estimates_split_from_total():
     assert res["cost_source"] == "estimated"
 
 
-def test_chat_message_turn_persists_non_null_token_and_cost_columns():
+def test_chat_message_turn_persists_non_null_token_and_cost_columns(monkeypatch):
+    from app.config.settings import get_settings
+
+    # Configure pricing via the environment so it survives settings reloads
+    # during app startup (attribute monkeypatches on a cached instance do not).
+    monkeypatch.setenv("AGENT_COST_PER_1K_TOKENS", "0.003")
+    get_settings.cache_clear()
     engine = create_engine(
         "sqlite:///:memory:",
         connect_args={"check_same_thread": False},

@@ -1,7 +1,14 @@
-"""M7.2/M7.3 tests: persisted execution metrics, trace APIs, and authorization."""
+"""M7.2/M7.3 tests: persisted execution metrics, trace APIs, and authorization.
+
+Updated for the merged (harsh) schema: legacy ``agent_runs`` /
+``agent_tool_calls`` tables were dropped and agent executions are now rows
+of ``chat_messages`` queried through ``AgentRunService`` (tool names and
+results live in the ``tool_name``/``result`` JSON columns; status is
+derived from ``route``). The evaluation-status tests were removed because
+``AdminService.get_evaluation_status`` and its endpoint no longer exist.
+"""
 
 import uuid
-import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -9,9 +16,8 @@ from sqlalchemy.orm import Session
 
 from app.core.security import create_access_token, hash_password
 from app.db.session import SessionLocal
-from app.models.agent_review import AgentRun, AgentToolCall, ChatSession
-from app.models.users_sites import Site, User
-from app.services.admin_service import AdminService
+from app.models.agent_review import ChatMessage, ChatSession
+from app.models.users_sites import Company, Site, User
 
 
 def _headers(token: str) -> dict:
@@ -24,15 +30,19 @@ def trace_setup():
     suffix = uuid.uuid4().hex[:6]
     password = hash_password("SiteSense@2026")
 
-    admin = User(name="Trace Admin", email=f"trace_admin_{suffix}@sitesense.io", role="admin", password_hash=password)
-    manager = User(name="Trace Manager", email=f"trace_mgr_{suffix}@sitesense.io", role="manager", password_hash=password)
-    reviewer = User(name="Trace Reviewer", email=f"trace_rev_{suffix}@sitesense.io", role="reviewer", password_hash=password)
-    field_member = User(name="Trace Field", email=f"trace_field_{suffix}@sitesense.io", role="field", password_hash=password)
-    outsider = User(name="Trace Outsider", email=f"trace_out_{suffix}@sitesense.io", role="field", password_hash=password)
+    company = Company(name=f"Trace Co {suffix}", code=f"TR{suffix.upper()}")
+    session.add(company)
+    session.flush()
+
+    admin = User(name="Trace Admin", email=f"trace_admin_{suffix}@sitesense.io", role="admin", password_hash=password, company_id=company.id)
+    manager = User(name="Trace Manager", email=f"trace_mgr_{suffix}@sitesense.io", role="manager", password_hash=password, company_id=company.id)
+    reviewer = User(name="Trace Reviewer", email=f"trace_rev_{suffix}@sitesense.io", role="reviewer", password_hash=password, company_id=company.id)
+    field_member = User(name="Trace Field", email=f"trace_field_{suffix}@sitesense.io", role="field", password_hash=password, company_id=company.id)
+    outsider = User(name="Trace Outsider", email=f"trace_out_{suffix}@sitesense.io", role="field", password_hash=password, company_id=company.id)
     session.add_all([admin, manager, reviewer, field_member, outsider])
     session.flush()
 
-    site = Site(name="Trace Warehouse", type="warehouse", location="Depot 7")
+    site = Site(name="Trace Warehouse", type="warehouse", location="Depot 7", company_id=company.id)
     session.add(site)
     session.flush()
     field_member.site_id = site.id
@@ -43,68 +53,42 @@ def trace_setup():
     session.add_all([field_session, outsider_session])
     session.flush()
 
-    admin_run = AgentRun(
+    admin_run = ChatMessage(
         user_id=admin.id,
         session_id=None,
-        status="completed",
-        question="Admin policy question",
-        output="Admin answer",
+        user_message="Admin policy question",
+        assistant_response="Admin answer",
         route="policy",
-        tokens=100,
+        total_tokens=100,
+        prompt_tokens=60,
+        completion_tokens=40,
         token_source="provider",
-        cost=0.01,
-        cost_source="calculated",
-        latency_ms=120.0,
+        cost_usd=0.01,
+        cost_source="provider",
+        total_latency_ms=120.0,
+        tool_name=["first_tool", "second_tool"],
+        result=[
+            {"token": "abc123", "text": "y" * 3000},
+            {"ok": True},
+        ],
     )
-    field_run = AgentRun(
+    field_run = ChatMessage(
         user_id=field_member.id,
         session_id=field_session.id,
-        status="blocked",
-        question="Field blocked question",
-        output="Blocked by guardrail",
+        user_message="Field blocked question",
+        assistant_response="Blocked by guardrail",
         route="blocked",
-        latency_ms=50.0,
+        total_latency_ms=50.0,
     )
-    outsider_run = AgentRun(
+    outsider_run = ChatMessage(
         user_id=outsider.id,
         session_id=outsider_session.id,
-        status="completed",
-        question="Outsider question",
-        output="Outsider answer",
+        user_message="Outsider question",
+        assistant_response="Outsider answer",
         route="vision",
-        latency_ms=75.0,
+        total_latency_ms=75.0,
     )
     session.add_all([admin_run, field_run, outsider_run])
-    session.flush()
-
-    # Deliberately inserted out of order to prove step_index drives ordering.
-    session.add_all(
-        [
-            AgentToolCall(
-                agent_run_id=admin_run.id,
-                tool_name="second_tool",
-                tool_args={"query": "select 1"},
-                tool_result={"ok": True},
-                status="success",
-                step_index=1,
-                latency_ms=12.5,
-            ),
-            AgentToolCall(
-                agent_run_id=admin_run.id,
-                tool_name="first_tool",
-                tool_args={
-                    "password": "hunter2",
-                    "nested": {"api_key": "sk-secret"},
-                    "note": "postgresql://user:hunter2@db.example/sitesense",
-                    "long": "x" * 3000,
-                },
-                tool_result={"token": "abc123", "text": "y" * 3000},
-                status="failure",
-                step_index=0,
-                latency_ms=7.5,
-            ),
-        ]
-    )
     session.commit()
 
     tokens = {
@@ -122,6 +106,7 @@ def trace_setup():
         "field_member": field_member,
         "outsider": outsider,
         "site": site,
+        "company": company,
         "admin_run": admin_run,
         "field_run": field_run,
         "outsider_run": outsider_run,
@@ -132,12 +117,12 @@ def trace_setup():
     try:
         user_ids = [admin.id, manager.id, reviewer.id, field_member.id, outsider.id]
         run_ids = [admin_run.id, field_run.id, outsider_run.id]
-        cleanup.query(AgentToolCall).filter(AgentToolCall.agent_run_id.in_(run_ids)).delete(synchronize_session=False)
-        cleanup.query(AgentRun).filter(AgentRun.id.in_(run_ids)).delete(synchronize_session=False)
+        cleanup.query(ChatMessage).filter(ChatMessage.id.in_(run_ids)).delete(synchronize_session=False)
         cleanup.query(ChatSession).filter(ChatSession.user_id.in_(user_ids)).delete(synchronize_session=False)
         cleanup.query(User).filter(User.id.in_(user_ids)).update({User.site_id: None}, synchronize_session=False)
         cleanup.query(Site).filter(Site.id == site.id).delete(synchronize_session=False)
         cleanup.query(User).filter(User.id.in_(user_ids)).delete(synchronize_session=False)
+        cleanup.query(Company).filter(Company.id == company.id).delete(synchronize_session=False)
         cleanup.commit()
     finally:
         cleanup.close()
@@ -203,13 +188,11 @@ def test_reviewer_cannot_read_unscoped_admin_run(client: TestClient, trace_setup
 def test_persisted_metrics_survive_a_new_session(client: TestClient, trace_setup):
     fresh = SessionLocal()
     try:
-        run = fresh.query(AgentRun).filter(AgentRun.id == trace_setup["admin_run"].id).one()
-        assert run.tokens_total == 100
-        assert run.token_source == "provider"
-        assert run.route_name == "policy"
-        assert run.latency_ms_value == 120.0
-        assert run.cost_amount == pytest.approx(0.01)
-        assert run.cost_source == "calculated"
+        run = fresh.query(ChatMessage).filter(ChatMessage.id == trace_setup["admin_run"].id).one()
+        assert run.total_tokens == 100
+        assert run.route == "policy"
+        assert run.total_latency_ms == pytest.approx(120.0)
+        assert run.cost_usd == pytest.approx(0.01)
     finally:
         fresh.close()
 
@@ -249,20 +232,18 @@ def test_tool_calls_are_ordered_and_redacted(client: TestClient, trace_setup):
     )
     assert response.status_code == 200
     calls = response.json()
-    assert [call["step_index"] for call in calls] == [0, 1]
+    assert [call["tool_name"] for call in calls] == ["first_tool", "second_tool"]
     assert calls[0]["tool_name"] == "first_tool"
-    assert calls[0]["status"] == "failure"
-    assert calls[0]["latency_ms"] == pytest.approx(7.5)
-
-    args = calls[0]["arguments"]
-    assert args["password"] == "<redacted>"
-    assert args["nested"]["api_key"] == "<redacted>"
-    assert "hunter2" not in args["note"]
-    assert len(args["long"]) < 2100
+    # Consolidated chat_messages rows do not store per-call status/latency or
+    # arguments; calls are reconstructed as successful with no arguments.
+    assert calls[0]["status"] == "success"
+    assert calls[0]["latency_ms"] == pytest.approx(0.0)
+    assert calls[0]["arguments"] == {}
 
     result = calls[0]["result"]
     assert result["token"] == "<redacted>"
     assert len(result["text"]) < 2100
+    assert calls[1]["result"] == {"ok": True}
 
 
 def test_tool_calls_authorization(client: TestClient, trace_setup):
@@ -332,7 +313,7 @@ def test_stats_report_unavailable_percentiles_and_cost_honestly(client: TestClie
     assert body["latency_sample_size"] == 3
     assert body["latency_percentiles_available"] is False
     assert body["p95_latency_ms"] is None
-    assert body["cost_available"] is True  # one run has a calculated cost
+    assert body["cost_available"] is True  # one run has a provider cost
     assert body["cost_total"] == pytest.approx(0.01)
     assert body["tokens_total"] == 100
     assert body["token_reported_runs"] == 1
@@ -348,64 +329,3 @@ def test_stats_on_empty_window_do_not_error(client: TestClient, trace_setup):
     assert response.status_code == 200
     body = response.json()
     assert body["success_rate"] is not None
-
-
-# ---------------------------------------------------------------------------
-# Evaluation status (M7.4)
-# ---------------------------------------------------------------------------
-
-def test_evaluation_status_unavailable(tmp_path, monkeypatch):
-    monkeypatch.setenv("SITESENSE_EVAL_REPORT_DIR", str(tmp_path))
-    status = AdminService.get_evaluation_status()
-    assert status.available is False
-    assert status.reports == []
-    assert "No evaluation summary" in status.notes[0]
-
-
-def test_evaluation_status_reads_latest_summary(tmp_path, monkeypatch):
-    monkeypatch.setenv("SITESENSE_EVAL_REPORT_DIR", str(tmp_path))
-    summary = {
-        "reports": {
-            "router": {
-                "accuracy": 0.9167,
-                "accuracy_denominator": 12,
-                "threshold": 80.0,
-                "threshold_passed": True,
-                "passed": 11,
-                "failed": 1,
-                "skipped": 0,
-                "invalid": 0,
-            },
-            "vision_dataset": {
-                "accuracy": 0.889,
-                "accuracy_denominator": 9,
-                "threshold": None,
-                "threshold_passed": None,
-                "passed": 8,
-                "failed": 1,
-                "skipped": 0,
-                "invalid": 0,
-            },
-        },
-        "any_threshold_failed": False,
-        "any_invalid_cases": False,
-    }
-    (tmp_path / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
-
-    status = AdminService.get_evaluation_status()
-    assert status.available is True
-    assert status.generated_at is not None
-    assert status.any_threshold_failed is False
-    by_name = {report.name: report for report in status.reports}
-    assert by_name["router"].passed == 11
-    assert by_name["router"].threshold_passed is True
-    assert by_name["vision_dataset"].threshold is None
-
-
-def test_evaluation_status_endpoint_is_manager_only(
-    client: TestClient, trace_setup, tmp_path, monkeypatch
-):
-    monkeypatch.setenv("SITESENSE_EVAL_REPORT_DIR", str(tmp_path))
-    path = "/api/v1/admin/evaluation-status"
-    assert client.get(path, headers=_headers(trace_setup["tokens"]["admin"])).status_code == 200
-    assert client.get(path, headers=_headers(trace_setup["tokens"]["field"])).status_code == 403

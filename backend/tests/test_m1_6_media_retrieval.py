@@ -6,6 +6,7 @@ import numpy as np
 from app.core.security import create_access_token, hash_password
 from app.db.session import SessionLocal
 from app.models import Inspection, Site, User
+from app.models.users_sites import Company
 from app.services.detection_service import DetectionService
 from app.services.media_service import MediaService
 
@@ -26,13 +27,20 @@ def test_m1_6_original_and_annotated_retrieval_with_cross_site_rbac(client, monk
         suffix = uuid.uuid4().hex[:6]
         pw = hash_password("SiteSense@2026")
 
-        admin = User(id=uuid.uuid4(), name="M16 Admin", email=f"m16_admin_{suffix}@sitesense.io", role="admin", password_hash=pw)
+        # Privileged users fail closed without a resolvable company (deps
+        # semantics): bind admin + both sites to one shared company so the
+        # admin retains legitimate same-company cross-site access.
+        company = Company(name=f"M16 Co {suffix}", code=f"M16{suffix.upper()}")
+        db.add(company)
+        db.flush()
+
+        admin = User(id=uuid.uuid4(), name="M16 Admin", email=f"m16_admin_{suffix}@sitesense.io", role="admin", company_id=company.id, password_hash=pw)
         field_a = User(id=uuid.uuid4(), name="M16 Field A", email=f"m16_fa_{suffix}@sitesense.io", role="field", password_hash=pw)
         field_b = User(id=uuid.uuid4(), name="M16 Field B", email=f"m16_fb_{suffix}@sitesense.io", role="field", password_hash=pw)
         reviewer_b = User(id=uuid.uuid4(), name="M16 Reviewer B", email=f"m16_rb_{suffix}@sitesense.io", role="reviewer", password_hash=pw)
 
-        site_a = Site(id=uuid.uuid4(), name=f"M16 Site A {suffix}", type="warehouse", location="North", active=True)
-        site_b = Site(id=uuid.uuid4(), name=f"M16 Site B {suffix}", type="factory", location="South", active=True)
+        site_a = Site(id=uuid.uuid4(), name=f"M16 Site A {suffix}", type="warehouse", location="North", company_id=company.id, active=True)
+        site_b = Site(id=uuid.uuid4(), name=f"M16 Site B {suffix}", type="factory", location="South", company_id=company.id, active=True)
         db.add_all([admin, field_a, field_b, reviewer_b, site_a, site_b])
         db.flush()
 

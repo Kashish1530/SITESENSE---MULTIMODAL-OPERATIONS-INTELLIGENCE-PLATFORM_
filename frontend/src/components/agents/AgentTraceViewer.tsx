@@ -10,9 +10,13 @@ import {
   type AgentRunSummary,
   type AgentToolCallItem,
 } from '../../api/agentRuns'
+import { useUiState } from '../../contexts/UiStateContext'
+import ScreenState from '../common/ScreenState'
 
 type AgentTraceViewerProps = {
   currentUser: DemoUser
+  /** Run to open immediately (e.g. from a chat answer's trace panel). */
+  initialRunId?: string | null
 }
 
 const STATUS_OPTIONS = ['all', 'completed', 'blocked', 'failed']
@@ -64,7 +68,7 @@ function errorText(err: unknown): string {
   return 'The agent trace service could not be reached.'
 }
 
-export default function AgentTraceViewer({ currentUser }: AgentTraceViewerProps) {
+export default function AgentTraceViewer({ currentUser, initialRunId }: AgentTraceViewerProps) {
   const [runs, setRuns] = useState<AgentRunSummary[]>([])
   const [total, setTotal] = useState(0)
   const [offset, setOffset] = useState(0)
@@ -130,15 +134,15 @@ export default function AgentTraceViewer({ currentUser }: AgentTraceViewerProps)
     }
   }, [currentUser.role])
 
-  async function openRun(run: AgentRunSummary) {
+  async function openRunById(runId: string) {
     setSelectedRun(null)
     setToolCalls([])
     setDetailError(null)
     setDetailLoading(true)
     try {
       const [detail, calls] = await Promise.all([
-        getAgentRunApi(run.id),
-        getAgentRunToolCallsApi(run.id),
+        getAgentRunApi(runId),
+        getAgentRunToolCallsApi(runId),
       ])
       const orderedCalls = [...calls].sort((left, right) => {
         const a = left.step_index
@@ -160,6 +164,15 @@ export default function AgentTraceViewer({ currentUser }: AgentTraceViewerProps)
     }
   }
 
+  function openRun(run: AgentRunSummary) {
+    void openRunById(run.id)
+  }
+
+  useEffect(() => {
+    if (initialRunId) void openRunById(initialRunId)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialRunId])
+
   function changeStatus(value: string) {
     setStatus(value)
     setOffset(0)
@@ -171,6 +184,46 @@ export default function AgentTraceViewer({ currentUser }: AgentTraceViewerProps)
   }
 
   const pageEnd = Math.min(offset + PAGE_SIZE, total)
+  const { mode: uiStateMode, resetMode } = useUiState()
+
+  if (uiStateMode !== 'normal') {
+    return (
+      <div className="space-y-5">
+        <ScreenState
+          kind={uiStateMode}
+          title={
+            uiStateMode === 'loading'
+              ? 'Loading agent traces...'
+              : uiStateMode === 'empty'
+                ? 'No agent executions yet'
+                : uiStateMode === 'no_results'
+                  ? 'No agent runs match your filters'
+                  : uiStateMode === 'service_unavailable'
+                    ? 'Agent trace service unavailable'
+                    : 'Agent trace permission denied'
+          }
+          description={
+            uiStateMode === 'loading'
+              ? 'Fetching persisted agent executions and tool-call traces.'
+              : uiStateMode === 'empty'
+                ? 'Agent runs will appear here after the first chat interaction.'
+                : uiStateMode === 'no_results'
+                  ? 'Try broadening the status or route filters.'
+                  : uiStateMode === 'service_unavailable'
+                    ? 'Unable to reach the agent trace service. Please retry.'
+                    : 'Your role does not have permission to inspect agent traces.'
+          }
+          actionLabel={
+            uiStateMode === 'service_unavailable' ? 'Retry' : 'Return to live view'
+          }
+          onAction={() => {
+            resetMode()
+            if (uiStateMode === 'service_unavailable') void loadRuns()
+          }}
+        />
+      </div>
+    )
+  }
 
   return (
     <div className="space-y-5">

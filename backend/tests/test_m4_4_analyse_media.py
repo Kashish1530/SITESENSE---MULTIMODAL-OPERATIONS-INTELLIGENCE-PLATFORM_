@@ -14,8 +14,14 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from agentic.core import SiteSenseAgent
+from agentic.security import ToolContext, reset_tool_context, set_tool_context
 from agentic.tools.analyse_media import analyse_media
 from agentic.tools.registry import registry
+
+
+def _set_authenticated_context(role="admin"):
+    """Merged tools are fail-closed without an authenticated caller context."""
+    return set_tool_context(ToolContext.create(user_id="user-1", role=role))
 
 
 class _FakeCursor:
@@ -159,7 +165,11 @@ def test_analyse_media_retrieves_detections_zone_evaluations_tracking_and_annota
     monkeypatch.setattr("agentic.tools.analyse_media.get_db_url", lambda: "postgresql://fake/db")
     monkeypatch.setattr("agentic.tools.analyse_media.psycopg2.connect", lambda url: _FakeConnection(fake_cur))
 
-    res = analyse_media(site_id="Site 7", date_filter="Tuesday")
+    _ctx_token = _set_authenticated_context()
+    try:
+        res = analyse_media(site_id="Site 7", date_filter="Tuesday")
+    finally:
+        reset_tool_context(_ctx_token)
 
     assert res["success"] is True
     assert res["found"] is True
@@ -189,11 +199,15 @@ def test_analyse_media_runs_direct_image_analysis_and_saves_annotated_output(tmp
         }
     ]
 
-    with patch(
-        "app.services.detection_service.DetectionService.run_inference_on_file",
-        return_value=(mock_dets, 14.5),
-    ):
-        res = analyse_media(image_path=str(img_path))
+    _ctx_token = _set_authenticated_context()
+    try:
+        with patch(
+            "app.services.detection_service.DetectionService.run_inference_on_file",
+            return_value=(mock_dets, 14.5),
+        ):
+            res = analyse_media(image_path=str(img_path))
+    finally:
+        reset_tool_context(_ctx_token)
 
     assert res["success"] is True
     assert res["found"] is True
@@ -236,6 +250,8 @@ def test_agent_answers_site_7_tuesday_using_analyse_media_and_cites_annotated_im
     agent = SiteSenseAgent(llm_client=_FakeLLMClient())
     result = agent.run(
         question="What was detected at Site 7 on Tuesday?",
+        user_id="user-1",
+        user_role="admin",
         log_run=False,
     )
 

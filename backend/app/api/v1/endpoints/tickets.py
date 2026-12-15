@@ -23,7 +23,7 @@ def list_tickets(
     status: Optional[str] = Query(None, description="Filter by status (proposed, approved, rejected, resolved)"),
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
-    _user: User = Depends(require_manager),
+    current_user: User = Depends(require_manager),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[TicketResponse]:
     """List tickets with pagination."""
@@ -34,6 +34,7 @@ def list_tickets(
         status=status,
         limit=limit,
         offset=offset,
+        current_user=current_user,
     )
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
 

@@ -60,6 +60,51 @@ describe('ManagerDashboard', () => {
         expect(onNavigate).toHaveBeenCalledWith('Inspections')
     })
 
+    it('renders Recent Inspections and Team Tasks as stacked cards on mobile only (tables preserved on desktop)', () => {
+        const onNavigate = vi.fn()
+
+        const { container } = render(
+            <ManagerDashboard
+                currentUser={managerUser}
+                users={DEMO_USERS}
+                inspections={INSPECTIONS}
+                findings={INSPECTION_FINDINGS}
+                correctiveActions={CORRECTIVE_ACTIONS}
+                onNavigate={onNavigate}
+            />,
+        )
+
+        const tables = Array.from(container.querySelectorAll('table'))
+        const recentTable = tables.find(t => t.className.includes('min-w-[540px]'))!
+        const tasksTable = tables.find(t => t.className.includes('min-w-[570px]'))!
+        expect(recentTable).toBeTruthy()
+        expect(tasksTable).toBeTruthy()
+
+        for (const [table, expectedLabels] of [
+            [recentTable, ['Inspection ID', 'Site', 'Date', 'Compliance', 'Status']],
+            [tasksTable, ['Task', 'Assignee', 'Due', 'Status']],
+        ] as const) {
+            expect(table.className).toContain('max-lg:block')
+            expect(table.className).toContain('max-lg:min-w-0')
+            expect(table.querySelector('thead')!.className).toContain('max-lg:hidden')
+            expect(table.querySelector('tbody')!.className).toContain('max-lg:space-y-3')
+
+            const row = table.querySelector('tbody tr')!
+            expect(row.className).toContain('max-lg:rounded-xl')
+            expect(row.className).toContain('max-lg:border')
+            const labels = Array.from(row.querySelectorAll('td[data-label]')).map(td => td.getAttribute('data-label'))
+            expect(labels).toEqual(expectedLabels)
+            row.querySelectorAll('td[data-label]').forEach(td => {
+                expect(td.className).toContain('max-lg:block')
+                expect(td.className).toContain('max-lg:before:content-[attr(data-label)]')
+            })
+        }
+
+        // Recent inspection cards keep the whole-row navigation behavior.
+        fireEvent.click(recentTable.querySelector('tbody tr')!)
+        expect(onNavigate).toHaveBeenCalledWith('Inspections')
+    })
+
     it('opens Approve Tickets and Site Performance modals from Quick Actions', () => {
         const onNavigate = vi.fn()
 
@@ -113,7 +158,7 @@ describe('ManagerDashboard', () => {
         )
 
         fireEvent.click(screen.getByRole('button', { name: /approve tickets/i }))
-        expect(await screen.findByText('Fix PPE violation')).toBeInTheDocument()
+        expect(await screen.findByText('Fix PPE violation', {}, { timeout: 6000 })).toBeInTheDocument()
 
         fireEvent.click(screen.getByRole('button', { name: /^Approve$/i }))
         expect(
@@ -159,7 +204,7 @@ describe('ManagerDashboard', () => {
         )
 
         fireEvent.click(screen.getByRole('button', { name: /approve tickets/i }))
-        expect(await screen.findByText('Fix PPE violation')).toBeInTheDocument()
+        expect(await screen.findByText('Fix PPE violation', {}, { timeout: 6000 })).toBeInTheDocument()
         fireEvent.click(screen.getByRole('button', { name: /^Approve$/i }))
 
         expect(await screen.findByText(/Ticket approved successfully\./i)).toBeInTheDocument()
@@ -183,5 +228,72 @@ describe('ManagerDashboard', () => {
             fireEvent.click(screen.getByRole('button', { name: /clear filter/i }))
             expect(siteSelect.value).toBe('all')
         }
+    })
+
+    it('uses DB-backed management figures with site and date filters', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+        const metricsSpy = vi.spyOn(apiClient, 'getManagementDashboardApi').mockResolvedValue({
+            total: 42,
+            completed: 40,
+            passed: 29,
+            failed: 11,
+            pass_rate: 72,
+            failure_rate: 28,
+            total_findings: 30,
+            passed_findings: 21,
+            failed_findings: 9,
+            pending_reviews: 4,
+            overdue: 1,
+            trend: [],
+            failed_rules: [
+                { rule_id: 'rule-1', rule_name: 'Hard Hat Rule', count: 9 },
+            ],
+            site_risks: [
+                {
+                    site_id: 'site-x',
+                    site_name: 'Bay Site',
+                    total_inspections: 10,
+                    failed_inspections: 4,
+                    failed_findings: 9,
+                    overdue_inspections: 1,
+                    pending_reviews: 2,
+                    score: 20,
+                    pass_rate: 60,
+                },
+            ],
+            pending_review_items: [],
+        } as any)
+
+        render(
+            <ManagerDashboard
+                currentUser={managerUser}
+                users={DEMO_USERS}
+                inspections={INSPECTIONS}
+                findings={INSPECTION_FINDINGS}
+                correctiveActions={CORRECTIVE_ACTIONS}
+                onNavigate={vi.fn()}
+            />,
+        )
+
+        await waitFor(() => expect(metricsSpy).toHaveBeenCalled())
+        expect(metricsSpy).toHaveBeenCalledWith({
+            siteId: 'all',
+            fromDate: undefined,
+            toDate: undefined,
+        })
+        // KPI + violation slices now come from the DB payload, not local aggregates
+        expect(await screen.findByText('72%')).toBeInTheDocument()
+        expect(screen.getByText('42')).toBeInTheDocument()
+        expect(screen.getByText('Hard Hat Rule')).toBeInTheDocument()
+        expect(screen.getByText('Bay Site')).toBeInTheDocument()
+
+        const fromDate = screen.getByLabelText('From date')
+        fireEvent.change(fromDate, { target: { value: '2026-01-01' } })
+        await waitFor(() =>
+            expect(metricsSpy).toHaveBeenLastCalledWith(
+                expect.objectContaining({ fromDate: '2026-01-01' }),
+            ),
+        )
+        sessionStorage.removeItem('sitesense_access_token')
     })
 })

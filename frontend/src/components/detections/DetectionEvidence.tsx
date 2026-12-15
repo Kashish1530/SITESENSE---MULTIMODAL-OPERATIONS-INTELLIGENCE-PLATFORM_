@@ -14,6 +14,7 @@ type Props = {
   annotatedAvailable: boolean
   bbox: number[]
   frameNo?: number | null
+  timestampSec?: number | null
   filename?: string | null
 }
 
@@ -23,8 +24,10 @@ export default function DetectionEvidence({
   annotatedAvailable,
   bbox,
   frameNo,
+  timestampSec,
   filename,
 }: Props) {
+  const videoRef = useRef<HTMLVideoElement>(null)
   const [state, setState] = useState<EvidenceState>('loading')
   const [objectUrl, setObjectUrl] = useState('')
   const [source, setSource] = useState<'annotated' | 'original'>('original')
@@ -118,6 +121,9 @@ export default function DetectionEvidence({
         {frameNo !== null && frameNo !== undefined
           ? ` · Frame ${frameNo}`
           : ''}
+        {timestampSec !== null && timestampSec !== undefined
+          ? ` · ${timestampSec.toFixed(2)}s`
+          : ''}
       </p>
 
       <div className="mt-3">
@@ -195,8 +201,25 @@ export default function DetectionEvidence({
         {state === 'ready' && objectUrl && mediaType === 'video' && (
           <div className="overflow-hidden rounded-lg border border-slate-200 bg-black">
             <video
+              ref={videoRef}
               src={objectUrl}
               controls
+              preload="metadata"
+              onLoadedMetadata={event => {
+                const video = event.currentTarget
+                if (
+                  timestampSec !== null &&
+                  timestampSec !== undefined &&
+                  Number.isFinite(video.duration) &&
+                  video.duration > 0
+                ) {
+                  try {
+                    video.currentTime = Math.min(timestampSec, video.duration)
+                  } catch {
+                    // Seek unsupported in this browser; frame label above still applies.
+                  }
+                }
+              }}
               className="block h-auto w-full"
               aria-label="Detection video evidence"
             />

@@ -5,12 +5,14 @@ import type { ChatMessage } from '../../chat/types'
 
 type AgentTracePanelProps = {
     message: ChatMessage
-    onOpenAuditDrawer?: (runId: string) => void
+    onOpenAgentTrace?: (runId?: string) => void
 }
 
-function formatCost(cost?: number) {
-    const val = typeof cost === 'number' && Number.isFinite(cost) ? cost : 0
-    return `$${val.toFixed(4)}`
+function formatCost(cost?: number | null) {
+    // Honest cost display: only a positive calculated cost is shown; a missing
+    // or zero default means the run has no calculated cost, not that it was free.
+    if (typeof cost !== 'number' || !Number.isFinite(cost) || cost <= 0) return 'Unavailable'
+    return `$${cost.toFixed(4)}`
 }
 
 function formatLatencyMs(ms?: number) {
@@ -21,7 +23,7 @@ function formatLatencyMs(ms?: number) {
 
 export default function AgentTracePanel({
     message,
-    onOpenAuditDrawer,
+    onOpenAgentTrace,
 }: AgentTracePanelProps) {
     const [expanded, setExpanded] = useState(false)
     const [loading, setLoading] = useState(false)
@@ -31,7 +33,7 @@ export default function AgentTracePanel({
 
     const effectiveRoute = fetchedRun?.route || message.route || (message.citations?.length ? 'policy' : 'direct')
     const effectiveCost =
-        fetchedRun?.estimated_cost_usd ?? message.estimatedCostUsd ?? 0
+        fetchedRun?.estimated_cost_usd ?? message.estimatedCostUsd ?? null
     const effectiveLatency = fetchedRun?.latency_ms ?? message.latencyMs ?? 0
     const effectiveTokens = fetchedRun?.total_tokens ?? message.totalTokens ?? 0
     const effectiveTraceId = fetchedRun?.trace_id ?? message.traceId
@@ -65,6 +67,11 @@ export default function AgentTracePanel({
           ? messageTools
           : liveFallbackTools
 
+    // True only when showing live-stream steps whose real arguments/results
+    // have not (yet) been loaded from the persisted run.
+    const isLiveFallbackTools =
+        !fetchedRun && messageTools.length === 0 && liveFallbackTools.length > 0
+
     async function handleToggle() {
         const nextOpen = !expanded
         setExpanded(nextOpen)
@@ -95,20 +102,23 @@ export default function AgentTracePanel({
     }
 
     return (
-        <div className="mt-2">
+        <div className="mt-2 max-lg:mt-1.5">
+            {/* Desktop: pill toggle. Mobile: borderless ghost toggle (icon +
+                label + route only; cost/latency live inside the expanded
+                panel) so the chat stays clean until the user expands it. */}
             <button
                 type="button"
                 aria-expanded={expanded}
                 onClick={() => void handleToggle()}
-                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 transition hover:border-blue-300 hover:bg-blue-50/60 hover:text-blue-700"
+                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 transition hover:border-blue-300 hover:bg-blue-50/60 hover:text-blue-700 max-lg:border-transparent max-lg:bg-transparent max-lg:px-1.5 max-lg:py-1 max-lg:text-slate-400 max-lg:hover:border-transparent max-lg:hover:bg-transparent max-lg:hover:text-blue-700"
             >
                 {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                <Cpu size={12} className="text-blue-600" />
+                <Cpu size={12} className="shrink-0 text-blue-600" />
                 <span>Agent Trace</span>
                 <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-700">
                     {effectiveRoute}
                 </span>
-                <span className="text-[10px] text-slate-400">
+                <span className="text-[10px] text-slate-400 max-lg:hidden">
                     {formatCost(effectiveCost)} · {formatLatencyMs(effectiveLatency)}
                 </span>
             </button>
@@ -117,7 +127,7 @@ export default function AgentTracePanel({
                 <div
                     role="region"
                     aria-label="Agent trace details"
-                    className="mt-2 rounded-2xl border border-slate-200 bg-slate-50/80 p-3.5 text-xs"
+                    className="mt-2 rounded-2xl border border-slate-200 bg-slate-50/80 p-3.5 text-xs max-lg:rounded-xl max-lg:p-3"
                 >
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-2.5">
                         <div className="flex flex-wrap items-center gap-3">
@@ -149,14 +159,14 @@ export default function AgentTracePanel({
                             )}
                         </div>
 
-                        {message.auditRunId && onOpenAuditDrawer && (
+                        {message.auditRunId && onOpenAgentTrace && (
                             <button
                                 type="button"
-                                onClick={() => onOpenAuditDrawer(message.auditRunId!)}
-                                className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 hover:underline"
+                                onClick={() => onOpenAgentTrace(message.auditRunId)}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-700 transition hover:bg-blue-100"
                             >
                                 <Activity size={11} />
-                                Open in Audit Drawer
+                                Open in Agent Trace
                             </button>
                         )}
                     </div>
@@ -246,6 +256,12 @@ export default function AgentTracePanel({
                                 </p>
                             ) : (
                                 <div className="mt-3 space-y-2.5">
+                                    {isLiveFallbackTools && (
+                                        <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">
+                                            Live-stream steps only — arguments and returned outputs are unavailable
+                                            until the persisted run trace loads.
+                                        </p>
+                                    )}
                                     {rawTools.map((tc, idx) => {
                                         const toolName = String(tc.tool || tc.name || `tool_${idx + 1}`)
                                         const tcStatus = String(tc.status || 'success')

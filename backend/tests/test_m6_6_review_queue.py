@@ -35,6 +35,11 @@ def test_human_review_queue_media_corrections_and_attribution(client):
         )
         db.add_all([site, reviewer, other_user])
         db.flush()
+        # Reviewer is assigned to the site under test (queue scoping is
+        # assignment based via users.site_id; without an assignment the
+        # queue is empty). SiteMembership was dropped in the harsh schema.
+        reviewer.site_id = site.id
+        db.flush()
 
         inspection = Inspection(site_id=site.id, user_id=other_user.id, status="completed")
         db.add(inspection)

@@ -15,7 +15,6 @@ import {
     INSPECTION_EVIDENCE,
     INSPECTION_FINDINGS,
 } from '../../src/data/inspectionData'
-import Header from '../../src/components/layout/Header'
 import Overview from '../../src/components/dashboard/Overview'
 import ManagerDashboard from '../../src/components/dashboard/ManagerDashboard'
 import SupervisorDashboard from '../../src/components/dashboard/SupervisorDashboard'
@@ -30,6 +29,9 @@ import ReviewQueue from '../../src/components/inspections/ReviewQueue'
 import ReportViewer from '../../src/components/reports/ReportViewer'
 import SitesZonesPage from '../../src/components/zones/SitesZonesPage'
 import ChatPage from '../../src/components/chat/ChatPage'
+import AdminSettings from '../../src/components/admin/AdminSettings'
+import HelpSupportPage from '../../src/components/common/HelpSupportPage'
+import AgentTraceViewer from '../../src/components/agents/AgentTraceViewer'
 
 const admin = DEMO_USERS.find(u => u.role === 'admin')!
 const supervisor = DEMO_USERS.find(u => u.role === 'supervisor')!
@@ -171,11 +173,25 @@ const MAIN_SCREENS: Array<{ name: string; renderScreen: () => React.ReactNode }>
         name: 'ChatPage',
         renderScreen: () => <ChatPage currentUser={admin} />,
     },
+    {
+        name: 'AdminSettings',
+        renderScreen: () => <AdminSettings onNavigate={vi.fn()} />,
+    },
+    {
+        name: 'HelpSupportPage',
+        renderScreen: () => (
+            <HelpSupportPage currentUser={admin} onNavigate={vi.fn()} />
+        ),
+    },
+    {
+        name: 'AgentTraceViewer',
+        renderScreen: () => <AgentTraceViewer currentUser={admin} />,
+    },
 ]
 
 describe('Feature 6.10: Loading, empty and error states across every main screen', () => {
     it.each(MAIN_SCREENS)(
-        '$name demonstrates all 5 non-happy states on request via Header UI state switcher',
+        '$name demonstrates all 5 non-happy states on request via UiStateProvider',
         async ({ renderScreen }) => {
             vi.spyOn(apiClient, 'getStoredAccessToken').mockReturnValue(null)
             vi.spyOn(apiClient, 'getPoliciesApi').mockResolvedValue([])
@@ -188,29 +204,27 @@ describe('Feature 6.10: Loading, empty and error states across every main screen
                 offset: 0,
             })
 
-            const { container } = render(
-                <UiStateProvider initialMode="normal">
-                    <Header
-                        onMenuClick={vi.fn()}
-                        activePage="Overview"
-                        currentUser={admin}
-                        onLogout={vi.fn()}
-                    />
-                    {renderScreen()}
-                </UiStateProvider>,
-            )
-
-            const selector = screen.getByLabelText('UI state mode') as HTMLSelectElement
-
+            // The header UI-state selector was replaced with search; modes are
+            // now driven via UiStateProvider initialMode (same context the
+            // screens read, also settable via the ?uiState= URL parameter).
             for (const state of ALL_STATES) {
-                fireEvent.change(selector, { target: { value: state } })
+                const { container } = render(
+                    <UiStateProvider initialMode={state}>
+                        {renderScreen()}
+                    </UiStateProvider>,
+                )
                 await waitFor(() => {
                     const panel = container.querySelector(`[data-screen-state="${state}"]`)
                     expect(panel).not.toBeNull()
                 })
+                cleanup()
             }
 
-            fireEvent.change(selector, { target: { value: 'normal' } })
+            const { container } = render(
+                <UiStateProvider initialMode="normal">
+                    {renderScreen()}
+                </UiStateProvider>,
+            )
             await waitFor(() => {
                 expect(container.querySelector('[data-screen-state="permission_denied"]')).toBeNull()
             })
@@ -303,7 +317,7 @@ describe('Feature 6.10: Loading, empty and error states across every main screen
         )
         expect(container.querySelector('[data-screen-state="no_results"]')).not.toBeNull()
 
-        fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Clear search' }))
         expect(screen.getByText('Warehouse PPE Standard')).toBeInTheDocument()
     })
 

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import Header from '../../src/components/layout/Header'
 import { DEMO_USERS } from '../../src/data/users'
+import * as apiClient from '../../src/api/client'
 
 afterEach(() => {
     cleanup()
@@ -50,6 +51,30 @@ describe('Header', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }))
         expect(screen.getByText(admin.name)).toBeInTheDocument()
         expect(screen.getByText(admin.role)).toBeInTheDocument()
+    })
+
+    it('shows the connected company name for every role in the profile menu', () => {
+        const companyName = 'Apex Logistics Group'
+        for (const role of ['admin', 'supervisor', 'manager', 'reviewer', 'employee'] as const) {
+            cleanup()
+            const user = { ...admin, role, companyName }
+            renderHeader({ currentUser: user })
+            fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }))
+            // Role line reads e.g. "manager @ Apex Logistics Group", plus a dedicated company line.
+            expect(
+                screen.getByText((content) => content.includes(`@ ${companyName}`)),
+            ).toBeInTheDocument()
+            expect(screen.getAllByText(companyName).length).toBeGreaterThan(0)
+            expect(screen.getByText(/Preview identity/i)).toBeInTheDocument()
+        }
+    })
+
+    it('omits the company line when the user has no connected company', () => {
+        renderHeader({ currentUser: { ...admin, companyName: null } })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }))
+        expect(screen.getByText(admin.role)).toBeInTheDocument()
+        expect(screen.queryByText(new RegExp(`${admin.role} @`))).not.toBeInTheDocument()
     })
 
     it('renders the current user initials', () => {
@@ -124,15 +149,117 @@ describe('Header', () => {
         ).toHaveAttribute('aria-expanded', 'false')
     })
 
-    it('renders notification controls without the global search button', () => {
+    it('renders a header search box in place of the Live (Normal) UI-state selector', () => {
         renderHeader()
 
-        expect(
-            screen.queryByRole('button', { name: 'Search' }),
-        ).not.toBeInTheDocument()
+        expect(screen.getByRole('searchbox', { name: 'Search' })).toBeInTheDocument()
+        expect(screen.queryByLabelText('UI state mode')).not.toBeInTheDocument()
+        expect(screen.queryByText('Live (Normal)')).not.toBeInTheDocument()
 
         expect(
             screen.getByRole('button', { name: 'Notifications' }),
+        ).toBeInTheDocument()
+    })
+
+    it('submitting header search with no selected result does not transfer to Intelligence Chat', () => {
+        const onNavigate = vi.fn()
+        renderHeader({ onNavigate })
+
+        const input = screen.getByRole('searchbox', { name: 'Search' })
+        fireEvent.change(input, { target: { value: 'walkway clearance rule' } })
+        fireEvent.submit(input.closest('form')!)
+
+        expect(onNavigate).not.toHaveBeenCalledWith('Intelligence Chat')
+        expect(sessionStorage.getItem('sitesense_chat_prefill')).toBeNull()
+    })
+
+    function mockSearchApis() {
+        vi.spyOn(apiClient, 'getUsersDirectoryApi').mockResolvedValue([
+            {
+                id: 'u-priya',
+                name: 'Priya Supervisor',
+                email: 'priya@apex.test',
+                role: 'supervisor',
+                company_name: 'Apex Logistics',
+                site_names: ['North Warehouse'],
+            },
+            {
+                id: 'u-raj',
+                name: 'Raj Kumar',
+                email: 'raj@apex.test',
+                role: 'employee',
+                company_name: 'Apex Logistics',
+            },
+        ] as never)
+        vi.spyOn(apiClient, 'getSitesApi').mockResolvedValue([
+            {
+                id: 'site-1',
+                name: 'North Warehouse',
+                type: 'warehouse',
+                region: 'Pune',
+                location: 'Pune',
+                active: true,
+            },
+        ] as never)
+        vi.spyOn(apiClient, 'getInspectionsApi').mockResolvedValue([
+            {
+                id: 'insp-001',
+                site_id: 'site-1',
+                site_name: 'North Warehouse',
+                status: 'completed',
+                created_at: '2026-12-01T10:00:00Z',
+            },
+        ] as never)
+        vi.spyOn(apiClient, 'getPoliciesApi').mockResolvedValue([
+            { id: 'pol-1', title: 'Walkway Clearance Policy', source_file: 'walkway.pdf' },
+        ] as never)
+    }
+
+    it('finds a person working in the organization and navigates to Team', async () => {
+        mockSearchApis()
+        const onNavigate = vi.fn()
+        renderHeader({ onNavigate })
+
+        fireEvent.change(screen.getByRole('searchbox', { name: 'Search' }), {
+            target: { value: 'priya' },
+        })
+
+        expect(
+            await screen.findByText('Priya Supervisor', {}, { timeout: 3000 }),
+        ).toBeInTheDocument()
+        expect(screen.getByText(/supervisor · priya@apex\.test/)).toBeInTheDocument()
+
+        fireEvent.click(screen.getByText('Priya Supervisor'))
+        expect(onNavigate).toHaveBeenCalledWith('Team')
+    })
+
+    it('finds sites, inspections and policies in header search', async () => {
+        mockSearchApis()
+        const onNavigate = vi.fn()
+        renderHeader({ onNavigate })
+
+        fireEvent.change(screen.getByRole('searchbox', { name: 'Search' }), {
+            target: { value: 'warehouse' },
+        })
+
+        expect(await screen.findByText('North Warehouse', {}, { timeout: 3000 })).toBeInTheDocument()
+        expect(screen.getByText('Inspection at North Warehouse')).toBeInTheDocument()
+
+        fireEvent.click(screen.getByText('Inspection at North Warehouse'))
+        expect(onNavigate).toHaveBeenCalledWith('Inspections')
+    })
+
+    it('shows a no-matches state when search finds nothing', async () => {
+        mockSearchApis()
+        vi.spyOn(apiClient, 'getPoliciesApi').mockResolvedValue([] as never)
+        renderHeader()
+
+        fireEvent.change(screen.getByRole('searchbox', { name: 'Search' }), {
+            target: { value: 'zzzznope' },
+        })
+
+        expect(
+            await screen.findByText(/No matches for “zzzznope”/, {}, { timeout: 3000 }),
         ).toBeInTheDocument()
     })
 
@@ -167,5 +294,87 @@ describe('Header', () => {
         expect(
             await screen.findByText('Worker detected without helmet in Bay 2.'),
         ).toBeInTheDocument()
+    })
+
+    const notificationPayload = () =>
+        new Response(
+            JSON.stringify({
+                items: [
+                    {
+                        id: 'notif-1',
+                        title: 'Ticket Review: PPE Alert',
+                        message: "Worker detected without helmet in Bay 2.",
+                        notification_type: 'ticket_alert',
+                        status: 'unread',
+                        is_read: false,
+                        created_at: new Date().toISOString(),
+                    },
+                ],
+                total: 1,
+                unread_count: 1,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+
+    it('shows no notifications and makes no notifications API call in preview mode', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+        const fetchSpy = vi
+            .spyOn(globalThis, 'fetch')
+            .mockResolvedValue(notificationPayload())
+
+        const employee = DEMO_USERS.find((user) => user.role === 'employee')!
+        renderHeader({ currentUser: employee, isPreview: true })
+
+        // Mount must not fetch: preview runs on the admin's JWT, so any
+        // response would be the admin's notifications under the employee.
+        expect(fetchSpy).not.toHaveBeenCalled()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Notifications' }))
+
+        expect(fetchSpy).not.toHaveBeenCalled()
+        expect(await screen.findByText('No notifications yet')).toBeInTheDocument()
+        expect(screen.queryByText('Ticket Review: PPE Alert')).not.toBeInTheDocument()
+        expect(
+            screen.queryByRole('button', { name: /mark all read/i }),
+        ).not.toBeInTheDocument()
+    })
+
+    it('clears previously loaded notifications when currentUser changes and no token is present', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+        const fetchSpy = vi
+            .spyOn(globalThis, 'fetch')
+            .mockResolvedValue(notificationPayload())
+
+        const employee = DEMO_USERS.find((user) => user.role === 'employee')!
+        const onMenuClick = vi.fn()
+        const onLogout = vi.fn()
+        const { rerender } = render(
+            <Header
+                onMenuClick={onMenuClick}
+                activePage="Overview"
+                currentUser={admin}
+                onLogout={onLogout}
+            />,
+        )
+
+        fireEvent.click(screen.getByRole('button', { name: 'Notifications' }))
+        expect(await screen.findByText('Ticket Review: PPE Alert')).toBeInTheDocument()
+        const callsBeforeSwitch = fetchSpy.mock.calls.length
+
+        // Simulate a user switch with no stored token (e.g. after logout):
+        // previous identity's notifications must be dropped, not refetched.
+        sessionStorage.removeItem('sitesense_access_token')
+        rerender(
+            <Header
+                onMenuClick={onMenuClick}
+                activePage="My Dashboard"
+                currentUser={employee}
+                onLogout={onLogout}
+            />,
+        )
+
+        expect(await screen.findByText('No notifications yet')).toBeInTheDocument()
+        expect(screen.queryByText('Ticket Review: PPE Alert')).not.toBeInTheDocument()
+        expect(fetchSpy.mock.calls.length).toBe(callsBeforeSwitch)
     })
 })

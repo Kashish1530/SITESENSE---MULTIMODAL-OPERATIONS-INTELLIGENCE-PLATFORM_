@@ -252,12 +252,161 @@ class MultimodalVQA:
             policy_block=policy_block,
         )
 
+    @staticmethod
+    def _stream_gemini_vision(
+        api_key: str, model: str, prompt: str, image_b64: str, mime_type: str,
+        temperature: float, max_tokens: int, timeout: float,
+        token_callback: Callable[[str], None],
+    ) -> Optional[str]:
+        """Stream Gemini Vision tokens via SSE; returns collected text or None if nothing streamed."""
+        parts: List[str] = []
+        try:
+            url = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model}:streamGenerateContent?key={api_key}&alt=sse"
+            )
+            body = json.dumps({
+                "contents": [{"parts": [
+                    {"text": prompt},
+                    {"inline_data": {"mime_type": mime_type, "data": image_b64}},
+                ]}],
+                "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens},
+            }).encode("utf-8")
+            req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", errors="ignore").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[len("data:"):].strip()
+                    if not data or data == "[DONE]":
+                        continue
+                    payload = json.loads(data)
+                    cand_parts = (((payload.get("candidates") or [{}])[0]).get("content") or {}).get("parts") or []
+                    for p in cand_parts:
+                        if isinstance(p, dict) and p.get("text"):
+                            parts.append(p["text"])
+                            token_callback(p["text"])
+        except Exception:
+            pass
+        text = "".join(parts).strip()
+        return text or None
+
+    @staticmethod
+    def _stream_openai_vision(
+        api_key: str, model: str, prompt: str, image_b64: str, mime_type: str,
+        temperature: float, max_tokens: int, timeout: float,
+        token_callback: Callable[[str], None],
+    ) -> Optional[str]:
+        """Stream OpenAI Vision tokens via SSE; returns collected text or None if nothing streamed."""
+        parts: List[str] = []
+        try:
+            body = json.dumps({
+                "model": model,
+                "messages": [{"role": "user", "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{image_b64}"}},
+                ]}],
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                "stream": True,
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                "https://api.openai.com/v1/chat/completions",
+                data=body,
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", errors="ignore").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[len("data:"):].strip()
+                    if not data or data == "[DONE]":
+                        continue
+                    payload = json.loads(data)
+                    delta = (((payload.get("choices") or [{}])[0]).get("delta") or {}).get("content") or ""
+                    if delta:
+                        parts.append(delta)
+                        token_callback(delta)
+        except Exception:
+            pass
+        text = "".join(parts).strip()
+        return text or None
+
+    @staticmethod
+    def _stream_groq_vision(
+        api_key: str, model: str, prompt: str, image_b64: str, mime_type: str,
+        temperature: float, max_tokens: int, timeout: float,
+        token_callback: Callable[[str], None],
+    ) -> Optional[str]:
+        """Stream Groq Vision tokens via the SDK; returns collected text or None if nothing streamed."""
+        parts: List[str] = []
+        try:
+            from groq import Groq
+
+            client = Groq(api_key=api_key, timeout=timeout, max_retries=0)
+            stream_resp = client.chat.completions.create(
+                model=model,
+                messages=[{"role": "user", "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{image_b64}"}},
+                ]}],
+                temperature=temperature,
+                max_tokens=max_tokens,
+                stream=True,
+            )
+            for chunk in stream_resp:
+                if getattr(chunk, "choices", None):
+                    delta = getattr(chunk.choices[0].delta, "content", None) or ""
+                    if delta:
+                        parts.append(delta)
+                        token_callback(delta)
+        except Exception:
+            pass
+        text = "".join(parts).strip()
+        return text or None
+
+    @staticmethod
+    def _stream_ollama_vision(
+        base_url: str, model: str, prompt: str, image_b64: str, timeout: float,
+        token_callback: Callable[[str], None],
+    ) -> Optional[str]:
+        """Stream Ollama Vision tokens (NDJSON); returns collected text or None if nothing streamed."""
+        parts: List[str] = []
+        try:
+            body = json.dumps({
+                "model": model, "prompt": prompt, "images": [image_b64], "stream": True,
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                f"{base_url.rstrip('/')}/api/generate",
+                data=body, headers={"Content-Type": "application/json"}, method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", errors="ignore").strip()
+                    if not line:
+                        continue
+                    payload = json.loads(line)
+                    fragment = str(payload.get("response") or "")
+                    if fragment:
+                        parts.append(fragment)
+                        token_callback(fragment)
+                    if payload.get("done"):
+                        break
+        except Exception:
+            pass
+        text = "".join(parts).strip()
+        return text or None
+
     def _call_vision_model(
         self,
         prompt: str,
         image_b64: str,
         mime_type: str,
         vlm_fn: Optional[Callable[[str, str, str], str]] = None,
+        token_callback: Optional[Callable[[str], None]] = None,
     ) -> Tuple[Optional[str], str]:
         """Try configured vision-capable providers with actual base64 image + prompt."""
         if vlm_fn is not None:
@@ -269,6 +418,13 @@ class MultimodalVQA:
 
         # 1. Google Gemini Vision (if GEMINI_API_KEY configured)
         gemini_key = s.GEMINI_API_KEY or os.getenv("GEMINI_API_KEY")
+        if gemini_key and token_callback is not None:
+            streamed = self._stream_gemini_vision(
+                gemini_key, s.GEMINI_VLM_MODEL, prompt, image_b64, mime_type,
+                s.QA_TEMPERATURE, s.QA_MAX_TOKENS, self.timeout, token_callback,
+            )
+            if streamed:
+                return streamed, "gemini_vision"
         if gemini_key:
             try:
                 with trace_span(
@@ -305,6 +461,13 @@ class MultimodalVQA:
 
         # 2. OpenAI Vision (if OPENAI_API_KEY configured)
         openai_key = s.OPENAI_API_KEY or os.getenv("OPENAI_API_KEY")
+        if openai_key and token_callback is not None:
+            streamed = self._stream_openai_vision(
+                openai_key, s.OPENAI_VLM_MODEL, prompt, image_b64, mime_type,
+                s.QA_TEMPERATURE, s.QA_MAX_TOKENS, self.timeout, token_callback,
+            )
+            if streamed:
+                return streamed, "openai_vision"
         if openai_key:
             try:
                 body = json.dumps(
@@ -340,6 +503,13 @@ class MultimodalVQA:
         # 3. Groq Vision (when GROQ_VLM_MODEL is configured)
         groq_key = s.GROQ_API_KEY or os.getenv("GROQ_API_KEY")
         groq_vlm = s.GROQ_VLM_MODEL or os.getenv("GROQ_VLM_MODEL")
+        if groq_key and groq_vlm and token_callback is not None:
+            streamed = self._stream_groq_vision(
+                groq_key, groq_vlm, prompt, image_b64, mime_type,
+                s.QA_TEMPERATURE, s.QA_MAX_TOKENS, self.timeout, token_callback,
+            )
+            if streamed:
+                return streamed, "groq_vision"
         if groq_key and groq_vlm:
             try:
                 from groq import Groq
@@ -367,6 +537,12 @@ class MultimodalVQA:
 
         # 4. Local Ollama Vision (when OLLAMA_VLM_MODEL is configured)
         ollama_vlm = s.OLLAMA_VLM_MODEL or os.getenv("OLLAMA_VLM_MODEL")
+        if ollama_vlm and token_callback is not None:
+            streamed = self._stream_ollama_vision(
+                s.OLLAMA_BASE_URL, ollama_vlm, prompt, image_b64, self.timeout, token_callback,
+            )
+            if streamed:
+                return streamed, "ollama_vision"
         if ollama_vlm:
             try:
                 body = json.dumps(
@@ -471,6 +647,7 @@ class MultimodalVQA:
         ocr_text: Optional[str] = None,
         policy_clauses: Optional[List[Dict[str, Any]]] = None,
         vlm_fn: Optional[Callable[[str, str, str], str]] = None,
+        token_callback: Optional[Callable[[str], None]] = None,
         tool_context: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """Answer a visual question about an image, optionally combining retrieved policy text."""
@@ -534,6 +711,7 @@ class MultimodalVQA:
             image_b64=image_b64,
             mime_type=mime_type,
             vlm_fn=vlm_fn,
+            token_callback=token_callback,
         )
         vlm_used = vlm_answer is not None
 

@@ -104,10 +104,11 @@ describe('ReviewQueue (6.6 Human review queue)', () => {
     })
 
     it('shows low-confidence extraction & detection items with source media beside proposed value and persists correction attributed to reviewer', async () => {
-        mockGetReviewQueueApi.mockResolvedValue([
-            sampleExtractionItem,
-            sampleDetectionItem,
-        ])
+        // Server truth: after the extraction is decided, the silent re-fetch
+        // returned by the queue no longer contains it.
+        mockGetReviewQueueApi
+            .mockResolvedValueOnce([sampleExtractionItem, sampleDetectionItem])
+            .mockResolvedValue([sampleDetectionItem])
 
         const persistedHistory: BackendReviewRecord = {
             id: 'rev-101',
@@ -209,8 +210,47 @@ describe('ReviewQueue (6.6 Human review queue)', () => {
         expect(screen.getAllByText('Priya Nair').length).toBeGreaterThanOrEqual(1)
     })
 
+    it('loads further pending items via Load More paging', async () => {
+        const allItems = Array.from({ length: 60 }, (_, idx) => ({
+            ...sampleDetectionItem,
+            id: `det-page-${idx + 1}`,
+            title: `Low-Confidence Object: item-${idx + 1}`,
+        }))
+        mockGetReviewQueueApi.mockImplementation(
+            async (_siteId?: string, _itemType?: string, limit?: number, offset?: number) =>
+                allItems.slice(offset ?? 0, (offset ?? 0) + (limit ?? 50)),
+        )
+
+        render(
+            <ReviewQueue
+                currentUser={reviewerUser}
+                users={[reviewerUser]}
+                inspections={[]}
+                setInspections={vi.fn()}
+                evidence={[]}
+                findings={[]}
+                correctiveActions={[]}
+            />,
+        )
+
+        await waitFor(() => {
+            expect(screen.getByText('AI Verification Queue (50)')).toBeInTheDocument()
+        })
+        fireEvent.click(screen.getByRole('button', { name: /Load more pending items/i }))
+
+        await waitFor(() => {
+            expect(screen.getByText('AI Verification Queue (60)')).toBeInTheDocument()
+        })
+        expect(
+            screen.queryByRole('button', { name: /Load more pending items/i }),
+        ).not.toBeInTheDocument()
+        expect(mockGetReviewQueueApi).toHaveBeenCalledWith(undefined, undefined, 50, 50)
+    })
+
     it('supports Accept and Reject actions for low-confidence detections', async () => {
-        mockGetReviewQueueApi.mockResolvedValue([sampleDetectionItem])
+        mockGetReviewQueueApi
+            .mockResolvedValueOnce([sampleDetectionItem])
+            .mockResolvedValue([])
         mockSubmitReviewDecisionApi.mockResolvedValue({
             id: 'rev-202',
             item_type: 'detection',
@@ -456,5 +496,43 @@ describe('ReviewQueue (6.6 Human review queue)', () => {
         expect(screen.getByText('Avg. Review Time')).toBeInTheDocument()
         expect(screen.getByText('Review Progress (This Month)')).toBeInTheDocument()
         expect(screen.getByText('Review by Type')).toBeInTheDocument()
+    })
+
+    it('collapses and expands the queue list from the mobile toggle arrow', async () => {
+        mockGetReviewQueueApi.mockResolvedValue([sampleDetectionItem])
+
+        render(
+            <ReviewQueue
+                currentUser={reviewerUser}
+                users={[reviewerUser]}
+                inspections={[]}
+                setInspections={vi.fn()}
+                evidence={[]}
+                findings={[]}
+                correctiveActions={[]}
+            />,
+        )
+
+        await waitFor(() => {
+            expect(screen.getByTestId('proposed-value-box')).toHaveTextContent('no_helmet')
+        })
+
+        const list = screen.getByTestId('review-queue-list')
+        expect(list.className).not.toContain('hidden')
+
+        fireEvent.click(screen.getByRole('button', { name: 'Collapse review queue' }))
+        expect(list.className).toContain('hidden')
+        expect(list.className).toContain('lg:block')
+        expect(screen.getByRole('button', { name: 'Expand review queue' })).toHaveAttribute(
+            'aria-expanded',
+            'false',
+        )
+
+        fireEvent.click(screen.getByRole('button', { name: 'Expand review queue' }))
+        expect(list.className).not.toContain('hidden')
+        expect(screen.getByRole('button', { name: 'Collapse review queue' })).toHaveAttribute(
+            'aria-expanded',
+            'true',
+        )
     })
 })

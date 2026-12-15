@@ -156,6 +156,26 @@ describe('Sidebar', () => {
         ).toContain('from-emerald-500')
     })
 
+    it('shows the connected company name under the role pill for every role', () => {
+        const companyName = 'Apex Logistics Group'
+        for (const user of [admin, supervisor, manager, employee]) {
+            cleanup()
+            renderSidebar({ ...user, companyName })
+            expect(screen.getByText(companyName)).toBeInTheDocument()
+        }
+
+        const reviewer = DEMO_USERS.find((u) => u.role === 'reviewer')!
+        cleanup()
+        renderSidebar({ ...reviewer, companyName })
+        expect(screen.getByText(companyName)).toBeInTheDocument()
+    })
+
+    it('omits the company name when the user has no connected company', () => {
+        renderSidebar({ ...admin, companyName: null })
+
+        expect(screen.queryByText('Apex Logistics Group')).not.toBeInTheDocument()
+    })
+
     it('calls onToggle when the collapse button is clicked', () => {
         const { onToggle } = renderSidebar(admin)
 

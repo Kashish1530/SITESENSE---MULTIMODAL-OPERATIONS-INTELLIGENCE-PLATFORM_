@@ -100,7 +100,12 @@ def test_m3_1_policy_ingest_scanned_pdf_stores_section_heading_and_search_return
         suffix = uuid.uuid4().hex[:6]
         comp = Company(id=uuid.uuid4(), name=f"M31 Co {suffix}", code=f"M31{suffix}".upper())
         admin = User(id=uuid.uuid4(), name="M31 Admin", email=f"m31_{suffix}@sitesense.io", role="admin", company_id=comp.id, password_hash=hash_password("x"))
-        db.add_all([comp, admin])
+        # Flush the company first: with FK enforcement on (shared test
+        # engine), a single add_all+commit can insert the user row before
+        # the company row depending on unit-of-work ordering.
+        db.add(comp)
+        db.flush()
+        db.add(admin)
         db.commit()
 
         ingest_res = PolicyIngestionService.ingest(

@@ -52,7 +52,6 @@ export type PolicyItem = {
   description?: string | null
   chunks_count?: number
   company_id?: string
-  admin_name?: string | null
   sections_count?: number
   pages_count?: number
   file_size?: string
@@ -118,14 +117,10 @@ export default function PolicyManagementPage({ currentUser }: Props) {
 
   const roleLow = (currentUser?.role || '').toLowerCase()
   const isAdmin = roleLow === 'admin'
-  const isAdminRole = isAdmin || roleLow === 'super_admin'
-  const canViewPdf = isAdminRole
-  const canUploadPolicies = isAdminRole
+  const canViewPdf = ['admin', 'super_admin', 'supervisor'].includes(roleLow)
+  const canUploadPolicies = ['admin', 'manager', 'reviewer', 'supervisor', 'super_admin'].includes(roleLow)
   const isPolicyVisible = (p: PolicyItem) => {
-    if (!isAdminRole || p.is_active === false) {
-      return false
-    }
-    if (p.admin_name && p.admin_name !== currentUser?.name) {
+    if (p.is_active === false) {
       return false
     }
     if (
@@ -138,24 +133,20 @@ export default function PolicyManagementPage({ currentUser }: Props) {
     return true
   }
   const visiblePolicies = useMemo(
-    () =>
-      policies.filter((p) => {
-        if (!isAdminRole || p.is_active === false) {
-          return false
-        }
-        if (p.admin_name && p.admin_name !== currentUser?.name) {
-          return false
-        }
-        if (
-          currentUser?.companyId &&
-          p.company_id &&
-          p.company_id !== currentUser.companyId
-        ) {
-          return false
-        }
-        return true
-      }),
-    [policies, isAdminRole, currentUser?.name, currentUser?.companyId],
+    () => policies.filter((p) => {
+      if (p.is_active === false) {
+        return false
+      }
+      if (
+        currentUser?.companyId &&
+        p.company_id &&
+        p.company_id !== currentUser.companyId
+      ) {
+        return false
+      }
+      return true
+    }),
+    [policies, currentUser?.companyId],
   )
 
   // Close the reader if the effective user's permissions no longer cover it
@@ -169,7 +160,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
       })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAdminRole, currentUser?.name, currentUser?.companyId, selectedDocForView])
+  }, [selectedDocForView, currentUser?.companyId])
 
   const loadData = async () => {
     setIsLoading(true)
@@ -179,7 +170,6 @@ export default function PolicyManagementPage({ currentUser }: Props) {
       .then((siteData) => {
         if (Array.isArray(siteData) && siteData.length > 0) {
           setSites(siteData)
-          if (!uploadSiteId) setUploadSiteId(siteData[0].id)
           if (!_isTestMode) {
             const prev = _policyPageCache.get(cacheKey)
             _policyPageCache.set(cacheKey, {
@@ -192,7 +182,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
       .catch(() => {})
 
     try {
-      const polData = isAdminRole ? await getPoliciesApi() : []
+      const polData = await getPoliciesApi()
 
       if (Array.isArray(polData)) {
         const mapped: PolicyItem[] = polData.map((p: any) => ({
@@ -207,8 +197,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
           pages_count: typeof p.pages_count === 'number' ? p.pages_count : undefined,
           file_size: p.file_path ? 'PDF Document' : '—',
           company_id: p.company_id || undefined,
-          admin_name: p.admin_name ?? null,
-          is_active: p.is_active !== false,
+          is_active: p.is_active,
           status: p.status || undefined,
         }))
         setPolicies(mapped)
@@ -581,8 +570,12 @@ export default function PolicyManagementPage({ currentUser }: Props) {
     [visiblePolicies],
   )
 
+  // Below lg the policies table rows restyle into stacked cards (see below).
+  const mobileLabel =
+    'max-lg:before:block max-lg:before:text-[11px] max-lg:before:font-semibold max-lg:before:uppercase max-lg:before:tracking-wide max-lg:before:text-slate-400 max-lg:before:content-[attr(data-label)]'
+
   return (
-    <div className="flex h-[calc(100vh-5rem)] flex-col gap-6 overflow-hidden p-6">
+    <div className="flex h-[calc(100vh-5rem)] flex-col gap-6 overflow-hidden p-6 max-lg:h-auto max-lg:overflow-visible">
       {/* Toast Notification */}
       {toastMessage && (
         <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/90 px-4 py-3 text-xs font-medium text-emerald-800 shadow-sm">
@@ -666,10 +659,42 @@ export default function PolicyManagementPage({ currentUser }: Props) {
             Company-wide standards across these facilities
           </p>
         </div>
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
+          <div className="flex items-center justify-between">
+            <span className="text-sm font-medium text-slate-500">
+              Compliance Standard
+            </span>
+            <span className="rounded-lg bg-purple-500/10 p-2 text-purple-600">
+              <ShieldCheck className="h-4 w-4" />
+            </span>
+          </div>
+          <div className="mt-3 flex items-baseline gap-2">
+            <span className="text-2xl font-bold text-slate-900">
+              ISO / OSHA
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-slate-400">
+            Authoritative corporate operations
+          </p>
+        </div>
+      </div>
+
+      {/* Filter & Search Bar */}
+      <div className="flex flex-col gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
+        <div className="relative flex-1">
+          <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <input
+            type="text"
+            placeholder="Search uploaded documents by title, filename, or topic..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            className="w-full rounded-xl border border-slate-200 bg-slate-50/50 py-2 pl-10 pr-4 text-sm text-slate-800 outline-none transition focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-500/20"
+          />
+        </div>
       </div>
 
       {/* Uploaded Documents Table - Cleaned without Status Column */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm max-lg:flex-none max-lg:overflow-visible">
         <div className="shrink-0 border-b border-slate-100 p-5">
           <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
             <div>
@@ -677,11 +702,11 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                 Authoritative Operational Documents ({filteredPolicies.length})
               </h2>
               <p className="mt-0.5 text-xs text-slate-500">
-                All uploaded compliance manuals indexed in PostgreSQL & accessible to supervisors and admins
+                All uploaded compliance manuals indexed & accessible to supervisors and admins
                 {searchQuery && (
                   <button
                     onClick={() => setSearchQuery('')}
-                    className="ml-2 font-medium text-blue-600 hover:underline"
+                    className="ml-2 inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 align-middle text-xs font-semibold text-blue-700 transition hover:bg-blue-100"
                   >
                     Clear Search Filter
                   </button>
@@ -689,16 +714,6 @@ export default function PolicyManagementPage({ currentUser }: Props) {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2.5">
-              <div className="relative">
-                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="text"
-                  placeholder="Search uploaded documents by title, filename, or topic..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 py-2 pl-9 pr-3 text-sm text-slate-800 outline-none transition focus:border-blue-500 sm:w-64"
-                />
-              </div>
               <button
                 onClick={loadData}
                 disabled={isLoading}
@@ -797,9 +812,9 @@ export default function PolicyManagementPage({ currentUser }: Props) {
             />
           </div>
         ) : (
-          <div className="min-h-0 flex-1 overflow-x-auto overflow-y-auto">
-            <table className="w-full text-left text-sm text-slate-600">
-              <thead className="sticky top-0 z-10 bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500 shadow-[0_1px_0_0_rgb(241,245,249)]">
+          <div className="min-h-0 flex-1 overflow-x-auto overflow-y-auto max-lg:overflow-x-visible max-lg:overflow-y-visible">
+            <table className="w-full text-left text-sm text-slate-600 max-lg:block">
+              <thead className="sticky top-0 z-10 bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500 shadow-[0_1px_0_0_rgb(241,245,249)] max-lg:hidden">
                 <tr>
                   <th className="px-6 py-3.5">Policy Document</th>
                   <th className="px-6 py-3.5">Coverage</th>
@@ -807,29 +822,29 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                   <th className="px-6 py-3.5 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200/80">
+              <tbody className="divide-y divide-slate-200/80 max-lg:block max-lg:space-y-3 max-lg:p-4 max-lg:divide-y-0">
                 {filteredPolicies.map((policy) => {
                   return (
                     <tr
                       key={policy.id}
-                      className="transition hover:bg-slate-50/80"
+                      className="transition hover:bg-slate-50/80 max-lg:block max-lg:rounded-2xl max-lg:border max-lg:border-slate-200 max-lg:bg-white max-lg:p-4 max-lg:shadow-sm"
                     >
-                      <td className="px-6 py-4">
+                      <td data-label="Policy Document" className={`px-6 py-4 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                         <div className="flex items-center gap-3">
                           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
                             <FileText className="h-5 w-5" />
                           </div>
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="font-semibold text-slate-900">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold break-words text-slate-900">
                                 {policy.title}
                               </span>
                               <span className="rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700">
                                 v{policy.version || '1.0'}
                               </span>
                             </div>
-                            <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-400">
-                              <span className="font-mono">{policy.source_file}</span>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-400">
+                              <span className="font-mono break-all">{policy.source_file}</span>
                               <span>•</span>
                               <span>{policy.pages_count ? `${policy.pages_count} Pages` : '—'}</span>
                               <span>•</span>
@@ -839,19 +854,19 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                         </div>
                       </td>
 
-                      <td className="px-6 py-4">
+                      <td data-label="Facility" className={`px-6 py-4 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                         <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700">
                           <Building2 className="h-3.5 w-3.5 text-slate-400" />
                           All company sites
                         </span>
                       </td>
 
-                      <td className="px-6 py-4 text-xs text-slate-500">
+                      <td data-label="Effective Date" className={`px-6 py-4 text-xs text-slate-500 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                         {policy.effective_date || 'Not recorded'}
                       </td>
 
-                      <td className="px-6 py-4 text-right">
-                        <div className="flex items-center justify-end gap-2">
+                      <td className="px-6 py-4 text-right max-lg:block max-lg:px-0 max-lg:py-1 max-lg:text-left">
+                        <div className="flex items-center justify-end gap-2 max-lg:justify-start">
                           <button
                             onClick={() => handleOpenDocReader(policy)}
                             className="flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/70 px-3 py-1.5 text-xs font-semibold text-blue-700 shadow-sm transition hover:bg-blue-600 hover:text-white"

@@ -13,7 +13,7 @@ from app.models.agent_review import Review
 from app.models.computer_vision import Detection
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Extraction, Finding, Rule
-from app.models.users_sites import Site, User
+from app.models.users_sites import Company, Site, User
 from app.services.review_service import ReviewService
 
 QUEUE_URL = "/api/v1/reviews/queue"
@@ -31,52 +31,70 @@ def review_setup():
     default_pw = hash_password("SiteSense@2026")
     suffix = uuid.uuid4().hex[:6]
 
+    # Shared company: privileged users (admin/manager/supervisor) are now
+    # fail-closed denied when no company scope can be resolved, so bind all
+    # fixture users and both sites to one tenant company.
+    company = Company(
+        name=f"Review Flow Co {suffix}",
+        code=f"RFC{suffix.upper()}",
+    )
+    session.add(company)
+    session.flush()
+
     admin = User(
         name="Admin ReviewFlow",
         email=f"revflow_admin_{suffix}@sitesense.io",
         role="admin",
         password_hash=default_pw,
+        company_id=company.id,
     )
     manager = User(
         name="Manager ReviewFlow",
         email=f"revflow_mgr_{suffix}@sitesense.io",
         role="manager",
         password_hash=default_pw,
+        company_id=company.id,
     )
     supervisor = User(
         name="Supervisor ReviewFlow",
         email=f"revflow_sup_{suffix}@sitesense.io",
         role="supervisor",
         password_hash=default_pw,
+        company_id=company.id,
     )
     reviewer_a = User(
         name="Reviewer Alpha",
         email=f"revflow_rev_a_{suffix}@sitesense.io",
         role="reviewer",
         password_hash=default_pw,
+        company_id=company.id,
     )
     reviewer_b = User(
         name="Reviewer Beta",
         email=f"revflow_rev_b_{suffix}@sitesense.io",
         role="reviewer",
         password_hash=default_pw,
+        company_id=company.id,
     )
     field_user = User(
         name="Field ReviewFlow",
         email=f"revflow_fld_{suffix}@sitesense.io",
         role="field",
         password_hash=default_pw,
+        company_id=company.id,
     )
 
     site_a = Site(
         name=f"Review Flow Alpha {suffix}",
         type="warehouse",
         location="Alpha Depot",
+        company_id=company.id,
     )
     site_b = Site(
         name=f"Review Flow Beta {suffix}",
         type="warehouse",
         location="Beta Depot",
+        company_id=company.id,
     )
 
     session.add_all(
@@ -216,6 +234,7 @@ def review_setup():
     session.commit()
 
     data = {
+        "company": company,
         "admin": admin,
         "manager": manager,
         "supervisor": supervisor,
@@ -316,6 +335,9 @@ def review_setup():
             synchronize_session=False
         )
         cleanup.query(User).filter(User.id.in_(user_ids)).delete(
+            synchronize_session=False
+        )
+        cleanup.query(Company).filter(Company.id == company.id).delete(
             synchronize_session=False
         )
         cleanup.commit()

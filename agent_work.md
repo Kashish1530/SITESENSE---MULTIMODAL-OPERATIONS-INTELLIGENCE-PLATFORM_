@@ -1,7 +1,7 @@
 # agent_work.md
 
 Working notes and continuation log for **SiteSense M7 — Evaluation & Observability**.
-Last updated: 2026-12-08.
+Last updated: 2026-12-15.
 
 This file is the handoff point. Read this first when resuming.
 
@@ -117,7 +117,31 @@ Frontend:
 
 ## 4. Test results
 
-Backend (last full run, before the two newest test files were added):
+### Re-run 2026-12-15 (tests only — no code or database changes)
+
+Backend (`backend`, isolated SQLite via `backend/tests/conftest.py`, `.\.venv\Scripts\python.exe -m pytest -q`):
+- **423 passed, 2 failed, 2 skipped** in 302.92s (this total now includes `test_agent_runs_api.py` and `test_m7_migration.py`).
+- Failures (pre-existing, not M7):
+  1. `tests/test_m3_1_policy_ingestion.py::test_m3_1_policy_ingest_scanned_pdf_stores_section_heading_and_search_returns_full_metadata` — `sqlite3.IntegrityError: FOREIGN KEY constraint failed` inserting the test admin `User` (`company_id` set, `site_id=None`) on `db.commit()`.
+  2. `tests/test_period_reports.py::test_period_pdf_report_rbac_windows_and_combined_sections` — report download returned 404 ("Report file ... not found on storage disk") after a 201 generate; the generated PDF was not found under the test's storage path.
+- Test side-effect artifacts created by the run (modified `genai/evaluation/extraction_benchmark_results.json`, untracked `reports/evals/router_report.{json,md}`, untracked annotated test image) were restored/removed; the working tree was left with only the pre-existing uncommitted frontend changes listed in §5.9.
+
+Frontend (`frontend`, `npm run test:run`):
+- Full run: **495 passed, 1 failed** (50/51 files) in 39.86s. The one failure was `ManagerDashboard > blocks ticket decisions for non-manager/non-admin roles without calling the API` — `TestTimeoutError` at the 5000ms default timeout.
+- Isolated re-run of `ManagerDashboard.test.tsx` + `ChatPage.test.tsx` + `AgentTraceViewer.test.tsx`: **29 passed (3 files)** in 8.22s, including the uncommitted Chat-page Agent Trace header-button tests. The full-run ManagerDashboard failure is therefore treated as a load-related flake, not a deterministic failure (see §5.10).
+
+Evaluation CLI (`python -m evals.run_all`, offline heuristics, output redirected to a temp directory so `reports/evals/` on disk was **not** overwritten; exit code 1):
+- Router: **13 passed / 0 failed → 100.0% (13/13), threshold PASS**. A08 now passes (the on-disk `reports/evals/` reports from 2026-12-08 are stale).
+- Retrieval: **now runs** (engine initialized; BM25 indexed 155 chunks) but **0 passed / 14 failed / 1 invalid**, recall@k/top-1/MRR/policy-match all `0.0`, threshold (recall@k ≥ 60) FAIL. Every evaluated case recorded `actual=[]` ("expected clause not found in top-k", e.g. expected `clause w6.1`) despite the engine returning top-5 results in its logs — a clause-id/metadata mapping mismatch to investigate, not an engine-init failure. Q15 is `invalid` (golden case missing `expected_clause_id`).
+- Vision dataset: 8 passed / 1 failed (unchanged class-name mismatch; mAP/FPS/latency still unavailable).
+
+### Fix verification 2026-12-15 (§5.3–§5.6, §5.10, §5.11 — code/config/test/report only, no database schema changes)
+
+- Backend full suite: **429 passed, 2 skipped, 0 failed** (284.52s), including 4 new tests (retrieval source-match, refusal-skip, vision canonical names, cost-unavailable).
+- Frontend full suite: **496 passed, 51/51 files** (39.65s) with `testTimeout=15000`.
+- Evaluations regenerated into `reports/evals/`: router **13/13 (100%, PASS)**, vision **9/9 (PASS)**, retrieval **0/14, 1 skipped (Q15 refusal), threshold FAIL** — honest corpus/golden mismatch (§5.5), exit code 1. Stale Dec-08 report files (`router/retrieval/vision_dataset.{json,md}`) removed; current files are `*_report.{json,md}` + `summary.json`.
+
+Backend (previous full run, before the two newest test files were added):
 - `pytest -q` → **244 passed, 3 skipped** (pre-existing `fitz` deprecation warning).
 
 Additional focused runs:
@@ -143,13 +167,16 @@ Evaluation CLI (`python -m evals.run_all`):
 
 1. **Neon schema not inspected.** The migration is guarded but the live Neon columns are still unverified. Need read-only `information_schema` access (or explicit approval to inspect) before applying anything to Neon. Do not run migrations against Neon.
 2. **Alembic chain is pre-existing broken on SQLite** at revision `b7c9e2a41d63` (`create_foreign_key` unsupported). The M7 migration was verified in isolation instead (`backend/tests/test_m7_migration.py`).
-3. **Router A08 fails offline** (`hybrid` expected, `policy` predicted). This is a real heuristic gap; the benchmark now reports it honestly. Do not edit the golden label to hide it. Optional future fix: improve the hybrid heuristic (policy + detection/evidence keywords).
-4. **Cost remains unavailable** unless `SITESENSE_MODEL_COST_PER_1K_TOKENS` is configured. The legacy estimate is still returned by `core.py` for backward compatibility but is labelled `cost_source="unavailable"` and is not persisted/displayed as measured.
-5. **Retrieval evaluation cannot run** without the retrieval engine/corpus. It is reported as unavailable, not skipped silently.
-6. **Vision class-name mismatch** between `evals/golden_sets/vision_test_set.json` and `config/classes.yaml` is unresolved (needs a product decision, not a test edit).
+3. ~~**Router A08 fails offline**~~ **Resolved 2026-12-15:** A08 passes (13/13, 100%) and `reports/evals/` was regenerated (`router_report.{json,md}`; stale Dec-08 `router.json/md` removed).
+4. ~~**Cost remains unavailable unless configured**~~ **Resolved 2026-12-15 (code/config only, no DB schema change):** `AGENT_COST_PER_1K_TOKENS` now defaults to unset (`None`) in `backend/app/config/settings.py`; `agentic/core.py::resolve_token_cost_breakdown` returns `cost_usd=None, cost_source="unavailable"` when no provider cost and no explicitly configured rate are given (previously a hardcoded $0.003/1k default silently produced an estimate). A configured rate is labelled `estimated`; chat persistence passes the fresh configured rate and no longer masks `None` as `0.0`. `backend/.env.example` documents the opt-in. To enable cost figures, set a trusted rate in the deployment env.
+5. **Retrieval harness fixed; threshold still FAILs on corpus/golden mismatch.** `evals/retrieval_eval.py` now (a) prefix-normalizes clause ids, (b) matches `expected_sources` (source_file + section_heading + page) since corpus hits carry no `clause_id`, (c) accepts `document_title` for policy matching, and (d) skips `should_refuse` cases instead of marking them invalid. Verified root cause of the remaining 0/14: **none of the 9 golden `expected_sources` PDFs exist in the indexed corpus** (155 chunks are SSR/MCF SOPs), so the engine cannot return them in top-5. Passing requires ingesting those PDFs (database data change — excluded by instruction) or a product decision to re-point the golden set at the ingested SOPs. Reported honestly in `reports/evals/retrieval_report.{json,md}` with real `actual` source identities.
+6. ~~**Vision class-name mismatch**~~ **Resolved 2026-12-15:** `evals/vision_eval.py` now compares canonical class names via the existing alias map in `evals/harness.py` (`canonical_class_name`: `pallets→pallet`, `vehicle/truck→vehicle`, `safet--fire-extinguisher→fire_extinguisher`, hyphen→underscore). Golden set and `config/classes.yaml` untouched. Vision eval now 9/9.
 7. **End-to-end viewer proof** against a real live execution (backend + auth + Neon) has not been performed; only API/service and component tests.
-8. Full backend suite should be re-run once more to include the two newest test files in the total.
+8. ~~Full backend suite should be re-run once more~~ **Done 2026-12-15:** 423 passed, 2 failed, 2 skipped (see §4). The 2 failures are new known issues (§5.10).
 9. `frontend/src/api/client.ts` was intentionally left untouched; the new API module imports `apiFetch` from it.
+10. ~~**Two backend test failures**~~ **Resolved 2026-12-15:** (a) `test_m3_1_policy_ingestion.py` now flushes the company before inserting the admin user (FK-safe under full-suite ordering); (b) `backend/app/services/report_service.py` reads `get_settings()` fresh when choosing the reports directory (both generate paths), so the write root always matches the download resolver's root even if the settings cache is reloaded. Both tests pass in isolation and in the full suite (429 passed, 0 failed).
+11. ~~**Frontend `ManagerDashboard` timeout flake**~~ **Resolved 2026-12-15:** `frontend/vite.config.ts` sets `testTimeout`/`hookTimeout` to 15000ms. Full frontend suite: 496/496 passed.
+12. **Frontend Agent Trace header-button WIP:** `frontend/src/App.tsx`, `frontend/src/components/chat/ChatPage.tsx`, `frontend/src/components/chat/AgentTracePanel.tsx`, `frontend/tests/components/ChatPage.test.tsx` — single header Agent Trace button in Intelligence Chat. Tests pass (full suite 496/496); left **uncommitted** per §1 ground rule (no Git operations) — ready for a commit decision.
 
 ---
 
@@ -171,11 +198,12 @@ npm run build
 ```
 
 Suggested next steps, in order:
-1. Re-run the full backend suite (confirm new total).
+1. ~~Re-run the full backend suite / investigate failures (§5.10) / retrieval mapping (§5.5)~~ Done 2026-12-15: backend 429 passed / 0 failed, frontend 496/496 (see §4).
 2. Obtain read-only Neon schema access; reconcile ORM ↔ Neon; finalize/apply the M7 migration only with explicit approval.
 3. Perform one real end-to-end agent run and open it in Agent Trace Viewer.
-4. Decide how to handle the vision class-name mismatch and the A08 router gap.
-5. If cost metrics are required, provide a trusted pricing configuration.
+4. Retrieval threshold: decide whether to ingest the 9 golden policy PDFs into the corpus or re-point the golden set at the ingested SSR/MCF SOPs (product decision; not a harness fix).
+5. If cost metrics are required, set `AGENT_COST_PER_1K_TOKENS` to a trusted rate in the deployment env (§5.4).
+6. Decide whether to commit the Chat-page Agent Trace header-button WIP (§5.12) and the 2026-12-15 fix batch.
 
 ---
 
@@ -196,4 +224,4 @@ Changed:
 - `frontend/src/App.tsx`
 
 Generated artifacts:
-- `reports/evals/router.json`, `router.md`, `retrieval.json`, `retrieval.md`, `vision_dataset.json`, `vision_dataset.md`, `summary.json`
+- `reports/evals/router_report.json`, `router_report.md`, `retrieval_report.json`, `retrieval_report.md`, `vision_dataset_report.json`, `vision_dataset_report.md`, `summary.json` (regenerated 2026-12-15; pre-Dec-15 `router/retrieval/vision_dataset.{json,md}` names removed)

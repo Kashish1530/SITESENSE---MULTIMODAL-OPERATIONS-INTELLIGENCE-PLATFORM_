@@ -444,6 +444,29 @@ describe('App integration', () => {
         expect(screen.getByTestId('active-page')).toHaveTextContent('Intelligence Chat')
     })
 
+    it('pushes a history entry on navigate so Back returns to the previous page instead of exiting', () => {
+        sessionStorage.setItem('sitesense_demo_session', admin.id)
+
+        render(<App />)
+
+        const pushSpy = vi.spyOn(window.history, 'pushState')
+        fireEvent.click(screen.getByRole('button', { name: 'Team' }))
+
+        expect(screen.getByTestId('active-page')).toHaveTextContent('Team')
+        expect(pushSpy).toHaveBeenCalledWith(null, '', '#/Team')
+        pushSpy.mockRestore()
+
+        // Simulate mobile/browser Back: the browser restores the previous
+        // entry's hash and fires popstate/hashchange.
+        act(() => {
+            window.history.replaceState(null, '', '#/Overview')
+            window.dispatchEvent(new PopStateEvent('popstate'))
+            window.dispatchEvent(new HashChangeEvent('hashchange'))
+        })
+
+        expect(screen.getByTestId('active-page')).toHaveTextContent('Overview')
+    })
+
     it('preserves active Intelligence Chat state when switching between tabs', () => {
         sessionStorage.setItem('sitesense_demo_session', admin.id)
 

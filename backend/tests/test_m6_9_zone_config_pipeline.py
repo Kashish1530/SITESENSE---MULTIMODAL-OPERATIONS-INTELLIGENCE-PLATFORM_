@@ -14,7 +14,7 @@ from app.db.session import SessionLocal
 from app.models.computer_vision import Detection, ZoneConfig
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Finding
-from app.models.users_sites import Site, User
+from app.models.users_sites import Company, Site, User
 from app.services.detection_service import DetectionService
 from app.services.storage_service import storage_service
 from app.services.video_service import VideoService
@@ -34,22 +34,30 @@ def _seed_site_users_and_media(camera_id: str):
     try:
         suffix = uuid.uuid4().hex[:6]
         pw = hash_password("SiteSense@2026")
+        company = Company(name=f"Zone Co {suffix}", code=f"ZN{suffix.upper()}", is_active=True)
+        session.add(company)
+        session.flush()
         admin = User(
             name="Zone Admin",
             email=f"zadmin_{suffix}@sitesense.io",
             role="admin",
             password_hash=pw,
+            company_id=company.id,
+            company_name=company.name,
         )
         reviewer = User(
             name="Zone Reviewer",
             email=f"zrev_{suffix}@sitesense.io",
             role="reviewer",
             password_hash=pw,
+            company_id=company.id,
+            company_name=company.name,
         )
         site = Site(
             name=f"Zone Pipeline Plant {suffix}",
             type="warehouse",
             location="Dock Sector",
+            company_id=company.id,
             active=True,
         )
         session.add_all([admin, reviewer, site])

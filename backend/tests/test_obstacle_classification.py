@@ -24,7 +24,7 @@ from app.core.security import hash_password
 from app.db.session import SessionLocal
 from app.models.computer_vision import ObstacleClassification
 from app.models.inspections_media import Inspection
-from app.models.users_sites import Site, User
+from app.models.users_sites import Company, Site, User
 from app.services.classification_service import ClassificationService
 from app.services.detection_service import DetectionService
 from app.services.storage_service import storage_service
@@ -79,16 +79,21 @@ def test_parallel_detection_and_classification_saves_json_and_db_table(client: T
     """Verify detect_media stores BOTH detection & classification JSONs and persists to separate DB tables."""
     db: Session = SessionLocal()
     default_pw = hash_password("SiteSense@2026")
+    _suffix = uuid.uuid4().hex[:6]
+    company = Company(name=f"Classification Co {_suffix}", code=f"CLS{_suffix.upper()}")
+    db.add(company)
+    db.flush()
     manager = User(
         name="Classification Manager",
-        email=f"cls_mgr_{uuid.uuid4().hex[:6]}@sitesense.io",
+        email=f"cls_mgr_{_suffix}@sitesense.io",
         role="manager",
         password_hash=default_pw,
+        company_id=company.id,
     )
     db.add(manager)
     db.flush()
 
-    site = Site(name="Classification Test Site", type="warehouse", location="Bay 4", active=True)
+    site = Site(name=f"Classification Test Site {_suffix}", type="warehouse", location="Bay 4", active=True, company_id=company.id)
     db.add(site)
     db.flush()
 

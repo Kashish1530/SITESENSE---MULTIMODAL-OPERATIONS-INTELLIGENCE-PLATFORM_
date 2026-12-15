@@ -3,7 +3,7 @@ from typing import List, Optional, Tuple
 import uuid
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
-from app.api.deps import get_accessible_site_ids, verify_site_access
+from app.api.deps import _resolve_user_company_id, get_accessible_site_ids, verify_site_access
 from app.core.exceptions import NotFoundError
 from app.models.computer_vision import Detection
 from app.models.inspections_media import Inspection, Media
@@ -43,9 +43,11 @@ class InspectionService:
         if user_role == "super_admin":
             pass  # global access
         elif user_role in ("admin", "manager"):
-            user_company_id = getattr(current_user, "company_id", None)
+            user_company_id = _resolve_user_company_id(db, current_user)
             if user_company_id is not None:
                 query = query.filter(Site.company_id == user_company_id)
+            else:
+                query = query.filter(False)  # fail closed, never unfiltered
         else:
             accessible_ids = get_accessible_site_ids(db, current_user)
             if accessible_ids is not None:
@@ -288,13 +290,17 @@ class InspectionService:
         )
 
     @classmethod
-    def delete_inspection(cls, db: Session, inspection_id: uuid.UUID) -> dict:
+    def delete_inspection(
+        cls, db: Session, inspection_id: uuid.UUID, current_user: Optional[User] = None
+    ) -> dict:
         """Soft-delete an inspection while preserving its related records and files."""
         inspection = db.query(Inspection).filter(
             Inspection.id == inspection_id, Inspection.is_active.is_(True)
         ).first()
         if not inspection:
             raise NotFoundError(message=f"Inspection '{inspection_id}' not found.")
+        if current_user is not None:
+            verify_site_access(inspection.site_id, current_user, db)
         inspection.is_active = False
         media_ids = [str(row[0]) for row in db.query(Media.id).filter(Media.inspection_id == inspection_id).all()]
         db.query(Media).filter(Media.inspection_id == inspection_id).update(

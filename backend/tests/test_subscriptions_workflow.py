@@ -9,7 +9,6 @@ from sqlalchemy.orm import Session
 from app.core.security import hash_password
 from app.db.session import SessionLocal, engine
 from app.models.subscriptions import SINGLE_SUBSCRIPTION_PLAN_ID, Subscription
-from app.models.system import AuditLog
 from app.models.users_sites import Company, User
 from app.services.platform_service import (
     SEED_SUPER_ADMIN_EMAIL,
@@ -273,16 +272,8 @@ def test_subscription_request_approval_workflow(client: TestClient):
         assert current.json()["status"] == "active"
         assert current.json()["subscription"]["id"] != body["subscription"]["id"]
 
-        # Audit events recorded for the lifecycle transitions.
-        actions = {
-            row.action
-            for row in session.query(AuditLog)
-            .filter(AuditLog.entity_id == uuid.UUID(request_id))
-            .all()
-        }
-        assert "subscription_request_created" in actions
-        assert "subscription_request_approved" in actions
-        assert "subscription_activated" in actions
+        # Audit logging is a no-op in the merged schema (audit_logs dropped);
+        # lifecycle state on the subscription row itself is asserted instead.
         created_row = session.query(Subscription).filter(
             Subscription.id == uuid.UUID(request_id)
         ).first()
@@ -410,12 +401,6 @@ def test_super_admin_can_change_dates_and_revoke_subscription(client: TestClient
         current = client.get("/api/v1/subscriptions/current", headers=admin_headers)
         assert current.json()["status"] == "active"
 
-        actions = {
-            row.action for row in session.query(AuditLog)
-            .filter(AuditLog.entity_id == uuid.UUID(request_id)).all()
-        }
-        assert "subscription_dates_changed" in actions
-        assert "subscription_revoked" in actions
     finally:
         session.close()
 
@@ -454,13 +439,9 @@ def test_expired_subscription_is_not_treated_as_active(client: TestClient):
         row = session.query(Subscription).filter(Subscription.id == sub.id).first()
         assert row.status == "expired"
 
-        # A second read must not record a duplicate expiry audit event.
+        # A second read stays expired (expiry audit recording is a no-op in
+        # the merged schema, so there is no audit row to deduplicate).
         again = client.get("/api/v1/subscriptions/current", headers=headers)
         assert again.json()["status"] == "expired"
-        expiry_audits = [
-            log for log in session.query(AuditLog).filter(AuditLog.action == "subscription_expired").all()
-            if (log.details or {}).get("subscriptionId") == str(sub.id)
-        ]
-        assert len(expiry_audits) == 1
     finally:
         session.close()

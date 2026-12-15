@@ -22,6 +22,7 @@ import type { DemoUser } from '../../data/users'
 import ViolationSnapshotsGallery, {
     mapViolationSnapshots,
 } from './ViolationSnapshotsGallery'
+import AgentTracePanel from './AgentTracePanel'
 
 type FieldAgentChatWidgetProps = {
     currentUser: DemoUser
@@ -210,7 +211,41 @@ export default function FieldAgentChatWidget({
                             uploadedMeta,
                             {
                                 onEvent: evt => {
-                                    if (evt.type === 'token') {
+                                    if (evt.type === 'route') {
+                                        setMessages(prev =>
+                                            prev.map(m =>
+                                                m.id === assistantId ? { ...m, route: evt.route } : m,
+                                            ),
+                                        )
+                                    } else if (evt.type === 'tool') {
+                                        const stepNo = evt.step || 1
+                                        setMessages(prev =>
+                                            prev.map(m => {
+                                                if (m.id !== assistantId) return m
+                                                const prevSteps = m.liveToolSteps || []
+                                                const idx = prevSteps.findIndex(
+                                                    s => s.step === stepNo && s.tool === evt.tool,
+                                                )
+                                                const updatedStep = {
+                                                    step: stepNo,
+                                                    tool: evt.tool,
+                                                    phase: evt.phase,
+                                                    label:
+                                                        evt.label ||
+                                                        (evt.phase === 'complete'
+                                                            ? `Completed ${evt.tool}`
+                                                            : `Running ${evt.tool}...`),
+                                                    status: evt.status,
+                                                    latencyMs: evt.latency_ms,
+                                                }
+                                                const nextSteps =
+                                                    idx >= 0
+                                                        ? prevSteps.map((s, i) => (i === idx ? updatedStep : s))
+                                                        : [...prevSteps, updatedStep]
+                                                return { ...m, liveToolSteps: nextSteps }
+                                            }),
+                                        )
+                                    } else if (evt.type === 'token') {
                                         setMessages(prev =>
                                             prev.map(m =>
                                                 m.id === assistantId
@@ -261,6 +296,15 @@ export default function FieldAgentChatWidget({
                                           content: result.assistant_message.content,
                                           citations: mappedCitations,
                                           violationSnapshots,
+                                          auditRunId: result.audit_run_id,
+                                          route: result.route,
+                                          totalTokens: result.total_tokens,
+                                          estimatedCostUsd: result.estimated_cost_usd,
+                                          latencyMs: result.latency_ms,
+                                          toolsCalled: result.tools_called,
+                                          traceId: result.trace_id,
+                                          traceSpans: result.trace_spans,
+                                          isStreamingMessage: false,
                                       }
                                     : m,
                             ),
@@ -299,14 +343,14 @@ export default function FieldAgentChatWidget({
                     type="button"
                     onClick={() => setIsOpen(true)}
                     aria-label="Open Field AI Agent Chatbot"
-                    className="fixed bottom-6 right-6 z-40 flex items-center gap-2.5 rounded-full bg-gradient-to-r from-[#0b3b2e] via-emerald-700 to-teal-600 px-5 py-3.5 text-sm font-semibold text-white shadow-xl shadow-emerald-950/30 ring-2 ring-emerald-400/40 transition hover:scale-[1.03] hover:shadow-2xl active:scale-95"
+                    className="fixed bottom-6 right-6 z-40 flex items-center gap-2.5 rounded-full bg-gradient-to-r from-[#0b3b2e] via-emerald-700 to-teal-600 px-5 py-3.5 text-sm font-semibold text-white shadow-xl shadow-emerald-950/30 ring-2 ring-emerald-400/40 transition hover:scale-[1.03] hover:shadow-2xl active:scale-95 max-sm:h-14 max-sm:w-14 max-sm:justify-center max-sm:p-0"
                 >
-                    <span className="relative flex h-2.5 w-2.5">
+                    <span className="relative flex h-2.5 w-2.5 shrink-0">
                         <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-300 opacity-75" />
                         <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-emerald-300" />
                     </span>
-                    <Bot size={19} />
-                    <span>Ask SiteSense AI Agent</span>
+                    <Bot size={19} className="shrink-0" />
+                    <span className="max-sm:hidden">Ask SiteSense AI Agent</span>
                 </button>
             )}
 
@@ -419,6 +463,13 @@ export default function FieldAgentChatWidget({
                                             )}
                                         </div>
                                     )}
+
+                                    {msg.role === 'assistant' &&
+                                        !msg.isStreamingMessage &&
+                                        Boolean(msg.content) &&
+                                        (msg.auditRunId || (msg.toolsCalled && msg.toolsCalled.length > 0)) && (
+                                            <AgentTracePanel message={msg} />
+                                        )}
 
                                     {msg.violationSnapshots && msg.violationSnapshots.length > 0 && (
                                         <ViolationSnapshotsGallery

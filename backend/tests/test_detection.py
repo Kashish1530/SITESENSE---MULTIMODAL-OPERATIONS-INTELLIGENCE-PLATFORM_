@@ -11,7 +11,7 @@ from app.db.session import SessionLocal
 from app.models.computer_vision import Detection, ZoneConfig
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Finding, Rule
-from app.models.users_sites import Site, User
+from app.models.users_sites import Company, Site, User
 from app.services.detection_service import DetectionService, MODEL_CLASSES, point_in_polygon
 
 settings = get_settings()
@@ -67,20 +67,27 @@ def test_api_media_detect_and_annotated_endpoints(client: TestClient):
     session: Session = SessionLocal()
     default_pw = hash_password("SiteSense@2026")
 
+    suffix = uuid.uuid4().hex[:6]
+    company = Company(name=f"Detection Co {suffix}", code=f"DET{suffix.upper()}")
+    session.add(company)
+    session.flush()
+
     manager = User(
         name="Detection Manager",
-        email=f"det_mgr_{uuid.uuid4().hex[:6]}@sitesense.io",
+        email=f"det_mgr_{suffix}@sitesense.io",
         role="manager",
         password_hash=default_pw,
+        company_id=company.id,
     )
     session.add(manager)
     session.flush()
 
     site = Site(
-        name="Detection Test Site",
+        name=f"Detection Test Site {suffix}",
         type="manufacturing",
         location="Sector 9",
         active=True,
+        company_id=company.id,
     )
     session.add(site)
     session.flush()

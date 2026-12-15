@@ -16,7 +16,7 @@ from pathlib import Path
 import re
 import sys
 import time
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 BACKEND_DIR = ROOT_DIR / "backend"
@@ -840,3 +840,219 @@ def format_metrics_table(report: Dict[str, Any]) -> str:
     lines.append(f"Total runtime: {report.get('total_elapsed_seconds', 0):.2f}s")
     lines.append("=" * 106)
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Labelled-case report primitives.
+#
+# Restored after the merge: ``evals.router_eval``, ``evals.retrieval_eval``,
+# ``evals.vision_eval``, ``evals.run_all`` and ``agentic.eval_router`` all
+# import these names from this module, but they were lost when this file was
+# overwritten. Kept additive so the existing vision/retrieval/agent helpers
+# above are untouched.
+# ---------------------------------------------------------------------------
+
+from dataclasses import dataclass, field as _dataclass_field  # noqa: E402
+
+PASSED = "passed"
+FAILED = "failed"
+INVALID = "invalid"
+SKIPPED = "skipped"
+
+
+class EvalDataError(Exception):
+    """Raised when an evaluation dataset cannot be loaded."""
+
+
+@dataclass
+class CaseOutcome:
+    case_id: str
+    status: str
+    expected: Any = None
+    actual: Any = None
+    reason: Optional[str] = None
+    detail: Dict[str, Any] = _dataclass_field(default_factory=dict)
+
+
+@dataclass
+class EvalReport:
+    name: str = "eval"
+    threshold: Optional[float] = None
+    threshold_metric: str = "accuracy"
+    outcomes: List[CaseOutcome] = _dataclass_field(default_factory=list)
+    metrics: Dict[str, Any] = _dataclass_field(default_factory=dict)
+    notes: List[str] = _dataclass_field(default_factory=list)
+    duration_seconds: float = 0.0
+    generated_at: str = _dataclass_field(
+        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+    )
+
+    def _count(self, status: str) -> int:
+        return sum(1 for outcome in self.outcomes if outcome.status == status)
+
+    @property
+    def total(self) -> int:
+        return len(self.outcomes)
+
+    @property
+    def passed(self) -> int:
+        return self._count(PASSED)
+
+    @property
+    def failed(self) -> int:
+        return self._count(FAILED)
+
+    @property
+    def skipped(self) -> int:
+        return self._count(SKIPPED)
+
+    @property
+    def invalid(self) -> int:
+        return self._count(INVALID)
+
+    @property
+    def evaluated(self) -> int:
+        return self.passed + self.failed
+
+    @property
+    def accuracy_denominator(self) -> int:
+        return self.evaluated
+
+    @property
+    def accuracy(self) -> Optional[float]:
+        if self.evaluated == 0:
+            return None
+        return self.passed / self.evaluated
+
+    @property
+    def threshold_passed(self) -> Optional[bool]:
+        if self.threshold is None:
+            return None
+        if self.accuracy is None:
+            return False
+        return self.accuracy * 100.0 >= float(self.threshold)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "name": self.name,
+            "generated_at": self.generated_at,
+            "duration_seconds": self.duration_seconds,
+            "threshold": self.threshold,
+            "threshold_metric": self.threshold_metric,
+            "threshold_passed": self.threshold_passed,
+            "accuracy": self.accuracy,
+            "accuracy_denominator": self.accuracy_denominator,
+            "passed": self.passed,
+            "failed": self.failed,
+            "skipped": self.skipped,
+            "invalid": self.invalid,
+            "evaluated": self.evaluated,
+            "total": self.total,
+            "metrics": self.metrics,
+            "notes": list(self.notes),
+            "outcomes": [
+                {
+                    "case_id": outcome.case_id,
+                    "status": outcome.status,
+                    "expected": outcome.expected,
+                    "actual": outcome.actual,
+                    "reason": outcome.reason,
+                    "detail": outcome.detail,
+                }
+                for outcome in self.outcomes
+            ],
+        }
+
+    def to_markdown(self) -> str:
+        lines = [
+            f"# Evaluation report: {self.name}",
+            "",
+            f"- Generated: {self.generated_at}",
+            f"- Passed: {self.passed} | Failed: {self.failed} | "
+            f"Skipped: {self.skipped} | Invalid: {self.invalid} | Total: {self.total}",
+            f"- Accuracy: {self.accuracy} (denominator: {self.accuracy_denominator})",
+            f"- Threshold ({self.threshold_metric}): {self.threshold} -> {self.threshold_passed}",
+            f"- Duration: {self.duration_seconds:.2f}s",
+            "",
+        ]
+        if self.metrics:
+            lines.append("## Metrics")
+            lines.extend(f"- {key}: {value}" for key, value in self.metrics.items())
+            lines.append("")
+        if self.notes:
+            lines.append("## Notes")
+            lines.extend(f"- {note}" for note in self.notes)
+            lines.append("")
+        lines.append("## Cases")
+        for outcome in self.outcomes:
+            line = f"- {outcome.case_id}: {outcome.status}"
+            if outcome.reason:
+                line += f" ({outcome.reason})"
+            lines.append(line)
+        return "\n".join(lines) + "\n"
+
+
+class Timer:
+    """Context manager that records elapsed time on an ``EvalReport``."""
+
+    def __init__(self, report: EvalReport) -> None:
+        self.report = report
+        self._start: Optional[float] = None
+
+    def __enter__(self) -> EvalReport:
+        self._start = time.perf_counter()
+        return self.report
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        if self._start is not None:
+            self.report.duration_seconds = round(time.perf_counter() - self._start, 6)
+        return False
+
+
+def validate_case(raw: Any, *, required: Sequence[str], index: int, seen_ids: set):
+    """Validate one labelled case.
+
+    Returns ``(case, None, case_id)`` for a usable case or
+    ``(None, reason, case_id)`` when the case is invalid (not an object,
+    missing a required field, or a duplicate id).
+    """
+    if not isinstance(raw, dict):
+        return None, f"case is not an object (got {type(raw).__name__})", f"case-{index}"
+    case_id = str(raw.get("id") or raw.get("case_id") or f"case-{index}")
+    if case_id in seen_ids:
+        return None, f"duplicate case id '{case_id}'", case_id
+    seen_ids.add(case_id)
+    for field_name in required:
+        value = raw.get(field_name)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None, f"missing required field: {field_name}", case_id
+    return raw, None, case_id
+
+
+def load_cases(path: Any) -> List[Any]:
+    """Load a labelled evaluation dataset (a JSON list) from ``path``."""
+    file_path = Path(path)
+    if not file_path.exists():
+        raise EvalDataError(f"eval dataset not found: {file_path}")
+    try:
+        data = json.loads(file_path.read_text(encoding="utf-8"))
+    except Exception as err:  # noqa: BLE001 - surfaced as EvalDataError
+        raise EvalDataError(f"eval dataset could not be parsed: {err}") from err
+    if not isinstance(data, list):
+        raise EvalDataError(
+            f"eval dataset must be a JSON list of cases, got {type(data).__name__}"
+        )
+    return data
+
+
+def write_report(report: EvalReport, out_dir: Any) -> Dict[str, str]:
+    """Write JSON and Markdown reports for ``report`` under ``out_dir``."""
+    directory = Path(out_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    json_path = directory / f"{report.name}_report.json"
+    markdown_path = directory / f"{report.name}_report.md"
+    json_path.write_text(
+        json.dumps(report.to_dict(), indent=2, default=str), encoding="utf-8"
+    )
+    markdown_path.write_text(report.to_markdown(), encoding="utf-8")
+    return {"json": str(json_path), "markdown": str(markdown_path)}

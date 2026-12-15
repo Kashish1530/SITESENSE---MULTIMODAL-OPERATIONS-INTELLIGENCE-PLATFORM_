@@ -18,7 +18,7 @@ from app.models.agent_review import Ticket
 from app.models.computer_vision import Detection
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Extraction, Finding, Rule
-from app.models.users_sites import Site, User
+from app.models.users_sites import Company, Site, User
 
 
 def test_management_dashboard_matches_direct_database_queries_with_filters(client: TestClient):
@@ -30,20 +30,24 @@ def test_management_dashboard_matches_direct_database_queries_with_filters(clien
         oct_dt = datetime(2025, 10, 12, 10, 0, 0)
         sep_dt = datetime(2025, 9, 15, 9, 0, 0)
 
+        _suffix = uuid.uuid4().hex[:6]
+        company = Company(id=uuid.uuid4(), name=f"Dashboard Co {_suffix}", code=f"DASH{_suffix.upper()}")
         mgr = User(
-            email=f"dash_mgr_{uuid.uuid4().hex[:6]}@sitesense.io",
+            email=f"dash_mgr_{_suffix}@sitesense.io",
             hashed_password=hash_password("SiteSense@2026"),
             full_name="Dashboard Manager",
             role="manager",
+            company_id=company.id,
         )
         fld = User(
-            email=f"dash_fld_{uuid.uuid4().hex[:6]}@sitesense.io",
+            email=f"dash_fld_{_suffix}@sitesense.io",
             hashed_password=hash_password("SiteSense@2026"),
             full_name="Dashboard Field",
             role="field",
+            company_id=company.id,
         )
-        s_north = Site(name="Risky North Plant", type="manufacturing", location="North Wing")
-        s_south = Site(name="Steady South Depot", type="warehouse", location="South Wing")
+        s_north = Site(name="Risky North Plant", type="manufacturing", location="North Wing", company_id=company.id)
+        s_south = Site(name="Steady South Depot", type="warehouse", location="South Wing", company_id=company.id)
 
         r_ppe = Rule(
             name="Helmet Mandatory",
@@ -61,6 +65,8 @@ def test_management_dashboard_matches_direct_database_queries_with_filters(clien
             policy_ref="WHP-004",
             severity="critical",
         )
+        db.add(company)
+        db.flush()
         db.add_all([mgr, fld, s_north, s_south, r_ppe, r_exit])
         db.flush()
 

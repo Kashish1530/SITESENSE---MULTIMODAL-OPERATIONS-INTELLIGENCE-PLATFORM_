@@ -7,7 +7,7 @@ from app.db.session import SessionLocal
 from app.models.computer_vision import Detection
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Finding, Rule
-from app.models.users_sites import Site, User
+from app.models.users_sites import Company, Site, User
 
 
 @pytest.fixture(scope="module")
@@ -16,24 +16,31 @@ def api_test_setup():
     session: Session = SessionLocal()
     default_pw = hash_password("SiteSense@2026")
 
+    # Merged scoping is company-based: seed one company and bind users/site.
+    company = session.query(Company).filter(Company.code == "APITEST").first()
+    if not company:
+        company = Company(name="API Test Corp", code="APITEST")
+        session.add(company)
+        session.flush()
+
     # 1. Users
     admin = session.query(User).filter(User.email == "api_admin@sitesense.io").first()
     manager = session.query(User).filter(User.email == "api_manager@sitesense.io").first()
     field_user = session.query(User).filter(User.email == "api_field@sitesense.io").first()
 
     if not admin:
-        admin = User(name="API Admin", email="api_admin@sitesense.io", role="admin", password_hash=default_pw)
+        admin = User(name="API Admin", email="api_admin@sitesense.io", role="admin", password_hash=default_pw, company_id=company.id)
         session.add(admin)
     if not manager:
-        manager = User(name="API Manager", email="api_manager@sitesense.io", role="manager", password_hash=default_pw)
+        manager = User(name="API Manager", email="api_manager@sitesense.io", role="manager", password_hash=default_pw, company_id=company.id)
         session.add(manager)
     if not field_user:
-        field_user = User(name="API Field", email="api_field@sitesense.io", role="field", password_hash=default_pw)
+        field_user = User(name="API Field", email="api_field@sitesense.io", role="field", password_hash=default_pw, company_id=company.id)
         session.add(field_user)
     session.flush()
 
     # 2. Site
-    site = Site(name="API Test Depot", type="warehouse", location="Depot 42, North Wing")
+    site = Site(name="API Test Depot", type="warehouse", location="Depot 42, North Wing", company_id=company.id)
     session.add(site)
     session.flush()
 
@@ -303,12 +310,16 @@ def test_policy_deletion_and_rbac(client: TestClient, api_test_setup):
     from app.models.knowledge_compliance import Policy, PolicyChunk
 
     session: Session = SessionLocal()
+    # Policy access requires both-side non-NULL company match: bind the
+    # policy to the fixture company (same company as the API Admin).
+    company = session.query(Company).filter(Company.code == "APITEST").first()
     policy = Policy(
         title="Temporary Delete Test Standard",
         version="0.9",
         source_file="temp_policy_test.pdf",
         status="active",
-        site_id=uuid.UUID(api_test_setup["site_id"]),
+        company_id=company.id if company else None,
+        admin_name="API Admin",
     )
     session.add(policy)
     session.flush()
@@ -360,11 +371,11 @@ def test_policy_batch_upload(client: TestClient, api_test_setup, monkeypatch):
 
     seen_calls = []
 
-    def _mock_ingest(db, site_id, current_user, upload, title, version="1.0", effective_date=None, description=None):
+    def _mock_ingest(db, company_id, current_user, upload, title, version="1.0", effective_date=None, description=None):
         seen_calls.append({"filename": upload.filename, "title": title})
         return {
             "policy_id": str(uuid.uuid4()),
-            "site_id": str(site_id),
+            "company_id": str(company_id),
             "title": title,
             "filename": upload.filename,
             "pages_extracted": 3,
@@ -379,7 +390,6 @@ def test_policy_batch_upload(client: TestClient, api_test_setup, monkeypatch):
     res = client.post(
         "/api/v1/policies/upload",
         data={
-            "site_id": site_id,
             "titles_json": json.dumps(["Custom Helmet Standard", "Fire Egress SOP"]),
             "version": "2.0",
         },

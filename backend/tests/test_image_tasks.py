@@ -119,16 +119,16 @@ def test_process_image_batch_partial_success(worker_job, monkeypatch):
     )
     persisted = load_job(job_id)
 
-    assert payload["stage"] == "completed"
+    assert payload["stage"] == "completed_with_errors"
     assert payload["processed_count"] == 1
     assert payload["failed_count"] == 1
     assert payload["items"][0]["media_id"] == str(successful_id)
     assert payload["errors"][0]["media_id"] == str(failed_id)
     assert persisted["status"] == "completed"
-    assert persisted["current_stage"] == "completed"
+    assert persisted["current_stage"] == "completed_with_errors"
     assert persisted["completed_at"] is not None
     assert persisted["result_payload"] == payload
-    assert persisted["error_message"] is None
+    assert "one media item failed" in persisted["error_message"]
 
 
 def test_process_image_batch_empty_batch_completes(worker_job, monkeypatch):
@@ -149,6 +149,7 @@ def test_process_image_batch_empty_batch_completes(worker_job, monkeypatch):
         "failed_count": 0,
         "total_detections": 0,
         "total_ocr_reports": 0,
+        "total_doc_chunks": 0,
         "items": [],
         "errors": [],
     }

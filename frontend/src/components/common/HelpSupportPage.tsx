@@ -1,5 +1,7 @@
 import { BookOpen, Bot, LifeBuoy, Mail, Phone, ShieldCheck } from 'lucide-react'
 import type { DemoUser } from '../../data/users'
+import { useUiState } from '../../contexts/UiStateContext'
+import ScreenState from './ScreenState'
 
 type Props = {
     currentUser: DemoUser
@@ -7,6 +9,42 @@ type Props = {
 }
 
 export default function HelpSupportPage({ currentUser, onNavigate }: Props) {
+    const { mode: uiStateMode, resetMode } = useUiState()
+
+    if (uiStateMode !== 'normal') {
+        return (
+            <div className="space-y-6">
+                <ScreenState
+                    kind={uiStateMode}
+                    title={
+                        uiStateMode === 'loading'
+                            ? 'Loading help resources...'
+                            : uiStateMode === 'empty'
+                              ? 'No help resources available yet'
+                              : uiStateMode === 'no_results'
+                                ? 'No help resources match your search'
+                                : uiStateMode === 'service_unavailable'
+                                  ? 'Help service unavailable'
+                                  : 'Help permission denied'
+                    }
+                    description={
+                        uiStateMode === 'loading'
+                            ? 'Loading support channels and safety guidance.'
+                            : uiStateMode === 'empty'
+                              ? 'Support resources will appear here once configured.'
+                              : uiStateMode === 'no_results'
+                                ? 'No help resources matched the active search.'
+                                : uiStateMode === 'service_unavailable'
+                                  ? 'Unable to reach the help service. Please retry.'
+                                  : 'Your role does not have permission to access help resources.'
+                    }
+                    actionLabel="Return to live view"
+                    onAction={() => resetMode()}
+                />
+            </div>
+        )
+    }
+
     return (
         <div className="space-y-6">
             <div className="grid grid-cols-1 gap-5 md:grid-cols-3">

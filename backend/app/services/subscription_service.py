@@ -13,9 +13,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import BadRequestError, ConflictError, ForbiddenError, NotFoundError
-from app.core.logging import get_logger
-
-logger = get_logger("app.subscriptions")
 from app.models.subscriptions import (
     APPROVED_STATUSES,
     SINGLE_SUBSCRIPTION_DESCRIPTION,
@@ -180,19 +177,9 @@ def _record_audit(
     subscription_id: Optional[uuid.UUID],
     details: Dict[str, Any],
 ) -> None:
-    merged: Dict[str, Any] = {
-        "category": "subscriptions",
-        "companyId": str(company.id) if company else None,
-        "companyName": company.name if company else None,
-    }
-    merged.update(details)
-    logger.info(
-        "Subscription event action=%s subscription_id=%s actor=%s details=%s",
-        action,
-        subscription_id,
-        getattr(actor, "id", None),
-        merged,
-    )
+    # Audit logging removed with the audit_logs table (harsh schema rework);
+    # kept as a no-op, mirroring PlatformService._record_audit.
+    return None
 
 
 def _rows_for_company(db: Session, company_id: uuid.UUID) -> List[Subscription]:

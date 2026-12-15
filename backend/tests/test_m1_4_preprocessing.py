@@ -10,7 +10,7 @@ from PIL import Image, ImageDraw
 
 from app.config.settings import get_settings
 from app.db.session import SessionLocal
-from app.models import Inspection, Media, Site, User
+from app.models import Company, Inspection, Media, Site, User
 from app.services.document_ingestion_service import DocumentIngestionService
 from app.services.policy_ingestion_service import PolicyIngestionService
 from app.services.preprocessing_service import PreprocessingService
@@ -120,7 +120,7 @@ def test_m1_4_rotated_scan_and_skew_correction_and_ocr_module_sharing(tmp_path):
     def mock_ocr_runner(arr: np.ndarray) -> dict:
         # Score upright much higher than upside-down by comparing top-half vs bottom-half or template match
         diff_upright = float(np.mean(np.abs(arr.astype(np.float32) - cv2.resize(upright, (arr.shape[1], arr.shape[0])).astype(np.float32))))
-        if diff_upright < 25.0:
+        if diff_upright < 10.0:
             return {"text": "SAFETY INSPECTION REPORT 2026", "confidences": [0.96]}
         return {"text": "?", "confidences": [0.21]}
 
@@ -233,9 +233,18 @@ def test_m1_4_scanned_pdf_converted_to_oriented_images_and_ingested(tmp_path, mo
     assert "HARD HAT REQUIRED IN ZONE 4" in extracted_doc_pages[0]["text"]
 
     with SessionLocal() as db:
+        company = db.query(Company).first()
+        if not company:
+            company = Company(
+                id=uuid.uuid4(),
+                name="M14 Scan Corp",
+                code="M14SCAN",
+            )
+            db.add(company)
+            db.flush()
         site = db.query(Site).first()
         if not site:
-            site = Site(id=uuid.uuid4(), name="M14 Scan Site", type="warehouse", location="Plant B", active=True)
+            site = Site(id=uuid.uuid4(), name="M14 Scan Site", type="warehouse", location="Plant B", active=True, company_id=company.id)
             db.add(site)
             db.flush()
         admin = db.query(User).filter(User.role == "admin").first()
@@ -246,6 +255,7 @@ def test_m1_4_scanned_pdf_converted_to_oriented_images_and_ingested(tmp_path, mo
                 email="m14-admin@example.com",
                 password_hash="x",
                 role="admin",
+                company_id=company.id,
             )
             db.add(admin)
             db.flush()
@@ -253,7 +263,7 @@ def test_m1_4_scanned_pdf_converted_to_oriented_images_and_ingested(tmp_path, mo
 
         policy_res = PolicyIngestionService.ingest(
             db=db,
-            site_id=site.id,
+            company_id=company.id,
             current_user=admin,
             upload=_FakeUpload(pdf_path),
             title="Scanned Policy PDF",

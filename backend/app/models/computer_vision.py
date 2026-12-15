@@ -42,6 +42,9 @@ class Detection(Base):
         nullable=False,
         doc="Primary UUID identifier (detection_id)",
     )
+    bbox: Mapped[Optional[list]] = mapped_column(
+        "bbox", JSONVariant, nullable=True, doc="Bounding box [x1, y1, x2, y2]"
+    )
     class_name: Mapped[str] = mapped_column(
         String(100),
         nullable=False,

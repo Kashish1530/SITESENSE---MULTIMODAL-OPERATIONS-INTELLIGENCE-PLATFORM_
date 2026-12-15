@@ -71,6 +71,8 @@ def test_policy_only_visible_to_uploading_admin_of_company(client: TestClient):
         session.add_all([admin_a, admin_b, manager, reviewer, field_user])
         session.flush()
 
+        # Policies are company scoped (no per-site membership in the merged
+        # schema); visibility is enforced by uploader admin + company.
         policy_a = Policy(
             company_id=company.id,
             admin_name=admin_a.full_name,

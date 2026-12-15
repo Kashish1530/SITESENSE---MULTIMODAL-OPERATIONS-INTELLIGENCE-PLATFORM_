@@ -1,9 +1,9 @@
 from contextvars import ContextVar, Token
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
-from app.api.deps import get_accessible_site_ids, verify_site_access
+from app.api.deps import _resolve_user_company_id, get_accessible_site_ids, verify_site_access
 from app.core.exceptions import ForbiddenError, NotFoundError
 from app.models.base import ist_now
 from app.models.inspections_media import Inspection, Job
@@ -211,7 +211,7 @@ class JobService:
         if current_user is None:
             return
         if inspection_id is None:
-            if not cls._is_privileged(current_user):
+            if (current_user.role or "").lower() != "super_admin":
                 raise ForbiddenError(
                     message="Access denied: you do not have permission to access unassigned jobs."
                 )
@@ -239,17 +239,15 @@ class JobService:
                 return
             if cls._is_privileged(current_user):
                 owner = db.query(User).filter(User.id == job.user_id).first()
-                if (
-                    owner is None
-                    or current_user.company_id is None
-                    or owner.company_id is None
-                    or owner.company_id == current_user.company_id
-                ):
+                caller_company = _resolve_user_company_id(db, current_user)
+                owner_company = _resolve_user_company_id(db, owner) if owner is not None else None
+                if caller_company is not None and owner_company is not None and owner_company == caller_company:
                     return
             raise ForbiddenError(
                 message="Access denied: you do not have permission to access another user's job."
             )
-        if not cls._is_privileged(current_user):
+        # Unassigned job (no inspection/site/user): owner impossible, super_admin only.
+        if (current_user.role or "").lower() != "super_admin":
             raise ForbiddenError(
                 message="Access denied: you do not have permission to access unassigned jobs."
             )
@@ -288,24 +286,38 @@ class JobService:
             verify_site_access(site_id, current_user, db)
 
         query = db.query(Job)
-        if current_user is not None and not cls._is_privileged(current_user):
-            site_ids = get_accessible_site_ids(db, current_user)
-            if site_ids is not None:
-                user_owned_unscoped = (
-                    Job.inspection_id.is_(None)
-                    & Job.site_id.is_(None)
-                    & (Job.user_id == current_user.id)
-                )
-                if site_ids:
-                    query = query.outerjoin(Inspection, Job.inspection_id == Inspection.id).filter(
-                        or_(
-                            Inspection.site_id.in_(site_ids),
-                            Job.site_id.in_(site_ids),
-                            user_owned_unscoped,
-                        )
+        if current_user is not None and (current_user.role or "").lower() != "super_admin":
+            role = (current_user.role or "").lower()
+            site_ids = get_accessible_site_ids(db, current_user) or []
+            caller_company = None
+            if role in ("admin", "manager", "supervisor"):
+                caller_company = _resolve_user_company_id(db, current_user)
+                if caller_company is None:
+                    site_ids = []  # fail closed for unresolved privileged users
+            user_owned_unscoped = (
+                Job.inspection_id.is_(None)
+                & Job.site_id.is_(None)
+                & (Job.user_id == current_user.id)
+            )
+            conditions = [user_owned_unscoped]
+            if site_ids:
+                conditions.append(Inspection.site_id.in_(site_ids))
+                conditions.append(Job.site_id.in_(site_ids))
+            if caller_company is not None:
+                # Jobs with no site linkage are scoped by the owner's company
+                # (both sides non-NULL via the equality on a resolved company).
+                has_site_link = or_(Job.site_id.is_not(None), Inspection.site_id.is_not(None))
+                conditions.append(
+                    and_(
+                        ~has_site_link,
+                        Job.inspection_id.is_(None),
+                        Job.user_id.is_not(None),
+                        User.company_id == caller_company,
                     )
-                else:
-                    query = query.filter(user_owned_unscoped)
+                )
+            query = query.outerjoin(Inspection, Job.inspection_id == Inspection.id).outerjoin(
+                User, Job.user_id == User.id
+            ).filter(or_(*conditions))
 
         if inspection_id:
             query = query.filter(Job.inspection_id == inspection_id)

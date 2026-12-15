@@ -184,6 +184,62 @@ def test_retrieval_rank_affects_mrr():
     assert report.metrics["top1_accuracy"] == 0.0
 
 
+def test_retrieval_matches_expected_source_when_corpus_has_no_clause_id():
+    # Real corpus hits carry chunk_id/source_file/section_heading/page_number
+    # but no clause_id; the expected_sources identity must still match.
+    cases = [{
+        "id": "Q1",
+        "question": "helmets",
+        "expected_clause_id": "Clause W6.1",
+        "expected_policy": "Warehouse Storage & Distribution Center Policy",
+        "expected_sources": [{
+            "source_file": "PPE_Policy.pdf",
+            "section_heading": "2. Head protection",
+            "page_number": 3,
+        }],
+    }]
+
+    def retrieve(question, k):
+        return [
+            {
+                "chunk_id": "uuid-1",
+                "source_file": "Other.pdf",
+                "section_heading": "1. Intro",
+                "page_number": 1,
+                "document_title": "Other Policy",
+            },
+            {
+                "chunk_id": "uuid-2",
+                "source_file": "PPE_Policy.pdf",
+                "section_heading": "2. Head protection",
+                "page_number": 3,
+                "document_title": "Warehouse Storage & Distribution Center Policy",
+                "text": "Workers must wear helmets.",
+            },
+        ]
+
+    report = evaluate_retrieval(cases, retrieve, k=5)
+    assert report.passed == 1
+    assert report.metrics["mrr"] == 0.5
+    assert report.metrics["policy_match_rate"] == 1.0
+
+
+def test_retrieval_refusal_case_is_skipped_not_invalid():
+    cases = [
+        {"id": "Q1", "question": "Wi-Fi password?", "should_refuse": True},
+        {"id": "Q2", "question": "walkway", "expected_clause_id": "Clause W2.1"},
+    ]
+
+    def retrieve(question, k):
+        return [{"clause_id": "W2.1"}]
+
+    report = evaluate_retrieval(cases, retrieve, k=5)
+    assert report.skipped == 1
+    assert report.invalid == 0
+    assert report.passed == 1
+    assert report.accuracy_denominator == 1
+
+
 def test_retrieval_runner_exception_is_a_failure():
     def explode(question, k):
         raise ValueError("index unavailable")
@@ -244,6 +300,30 @@ def test_vision_detector_class_consistency(tmp_path):
     ]
     # PyYAML may not be installed in every environment; the check must then be
     # skipped honestly instead of failing or fabricating a match.
+    if consistency:
+        assert consistency[0].status == "passed"
+    else:
+        assert any(o.status == "skipped" for o in report.outcomes)
+
+
+def test_vision_detector_consistency_uses_canonical_class_names(tmp_path):
+    # Golden-set aliases (hyphenated/plural/legacy detector names) must match
+    # the canonical detector class names from classes.yaml.
+    classes_file = tmp_path / "classes.yaml"
+    classes_file.write_text(
+        "names:\n  0: safety_helmet\n  1: pallet\n  2: vehicle\n  3: fire_extinguisher\n",
+        encoding="utf-8",
+    )
+    report = evaluate_vision_dataset(
+        _vision_payload(
+            total_classes=4,
+            classes=["safety-helmet", "pallets", "vehicle/truck", "safet--fire-extinguisher"],
+        ),
+        detector_classes_path=classes_file,
+    )
+    consistency = [
+        o for o in report.outcomes if o.case_id == "detector_class_consistency"
+    ]
     if consistency:
         assert consistency[0].status == "passed"
     else:

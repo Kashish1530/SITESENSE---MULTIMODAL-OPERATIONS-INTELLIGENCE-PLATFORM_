@@ -295,9 +295,12 @@ def get_media_ocr(
     db: Session = Depends(get_db),
 ) -> dict:
     """Retrieve stored OCR JSON report for this media item."""
+    import json as _json
+
     from app.models.inspections_media import Media
-    from app.models.site_text_intelligence import SiteTextGenAIContext, SiteTextReport
+    from app.models.site_text_intelligence import SiteTextReport
     from app.core.exceptions import NotFoundError
+    from app.services.storage_service import storage_service
 
     media = db.query(Media).filter(Media.id == media_id).first()
     if not media:
@@ -319,13 +322,23 @@ def get_media_ocr(
     if not report:
         raise NotFoundError(message=f"No OCR report found for media {media_id}.")
 
-    ctx = db.query(SiteTextGenAIContext).filter(SiteTextGenAIContext.report_id == report.report_id).first()
-    ocr_json = (ctx.metadata_ or {}).get("ocr_json") if ctx else None
+    # Merged OCR schema normalized to ocr_reports/ocr_entities only (the
+    # SiteTextGenAIContext table was dropped); the full OCR JSON document is
+    # stored as a file referenced by media metadata instead.
+    ocr_json = None
+    rel_json_path = meta.get("ocr_json_path")
+    if rel_json_path:
+        try:
+            abs_json_path = storage_service.get_absolute_path(str(rel_json_path))
+            with open(abs_json_path, "r", encoding="utf-8") as fh:
+                ocr_json = _json.load(fh)
+        except Exception:
+            ocr_json = None
     return {
         "report_id": str(report.report_id),
         "media_id": str(media.id),
         "full_text": report.full_text,
-        "processing_time_ms": report.processing_time_ms,
+        "processing_time_ms": getattr(report, "processing_time_ms", None),
         "ocr_json": ocr_json,
     }
 

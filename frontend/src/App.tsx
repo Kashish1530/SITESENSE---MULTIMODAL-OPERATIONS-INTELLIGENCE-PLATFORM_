@@ -23,6 +23,7 @@ import { UiStateProvider } from './contexts/UiStateContext'
 import PlatformLogin from './components/auth/PlatformLogin'
 import PlatformLayout from './components/platform/PlatformLayout'
 import AdminSettings from './components/admin/AdminSettings'
+import AgentTraceViewer from './components/agents/AgentTraceViewer'
 import { SubscriptionRequiredScreen } from './components/admin/AdminSubscription'
 import {
   authenticatePlatformAdmin,
@@ -173,6 +174,21 @@ function getDefaultPage(user: DemoUser): string {
   return 'Overview'
 }
 
+/** URL hash for a page, e.g. #/Review%20Queue — deep-linkable without a router dependency. */
+function hashForPage(page: string): string {
+  return `#/${encodeURIComponent(page)}`
+}
+
+function pageFromHash(): string | null {
+  try {
+    const hash = window.location.hash.replace(/^#\/?/, '')
+    if (!hash) return null
+    return decodeURIComponent(hash)
+  } catch {
+    return null
+  }
+}
+
 function getNextNumber(
   users: DemoUser[],
   field: 'id' | 'employeeId',
@@ -231,6 +247,9 @@ function AppContent() {
   const [platformCompanyInvitations, setPlatformCompanyInvitations] = useState<PlatformCompanyAdminInvitation[]>([])
   const [backendAuthTick, setBackendAuthTick] = useState(0)
   const { users, setUsers } = useOrganizationUsers()
+  // Mount-time users list, restored on logout so a subsequent login in the
+  // same tab never sees the previous user's synced directory.
+  const initialUsersRef = useRef(users)
 
   const [inspections, setInspections] =
     useState<InspectionRecord[]>(INSPECTIONS)
@@ -267,8 +286,15 @@ function AppContent() {
   const [needsOnboarding, setNeedsOnboarding] = useState<boolean>(() => isOnboardingPending())
   const [previewUserId, setPreviewUserId] = useState<string | null>(null)
   const [loginError, setLoginError] = useState('')
-  const [selectedPage, setSelectedPage] = useState('Overview')
+  // Deep-link support: on a fresh page load the URL hash selects the initial
+  // page (role guard below still applies). Login handlers override this with
+  // the role default, so a previous user's hash never leaks into a new login.
+  const [selectedPage, setSelectedPage] = useState<string>(() => pageFromHash() ?? 'Overview')
   const [openTeamAddUserForm, setOpenTeamAddUserForm] = useState(false)
+  // Cross-screen workflow targets (6.13): inspection opened from the chart
+  // list, and inspection whose detection reports were opened from a report.
+  const [reportInspectionId, setReportInspectionId] = useState<string | null>(null)
+  const [reviewTargetDetectionId, setReviewTargetDetectionId] = useState<string | null>(null)
   const [chatMounted, setChatMounted] = useState(false)
   const [uploadMounted, setUploadMounted] = useState(false)
 
@@ -294,6 +320,40 @@ function AppContent() {
       : effectiveUser
         ? getDefaultPage(effectiveUser)
         : 'Overview'
+
+  // URL ↔ page sync with a role guard: the hash may only select a page the
+  // signed-in (real backend) user's role is allowed to see; otherwise
+  // activePage above already falls back to the role default and the effect
+  // below rewrites the hash to that safe page.
+  // Sync FROM the URL only on mount and on external hash changes (deep link /
+  // back-forward). It must not depend on selectedPage: re-running it after a
+  // sidebar click would read the stale pre-click hash and revert the page,
+  // fighting the hash-writing effect below in a render loop (flicker).
+  useEffect(() => {
+    if (!effectiveUser) return
+    const syncFromHash = () => {
+      const page = pageFromHash()
+      if (page) setSelectedPage(prev => (page !== prev ? page : prev))
+    }
+    // hashchange covers desktop back/forward; popstate additionally covers
+    // mobile browsers/webviews where Back may fire only popstate.
+    window.addEventListener('hashchange', syncFromHash)
+    window.addEventListener('popstate', syncFromHash)
+    return () => {
+      window.removeEventListener('hashchange', syncFromHash)
+      window.removeEventListener('popstate', syncFromHash)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveUser?.id, effectiveUser?.role, previewUserId])
+
+  useEffect(() => {
+    if (!effectiveUser) return
+    const hash = hashForPage(activePage)
+    if (window.location.hash !== hash) {
+      window.history.replaceState(null, '', hash)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveUser?.id, effectiveUser?.role, activePage, selectedPage])
 
   const refreshSubscriptionAccess = useCallback(async () => {
     if (!apiUser || previewUserId || !getStoredAccessToken()) {
@@ -325,6 +385,7 @@ function AppContent() {
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
   }, [refreshSubscriptionAccess])
+
   async function loadPlatformBootstrap() {
     if (!isPlatformSynced || !getStoredAccessToken()) return
     const data = await getPlatformBootstrapApi()
@@ -452,7 +513,6 @@ function AppContent() {
     payload: SubscriptionApprovalInput,
   ): Promise<PlatformCompanyRequest> {
     const updated = await approvePlatformSubscriptionRequestApi(request.id, payload)
-    await refreshPlatformAuditLogs()
     return mapSubscriptionRequestToCompanyRequest(updated)
   }
 
@@ -465,7 +525,6 @@ function AppContent() {
       rejectionReason,
       internalReviewNote,
     })
-    await refreshPlatformAuditLogs()
     return mapSubscriptionRequestToCompanyRequest(updated)
   }
 
@@ -475,7 +534,6 @@ function AppContent() {
   ): Promise<PlatformCompanyRequest> {
     if (!request.subscriptionId) throw new Error('This request has no subscription to update.')
     const updated = await updatePlatformSubscriptionDatesApi(request.subscriptionId, payload)
-    await refreshPlatformAuditLogs()
     return mapSubscriptionRequestToCompanyRequest(updated)
   }
 
@@ -485,7 +543,6 @@ function AppContent() {
   ): Promise<PlatformCompanyRequest> {
     if (!request.subscriptionId) throw new Error('This request has no subscription to revoke.')
     const updated = await revokePlatformSubscriptionApi(request.subscriptionId, reason)
-    await refreshPlatformAuditLogs()
     return mapSubscriptionRequestToCompanyRequest(updated)
   }
 
@@ -502,14 +559,12 @@ function AppContent() {
   }) {
     const created = await createPlatformSubscriptionPlanApi(input)
     setPlatformSubscriptionPlans(current => [...current, created])
-    await refreshPlatformAuditLogs()
     return created
   }
 
   async function handleUpdatePlatformSubscriptionPlan(planId: string, input: { isActive: boolean }) {
     const updated = await updatePlatformSubscriptionPlanApi(planId, input)
     setPlatformSubscriptionPlans(current => current.map(plan => (plan.id === planId ? updated : plan)))
-    await refreshPlatformAuditLogs()
     return updated
   }
 
@@ -653,7 +708,9 @@ function AppContent() {
 
   // Sync inspections from backend when logged in
   function syncInspectionsFromBackend() {
-    if (platformAdmin || platformLoginMode || !effectiveUser || !getStoredAccessToken()) return
+    // Preview keeps the admin's JWT: syncing here would fetch the admin's
+    // inspections and misattribute them to the previewed user below.
+    if (platformAdmin || platformLoginMode || previewUserId || !effectiveUser || !getStoredAccessToken()) return
     getInspectionsApi()
       .then(remoteItems => {
         if (!Array.isArray(remoteItems)) return
@@ -694,7 +751,7 @@ function AppContent() {
 
   useEffect(() => {
     syncInspectionsFromBackend()
-  }, [effectiveUser?.id, platformAdmin, platformLoginMode, backendAuthTick])
+  }, [effectiveUser?.id, platformAdmin, platformLoginMode, backendAuthTick, previewUserId])
 
   // Prefetch recent chat sessions in background so Chat History opens instantly
   useEffect(() => {
@@ -702,7 +759,12 @@ function AppContent() {
       Boolean((import.meta as any).env?.VITEST) ||
       (import.meta as any).env?.MODE === 'test' ||
       Boolean((globalThis as any).process?.env?.VITEST)
-    if (isTestRuntime || platformAdmin || platformLoginMode || !effectiveUser || !getStoredAccessToken()) return
+    // Preview runs on the admin's JWT: prefetching would cache the admin's
+    // chat sessions under the previewed identity. ChatPage reads the fixed
+    // 'sitesense_chat_sessions_cache' key, so the cache is also cleared on
+    // preview enter/exit (handlePreviewUser/handleExitPreview) rather than
+    // re-keyed per user.
+    if (isTestRuntime || platformAdmin || platformLoginMode || previewUserId || !effectiveUser || !getStoredAccessToken()) return
     listChatSessionsApi(25, 0)
       .then(res => {
         const nonEmpty = (res.items || []).filter(
@@ -714,10 +776,12 @@ function AppContent() {
         } catch {}
       })
       .catch(() => {})
-  }, [effectiveUser?.id, platformAdmin, platformLoginMode])
+  }, [effectiveUser?.id, platformAdmin, platformLoginMode, previewUserId])
 
   async function syncUsersFromBackend(): Promise<DemoUser[]> {
-    if (platformAdmin || platformLoginMode || !effectiveUser || !getStoredAccessToken()) {
+    // Skip in preview: the directory would be fetched with the admin's JWT
+    // while the UI presents the previewed role as the caller.
+    if (platformAdmin || platformLoginMode || previewUserId || !effectiveUser || !getStoredAccessToken()) {
       return []
     }
     const fetchUsers =
@@ -785,11 +849,11 @@ function AppContent() {
 
   // Sync users from backend database
   useEffect(() => {
-    if (platformAdmin || platformLoginMode || !effectiveUser || !getStoredAccessToken()) return
+    if (platformAdmin || platformLoginMode || previewUserId || !effectiveUser || !getStoredAccessToken()) return
     syncUsersFromBackend().catch((err: any) => {
       console.warn('Could not sync users from backend database:', err)
     })
-  }, [effectiveUser?.id, effectiveUser?.role, platformAdmin, platformLoginMode, backendAuthTick])
+  }, [effectiveUser?.id, effectiveUser?.role, platformAdmin, platformLoginMode, backendAuthTick, previewUserId])
 
   useEffect(() => {
     const previewUrls = evidencePreviewUrls.current
@@ -816,8 +880,22 @@ function AppContent() {
       return
     }
 
+    // Drop stale cross-screen targets when navigating elsewhere via menu;
+    // the workflow handlers below set the target then navigate, preserving it.
+    if (page !== 'Report Viewer') setReportInspectionId(null)
+    if (page !== 'Review Queue') {
+      setReviewTargetDetectionId(null)
+    }
     reportUiEventApi(page, 'standard')
     setSelectedPage(page)
+    // Push (not replace) a history entry so the mobile/browser Back button
+    // returns to the previous in-app screen instead of exiting the app.
+    // pushState does not fire hashchange, so the hash-sync effects above do
+    // not loop; on Back, hashchange/popstate syncs selectedPage back.
+    const hash = hashForPage(page)
+    if (window.location.hash !== hash) {
+      window.history.pushState(null, '', hash)
+    }
   }
 
   function handleLogin(identifier: string, password: string) {
@@ -907,6 +985,14 @@ function AppContent() {
     setApiUser(null)
     setCurrentUserId(null)
     setPreviewUserId(null)
+    // Reset in-memory datasets to their mount-time values so a later login in
+    // this tab never shows data synced (or retained after a failed sync)
+    // under the previous user.
+    setInspections(INSPECTIONS)
+    setFindings(INSPECTION_FINDINGS)
+    setEvidence(INSPECTION_EVIDENCE)
+    setCorrectiveActions(CORRECTIVE_ACTIONS)
+    setUsers(initialUsersRef.current)
     setLoginError('')
     setChatMounted(false)
     setUploadMounted(false)
@@ -923,6 +1009,11 @@ function AppContent() {
     }
 
     setPreviewUserId(user.id)
+    // ChatPage reads a fixed cache key: drop the real user's cached sessions
+    // so they cannot surface under the previewed identity.
+    try {
+      sessionStorage.removeItem('sitesense_chat_sessions_cache')
+    } catch {}
     setChatMounted(false)
     setUploadMounted(false)
     setSelectedPage(getDefaultPage(user))
@@ -930,6 +1021,9 @@ function AppContent() {
 
   function handleExitPreview() {
     setPreviewUserId(null)
+    try {
+      sessionStorage.removeItem('sitesense_chat_sessions_cache')
+    } catch {}
     setChatMounted(false)
     setUploadMounted(false)
 
@@ -1279,27 +1373,17 @@ function AppContent() {
           setEvidence={setEvidence}
           correctiveActions={correctiveActions}
           setCorrectiveActions={setCorrectiveActions}
+          onOpenReport={inspectionId => {
+            setReportInspectionId(inspectionId)
+            handleNavigate('Report Viewer')
+          }}
         />
       )
     }
 
-    if (
-      activePage === 'Review Queue' ||
-      activePage === 'Detections Review' ||
-      activePage === 'Document Review' ||
-      activePage === 'My Reviews' ||
-      activePage === 'Review History'
-    ) {
-      const initialTab =
-        activePage === 'My Reviews' || activePage === 'Review History'
-          ? 'history'
-          : 'ai_queue'
-      const initialFilter =
-        activePage === 'Detections Review'
-          ? 'detection'
-          : activePage === 'Document Review'
-            ? 'extraction'
-            : 'all'
+    // Single review surface: type filtering (all/detections/documents) and
+    // the history tab live inside ReviewQueue itself.
+    if (activePage === 'Review Queue') {
       return (
         <ReviewQueue
           currentUser={user}
@@ -1309,9 +1393,7 @@ function AppContent() {
           evidence={evidence}
           findings={findings}
           correctiveActions={correctiveActions}
-          initialTab={initialTab}
-          initialFilter={initialFilter}
-          filterMyReviews={activePage === 'My Reviews'}
+          initialSelectedItemId={reviewTargetDetectionId ?? undefined}
         />
       )
     }
@@ -1336,8 +1418,16 @@ function AppContent() {
           findings={findings}
           evidence={evidence}
           correctiveActions={correctiveActions}
+          initialInspectionId={reportInspectionId}
+          onOpenReviewQueue={detectionId => {
+            setReviewTargetDetectionId(detectionId)
+            handleNavigate('Review Queue')
+          }}
         />
       )
+    }
+    if (activePage === 'Agent Trace') {
+      return <AgentTraceViewer currentUser={user} />
     }
     if (
       activePage === 'Settings' &&
@@ -1589,7 +1679,10 @@ function AppContent() {
       )}
       {(chatMounted || showChatPage) && canUseChat && (
         <div className={showChatPage ? 'block' : 'hidden'}>
-          <ChatPage currentUser={effectiveUser} />
+          <ChatPage
+            currentUser={effectiveUser}
+            onOpenAgentTrace={() => handleNavigate('Agent Trace')}
+          />
         </div>
       )}
     </AppLayout>

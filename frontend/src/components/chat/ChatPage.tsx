@@ -13,6 +13,7 @@ import {
     LoaderCircle,
     Maximize2,
     MessageSquare,
+    PanelLeftOpen,
     Paperclip,
     Plus,
     RefreshCw,
@@ -35,18 +36,13 @@ import {
     sendChatMessageApi,
     sendChatMessageStreamApi,
     uploadChatAttachmentApi,
-    listAgentRunsApi,
-    getAgentRunDetailApi,
     getStoredAccessToken,
     getPoliciesApi,
     approveTicketApi,
     rejectTicketApi,
-    type AgentRunAuditRecord,
     type ChatMessageDto,
     type ChatSessionSummary,
 } from '../../api/client'
-import AgentAuditTrailDrawer from './AgentAuditTrailDrawer'
-import AgentTracePanel from './AgentTracePanel'
 import type {
     AttachmentType,
     ChatAttachment,
@@ -750,21 +746,18 @@ function HistoryAttachmentMedia({
     )
 }
 
-function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
+function ChatPage({
+    currentUser,
+    onOpenAgentTrace,
+}: {
+    currentUser?: DemoUser
+    onOpenAgentTrace?: () => void
+}) {
     const canOpenCitedPdf = ['admin', 'super_admin', 'supervisor'].includes(
         (currentUser?.role || '').toLowerCase()
     )
-    const [messages, setMessages] = useState<ChatMessage[]>([
-        {
-            id: createId(),
-            role: 'assistant',
-            content:
-                'Hello! I am your SiteSense Operations Agent. You can ask compliance questions, query warehouse policies, or attach photos, videos, PDFs, and Excel spreadsheets for automated multimodal auditing.',
-            createdAt: new Date().toISOString(),
-        },
-    ])
+    const [messages, setMessages] = useState<ChatMessage[]>([])
 
-    const [isLiveConnected, setIsLiveConnected] = useState(true)
     const [input, setInput] = useState('')
     const [attachments, setAttachments] = useState<ChatAttachment[]>([])
     const [selectedCitation, setSelectedCitation] =
@@ -776,12 +769,6 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
     const [citationPdfError, setCitationPdfError] = useState('')
     const [citationAccessNotice, setCitationAccessNotice] = useState('')
     const [citationFallbackText, setCitationFallbackText] = useState<string>('')
-    const [showAuditTrail, setShowAuditTrail] = useState(false)
-    const [auditRuns, setAuditRuns] = useState<AgentRunAuditRecord[]>([])
-    const [selectedAuditRun, setSelectedAuditRun] = useState<AgentRunAuditRecord | null>(null)
-    const [auditLoading, setAuditLoading] = useState(false)
-    const [auditDetailLoading, setAuditDetailLoading] = useState(false)
-    const [auditError, setAuditError] = useState('')
     const [lightboxState, setLightboxState] = useState<{
         images: LightboxImage[]
         index: number
@@ -805,6 +792,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
         return []
     })
     const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
+    const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false)
     const [isLoadingHistory, setIsLoadingHistory] = useState(false)
     const [historyOffline, setHistoryOffline] = useState(false)
     const [isLoadingSessionMessages, setIsLoadingSessionMessages] = useState(false)
@@ -1193,7 +1181,6 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                 setMessages(loadedMessages)
             }
 
-            setIsLiveConnected(true)
         } catch (err) {
             console.warn('Failed to load chat session messages:', err)
         } finally {
@@ -1542,7 +1529,6 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                     : message,
                             ),
                         )
-                        setIsLiveConnected(true)
                         handledByLiveBackend = true
                         void refreshChatSessions()
                     }
@@ -1621,44 +1607,9 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
         setAttachmentError('')
     }
 
-    async function refreshAuditRuns() {
-        setAuditLoading(true)
-        setAuditError('')
-        try {
-            const res = await listAgentRunsApi({ limit: 30 })
-            setAuditRuns(res.items || [])
-        } catch (err: any) {
-            setAuditError(err?.message || 'Could not load agent audit runs.')
-        } finally {
-            setAuditLoading(false)
-        }
-    }
-
-    async function openAuditRun(runId?: string) {
-        setSelectedCitation(null)
-        setShowAuditTrail(true)
-        if (!auditRuns.length) {
-            void refreshAuditRuns()
-        }
-        if (!runId) {
-            setSelectedAuditRun(null)
-            return
-        }
-        setAuditDetailLoading(true)
-        setAuditError('')
-        try {
-            const detail = await getAgentRunDetailApi(runId)
-            setSelectedAuditRun(detail)
-        } catch (err: any) {
-            setAuditError(err?.message || 'Could not reconstruct selected audit run.')
-        } finally {
-            setAuditDetailLoading(false)
-        }
-    }
-
     const firstName = (currentUser?.name || 'there').split(' ')[0]
     const showGeminiHero = messages.length <= 1 && activeSessionId === null
-    const hasRightDrawer = Boolean((selectedCitation && canOpenCitedPdf) || showAuditTrail)
+    const hasRightDrawer = Boolean(selectedCitation && canOpenCitedPdf)
     const { mode: uiStateMode, resetMode } = useUiState()
 
     if (uiStateMode !== 'normal') {
@@ -1713,11 +1664,38 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                         : 'xl:grid-cols-[270px_minmax(0,1fr)]'
                 }`}
             >
-                {/* Gemini-style Left Navigation & Chat History Rail */}
-                <aside className="flex min-h-0 flex-col rounded-3xl bg-[#F0F4F9] p-3.5 text-slate-800">
+                {/* Mobile backdrop for the second (history) sidebar */}
+                {mobileHistoryOpen && (
+                    <div
+                        aria-hidden="true"
+                        onClick={() => setMobileHistoryOpen(false)}
+                        className="fixed inset-0 z-30 bg-black/40 xl:hidden"
+                    />
+                )}
+
+                {/* Gemini-style Left Navigation & Chat History Rail — a slide-in
+                    second sidebar below xl, a fixed 270px column from xl up */}
+                <aside
+                    className={`flex min-h-0 flex-col rounded-3xl bg-[#F0F4F9] p-3.5 text-slate-800 max-xl:fixed max-xl:inset-y-0 max-xl:left-0 max-xl:z-40 max-xl:w-[280px] max-xl:rounded-none max-xl:shadow-2xl max-xl:transition-transform max-xl:duration-300 ${
+                        mobileHistoryOpen ? 'max-xl:translate-x-0' : 'max-xl:-translate-x-full'
+                    }`}
+                >
+                    <div className="mb-2 flex items-center justify-end xl:hidden">
+                        <button
+                            type="button"
+                            aria-label="Close chat history"
+                            onClick={() => setMobileHistoryOpen(false)}
+                            className="rounded-full p-1.5 text-slate-500 transition hover:bg-white/80 hover:text-slate-800"
+                        >
+                            <X size={16} />
+                        </button>
+                    </div>
                     <button
                         type="button"
-                        onClick={startNewChat}
+                        onClick={() => {
+                            setMobileHistoryOpen(false)
+                            startNewChat()
+                        }}
                         disabled={isStreaming}
                         className="inline-flex w-fit items-center gap-2.5 rounded-full bg-[#D3E3FD] px-4 py-2.5 text-sm font-medium text-[#041E49] shadow-2xs transition hover:bg-[#C2D8FC] disabled:opacity-50"
                     >
@@ -1790,7 +1768,10 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                         >
                                             <button
                                                 type="button"
-                                                onClick={() => void selectChatSession(session)}
+                                                onClick={() => {
+                                                    setMobileHistoryOpen(false)
+                                                    void selectChatSession(session)
+                                                }}
                                                 disabled={isStreaming || isLoadingSessionMessages}
                                                 className="flex min-w-0 flex-1 items-center gap-2.5 text-left disabled:opacity-60"
                                                 title={displayTitle}
@@ -1835,47 +1816,42 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                 <section className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-3xl border border-slate-200/70 bg-white">
                     <div className="flex items-center justify-between px-6 py-3.5">
                         <div className="flex items-center gap-2.5">
+                            <button
+                                type="button"
+                                aria-label="Open chat history"
+                                aria-expanded={mobileHistoryOpen}
+                                onClick={() => setMobileHistoryOpen(open => !open)}
+                                className="rounded-full p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 xl:hidden"
+                            >
+                                <PanelLeftOpen size={17} />
+                            </button>
                             <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-blue-600 via-indigo-500 to-teal-500 text-white shadow-xs">
                                 <Sparkles size={16} />
                             </div>
-                            <div className="flex items-baseline gap-2">
-                                <h2 className="text-base font-medium text-slate-800">
-                                    SiteSense Assistant
-                                </h2>
-                                <span className="text-xs text-slate-400">
-                                    {isLiveConnected ? 'Operations AI' : 'Demo'}
-                                </span>
-                            </div>
+                            <h2 className="text-base font-medium text-slate-800">
+                                SiteSense Assistant
+                            </h2>
                         </div>
 
-                        <div className="flex items-center gap-2">
+                        {/* Single Agent Trace entry point (6.5): opens the trace
+                            viewer. Icon-only on small phones so the header
+                            stays clean; labelled pill on larger screens. */}
+                        <div className="flex shrink-0 items-center gap-2">
                             <button
                                 type="button"
-                                onClick={() => {
-                                    if (showAuditTrail) {
-                                        setShowAuditTrail(false)
-                                    } else {
-                                        setSelectedCitation(null)
-                                        setSelectedAuditRun(null)
-                                        setShowAuditTrail(true)
-                                        void refreshAuditRuns()
-                                    }
-                                }}
-                                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition ${
-                                    showAuditTrail
-                                        ? 'border-blue-500 bg-blue-50 text-blue-700'
-                                        : 'border-slate-200 bg-white text-slate-600 hover:bg-[#F0F4F9]'
-                                }`}
+                                aria-label="Agent Trace"
+                                title="Agent Trace"
+                                onClick={() => onOpenAgentTrace?.()}
+                                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-[#F0F4F9] max-sm:px-2"
                             >
                                 <Activity size={13} />
-                                Audit Trail
+                                <span className="max-sm:hidden">Agent Trace</span>
                             </button>
-
                         </div>
                     </div>
 
-                    <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-8">
-                        <div className="mx-auto flex w-full max-w-3xl flex-col space-y-6">
+                    <div className="flex-1 overflow-y-auto px-6 py-4">
+                        <div className="flex w-full flex-col space-y-6">
                             {isLoadingSessionMessages && (
                                 <div className="flex items-center gap-2 rounded-2xl bg-[#F0F4F9] px-4 py-2.5 text-xs font-medium text-slate-700">
                                     <LoaderCircle size={15} className="animate-spin text-blue-600" />
@@ -1884,49 +1860,13 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                             )}
 
                             {showGeminiHero && (
-                                <div className="py-6 sm:py-10">
+                                <div className="py-2 sm:py-4">
                                     <h1 className="bg-gradient-to-r from-[#1A73E8] via-[#6C47FF] to-[#0D9488] bg-clip-text text-3xl font-semibold tracking-tight text-transparent sm:text-4xl">
                                         Hello, {firstName}
                                     </h1>
                                     <p className="mt-2 text-lg font-normal text-slate-500 sm:text-xl">
                                         How can I help with safety & compliance today?
                                     </p>
-
-                                    <div className="mt-6 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                                        {[
-                                            {
-                                                title: 'Inspect PPE & helmet compliance',
-                                                prompt: 'Compare our PPE safety helmet policy with recent site detections.',
-                                            },
-                                            {
-                                                title: 'Summarize recent inspections',
-                                                prompt: 'How many sites and inspections are recorded right now?',
-                                            },
-                                            {
-                                                title: 'Search safety policies',
-                                                prompt: 'What are the mandatory walkway clearance and fire safety rules?',
-                                            },
-                                            {
-                                                title: 'Review latest site detections',
-                                                prompt: 'What was detected in the most recent visual inspection?',
-                                            },
-                                        ].map(chip => (
-                                            <button
-                                                key={chip.title}
-                                                type="button"
-                                                disabled={isStreaming}
-                                                onClick={() => void sendMessage(chip.prompt)}
-                                                className="group flex flex-col justify-between rounded-2xl bg-[#F0F4F9] p-4 text-left transition hover:bg-[#E3EBF6] disabled:opacity-50"
-                                            >
-                                                <span className="text-sm font-medium text-slate-800 group-hover:text-[#041E49]">
-                                                    {chip.title}
-                                                </span>
-                                                <span className="mt-1.5 line-clamp-1 text-xs text-slate-500">
-                                                    {chip.prompt}
-                                                </span>
-                                            </button>
-                                        ))}
-                                    </div>
                                 </div>
                             )}
 
@@ -2167,31 +2107,6 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                         </div>
                                     )}
 
-                                    {message.role === 'assistant' &&
-                                        !message.isStreamingMessage &&
-                                        Boolean(message.content) && (
-                                            <AgentTracePanel
-                                                message={message}
-                                                onOpenAuditDrawer={runId => void openAuditRun(runId)}
-                                            />
-                                        )}
-
-                                    {message.role === 'assistant' && message.auditRunId && (
-                                        <div className="mt-2 flex flex-wrap items-center gap-2">
-                                            <button
-                                                type="button"
-                                                onClick={() => void openAuditRun(message.auditRunId)}
-                                                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
-                                            >
-                                                <Activity size={12} />
-                                                Audit Trace
-                                                {message.route ? ` · ${message.route}` : ''}
-                                                {message.totalTokens ? ` · ${message.totalTokens} tok` : ''}
-                                                {message.latencyMs ? ` · ${Math.round(message.latencyMs)}ms` : ''}
-                                            </button>
-                                        </div>
-                                    )}
-
                                     {/* Human-in-the-Loop Ticket Approval Gate (Excel Feature 4.8) */}
                                     {message.role === 'assistant' && (() => {
                                         const raiseToolCall = (message.toolsCalled || []).find(
@@ -2336,8 +2251,8 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                     </div>
 
                     {/* Gemini-style Centered Pill Composer */}
-                    <div className="px-4 pb-4 pt-2 sm:px-8">
-                        <div className="mx-auto w-full max-w-3xl">
+                    <div className="px-6 pb-4 pt-2">
+                        <div className="w-full">
                             <div className="rounded-[28px] border border-slate-200/90 bg-[#F0F4F9]/85 p-3.5 transition-all focus-within:border-blue-400 focus-within:bg-white focus-within:shadow-md">
                                 {attachments.length > 0 && (
                                     <div className="mb-3 flex flex-wrap gap-2.5">
@@ -2473,25 +2388,30 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                             }}
                                         />
 
+                                        {/* Icon-only on mobile (label hidden below sm);
+                                            aria-label keeps the accessible name. */}
                                         <button
                                             type="button"
                                             onClick={() => fileInputRef.current?.click()}
                                             disabled={isStreaming || attachments.length >= 4}
-                                            className="inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:bg-white disabled:opacity-50"
+                                            className="inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:bg-white disabled:opacity-50 max-sm:px-2.5"
                                             title="Attach photos, videos, PDFs, or Excel spreadsheets at a time"
+                                            aria-label="Add Media / File (Photo, Video, PDF, Excel)"
                                         >
-                                            <Paperclip size={15} className="text-blue-600" />
-                                            Add Media / File (Photo, Video, PDF, Excel)
+                                            <Paperclip size={15} className="shrink-0 text-blue-600" />
+                                            <span className="max-sm:hidden">Add Media / File (Photo, Video, PDF, Excel)</span>
                                         </button>
 
                                         <button
                                             type="button"
                                             onClick={() => cameraInputRef.current?.click()}
                                             disabled={isStreaming || attachments.length >= 4}
-                                            className="inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:bg-white disabled:opacity-50"
+                                            className="inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:bg-white disabled:opacity-50 max-sm:px-2.5"
+                                            title="Capture a photo with the camera"
+                                            aria-label="Camera"
                                         >
-                                            <Camera size={15} className="text-slate-600" />
-                                            Camera
+                                            <Camera size={15} className="shrink-0 text-slate-600" />
+                                            <span className="max-sm:hidden">Camera</span>
                                         </button>
                                     </div>
 
@@ -2518,19 +2438,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                 </section>
 
                 {/* Right-side Retrieved Document & PDF Reader (only rendered when Supervisor/Admin clicks a citation PDF) */}
-                {showAuditTrail ? (
-                    <AgentAuditTrailDrawer
-                        runs={auditRuns}
-                        selectedRun={selectedAuditRun}
-                        loading={auditLoading}
-                        detailLoading={auditDetailLoading}
-                        error={auditError}
-                        onRefresh={() => void refreshAuditRuns()}
-                        onSelectRun={runId => void openAuditRun(runId)}
-                        onBackToList={() => setSelectedAuditRun(null)}
-                        onClose={() => setShowAuditTrail(false)}
-                    />
-                ) : selectedCitation && canOpenCitedPdf && (
+                {selectedCitation && canOpenCitedPdf && (
                     <aside
                         aria-label="Citation details"
                         className="flex min-h-[520px] xl:min-h-0 flex-col overflow-hidden rounded-3xl border border-slate-200/80 bg-white shadow-xs"

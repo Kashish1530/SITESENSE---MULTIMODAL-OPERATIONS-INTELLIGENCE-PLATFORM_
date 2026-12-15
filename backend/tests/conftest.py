@@ -18,6 +18,24 @@ from app.main import app
 from app.db.base import Base
 from app.db.session import engine
 
+# Test-only SQLite hardening: background worker threads (image pipeline,
+# notifications) hold the file DB briefly; without a busy timeout concurrent
+# fixture writes spuriously fail with "database is locked". WAL + a generous
+# busy_timeout serialize writers instead of erroring, without changing any
+# production engine configuration.
+if engine.dialect.name == "sqlite":
+    from sqlalchemy import event as _sa_event
+
+    @_sa_event.listens_for(engine, "connect")
+    def _sqlite_test_pragmas(dbapi_connection, _record):
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA busy_timeout=30000")
+            cursor.execute("PRAGMA foreign_keys=ON")
+        finally:
+            cursor.close()
+
 
 @pytest.fixture(scope="session", autouse=True)
 def setup_test_db():
@@ -28,12 +46,13 @@ def setup_test_db():
         engine.dispose()
     except Exception:
         pass
-    test_db_file = Path("./test_sitesense.db")
-    if test_db_file.exists():
-        try:
-            test_db_file.unlink()
-        except Exception:
-            pass
+    for suffix in ("", "-wal", "-shm"):
+        test_db_file = Path(f"./test_sitesense.db{suffix}")
+        if test_db_file.exists():
+            try:
+                test_db_file.unlink()
+            except Exception:
+                pass
 
 
 class _DeterministicRedis:

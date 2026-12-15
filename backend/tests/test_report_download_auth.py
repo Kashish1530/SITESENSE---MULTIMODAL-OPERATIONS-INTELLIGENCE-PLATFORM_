@@ -13,7 +13,7 @@ from app.core.security import create_access_token, hash_password
 from app.db.session import SessionLocal
 from app.models.inspections_media import Inspection
 from app.models.system import Report
-from app.models.users_sites import Site, User
+from app.models.users_sites import Company, Site, User
 
 REPORT_BYTES = b"%PDF-1.4 test report content"
 
@@ -25,7 +25,13 @@ def report_download_env(tmp_path, monkeypatch):
     suffix = uuid.uuid4().hex[:8]
     password = hash_password("ReportDownloadTest123!")
 
-    site = Site(name=f"Report Site {suffix}", type="warehouse", active=True)
+    # Privileged users fail closed without a resolvable company: bind the
+    # manager and main site to one shared company (same-company access).
+    company = Company(name=f"Report Co {suffix}", code=f"RC{suffix[:6].upper()}")
+    session.add(company)
+    session.flush()
+
+    site = Site(name=f"Report Site {suffix}", type="warehouse", company_id=company.id, active=True)
     other_site = Site(name=f"Other Site {suffix}", type="construction", active=True)
     session.add_all([site, other_site])
     session.flush()
@@ -46,6 +52,7 @@ def report_download_env(tmp_path, monkeypatch):
         name="Report Manager",
         email=f"report-manager-{suffix}@sitesense.test",
         role="manager",
+        company_id=company.id,
         password_hash=password,
     )
     session.add_all([member, outsider, manager])
@@ -237,7 +244,7 @@ def test_report_id_download_enforces_site_authorization(
     assert response.status_code == 403
 
 
-def test_manager_can_download_report_from_any_site(
+def test_manager_can_download_report_from_own_company_site(
     client: TestClient, report_download_env
 ):
     token = _token(

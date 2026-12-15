@@ -622,7 +622,7 @@ class DetectionService:
         )
 
         if persons:
-            unhelmeted_persons = 0
+            unhelmeted = []
             for p in persons:
                 p_bbox = p.get("bbox")
                 if not isinstance(p_bbox, (list, tuple)) or len(p_bbox) < 4:
@@ -637,9 +637,9 @@ class DetectionService:
                     for hx1, hy1, hx2, hy2 in [h["bbox"][:4]]
                 )
                 if not has_helmet:
-                    unhelmeted_persons += 1
+                    unhelmeted.append(p)
 
-            if unhelmeted_persons > 0:
+            if unhelmeted:
                 f = Finding(
                     inspection_id=inspection.id,
                     site_id=inspection.site_id,
@@ -647,8 +647,8 @@ class DetectionService:
                     media_id=media_id,
                     status="fail",
                     severity="critical",
-                    reasoning=f"{unhelmeted_persons} of {len(persons)} detected worker(s) observed without mandatory safety helmet.",
-                    evidence_ids=[str(p["id"]) for p in persons if p.get("id")] or ([str(media_id)] if media_id else []),
+                    reasoning=f"{len(unhelmeted)} of {len(persons)} detected worker(s) observed without mandatory safety helmet.",
+                    evidence_ids=[str(p["id"]) for p in unhelmeted if p.get("id")] or ([str(media_id)] if media_id else []),
                 )
                 findings.append(f)
             else:
@@ -660,7 +660,7 @@ class DetectionService:
                     status="pass",
                     severity="critical",
                     reasoning=f"All {len(persons)} detected worker(s) are compliant with safety helmets.",
-                    evidence_ids=[str(media_id)] if media_id else [],
+                    evidence_ids=[str(p["id"]) for p in persons if p.get("id")] or ([str(media_id)] if media_id else []),
                 )
                 findings.append(f)
 

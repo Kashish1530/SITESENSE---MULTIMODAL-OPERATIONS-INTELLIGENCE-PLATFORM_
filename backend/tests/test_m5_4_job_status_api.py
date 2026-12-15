@@ -5,6 +5,7 @@ import uuid
 from app.core.security import create_access_token, hash_password
 from app.db.session import SessionLocal
 from app.models import Inspection, Site, User
+from app.models.users_sites import Company
 from app.workers import image_tasks
 
 
@@ -13,11 +14,18 @@ def _setup_two_sites():
         pw = hash_password("SiteSense@2026")
         suffix = uuid.uuid4().hex[:6]
 
+        # Privileged users fail closed without a resolvable company: bind
+        # admin + both sites to one shared company (same-company access).
+        company = Company(name=f"M54 Co {suffix}", code=f"M54{suffix.upper()}")
+        db.add(company)
+        db.flush()
+
         admin = User(
             id=uuid.uuid4(),
             name="M54 Admin",
             email=f"m54_admin_{suffix}@sitesense.io",
             role="admin",
+            company_id=company.id,
             password_hash=pw,
         )
         field_a = User(
@@ -27,8 +35,8 @@ def _setup_two_sites():
             role="field",
             password_hash=pw,
         )
-        site_a = Site(id=uuid.uuid4(), name="M54 Site A", type="warehouse", location="A", active=True)
-        site_b = Site(id=uuid.uuid4(), name="M54 Site B", type="factory", location="B", active=True)
+        site_a = Site(id=uuid.uuid4(), name="M54 Site A", type="warehouse", location="A", company_id=company.id, active=True)
+        site_b = Site(id=uuid.uuid4(), name="M54 Site B", type="factory", location="B", company_id=company.id, active=True)
         db.add_all([admin, field_a, site_a, site_b])
         db.flush()
 

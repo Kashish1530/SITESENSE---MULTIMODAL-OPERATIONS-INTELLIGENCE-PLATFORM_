@@ -3,7 +3,7 @@ from typing import Any, Dict, List, Optional
 import uuid
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
-from app.api.deps import get_current_user, get_db, require_admin, require_manager
+from app.api.deps import get_current_user, get_db, require_admin, require_manager, require_super_admin
 from app.models.users_sites import User
 from app.schemas.admin import (
     AdminCompanyResponse,
@@ -286,11 +286,11 @@ def get_admin_settings(
 @router.put(
     "/settings",
     response_model=AdminSettingsSyncResponse,
-    summary="Save Organization Governance Settings (Admin Only)",
+    summary="Save Organization Governance Settings (Super Admin Only)",
 )
 def update_admin_settings(
     payload: OrganizationSettingsPayload,
-    admin_user: User = Depends(require_admin),
+    admin_user: User = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> AdminSettingsSyncResponse:
     """Persist Company Admin organization settings to PostgreSQL and record audit log."""

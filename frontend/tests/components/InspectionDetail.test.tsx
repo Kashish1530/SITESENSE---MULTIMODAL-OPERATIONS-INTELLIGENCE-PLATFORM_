@@ -223,6 +223,7 @@ describe('InspectionDetail', () => {
                         bbox: [120, 80, 340, 290],
                         confidence: 0.94,
                         zone: 'Zone B',
+                        frameNo: 421,
                     },
                 ]}
                 extractions={[
@@ -262,6 +263,8 @@ describe('InspectionDetail', () => {
         // Detections & Extractions
         expect(screen.getByText('forklift')).toBeInTheDocument()
         expect(screen.getByText('94.0%')).toBeInTheDocument()
+        expect(screen.getByRole('columnheader', { name: 'Frame' })).toBeInTheDocument()
+        expect(screen.getByText('421')).toBeInTheDocument()
         expect(screen.getByText('vendor_name')).toBeInTheDocument()
         expect(screen.getByText('Apex Logistics Ltd')).toBeInTheDocument()
 
@@ -283,6 +286,119 @@ describe('InspectionDetail', () => {
         const card = document.getElementById(`evidence-media-${mediaId}`)
         expect(card).toHaveAttribute('data-highlighted', 'true')
         expect(screen.getByRole('status')).toHaveTextContent(mediaWithAnnotated[0].fileName)
+        // One click also opens the evidencing media itself in the lightbox
+        expect(
+            screen.getByRole('dialog', {
+                name: `Enlarged preview of ${mediaWithAnnotated[0].fileName}`,
+            }),
+        ).toBeInTheDocument()
+    })
+
+    it('opens the per-detection report from the detections table and returns via Back', async () => {
+        render(
+            <InspectionDetail
+                inspection={inspection}
+                users={DEMO_USERS}
+                evidence={relatedEvidence}
+                findings={relatedFindings}
+                correctiveActions={relatedActions}
+                detections={[
+                    {
+                        id: 'det-report-1',
+                        mediaId: relatedEvidence[0].id,
+                        className: 'forklift',
+                        bbox: [1, 2, 3, 4],
+                        confidence: 0.5,
+                        zone: 'Zone B',
+                        frameNo: 12,
+                    },
+                ]}
+                onBack={vi.fn()}
+            />,
+        )
+
+        fireEvent.click(
+            screen.getByRole('button', { name: 'View detection report for forklift' }),
+        )
+
+        expect(
+            await screen.findByRole('heading', { name: 'Detection Reports' }),
+        ).toBeInTheDocument()
+
+        fireEvent.click(
+            screen.getByRole('button', { name: /Back to inspection/i }),
+        )
+        expect(
+            await screen.findByText('Detections Listed'),
+        ).toBeInTheDocument()
+    })
+
+    it('renders video evidence with a video player in both comparison panes and the lightbox', () => {
+        const videoEvidence = [
+            {
+                ...relatedEvidence[0],
+                type: 'Video' as const,
+                fileName: 'bay-walkthrough.mp4',
+                mimeType: 'video/mp4',
+                previewUrl: 'data:video/mp4;base64,origvid',
+                annotatedPreviewUrl: 'data:video/mp4;base64,annotvid',
+                isAnnotated: true,
+            },
+        ]
+
+        render(
+            <InspectionDetail
+                inspection={inspection}
+                users={DEMO_USERS}
+                evidence={videoEvidence}
+                findings={[]}
+                correctiveActions={[]}
+                onBack={vi.fn()}
+            />,
+        )
+
+        expect(
+            screen.getByLabelText('Video: Original Media - bay-walkthrough.mp4'),
+        ).toHaveAttribute('src', 'data:video/mp4;base64,origvid')
+        expect(
+            screen.getByLabelText('Video: Annotated Media - bay-walkthrough.mp4'),
+        ).toHaveAttribute('src', 'data:video/mp4;base64,annotvid')
+
+        fireEvent.click(screen.getAllByRole('button', { name: 'Inspect' })[0])
+        expect(
+            screen.getByLabelText('Video player for bay-walkthrough.mp4 (Original)'),
+        ).toBeInTheDocument()
+    })
+
+    it('renders PDF document evidence in an embedded preview and shows the annotated-missing state', () => {
+        const docEvidence = [
+            {
+                ...relatedEvidence[0],
+                type: 'Document' as const,
+                fileName: 'permit.pdf',
+                mimeType: 'application/pdf',
+                previewUrl: 'data:application/pdf;base64,docbytes',
+                annotatedPreviewUrl: undefined,
+                isAnnotated: false,
+            },
+        ]
+
+        render(
+            <InspectionDetail
+                inspection={inspection}
+                users={DEMO_USERS}
+                evidence={docEvidence}
+                findings={[]}
+                correctiveActions={[]}
+                onBack={vi.fn()}
+            />,
+        )
+
+        expect(screen.getByTitle('Document preview of permit.pdf')).toHaveAttribute(
+            'src',
+            'data:application/pdf;base64,docbytes',
+        )
+        expect(screen.getByText('No annotated output generated yet')).toBeInTheDocument()
     })
 
     it('hydrates full inspection detail and report from backend APIs when given a UUID inspection', async () => {
@@ -321,6 +437,7 @@ describe('InspectionDetail', () => {
                                 bbox: [10, 20, 80, 90],
                                 confidence: 0.91,
                                 zone: 'Bay B',
+                                frame_no: 137,
                             },
                         ],
                         extractions: [
@@ -340,7 +457,8 @@ describe('InspectionDetail', () => {
                                 rule_id: 'rule-1',
                                 rule_name: 'PPE Helmet Mandatory',
                                 status: 'pass',
-                                evidence_ids: ['aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'],
+                                // No evidence_ids array — single media_id fallback must link the evidence
+                                media_id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
                                 reasoning: 'All detected workers wore helmets in Bay B.',
                                 severity: 'high',
                             },
@@ -383,7 +501,12 @@ describe('InspectionDetail', () => {
         )
 
         expect(await screen.findByText('safety_helmet')).toBeInTheDocument()
+        expect(screen.getByText('137')).toBeInTheDocument()
         expect(screen.getByText('PRM-2026-88')).toBeInTheDocument()
+        // Finding linked via media_id fallback renders a View evidence button
+        expect(
+            screen.getAllByRole('button', { name: /View evidence: bay_b\.jpg/i }).length,
+        ).toBeGreaterThan(0)
         expect(screen.getAllByText('PPE Helmet Mandatory').length).toBeGreaterThan(0)
         expect(screen.getByText('Full site visit summary loaded from backend.')).toBeInTheDocument()
         expect(screen.getByText('Pass rate: 85%')).toBeInTheDocument()

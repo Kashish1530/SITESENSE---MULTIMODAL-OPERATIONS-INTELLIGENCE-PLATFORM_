@@ -26,6 +26,11 @@ export default defineConfig({
     include: ['tests/**/*.test.{ts,tsx}'],
     clearMocks: true,
     restoreMocks: true,
+    // Full-suite runs under load exceeded the 5s default per-test timeout
+    // (e.g. ManagerDashboard ticket-decision test) although the same tests
+    // pass quickly in isolation.
+    testTimeout: 15000,
+    hookTimeout: 15000,
   },
 })
 

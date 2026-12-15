@@ -202,6 +202,28 @@ describe('Inspection chart selection navigation', () => {
         expect(onOpenReport).not.toHaveBeenCalled()
     })
 
+    it('chart totals match the filtered table under site/date filters (6.11)', () => {
+        renderDashboard(admin)
+
+        const siteSelect = screen.getByLabelText('Filter charts by site') as HTMLSelectElement
+        const siteOption = Array.from(siteSelect.options).find(o => o.value !== 'all')!
+        const expected = INSPECTIONS.filter(i => i.siteId === siteOption.value)
+        expect(expected.length).toBeGreaterThan(0)
+        expect(expected.length).toBeLessThan(INSPECTIONS.length)
+
+        fireEvent.change(siteSelect, { target: { value: siteOption.value } })
+
+        // The filter bar reports the same filtered count the charts are fed
+        expect(
+            screen.getByText(`Showing ${expected.length} of ${INSPECTIONS.length} inspections`),
+        ).toBeInTheDocument()
+
+        // KPI total (derived from the same filtered set as the pie/bar/line charts)
+        const totalCard = screen.getByText('Total Inspections', { selector: 'p' }).parentElement
+        expect(totalCard).toHaveTextContent(String(expected.length))
+
+    })
+
     it('keeps the dashboard usable without an open-report handler', () => {
         renderDashboard(admin)
 

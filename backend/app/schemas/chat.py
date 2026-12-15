@@ -101,7 +101,7 @@ class AgentRunAuditResponse(BaseModel):
     status: str = "completed"
     output: Optional[str] = None
     total_tokens: int = 0
-    estimated_cost_usd: float = 0.0
+    estimated_cost_usd: Optional[float] = None
     latency_ms: float = 0.0
     memory_used: bool = False
     memory_type: Optional[str] = None
@@ -124,7 +124,7 @@ class ChatQueryResponse(BaseModel):
     citations: List[Dict[str, Any]] = Field(default_factory=list)
     audit_run_id: Optional[uuid.UUID] = None
     total_tokens: int = 0
-    estimated_cost_usd: float = 0.0
+    estimated_cost_usd: Optional[float] = None
     latency_ms: float = 0.0
     tools_called: List[Dict[str, Any]] = Field(default_factory=list)
     trace_id: Optional[str] = None

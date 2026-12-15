@@ -16,7 +16,7 @@ from app.core.security import create_access_token, hash_password
 from app.db.session import SessionLocal
 from app.models.inspections_media import Inspection
 from app.models.knowledge_compliance import Finding, Rule
-from app.models.users_sites import Site, User
+from app.models.users_sites import Company, Site, User
 from genai.summarisation.cross_site_summary import generate_cross_site_summary
 
 
@@ -31,10 +31,17 @@ def test_cross_site_summary_over_20_inspections_matches_direct_db_queries(client
         db.query(Inspection).delete()
         db.commit()
 
+        # Privileged users fail closed without a resolvable company: bind
+        # manager + all sites to one shared company (same-company scope).
+        company = Company(name=f"CrossSite Co {suffix}", code=f"CS{suffix[:6].upper()}")
+        db.add(company)
+        db.flush()
+
         manager = User(
             email=f"mgr_38_{suffix}@sitesense.io",
             full_name="Cross Site Manager",
             role="manager",
+            company_id=company.id,
             password_hash=hash_password("MgrPass@2026"),
         )
         field_user = User(
@@ -43,9 +50,9 @@ def test_cross_site_summary_over_20_inspections_matches_direct_db_queries(client
             role="field",
             password_hash=hash_password("FldPass@2026"),
         )
-        site_alpha = Site(name=f"Alpha Hub {suffix}", type="warehouse", city="Austin")
-        site_beta = Site(name=f"Beta Depot {suffix}", type="warehouse", city="Dallas")
-        site_gamma = Site(name=f"Gamma Yard {suffix}", type="warehouse", city="Denver")
+        site_alpha = Site(name=f"Alpha Hub {suffix}", type="warehouse", city="Austin", company_id=company.id)
+        site_beta = Site(name=f"Beta Depot {suffix}", type="warehouse", city="Dallas", company_id=company.id)
+        site_gamma = Site(name=f"Gamma Yard {suffix}", type="warehouse", city="Denver", company_id=company.id)
         db.add_all([manager, field_user, site_alpha, site_beta, site_gamma])
         db.flush()
         created_site_ids.extend([site_alpha.id, site_beta.id, site_gamma.id])

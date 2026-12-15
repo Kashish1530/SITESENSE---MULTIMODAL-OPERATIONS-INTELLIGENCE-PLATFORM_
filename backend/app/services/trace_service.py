@@ -254,17 +254,17 @@ class TraceService:
         )
         allowed_user_ids = cls._company_user_ids(db, current_user)
         if row:
-            if allowed_user_ids is not None and row.user_id and row.user_id not in allowed_user_ids:
+            if allowed_user_ids is not None and (
+                row.user_id is None or row.user_id not in allowed_user_ids
+            ):
                 raise ForbiddenError(message="You do not have permission to view this trace.")
             return cls._row_to_detail(row)
 
         mem_item = get_memory_trace(trace_id.strip())
         if mem_item:
             allowed_str_ids = {str(uid) for uid in allowed_user_ids} if allowed_user_ids is not None else None
-            if (
-                allowed_str_ids is not None
-                and mem_item.get("user_id")
-                and mem_item.get("user_id") not in allowed_str_ids
+            if allowed_str_ids is not None and (
+                not mem_item.get("user_id") or mem_item.get("user_id") not in allowed_str_ids
             ):
                 raise ForbiddenError(message="You do not have permission to view this trace.")
             return cls._dict_to_detail(mem_item)
@@ -287,7 +287,9 @@ class TraceService:
         )
         allowed_user_ids = cls._company_user_ids(db, current_user)
         if row:
-            if allowed_user_ids is not None and row.user_id and row.user_id not in allowed_user_ids:
+            if allowed_user_ids is not None and (
+                row.user_id is None or row.user_id not in allowed_user_ids
+            ):
                 raise ForbiddenError(message="You do not have permission to view this trace.")
             return cls._row_to_detail(row)
 
@@ -295,10 +297,8 @@ class TraceService:
         allowed_str_ids = {str(uid) for uid in allowed_user_ids} if allowed_user_ids is not None else None
         for item in list_memory_traces():
             if item.get("agent_run_id") == target_id:
-                if (
-                    allowed_str_ids is not None
-                    and item.get("user_id")
-                    and item.get("user_id") not in allowed_str_ids
+                if allowed_str_ids is not None and (
+                    not item.get("user_id") or item.get("user_id") not in allowed_str_ids
                 ):
                     raise ForbiddenError(message="You do not have permission to view this trace.")
                 return cls._dict_to_detail(item)

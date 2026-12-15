@@ -360,31 +360,25 @@ describe('UploadPage component', () => {
             site_id: siteUuid,
         } as any)
 
-        // Chunk 1 succeeds (files 1..5), Chunk 2 fails transiently (files 6..10), Chunk 3 succeeds (files 11..15);
-        // Then retrying the 5 failed files succeeds using the same inspection_id.
+        // One file per request (true per-file progress): files 1..5 and 11..15
+        // succeed, files 6..10 fail transiently on their first attempt, then
+        // retrying those 5 succeeds using the same inspection_id.
+        const transientFailures = new Set(['06', '07', '08', '09', '10'])
+        const attemptsByName = new Map<string, number>()
         const batchSpy = vi
             .spyOn(apiClient, 'batchUploadMediaApi')
-            .mockImplementationOnce(async (_inspId, files, onProg) => {
-                onProg?.(100)
-                return {
-                    uploaded: files.map((f, i) => ({ id: `m1-${i}`, type: 'image', filename: f.name })),
-                    errors: [],
-                    status: 'completed',
+            .mockImplementation(async (_inspId, files, onProg) => {
+                expect(files).toHaveLength(1)
+                const file = files[0]
+                onProg?.(40)
+                const attempt = (attemptsByName.get(file.name) ?? 0) + 1
+                attemptsByName.set(file.name, attempt)
+                if (transientFailures.has(file.name.slice(11, 13)) && attempt === 1) {
+                    throw new Error('Network connection interrupted')
                 }
-            })
-            .mockRejectedValueOnce(new Error('Network connection interrupted'))
-            .mockImplementationOnce(async (_inspId, files, onProg) => {
                 onProg?.(100)
                 return {
-                    uploaded: files.map((f, i) => ({ id: `m3-${i}`, type: 'image', filename: f.name })),
-                    errors: [],
-                    status: 'completed',
-                }
-            })
-            .mockImplementationOnce(async (_inspId, files, onProg) => {
-                onProg?.(100)
-                return {
-                    uploaded: files.map((f, i) => ({ id: `retry-${i}`, type: 'image', filename: f.name })),
+                    uploaded: [{ id: `m-${file.name}`, type: 'image', filename: file.name }],
                     errors: [],
                     status: 'completed',
                 }
@@ -425,7 +419,7 @@ describe('UploadPage component', () => {
             expect(await screen.findByRole('button', { name: /Upload & Process 15 File\(s\)/i })).toBeInTheDocument()
             fireEvent.click(screen.getByRole('button', { name: /Upload & Process 15 File\(s\)/i }))
 
-            // Chunk 1 & 3 succeed, Chunk 2 (5 files) remains failed & recoverable with per-file progress bars + Retry
+            // Files 1..5 & 11..15 succeed; files 6..10 remain failed & recoverable with per-file progress bars + Retry
             const retryAllBtn = await screen.findByRole('button', { name: /Retry Failed \(5\)/i }, { timeout: 6000 })
             expect(retryAllBtn).toBeInTheDocument()
             expect(screen.getByRole('button', { name: 'Retry site-photo-06.jpg' })).toBeInTheDocument()
@@ -435,7 +429,8 @@ describe('UploadPage component', () => {
             // Retry the 5 failed files cleanly
             fireEvent.click(retryAllBtn)
             expect(await screen.findByText(/Successfully uploaded 5 file\(s\)/i, {}, { timeout: 6000 })).toBeInTheDocument()
-            expect(batchSpy).toHaveBeenCalledTimes(4)
+            // 15 first-run calls (one per file) + 5 retry calls
+            expect(batchSpy).toHaveBeenCalledTimes(20)
             expect(createSpy).toHaveBeenCalledTimes(1)
         } finally {
             Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: origInnerWidth })

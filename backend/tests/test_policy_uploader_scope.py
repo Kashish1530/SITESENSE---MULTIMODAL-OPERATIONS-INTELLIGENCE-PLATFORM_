@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from app.core.security import create_access_token, hash_password
 from app.db.session import SessionLocal
 from app.models.knowledge_compliance import Policy, PolicyChunk
-from app.models.users_sites import Company, Site, SiteMembership, User
+from app.models.users_sites import Company, Site, User
 
 
 def _auth_header(user: User) -> dict[str, str]:
@@ -71,12 +71,8 @@ def test_policy_only_visible_to_uploading_admin_of_company(client: TestClient):
         session.add_all([admin_a, admin_b, manager, reviewer, field_user])
         session.flush()
 
-        for u in (admin_a, admin_b, manager, reviewer, field_user):
-            session.add(SiteMembership(user_id=u.id, site_id=site.id))
-
         policy_a = Policy(
             company_id=company.id,
-            site_id=site.id,
             admin_name=admin_a.full_name,
             title=f"Admin Alpha Policy {suffix}",
             version="1.0",
@@ -85,7 +81,6 @@ def test_policy_only_visible_to_uploading_admin_of_company(client: TestClient):
         )
         policy_b = Policy(
             company_id=company.id,
-            site_id=site.id,
             admin_name=admin_b.full_name,
             title=f"Admin Beta Policy {suffix}",
             version="1.0",

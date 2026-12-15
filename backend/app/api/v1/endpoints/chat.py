@@ -249,6 +249,18 @@ def upload_chat_attachment(
         session_id=session_id,
         owner_id=current_user.id,
     )
+    if res.get("type") in ("image", "video"):
+        try:
+            ChatService.persist_chat_media_record(
+                db=db,
+                user=current_user,
+                att_path=res["path"],
+                att_name=res["filename"],
+                media_type=res["type"],
+                session_id=session_id,
+            )
+        except Exception:
+            db.rollback()
     return ChatAttachmentUploadResponse(
         id=str(res["id"]),
         name=res["filename"],

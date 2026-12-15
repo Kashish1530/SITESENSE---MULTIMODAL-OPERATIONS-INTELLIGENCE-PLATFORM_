@@ -174,6 +174,49 @@ def _ensure_platform_sync_schema() -> None:
         logger.warning(f"Platform sync schema check skipped: {exc}")
 
 
+def _ensure_cv_mirror_trigger() -> None:
+    """Ensure legacy Postgres trigger sync_cv_mirror_cols() does not reference dropped detections.id or detections.bbox."""
+    try:
+        if "postgres" not in engine.dialect.name.lower():
+            return
+        with engine.begin() as conn:
+            exists = conn.execute(
+                text("SELECT 1 FROM pg_proc WHERE proname = 'sync_cv_mirror_cols'")
+            ).first()
+            if not exists:
+                return
+            conn.execute(
+                text(
+                    """
+                    CREATE OR REPLACE FUNCTION public.sync_cv_mirror_cols()
+                     RETURNS trigger
+                     LANGUAGE plpgsql
+                    AS $function$
+                    BEGIN
+                        IF TG_TABLE_NAME = 'detections' THEN
+                            NEW.detection_id := COALESCE(NEW.detection_id, gen_random_uuid());
+                            NEW.frame_no := COALESCE(NEW.frame_no, 0);
+                            NEW.track_id := COALESCE(NEW.track_id, 0);
+                            NEW.timestamp_seconds := COALESCE(
+                                NEW.timestamp_seconds,
+                                ROUND((COALESCE(NEW.frame_no, 0)::numeric / 30.0), 2)::double precision
+                            );
+                        ELSIF TG_TABLE_NAME = 'tracking_results' THEN
+                            NEW.tracking_results_id := COALESCE(NEW.tracking_results_id, NEW.id);
+                        ELSIF TG_TABLE_NAME = 'zone_configs' THEN
+                            NEW.zone_configs_id := COALESCE(NEW.zone_configs_id, NEW.id);
+                            NEW.geometry := COALESCE(NEW.geometry, NEW.coordinates::jsonb);
+                        END IF;
+                        RETURN NEW;
+                    END;
+                    $function$;
+                    """
+                )
+            )
+    except Exception as exc:
+        logger.warning(f"CV mirror trigger check skipped: {exc}")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Application lifespan manager to initialize logging, database, and background services."""
@@ -195,6 +238,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             _ensure_classification_table()
             _ensure_policy_admin_name_column()
             _ensure_platform_sync_schema()
+            _ensure_cv_mirror_trigger()
             logger.info("Startup schema checks completed.")
 
         threading.Thread(

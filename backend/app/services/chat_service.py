@@ -562,7 +562,7 @@ class ChatService:
                     .first()
                 )
             else:
-                site_row = None
+                site_row = db.query(Site).filter(Site.active.is_(True)).first()
             if site_row:
                 resolved_site_id = site_row.id
 
@@ -580,6 +580,90 @@ class ChatService:
         return insp
 
     @classmethod
+    def persist_chat_media_record(
+        cls,
+        db: Session,
+        user: User,
+        att_path: str,
+        att_name: str,
+        media_type: Optional[str] = None,
+        session_id: Optional[uuid.UUID] = None,
+        session_obj: Optional[ChatSessionResponse] = None,
+    ) -> Optional[Any]:
+        """Ensure a chat image/video is stored in MinIO (chat/...) and persisted in Neon (Inspection + Media)."""
+        from app.models.inspections_media import Inspection, Media
+        from app.models.users_sites import Site
+
+        local_path = storage_service.get_absolute_path(att_path)
+        if not local_path.exists():
+            return None
+
+        minio_key = storage_service._to_minio_key(att_path)
+        detected_media_type, mime_type = storage_service.validate_file_metadata(local_path.name)
+        effective_type = "video" if media_type == "video" else (
+            "image" if media_type == "image" else detected_media_type
+        )
+        storage_service.upload_local_file(local_path, att_path, content_type=mime_type)
+
+        existing_media = db.query(Media).filter(Media.path == att_path).first()
+        if existing_media is not None:
+            return existing_media
+
+        chat_inspection = None
+        if session_obj is not None:
+            chat_inspection = cls._get_or_create_chat_inspection(db, session_obj, user)
+        else:
+            sess_key = str(session_id) if session_id else "general"
+            marker = f"Chat Session {sess_key}"
+            chat_inspection = (
+                db.query(Inspection)
+                .filter(Inspection.summary == marker, Inspection.user_id == user.id)
+                .first()
+            )
+            if chat_inspection is None:
+                resolved_site_id = getattr(user, "site_id", None)
+                if not resolved_site_id:
+                    site_row = db.query(Site).filter(Site.active.is_(True)).first()
+                    resolved_site_id = site_row.id if site_row else None
+                if resolved_site_id:
+                    chat_inspection = Inspection(
+                        site_id=resolved_site_id,
+                        user_id=user.id,
+                        status="processing",
+                        summary=marker,
+                    )
+                    db.add(chat_inspection)
+                    db.flush()
+
+        if chat_inspection is None:
+            return None
+
+        file_size = local_path.stat().st_size
+        media_record = Media(
+            inspection_id=chat_inspection.id,
+            site_id=chat_inspection.site_id,
+            type=effective_type,
+            path=att_path,
+            filename=att_name,
+            mime_type=mime_type,
+            file_size_bytes=file_size,
+            uploaded_by=user.id,
+            metadata_json={
+                "storage_backend": "minio" if storage_service._get_minio_client() else "local",
+                "minio_bucket": storage_service.minio_bucket,
+                "minio_object_key": minio_key,
+                "original_filename": att_name,
+                "source": "intelligence_chat",
+                "chat_session_id": str(session_obj.id if session_obj is not None else (session_id or "general")),
+            },
+            is_annotated=False,
+        )
+        db.add(media_record)
+        db.commit()
+        db.refresh(media_record)
+        return media_record
+
+    @classmethod
     def _run_inspection_pipeline_for_chat_media(
         cls,
         db: Session,
@@ -594,46 +678,25 @@ class ChatService:
         Execute the full Inspection upload pipeline (Media DB -> YOLO/Video Detection -> Annotated media
         & violation snapshots in MinIO chat/ -> PaddleOCR + SiteIntelligence -> OCR JSON in MinIO chat/ + 5 Neon OCR tables).
         """
-        from app.models.inspections_media import Media
         from app.workers.image_tasks import run_single_media_pipeline
 
         local_path = storage_service.get_absolute_path(att_path)
         if not local_path.exists():
             return None
 
-        # Ensure raw file is also stored under chat/ in MinIO
-        minio_key = storage_service._to_minio_key(att_path)
-        detected_media_type, mime_type = storage_service.validate_file_metadata(local_path.name)
-        effective_type = media_type or detected_media_type
-        storage_service.upload_local_file(local_path, att_path, content_type=mime_type)
-
-        chat_inspection = cls._get_or_create_chat_inspection(db, session_obj, user)
-        if chat_inspection is None:
+        media_record = cls.persist_chat_media_record(
+            db=db,
+            user=user,
+            att_path=att_path,
+            att_name=att_name,
+            media_type=media_type,
+            session_id=session_obj.id,
+            session_obj=session_obj,
+        )
+        if media_record is None:
             return None
 
-        file_size = local_path.stat().st_size
-        media_record = Media(
-            inspection_id=chat_inspection.id,
-            site_id=chat_inspection.site_id,
-            type=effective_type,
-            path=att_path,
-            filename=att_name,
-            mime_type=mime_type,
-            file_size_bytes=file_size,
-            metadata_json={
-                "storage_backend": "minio" if storage_service._get_minio_client() else "local",
-                "minio_bucket": storage_service.minio_bucket,
-                "minio_object_key": minio_key,
-                "original_filename": att_name,
-                "source": "intelligence_chat",
-                "chat_session_id": str(session_obj.id),
-            },
-            is_annotated=False,
-        )
-        db.add(media_record)
-        db.commit()
-        db.refresh(media_record)
-
+        effective_type = media_record.type
         pipeline_res = run_single_media_pipeline(db, media_record.id, user)
         db.refresh(media_record)
         det_sum = pipeline_res.get("detection_summary", {})
@@ -646,7 +709,7 @@ class ChatService:
             det_json_path = det_sum.get("detection_json_path")
             cls_json_path = det_sum.get("classification_json_path")
         return {
-            "inspection_id": str(chat_inspection.id),
+            "inspection_id": str(media_record.inspection_id),
             "media_id": str(media_record.id),
             "annotated_path": media_record.annotated_path,
             "detection_summary": det_sum,
@@ -719,7 +782,7 @@ class ChatService:
                     .first()
                 )
             else:
-                site_row = None
+                site_row = db.query(Site).filter(Site.active.is_(True)).first()
             if site_row:
                 resolved_site_id = site_row.id
 
@@ -737,6 +800,90 @@ class ChatService:
         return insp
 
     @classmethod
+    def persist_chat_media_record(
+        cls,
+        db: Session,
+        user: User,
+        att_path: str,
+        att_name: str,
+        media_type: Optional[str] = None,
+        session_id: Optional[uuid.UUID] = None,
+        session_obj: Optional[ChatSessionResponse] = None,
+    ) -> Optional[Any]:
+        """Ensure a chat image/video is stored in MinIO (chat/...) and persisted in Neon (Inspection + Media)."""
+        from app.models.inspections_media import Inspection, Media
+        from app.models.users_sites import Site
+
+        local_path = storage_service.get_absolute_path(att_path)
+        if not local_path.exists():
+            return None
+
+        minio_key = storage_service._to_minio_key(att_path)
+        detected_media_type, mime_type = storage_service.validate_file_metadata(local_path.name)
+        effective_type = "video" if media_type == "video" else (
+            "image" if media_type == "image" else detected_media_type
+        )
+        storage_service.upload_local_file(local_path, att_path, content_type=mime_type)
+
+        existing_media = db.query(Media).filter(Media.path == att_path).first()
+        if existing_media is not None:
+            return existing_media
+
+        chat_inspection = None
+        if session_obj is not None:
+            chat_inspection = cls._get_or_create_chat_inspection(db, session_obj, user)
+        else:
+            sess_key = str(session_id) if session_id else "general"
+            marker = f"Chat Session {sess_key}"
+            chat_inspection = (
+                db.query(Inspection)
+                .filter(Inspection.summary == marker, Inspection.user_id == user.id)
+                .first()
+            )
+            if chat_inspection is None:
+                resolved_site_id = getattr(user, "site_id", None)
+                if not resolved_site_id:
+                    site_row = db.query(Site).filter(Site.active.is_(True)).first()
+                    resolved_site_id = site_row.id if site_row else None
+                if resolved_site_id:
+                    chat_inspection = Inspection(
+                        site_id=resolved_site_id,
+                        user_id=user.id,
+                        status="processing",
+                        summary=marker,
+                    )
+                    db.add(chat_inspection)
+                    db.flush()
+
+        if chat_inspection is None:
+            return None
+
+        file_size = local_path.stat().st_size
+        media_record = Media(
+            inspection_id=chat_inspection.id,
+            site_id=chat_inspection.site_id,
+            type=effective_type,
+            path=att_path,
+            filename=att_name,
+            mime_type=mime_type,
+            file_size_bytes=file_size,
+            uploaded_by=user.id,
+            metadata_json={
+                "storage_backend": "minio" if storage_service._get_minio_client() else "local",
+                "minio_bucket": storage_service.minio_bucket,
+                "minio_object_key": minio_key,
+                "original_filename": att_name,
+                "source": "intelligence_chat",
+                "chat_session_id": str(session_obj.id if session_obj is not None else (session_id or "general")),
+            },
+            is_annotated=False,
+        )
+        db.add(media_record)
+        db.commit()
+        db.refresh(media_record)
+        return media_record
+
+    @classmethod
     def _run_inspection_pipeline_for_chat_media(
         cls,
         db: Session,
@@ -751,46 +898,25 @@ class ChatService:
         Execute the full Inspection upload pipeline (Media DB -> YOLO/Video Detection -> Annotated media
         & violation snapshots in MinIO chat/ -> PaddleOCR + SiteIntelligence -> OCR JSON in MinIO chat/ + 5 Neon OCR tables).
         """
-        from app.models.inspections_media import Media
         from app.workers.image_tasks import run_single_media_pipeline
 
         local_path = storage_service.get_absolute_path(att_path)
         if not local_path.exists():
             return None
 
-        # Ensure raw file is also stored under chat/ in MinIO
-        minio_key = storage_service._to_minio_key(att_path)
-        detected_media_type, mime_type = storage_service.validate_file_metadata(local_path.name)
-        effective_type = media_type or detected_media_type
-        storage_service.upload_local_file(local_path, att_path, content_type=mime_type)
-
-        chat_inspection = cls._get_or_create_chat_inspection(db, session_obj, user)
-        if chat_inspection is None:
+        media_record = cls.persist_chat_media_record(
+            db=db,
+            user=user,
+            att_path=att_path,
+            att_name=att_name,
+            media_type=media_type,
+            session_id=session_obj.id,
+            session_obj=session_obj,
+        )
+        if media_record is None:
             return None
 
-        file_size = local_path.stat().st_size
-        media_record = Media(
-            inspection_id=chat_inspection.id,
-            site_id=chat_inspection.site_id,
-            type=effective_type,
-            path=att_path,
-            filename=att_name,
-            mime_type=mime_type,
-            file_size_bytes=file_size,
-            metadata_json={
-                "storage_backend": "minio" if storage_service._get_minio_client() else "local",
-                "minio_bucket": storage_service.minio_bucket,
-                "minio_object_key": minio_key,
-                "original_filename": att_name,
-                "source": "intelligence_chat",
-                "chat_session_id": str(session_obj.id),
-            },
-            is_annotated=False,
-        )
-        db.add(media_record)
-        db.commit()
-        db.refresh(media_record)
-
+        effective_type = media_record.type
         pipeline_res = run_single_media_pipeline(db, media_record.id, user)
         db.refresh(media_record)
         det_sum = pipeline_res.get("detection_summary", {})
@@ -803,7 +929,7 @@ class ChatService:
             det_json_path = det_sum.get("detection_json_path")
             cls_json_path = det_sum.get("classification_json_path")
         return {
-            "inspection_id": str(chat_inspection.id),
+            "inspection_id": str(media_record.inspection_id),
             "media_id": str(media_record.id),
             "annotated_path": media_record.annotated_path,
             "detection_summary": det_sum,

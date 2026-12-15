@@ -85,6 +85,9 @@ class CountingLine:
         self.prev_positions[track_id] = ground_pt
         return event
 
+    def evict_track(self, track_id: int) -> None:
+        self.prev_positions.pop(track_id, None)
+
 class ZoneEngine:
     def __init__(self, *args, **kwargs):
         """
@@ -358,3 +361,14 @@ class ZoneEngine:
             del self.dwell_tracker[pair]
 
         return spatial_violations, crossing_events
+
+    def evict_tracks(self, stale_track_ids) -> None:
+        """Remove stale track IDs from counting lines and dwell state to bound memory on long videos."""
+        if not stale_track_ids:
+            return
+        stale_set = set(stale_track_ids)
+        for c_line in self.counting_lines.values():
+            for tid in stale_set:
+                c_line.evict_track(tid)
+        for pair in [k for k in self.dwell_tracker if k[0] in stale_set]:
+            del self.dwell_tracker[pair]

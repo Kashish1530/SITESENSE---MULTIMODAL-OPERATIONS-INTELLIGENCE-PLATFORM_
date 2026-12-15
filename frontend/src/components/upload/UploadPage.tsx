@@ -243,12 +243,12 @@ function classifyFile(file: File): {
 } {
     const ext = file.name.slice(file.name.lastIndexOf('.')).toLowerCase()
 
-    if (file.size > 100 * 1024 * 1024) {
+    if (file.size > 500 * 1024 * 1024) {
         return {
             type: 'doc',
             formatBadge: ext.replace('.', '').toUpperCase() || 'FILE',
             isValid: false,
-            validationError: 'File exceeds 100 MB limit',
+            validationError: 'File exceeds 500 MB limit',
         }
     }
 
@@ -787,20 +787,26 @@ export default function UploadPage({
                 }
 
                 // M1.3: Poll background job status (queued -> processing -> completed/failed)
+                const hasVideoUpload = targetItems.some(f => f.type === 'video')
+                const pollTimeoutMs = hasVideoUpload ? 15 * 60 * 1000 : 120000
                 for (const jobId of pendingJobs) {
                     setPipelineStage('metadata')
                     setUploadProgress(80)
-                    const deadline = Date.now() + 60000
+                    const deadline = Date.now() + pollTimeoutMs
+                    let consecutivePollErrors = 0
+                    let terminalStateReached = false
                     while (Date.now() < deadline) {
-                        await new Promise(r => setTimeout(r, 600))
+                        await new Promise(r => setTimeout(r, hasVideoUpload ? 1000 : 600))
                         try {
                             const jobState = await getJobStatusApi(jobId)
+                            consecutivePollErrors = 0
                             if (typeof jobState.progress === 'number') {
                                 setUploadProgress(Math.min(98, Math.max(80, jobState.progress)))
                             }
                             if (jobState.status === 'processing') {
                                 setPipelineStage('ai_inference')
                             } else if (jobState.status === 'completed' || jobState.status === 'failed') {
+                                terminalStateReached = true
                                 const payload = jobState.result_payload
                                 if (payload) {
                                     if (typeof payload.total_doc_chunks === 'number') {
@@ -865,8 +871,16 @@ export default function UploadPage({
                                 break
                             }
                         } catch {
-                            break
+                            consecutivePollErrors += 1
+                            if (consecutivePollErrors >= 5) {
+                                break
+                            }
                         }
+                    }
+                    if (!terminalStateReached) {
+                        batchErrors.push({
+                            error: `Background processing is still running (job ${jobId}). Check Inspections or Reports shortly.`,
+                        })
                     }
                 }
 
@@ -1345,7 +1359,7 @@ export default function UploadPage({
                                 </button>
                             </div>
                             <p className="mt-2 text-[11px] text-slate-400">
-                                Maximum 100 MB per file · Streams directly into MinIO
+                                Maximum 500 MB per file · Streams directly into MinIO
                             </p>
                         </div>
 

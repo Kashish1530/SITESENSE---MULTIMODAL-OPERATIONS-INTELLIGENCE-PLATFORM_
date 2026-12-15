@@ -353,18 +353,8 @@ class VideoService:
             conf_threshold = active_settings.YOLO_CONFIDENCE_THRESHOLD
         if iou_threshold is None:
             iou_threshold = active_settings.YOLO_IOU_THRESHOLD
-        effective_timeout = float(
-            timeout_seconds
-            if timeout_seconds is not None
-            else getattr(active_settings, "VIDEO_PROCESSING_TIMEOUT_SECONDS", 600.0)
-        )
-        max_consec_errors = int(getattr(active_settings, "VIDEO_MAX_CONSECUTIVE_DECODE_ERRORS", 10))
-        max_decode_err_ratio = float(getattr(active_settings, "VIDEO_MAX_DECODE_ERROR_RATIO", 0.25))
-        cleanup_interval = int(getattr(active_settings, "VIDEO_MEMORY_CLEANUP_INTERVAL_FRAMES", 50))
-        progress_interval = int(getattr(active_settings, "VIDEO_PROGRESS_INTERVAL_FRAMES", 25))
 
         t0 = time.time()
-        loop_t0 = time.monotonic()
         media = db.query(Media).filter(Media.id == media_id).first()
         if not media:
             raise NotFoundError(message=f"Media {media_id} not found.")
@@ -402,6 +392,7 @@ class VideoService:
                 iou_threshold=iou_threshold,
                 sample_stride=sample_stride,
                 max_ocr_snapshots=max_ocr_snapshots,
+                timeout_seconds=timeout_seconds,
                 progress_callback=progress_callback,
                 vid_job=vid_job,
             )
@@ -431,12 +422,24 @@ class VideoService:
         iou_threshold: float,
         sample_stride: Optional[int],
         max_ocr_snapshots: int,
+        timeout_seconds: Optional[float] = None,
         progress_callback=None,
         vid_job: Optional[Any] = None,
     ) -> Dict[str, Any]:
         import torch
         from annotator import VisualAnnotator
         from zone_engine import ZoneEngine
+
+        effective_timeout = float(
+            timeout_seconds
+            if timeout_seconds is not None
+            else getattr(active_settings, "VIDEO_PROCESSING_TIMEOUT_SECONDS", 600.0)
+        )
+        max_consec_errors = int(getattr(active_settings, "VIDEO_MAX_CONSECUTIVE_DECODE_ERRORS", 10))
+        max_decode_err_ratio = float(getattr(active_settings, "VIDEO_MAX_DECODE_ERROR_RATIO", 0.25))
+        cleanup_interval = int(getattr(active_settings, "VIDEO_MEMORY_CLEANUP_INTERVAL_FRAMES", 50))
+        progress_interval = int(getattr(active_settings, "VIDEO_PROGRESS_INTERVAL_FRAMES", 25))
+        loop_t0 = time.monotonic()
 
         abs_video_path = str(storage_service.get_absolute_path(media.path))
         storage_root = str(storage_service.base_dir)

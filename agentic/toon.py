@@ -2,9 +2,48 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
+import time
 from typing import Any, Dict, List, Optional, Sequence
+
+_logger = logging.getLogger("agentic.toon")
+_GROQ_COOLDOWN_UNTIL: float = 0.0
+
+
+def is_groq_rate_limited() -> bool:
+    """Return True while background/summary Groq calls are cooling down after HTTP 429."""
+    return time.monotonic() < _GROQ_COOLDOWN_UNTIL
+
+
+def is_rate_limit_error(exc: Exception) -> bool:
+    status = getattr(exc, "status_code", None)
+    if status == 429:
+        return True
+    resp = getattr(exc, "response", None)
+    if getattr(resp, "status_code", None) == 429:
+        return True
+    msg = str(exc).lower()
+    return "429" in msg or "too many requests" in msg or "rate_limit" in msg or "rate limit" in msg
+
+
+def mark_groq_rate_limited(exc: Optional[Exception] = None, default_seconds: float = 180.0) -> float:
+    """Start or extend a process-wide Groq summary cooldown after HTTP 429."""
+    global _GROQ_COOLDOWN_UNTIL
+    wait_seconds = default_seconds
+    resp = getattr(exc, "response", None) if exc is not None else None
+    headers = getattr(resp, "headers", None)
+    if headers:
+        retry_after = headers.get("retry-after") or headers.get("Retry-After")
+        if retry_after is not None:
+            try:
+                wait_seconds = max(30.0, min(900.0, float(retry_after)))
+            except (TypeError, ValueError):
+                pass
+    _GROQ_COOLDOWN_UNTIL = max(_GROQ_COOLDOWN_UNTIL, time.monotonic() + wait_seconds)
+    _logger.warning("Groq summary API rate-limited (429); using TOON fallback for %.0fs.", wait_seconds)
+    return wait_seconds
 
 
 def _escape_toon_scalar(value: Any) -> str:
@@ -541,12 +580,12 @@ def summarize_session_with_toon(
         }
 
     api_key = groq_api_key if groq_api_key is not None else os.getenv("GROQ_API_KEY")
-    if api_key and not os.getenv("PYTEST_CURRENT_TEST"):
+    if api_key and not os.getenv("PYTEST_CURRENT_TEST") and not is_groq_rate_limited():
         try:
             from groq import Groq
 
             chosen_model = model or os.getenv("GROQ_MODEL") or "openai/gpt-oss-20b"
-            client = Groq(api_key=api_key, timeout=30, max_retries=1)
+            client = Groq(api_key=api_key, timeout=30, max_retries=0)
             resp = client.chat.completions.create(
                 model=chosen_model,
                 temperature=0.2,
@@ -581,8 +620,9 @@ def summarize_session_with_toon(
                     "turn_count": len(turns),
                     "method": "toon_llm",
                 }
-        except Exception:
-            pass
+        except Exception as exc:
+            if is_rate_limit_error(exc):
+                mark_groq_rate_limited(exc)
 
     return {
         "success": True,

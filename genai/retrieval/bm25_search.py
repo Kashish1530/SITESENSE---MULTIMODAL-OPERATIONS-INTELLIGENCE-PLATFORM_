@@ -157,7 +157,7 @@ class BM25Search:
 
         print(f"BM25 indexed {len(self.chunks)} chunks.")
 
-    def search(self, query: str, top_k: int = 5):
+    def search(self, query: str, top_k: int = 5, company_id: str | None = None):
 
         if not query or not query.strip():
             raise ValueError("Query cannot be empty.")
@@ -167,6 +167,8 @@ class BM25Search:
 
         if not self.bm25 or not self.chunks:
             return []
+
+        target_company = str(company_id).strip() if company_id is not None and str(company_id).strip() else None
 
         query_tokens = tokenize(query)
         if not query_tokens:
@@ -185,13 +187,17 @@ class BM25Search:
         results = []
 
         for index in ranked_indices:
+            chunk = self.chunks[index]
+            if target_company is not None:
+                chunk_company = str(chunk.get("company_id") or "").strip()
+                if chunk_company != target_company:
+                    continue
+
             overlap_count = len(q_set & set(self.tokenized_corpus[index]))
             if overlap_count == 0:
                 continue
             if not small_corpus and scores[index] <= 0.0:
                 continue
-
-            chunk = self.chunks[index]
 
             results.append({
                 "chunk_id": chunk["chunk_id"],
@@ -204,6 +210,8 @@ class BM25Search:
                 "page_number": chunk["page_number"],
                 "section_heading": chunk.get("section_heading"),
                 "text": chunk["text"],
+                "company_id": chunk.get("company_id"),
+                "site_id": chunk.get("site_id"),
                 "bm25_score": float(scores[index] if scores[index] > 0.0 else float(overlap_count)),
             })
             if len(results) >= top_k:

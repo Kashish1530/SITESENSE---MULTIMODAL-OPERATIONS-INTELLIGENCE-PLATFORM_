@@ -68,6 +68,11 @@ class Policy(Base):
         nullable=False,
         doc="Soft-delete flag; False excludes policy from listings and AI retrieval",
     )
+    admin_name: Mapped[Optional[str]] = mapped_column(
+        String(255),
+        nullable=True,
+        doc="Display name of the administrator who uploaded this policy",
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=datetime.utcnow,

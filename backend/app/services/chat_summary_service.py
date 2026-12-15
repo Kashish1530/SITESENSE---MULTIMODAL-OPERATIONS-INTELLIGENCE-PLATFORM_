@@ -891,6 +891,8 @@ class ChatSummaryService:
                 ChatAnalysis(
                     user_id=user_id,
                     company_id=resolved_company_id,
+                    session_id=chunk[-1].id if chunk else None,
+                    site_id=ordered_site_ids[0] if ordered_site_ids else None,
                     site_ids=[str(sid) for sid in ordered_site_ids],
                     session_ids=[str(cs.id) for cs in chunk],
                     batch_index=batch_idx,

@@ -15,6 +15,7 @@ from app.core.exceptions import (
     UnauthorizedError,
 )
 from app.core.logging import get_logger
+from app.core.tracing import log_flow_step
 from app.core.security import (
     create_access_token,
     create_refresh_token,
@@ -116,12 +117,14 @@ class AuthService:
 
         if not user:
             logger.warning(f"Failed login attempt: email '{email}' not found")
+            log_flow_step("ISSUE", f"Login failed for '{email}': user not found", level="warning")
             raise UnauthorizedError(
                 message="Invalid email or password",
                 detail={"field": "credentials"},
             )
 
         if (user.role or "").lower() == "super_admin":
+            log_flow_step("ISSUE", f"Login rejected on standard portal for super_admin '{email}'", level="warning")
             raise UnauthorizedError(
                 message="Use the Platform Super Admin portal to sign in with this account.",
                 detail={"field": "credentials"},
@@ -129,6 +132,7 @@ class AuthService:
 
         if not user.is_active:
             logger.warning(f"Failed login attempt: inactive user '{email}'")
+            log_flow_step("ISSUE", f"Login failed for '{email}': account inactive", level="warning")
             raise UnauthorizedError(
                 message="User account is inactive.",
                 detail={"field": "credentials"},
@@ -136,6 +140,7 @@ class AuthService:
 
         if not verify_password(password, user.password_hash):
             logger.warning(f"Failed login attempt: incorrect password for user '{email}'")
+            log_flow_step("ISSUE", f"Login failed for '{email}': incorrect password", level="warning")
             raise UnauthorizedError(
                 message="Invalid email or password",
                 detail={"field": "credentials"},
@@ -171,6 +176,16 @@ class AuthService:
         db.add(db_refresh_token)
         db.commit()
         db.refresh(user)
+
+        portal_name = "super_admin" if (user.role or "").strip().lower() == "super_admin" else "standard"
+        log_flow_step(
+            "AUTH",
+            f"User login through login page : {user.name}",
+            email=user.email,
+            role=user.role,
+            portal=portal_name,
+            onboarding=is_first_login,
+        )
 
         return TokenResponse(
             token=access_token,

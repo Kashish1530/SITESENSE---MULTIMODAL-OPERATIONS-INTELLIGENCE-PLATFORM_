@@ -2681,3 +2681,35 @@ export async function lookupPincodeApi(
   if (country && country.trim()) params.set('country', country.trim())
   return apiFetch<PincodeLookupResult>(`/locations/lookup-pincode?${params.toString()}`)
 }
+
+export function reportUiEventApi(
+  tabName: string,
+  portal: 'standard' | 'super_admin' = 'standard',
+  eventType = 'nav_click',
+): void {
+  try {
+    const isTestEnv =
+      Boolean((import.meta as any).env?.VITEST) ||
+      (import.meta as any).env?.MODE === 'test' ||
+      Boolean((globalThis as any).process?.env?.VITEST)
+    if (isTestEnv) return
+    const token = getStoredAccessToken()
+    if (!token || !tabName.trim()) return
+    const base = (API_BASE_URL || '/api/v1').replace(/\/+$/, '')
+    void fetch(`${base}/traces/ui-event`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        event_type: eventType,
+        tab_name: tabName.trim(),
+        portal,
+      }),
+      keepalive: true,
+    }).catch(() => {})
+  } catch {
+    // Telemetry is strictly best-effort and must never interrupt navigation.
+  }
+}

@@ -14,7 +14,7 @@ import type { NewPlatformAuditEvent, PlatformAuditEvent } from '../../data/platf
 import PlatformSettingsPage from './PlatformSettings'
 import { arePlatformSettingsEqual, type PlatformSettings } from '../../data/platformSettings'
 import type { PlatformCompanyAdminInvitation, PlatformCompanyAdminInvitationInput } from '../../data/platformCompanyInvitations'
-import type { CompanyAdminInvitationDelivery } from '../../api/client'
+import { reportUiEventApi, type CompanyAdminInvitationDelivery } from '../../api/client'
 import PlatformHeader from './PlatformHeader'
 import PlatformSidebar from './PlatformSidebar'
 import type { PlatformPage } from './platformNavigation'
@@ -164,6 +164,11 @@ export default function PlatformLayout({
     onLogout()
   }
 
+  function handlePlatformNavigate(nextPage: PlatformPage) {
+    reportUiEventApi(nextPage, 'super_admin')
+    setActivePage(nextPage)
+  }
+
   return (
     <div className="relative flex h-screen overflow-hidden bg-slate-50">
       <PlatformSidebar
@@ -171,7 +176,7 @@ export default function PlatformLayout({
         platformName={platformName}
         activePage={activePage}
         mobileOpen={mobileOpen}
-        onNavigate={setActivePage}
+        onNavigate={handlePlatformNavigate}
         onMobileClose={() => setMobileOpen(false)}
       />
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">

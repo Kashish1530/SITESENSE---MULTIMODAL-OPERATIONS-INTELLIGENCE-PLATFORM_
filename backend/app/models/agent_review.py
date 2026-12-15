@@ -307,12 +307,12 @@ class Review(Base):
     __tablename__ = "reviews"
 
     id: Mapped[uuid.UUID] = mapped_column(
-        "session_id",
+        "id",
         Uuid(as_uuid=True),
         primary_key=True,
         default=uuid.uuid4,
         nullable=False,
-        doc="Unique UUID primary key (session_id)",
+        doc="Unique UUID primary key (id)",
     )
     item_type: Mapped[str] = mapped_column(
         String(50),
@@ -580,6 +580,27 @@ class ChatAnalysis(Base):
         ForeignKey("users.user_id", ondelete="CASCADE"),
         nullable=True,
         index=True,
+    )
+    session_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("chat_sessions.session_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        doc="Primary/latest chat session linked to this summary batch",
+    )
+    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sites.site_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        doc="Primary site linked to this summary batch for Neon/DB inspection",
+    )
+
+    session: Mapped[Optional["ChatSession"]] = relationship(
+        "ChatSession", foreign_keys=[session_id]
+    )
+    site: Mapped[Optional["Site"]] = relationship(
+        "Site", foreign_keys=[site_id]
     )
 
     @property

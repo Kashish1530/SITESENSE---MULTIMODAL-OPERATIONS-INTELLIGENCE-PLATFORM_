@@ -15,6 +15,7 @@ from app.core.tracing import (
     get_current_trace,
     get_current_trace_id,
     link_agent_run,
+    log_flow_step,
     trace_span,
 )
 from app.models.agent_review import ChatAnalysis, ChatMessage, ChatSession
@@ -1148,6 +1149,14 @@ class ChatService:
             or bool(attachments_meta)
         )
         route = "multimodal" if has_attachment else "policy"
+        log_flow_step(
+            "CHAT",
+            f"User sends query : {user_prompt_text[:140]!r}",
+            user=user.name,
+            role=user.role,
+            attachments=len(attachments_meta),
+            session_id=str(session_id),
+        )
         citations: List[Dict[str, Any]] = []
         agent_result = None
         assistant_content = ""
@@ -1450,6 +1459,14 @@ class ChatService:
                                     "status": "success",
                                     "latency_ms": float((pipe_det_sum or {}).get("inference_time_ms") or 0.0),
                                 })
+                                log_flow_step(
+                                    "CV_MEDIA",
+                                    f"Photos processed : {att_name}",
+                                    detections=len(dets or []),
+                                    violations=int((pipe_det_sum or {}).get("violations_detected") or 0),
+                                    obstacle=cls_is_obstacle,
+                                    latency_ms=float((pipe_det_sum or {}).get("inference_time_ms") or 0.0),
+                                )
                             pipe_ocr_obj = (pipe or {}).get("ocr_summary") or {}
                             if pipe_ocr_obj.get("full_text") or pipe_ocr_obj.get("report_id"):
                                 pipeline_tools_audit.append({
@@ -1465,8 +1482,15 @@ class ChatService:
                                     "status": "success",
                                     "latency_ms": 0.0,
                                 })
+                                log_flow_step(
+                                    "CV_MEDIA",
+                                    f"OCR extracted from photo : {att_name}",
+                                    chars=len(str(pipe_ocr_obj.get("full_text") or "")),
+                                    report_id=pipe_ocr_obj.get("report_id"),
+                                )
                     except Exception as det_err:
                         logger.warning(f"Error running CV/OCR pipeline on chat image attachment: {det_err}")
+                        log_flow_step("ISSUE", f"Image CV/OCR pipeline issue on '{att_name}': {det_err}", level="warning")
 
                 elif att_path and is_video:
                     try:
@@ -1599,6 +1623,14 @@ class ChatService:
                                     "status": "success",
                                     "latency_ms": float(vres.get("processing_time_ms") or 0.0),
                                 })
+                                log_flow_step(
+                                    "CV_MEDIA",
+                                    f"Video processed : {att_name}",
+                                    frames=vres.get("frames_processed", 0),
+                                    tracks=vres.get("unique_tracks", 0),
+                                    detections=vres.get("total_detections", 0),
+                                    violations=v_viol_count,
+                                )
                                 if v_ocrs:
                                     pipeline_tools_audit.append({
                                         "name": "ocr_text_extraction",
@@ -1847,6 +1879,10 @@ class ChatService:
                 _prompt_sys.path.insert(0, _repo_root_str)
             from genai.prompts.prompt_manager import prompt_manager
 
+            tool_ctx = cls._build_tool_context(db, user, session_obj.site_id)
+            kb_clauses: List[Dict[str, Any]] = []
+            kb_citations: List[Dict[str, Any]] = []
+
             if user_pdf_findings:
                 user_pdf_ctx = "\n\n".join(user_pdf_findings)
                 first_doc = user_pdf_citations[0]["source_file"] if user_pdf_citations else "Attached Policy Document"
@@ -1862,23 +1898,90 @@ class ChatService:
                     first_excerpt=first_excerpt,
                 )
             else:
+                has_kb_pdfs = False
                 try:
-                    from agentic.tools.search_policies import has_indexed_knowledge_pdfs
+                    from agentic.security import reset_tool_context, set_tool_context
+                    from agentic.tools.search_policies import has_indexed_knowledge_pdfs, search_policies
 
-                    has_kb_pdfs = has_indexed_knowledge_pdfs()
+                    ctx_tok = set_tool_context(tool_ctx)
+                    try:
+                        has_kb_pdfs = has_indexed_knowledge_pdfs()
+                        if has_kb_pdfs:
+                            class_terms = sorted(
+                                {
+                                    str(d.get("class_name", "")).replace("_", " ").strip()
+                                    for d in vqa_detections
+                                    if d.get("class_name")
+                                }
+                            )
+                            obs_terms = [
+                                "obstacle clearance walkway"
+                                for cls_item in vqa_classifications
+                                if isinstance(cls_item, dict) and cls_item.get("is_obstacle")
+                            ]
+                            retrieval_query = " ".join(
+                                part
+                                for part in [
+                                    user_query,
+                                    " ".join(class_terms),
+                                    " ".join(obs_terms),
+                                    " ".join(vqa_ocr_texts)[:120],
+                                ]
+                                if part
+                            ).strip() or user_query
+                            kb_res = search_policies(query=retrieval_query)
+                            if isinstance(kb_res, dict) and kb_res.get("found") and kb_res.get("results"):
+                                for hit in kb_res["results"][:3]:
+                                    src_file = hit.get("source_file") or hit.get("policy_document") or "Policy Document"
+                                    doc_title = hit.get("document_title") or src_file
+                                    page_num = int(hit.get("page_number") or 1)
+                                    heading = hit.get("section_heading") or hit.get("clause_id") or f"Page {page_num}"
+                                    summary = (hit.get("summary") or "").strip()
+                                    kb_clauses.append({
+                                        "source_file": src_file,
+                                        "document_title": doc_title,
+                                        "page_number": page_num,
+                                        "section_heading": heading,
+                                        "summary": summary,
+                                        "source_type": hit.get("source_type") or "policy",
+                                        "source_id": hit.get("source_id"),
+                                        "file_url": hit.get("file_url"),
+                                    })
+                                    kb_citations.append({
+                                        "source_file": src_file,
+                                        "document_title": doc_title,
+                                        "page": page_num,
+                                        "page_number": page_num,
+                                        "clause": heading,
+                                        "excerpt": summary[:280],
+                                        "source_type": hit.get("source_type") or "policy",
+                                        "source_id": str(hit.get("source_id")) if hit.get("source_id") else None,
+                                        "file_url": hit.get("file_url"),
+                                    })
+                    finally:
+                        reset_tool_context(ctx_tok)
                 except Exception:
                     has_kb_pdfs = False
 
-                if has_kb_pdfs or os.getenv("PYTEST_CURRENT_TEST"):
+                if kb_clauses:
+                    policy_bullets = "\n".join(
+                        f"- **[{c['source_file']}, Page {c['page_number']}]** ({c['section_heading']}): {c['summary']}"
+                        for c in kb_clauses
+                    )
                     policy_section = (
                         "### Policy Citations\n\n"
-                        "- **Personal Protective Equipment Policy (WHP-003, Page 2):** Mandates the use of head protection (hard hats/helmets) and high-visibility vests for all personnel in operational zones.\n"
-                        "- **PPE User Handbook (SHB-02, Page 2):** Specifies correct donning procedures, requiring helmets to be secured on the head and vests to be worn over the torso for maximum visibility and protection.\n\n"
+                        "Cite ONLY from the company-scoped policy clauses below (do not invent or cite any other policy codes):\n"
+                        f"{policy_bullets}\n\n"
+                    )
+                elif has_kb_pdfs:
+                    policy_section = (
+                        "### Policy Citations\n\n"
+                        "- No matching clauses were found in your company's uploaded policy documents for this scene; evaluate only from the visual evidence above and do not invent or cite external policy codes.\n\n"
                     )
                 else:
                     policy_section = (
                         "### Policy Citations\n\n"
-                        "- No company policy PDFs are currently uploaded in the system; evaluate only from the visual evidence above and note clearly that no uploaded policy documents are available for clause citations.\n\n"
+                        "- No company policy PDFs are currently uploaded for your company; evaluate only from the visual evidence above and note clearly that no uploaded policy documents are available for clause citations.\n\n"
                     )
 
                 multimodal_agent_prompt = prompt_manager.render_prompt(
@@ -1909,9 +2012,16 @@ class ChatService:
                             for c in user_pdf_citations
                         ]
                         if user_pdf_citations
-                        else None
+                        else (kb_clauses if kb_clauses else None)
                     )
                     vqa_t0 = datetime.now(timezone.utc)
+                    log_flow_step(
+                        "AGENT",
+                        "Agent activated : MultimodalVQA",
+                        route="multimodal",
+                        image=image_local_paths[0].name,
+                        session_id=str(session_id),
+                    )
                     vqa_res = vqa.answer_image_question(
                         question=user_query,
                         image_path=image_local_paths[0],
@@ -1920,6 +2030,7 @@ class ChatService:
                         obstacle_classification=vqa_classifications[0] if vqa_classifications else None,
                         ocr_text=" | ".join(vqa_ocr_texts) if vqa_ocr_texts else None,
                         policy_clauses=explicit_clauses,
+                        tool_context=tool_ctx,
                     )
                     vqa_ms = round(max(0.0, (datetime.now(timezone.utc) - vqa_t0).total_seconds() * 1000.0), 2)
                     pipeline_tools_audit.append({
@@ -1941,18 +2052,21 @@ class ChatService:
                             citations = [
                                 {
                                     "source_file": c["source_file"],
-                                    "document_title": c["source_file"],
+                                    "document_title": c.get("document_title") or c["source_file"],
                                     "page": c["page_number"],
                                     "page_number": c["page_number"],
                                     "clause": c["section_heading"],
                                     "excerpt": c["summary"],
-                                    "source_type": "policy",
+                                    "source_type": c.get("source_type") or "policy",
+                                    "source_id": str(c["source_id"]) if c.get("source_id") else None,
+                                    "file_url": c.get("file_url"),
                                     **({"retrieval_score": cls._extract_rag_hit_score(c)} if cls._extract_rag_hit_score(c) is not None else {}),
                                 }
                                 for c in vqa_res["policy_citations"]
                             ]
                 except Exception as vqa_exc:
                     logger.warning(f"MultimodalVQA invocation skipped: {vqa_exc}")
+                    log_flow_step("ISSUE", f"MultimodalVQA skipped/error: {vqa_exc}", level="warning")
 
             if not os.getenv("PYTEST_CURRENT_TEST") and not assistant_content:
                 try:
@@ -1964,13 +2078,20 @@ class ChatService:
                     from agentic.core import SiteSenseAgent
                     cls._hydrate_agent_memory(db, session_id)
                     agent = SiteSenseAgent()
+                    log_flow_step(
+                        "AGENT",
+                        "Agent activated : SiteSenseAgent (multimodal)",
+                        route="multimodal",
+                        user=user.name,
+                        session_id=str(session_id),
+                    )
                     agent_result = agent.run(
                         question=multimodal_agent_prompt,
                         session_id=str(session_id),
                         user_id=str(user.id),
                         site_id=str(session_obj.site_id) if session_obj.site_id else None,
                         user_role=user.role,
-                        tool_context=cls._build_tool_context(db, user, session_obj.site_id),
+                        tool_context=tool_ctx,
                         has_image=True,
                         use_cache=False,
                         log_run=False,
@@ -1983,8 +2104,11 @@ class ChatService:
                         for sec in ['Executive Summary', 'Evidence Analysis', 'Policy Citations', 'Recommendation']:
                             assistant_content = re.sub(rf'(?im)^(?:#{{1,4}}|\*\*)?\s*{sec}(?:\*\*)?:?\s*$', f'### {sec}', assistant_content)
                         route = agent_result.get("route", route)
+                        if kb_citations and not citations:
+                            citations = list(kb_citations)
                 except Exception as e:
                     logger.warning(f"Multimodal agent call failed: {e}")
+                    log_flow_step("ISSUE", f"Multimodal agent call failed: {type(e).__name__}: {e}", level="error")
 
             # Excel Feature 4.8 Human Approval Gate: Auto-propose remediation ticket on violation
             proposed_ticket = None
@@ -2085,6 +2209,13 @@ class ChatService:
                 from agentic.core import SiteSenseAgent
                 cls._hydrate_agent_memory(db, session_id)
                 agent = SiteSenseAgent()
+                log_flow_step(
+                    "AGENT",
+                    "Agent activated : SiteSenseAgent",
+                    route=route,
+                    user=user.name,
+                    session_id=str(session_id),
+                )
                 agent_result = agent.run(
                     question=payload.content or "",
                     session_id=str(session_id),
@@ -2150,16 +2281,9 @@ class ChatService:
                 citations = real_citations
                 policy_tool_refused = False
 
-        # Fallback only when running tests or when real policy/document PDFs exist in DB and search did not refuse
+        # Fallback only in unit tests when no grounded search results were returned
         if not citations and not policy_tool_refused:
             allow_code_fallback = bool(os.getenv("PYTEST_CURRENT_TEST"))
-            if not allow_code_fallback:
-                try:
-                    from agentic.tools.search_policies import has_indexed_knowledge_pdfs
-
-                    allow_code_fallback = has_indexed_knowledge_pdfs()
-                except Exception:
-                    allow_code_fallback = False
             found_codes = (
                 re.findall(r'\b(WHP-\d{3}|SHB-\d{2})\b', assistant_content, re.IGNORECASE)
                 if allow_code_fallback
@@ -2616,6 +2740,32 @@ class ChatService:
 
         db.commit()
         db.refresh(turn_msg)
+
+        log_flow_step(
+            "LLM",
+            f"Response generated ({run_status})",
+            route=route,
+            tokens=usage_breakdown["total_tokens"],
+            cost_usd=usage_breakdown["cost_usd"],
+            latency_ms=latency_ms_val,
+        )
+        if citations:
+            cite_labels = ", ".join(
+                f"{c.get('document_title') or c.get('source_file') or 'Doc'} (p.{c.get('page_number') or c.get('page') or '?'})"
+                for c in (citations or [])[:5]
+                if isinstance(c, dict)
+            )
+            log_flow_step("CITATIONS", f"Citations ({len(citations)}) : {cite_labels}")
+        else:
+            log_flow_step("CITATIONS", "Citations : 0 attached")
+        log_flow_step(
+            "DB_SAVE",
+            "Saved response in DB",
+            session_id=str(session_id),
+            message_id=str(turn_msg.id),
+            memory_type=mem_type or "none",
+            job_id=str(agent_job.id) if agent_job is not None else None,
+        )
 
         active_trace = get_current_trace()
         trace_id_val = (

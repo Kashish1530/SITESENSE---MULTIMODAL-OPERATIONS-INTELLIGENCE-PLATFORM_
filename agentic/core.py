@@ -59,6 +59,7 @@ from agentic.tracing_bridge import (
     ensure_root_trace,
     get_current_trace,
     link_agent_run,
+    log_flow_step,
     trace_span,
 )
 
@@ -854,6 +855,7 @@ class SiteSenseAgent:
                         visual_detections=resolved_dets,
                         obstacle_classification=obs_cls,
                         policy_clauses=policy_clauses,
+                        tool_context=tool_context,
                     )
                     if vqa_span is not None:
                         vqa_span.set_attribute("vision_provider", vqa_res.get("vision_provider"))
@@ -1234,8 +1236,17 @@ class SiteSenseAgent:
                             "decommissioned",
                         )
                     ):
-                        print(f"  [Groq Fallback Warning] Model {m} failed ({type(call_err).__name__}), trying fallback...", flush=True)
+                        log_flow_step(
+                            "ISSUE",
+                            f"LLM fallback triggered on model={m}: {type(call_err).__name__}: {call_err}",
+                            level="warning",
+                        )
                         continue
+                    log_flow_step(
+                        "ISSUE",
+                        f"LLM API failure on model={m}: {type(call_err).__name__}: {call_err}",
+                        level="error",
+                    )
                     raise call_err
 
             if stop_reason == "timeout":
@@ -1249,7 +1260,11 @@ class SiteSenseAgent:
                 )
                 if not is_tool_err and last_err:
                     # Only raise non-tool fatal errors if we also cannot recover below
-                    print(f"  [Groq Recovery Warning] All tool-calling models failed: {last_err}", flush=True)
+                    log_flow_step(
+                        "ISSUE",
+                        f"All tool-calling LLM models failed: {type(last_err).__name__}: {last_err}",
+                        level="warning",
+                    )
 
                 # Graceful recovery without tools: ground via search_policies only if indexed PDFs exist
                 if pdfs_available and not any(t.get("tool") == "search_policies" for t in tool_trace):
@@ -1422,13 +1437,28 @@ class SiteSenseAgent:
                                     tool_span.status = "error"
                                     tool_span.error = str(exec_result.get("error") or "Tool execution failed")
                     tool_latency_ms = round((time.perf_counter() - tool_t0) * 1000.0, 2)
+                    tool_status = "success" if exec_result.get("success", True) else "error"
+                    if tool_status == "success":
+                        log_flow_step(
+                            "TOOL",
+                            f"Tool call : {fn_name}",
+                            args=fn_args,
+                            status=tool_status,
+                            latency_ms=tool_latency_ms,
+                        )
+                    else:
+                        log_flow_step(
+                            "ISSUE",
+                            f"Tool call failed : {fn_name} -> {exec_result.get('error')}",
+                            level="warning",
+                            latency_ms=tool_latency_ms,
+                        )
                     safe_exec_result = (
                         _sanitize_nested_strings(exec_result)
                         if fn_name in ("search_policies", "review_extractions", "analyse_media")
                         else exec_result
                     )
                     output_str = json.dumps(safe_exec_result, default=str)
-                    tool_status = "success" if exec_result.get("success", True) else "error"
 
                     tool_trace.append({
                         "step": step_num,
@@ -1503,6 +1533,11 @@ class SiteSenseAgent:
                     "Synthesize a clear summary answer, exact findings/metrics, and policy citations from the observations above."
                 )
             else:
+                log_flow_step(
+                    "ISSUE",
+                    f"Agent stopped early due to {stop_reason} after {iteration} iteration(s)",
+                    level="warning",
+                )
                 steps_summary = "; ".join(
                     f"Step {t['step']} ({t['tool']}: {t['status']})" for t in tool_trace
                 )

@@ -1,6 +1,6 @@
 import time
 from typing import Any, Dict, Generator
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, inspect as sa_inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy import event
 from sqlalchemy.orm import Session, sessionmaker, with_loader_criteria
@@ -52,6 +52,62 @@ def _exclude_soft_deleted_rows(execute_state: Any) -> None:
         with_loader_criteria(Media, lambda row: row.is_active.is_(True), include_aliases=True),
         with_loader_criteria(ChatSession, lambda row: row.is_active.is_(True), include_aliases=True),
     )
+
+
+@event.listens_for(Session, "before_flush")
+def _assign_sequential_serial_no(session: Session, _flush_context: Any, _instances: Any) -> None:
+    """Assign contiguous 1..N serial_no values on new ORM rows before flush so rollbacks leave no gaps."""
+    if not session.new:
+        return
+
+    pending_by_table: Dict[str, list[Any]] = {}
+    explicit_max_by_table: Dict[str, int] = {}
+
+    for obj in session.new:
+        mapper = sa_inspect(type(obj))
+        if "serial_no" not in mapper.column_attrs:
+            continue
+        tbl_name = mapper.local_table.name
+        existing_val = getattr(obj, "serial_no", None)
+        if existing_val is not None:
+            try:
+                explicit_max_by_table[tbl_name] = max(
+                    explicit_max_by_table.get(tbl_name, 0),
+                    int(existing_val),
+                )
+            except (TypeError, ValueError):
+                pass
+            continue
+        pending_by_table.setdefault(tbl_name, []).append(obj)
+
+    if not pending_by_table:
+        return
+
+    conn = session.connection()
+    is_pg = conn.dialect.name == "postgresql"
+
+    for tbl_name in sorted(pending_by_table.keys()):
+        if is_pg and tbl_name != "request_traces":
+            conn.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+                {"lock_key": f"serial_no:{tbl_name}"},
+            )
+        tbl_ref = f'public."{tbl_name}"' if is_pg else f'"{tbl_name}"'
+        db_max = int(conn.execute(text(f"SELECT COALESCE(MAX(serial_no), 0) FROM {tbl_ref}")).scalar() or 0)
+        next_sn = max(db_max, explicit_max_by_table.get(tbl_name, 0))
+        for obj in pending_by_table[tbl_name]:
+            next_sn += 1
+            obj.serial_no = next_sn
+        if is_pg and next_sn > 0:
+            seq_name = conn.execute(
+                text("SELECT pg_get_serial_sequence(:tbl_ref, 'serial_no')"),
+                {"tbl_ref": tbl_ref},
+            ).scalar()
+            if seq_name:
+                conn.execute(
+                    text("SELECT setval(:seq, :val, true)"),
+                    {"seq": seq_name, "val": next_sn},
+                )
 
 
 def get_db() -> Generator[Session, None, None]:

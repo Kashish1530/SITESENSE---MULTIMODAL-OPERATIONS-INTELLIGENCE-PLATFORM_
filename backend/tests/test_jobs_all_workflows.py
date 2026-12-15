@@ -521,3 +521,31 @@ def test_chat_analysis_populates_session_id_and_site_id_fks():
         assert str(row.site_id) in (row.site_ids or [])
     finally:
         db.close()
+
+
+def test_serial_no_assigned_sequentially_without_gaps_after_rollback():
+    from app.models.knowledge_compliance import Rule
+
+    SessionLocal = _build_session()
+    db = SessionLocal()
+    try:
+        r1 = Rule(id=uuid.uuid4(), name="Rule Seq 1", description="Desc 1", rule_type="required_object", parameters={}, policy_ref="R-1", severity="low", is_active=True)
+        r2 = Rule(id=uuid.uuid4(), name="Rule Seq 2", description="Desc 2", rule_type="required_object", parameters={}, policy_ref="R-2", severity="low", is_active=True)
+        db.add_all([r1, r2])
+        db.commit()
+        assert [r1.serial_no, r2.serial_no] == [1, 2]
+
+        # Rolled-back flush must not burn serial_no=3
+        r_fail = Rule(id=uuid.uuid4(), name="Rule Rolled Back", description="Desc X", rule_type="required_object", parameters={}, policy_ref="R-X", severity="low", is_active=True)
+        db.add(r_fail)
+        db.flush()
+        assert r_fail.serial_no == 3
+        db.rollback()
+
+        r3 = Rule(id=uuid.uuid4(), name="Rule Seq 3", description="Desc 3", rule_type="required_object", parameters={}, policy_ref="R-3", severity="low", is_active=True)
+        r4 = Rule(id=uuid.uuid4(), name="Rule Seq 4", description="Desc 4", rule_type="required_object", parameters={}, policy_ref="R-4", severity="low", is_active=True)
+        db.add_all([r3, r4])
+        db.commit()
+        assert [r3.serial_no, r4.serial_no] == [3, 4]
+    finally:
+        db.close()

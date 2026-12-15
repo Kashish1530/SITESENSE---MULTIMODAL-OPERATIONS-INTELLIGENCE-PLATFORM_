@@ -94,16 +94,18 @@ def test_m3_1_policy_ingest_scanned_pdf_stores_section_heading_and_search_return
             self.filename = p.name
             self.file = io.BytesIO(p.read_bytes())
 
+    from app.models.users_sites import Company
+
     with SessionLocal() as db:
         suffix = uuid.uuid4().hex[:6]
-        admin = User(id=uuid.uuid4(), name="M31 Admin", email=f"m31_{suffix}@sitesense.io", role="admin", password_hash=hash_password("x"))
-        site = Site(id=uuid.uuid4(), name=f"M31 Site {suffix}", type="warehouse", location="Bay 1", active=True)
-        db.add_all([admin, site])
+        comp = Company(id=uuid.uuid4(), name=f"M31 Co {suffix}", code=f"M31{suffix}".upper())
+        admin = User(id=uuid.uuid4(), name="M31 Admin", email=f"m31_{suffix}@sitesense.io", role="admin", company_id=comp.id, password_hash=hash_password("x"))
+        db.add_all([comp, admin])
         db.commit()
 
         ingest_res = PolicyIngestionService.ingest(
             db=db,
-            site_id=site.id,
+            company_id=comp.id,
             current_user=admin,
             upload=_FakeUpload(pdf_path),
             title="Scanned PPE Policy",

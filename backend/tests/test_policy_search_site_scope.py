@@ -55,12 +55,14 @@ def _context(role="field", user="user-1", site_ids=(), all_sites=None):
 
 def _run(query: str, results, context=None):
     fake = _FakeHybridSearch(results)
+    orig_get_hybrid_search = search_policies_module.get_hybrid_search
     search_policies_module.get_hybrid_search = lambda: fake
     token = set_tool_context(context)
     try:
         return search_policies(query=query), fake
     finally:
         reset_tool_context(token)
+        search_policies_module.get_hybrid_search = orig_get_hybrid_search
 
 
 def test_site_scoped_policy_search_excludes_inaccessible_site_chunks():

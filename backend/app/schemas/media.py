@@ -8,7 +8,9 @@ class MediaResponse(BaseModel):
     """Schema representing an uploaded media record."""
 
     id: uuid.UUID
-    inspection_id: uuid.UUID
+    inspection_id: Optional[uuid.UUID] = Field(default=None, description="Inspection UUID when uploaded via inspection")
+    chat_message_id: Optional[uuid.UUID] = Field(default=None, description="Linked chat_messages turn UUID")
+    source: str = Field(default="inspections", description="Media origin: inspections | chat_messages")
     site_id: Optional[uuid.UUID] = Field(default=None, description="Site identifier")
     uploaded_by: Optional[uuid.UUID] = Field(default=None, description="Uploading user UUID")
     type: str = Field(..., description="Media type: image | video | doc")

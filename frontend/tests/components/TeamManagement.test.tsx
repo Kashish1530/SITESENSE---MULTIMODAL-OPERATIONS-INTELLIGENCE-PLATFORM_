@@ -28,7 +28,7 @@ afterEach(() => {
 })
 
 describe('Users Table Full-Column Integration & Demo Removal', () => {
-  it('maps normalized user, company, site_memberships, and address columns cleanly', async () => {
+  it('maps normalized user, company, assigned sites, and address columns cleanly', async () => {
     const mapped = mapBackendUserToRecord({
       id: '11111111-1111-1111-1111-111111111111',
       serial_no: 7,
@@ -249,7 +249,7 @@ describe('Users Table Full-Column Integration & Demo Removal', () => {
       expect(screen.getAllByText('Apex Central Logistics').length).toBeGreaterThanOrEqual(2)
     })
     expect(screen.getByText('Apex West Coast Hub')).toBeInTheDocument()
-    expect(screen.getByText('site_memberships (2)')).toBeInTheDocument()
+    expect(screen.getByText('assigned sites (2)')).toBeInTheDocument()
     expect(screen.getByText('Morgan Ellis')).toBeInTheDocument()
     expect(screen.getAllByText('Admin User').length).toBeGreaterThanOrEqual(2)
     expect(screen.queryByRole('columnheader', { name: 'Serial / ID' })).not.toBeInTheDocument()

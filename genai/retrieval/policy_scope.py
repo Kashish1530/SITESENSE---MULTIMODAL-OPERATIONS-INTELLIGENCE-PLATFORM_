@@ -88,14 +88,19 @@ def is_chunk_authorized(
     allowed_site_ids: Optional[Iterable[Any]] = None,
     require_explicit_site: bool = False,
     company_id: Optional[Any] = None,
+    require_explicit_company: bool = False,
 ) -> bool:
     """Return whether a policy chunk may be shown to the current caller."""
     # Company isolation applies even to all-sites callers: a chunk declared
     # for another company never passes for a company-scoped caller. Callers
     # without a company (super admins / public) are unrestricted here.
+    declared_company: Optional[str] = None
     if company_id is not None and str(company_id).strip():
         declared_company = chunk_company_id(result)
-        if declared_company is not None and declared_company != str(company_id).strip():
+        if declared_company is None:
+            if require_explicit_company:
+                return False
+        elif declared_company != str(company_id).strip():
             return False
 
     if all_sites:
@@ -109,6 +114,18 @@ def is_chunk_authorized(
         allowed = normalize_site_ids(allowed_site_ids)
         return bool(declared_sites & allowed)
 
+    # Company-wide policies live in `policies` (company-owned, site_id=NULL).
+    # Once company ownership is proven, site-scoped company employees may read
+    # their own company's policies without failing closed on missing site_id.
+    source_kind = str(result.get("source_type") or result.get("document_type") or "").strip().lower()
+    if (
+        company_id is not None
+        and str(company_id).strip()
+        and declared_company == str(company_id).strip()
+        and source_kind == "policy"
+    ):
+        return True
+
     # No trustworthy site metadata. Public/global search may use these chunks,
     # but a site-scoped caller must fail closed.
     return not require_explicit_site
@@ -121,6 +138,7 @@ def filter_authorized_chunks(
     allowed_site_ids: Optional[Iterable[Any]] = None,
     require_explicit_site: bool = False,
     company_id: Optional[Any] = None,
+    require_explicit_company: bool = False,
 ) -> list:
     """Filter retrieval results before they can reach ranking or the caller."""
     return [
@@ -132,6 +150,7 @@ def filter_authorized_chunks(
             allowed_site_ids=allowed_site_ids,
             require_explicit_site=require_explicit_site,
             company_id=company_id,
+            require_explicit_company=require_explicit_company,
         )
     ]
 
@@ -143,6 +162,10 @@ def scope_for_context(context: Any) -> Dict[str, Any]:
     only exposes untagged global chunks to that caller.
     """
     company_id = getattr(context, "company_id", None) if context is not None else None
+    is_super_admin = getattr(context, "role", None) == "super_admin"
+    require_explicit_company = bool(
+        company_id is not None and str(company_id).strip() and not is_super_admin
+    )
 
     if context is None:
         return {
@@ -150,6 +173,7 @@ def scope_for_context(context: Any) -> Dict[str, Any]:
             "allowed_site_ids": None,
             "require_explicit_site": False,
             "company_id": None,
+            "require_explicit_company": False,
         }
 
     if getattr(context, "all_sites", False):
@@ -157,12 +181,14 @@ def scope_for_context(context: Any) -> Dict[str, Any]:
             "all_sites": True,
             "allowed_site_ids": None,
             "require_explicit_site": False,
-            "company_id": company_id,
+            "company_id": None if is_super_admin else company_id,
+            "require_explicit_company": require_explicit_company,
         }
 
     return {
         "all_sites": False,
         "allowed_site_ids": frozenset(getattr(context, "site_ids", ()) or ()),
         "require_explicit_site": True,
-        "company_id": company_id,
+        "company_id": None if is_super_admin else company_id,
+        "require_explicit_company": require_explicit_company,
     }

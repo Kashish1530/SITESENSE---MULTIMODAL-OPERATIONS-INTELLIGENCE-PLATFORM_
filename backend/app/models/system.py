@@ -46,14 +46,20 @@ class Report(Base):
     status: Mapped[str] = mapped_column(
         String(50), default="completed", server_default="completed", nullable=False
     )
+    period: Mapped[Optional[str]] = mapped_column(
+        String(20), nullable=True, doc="Period window for multi-day consolidated reports: 1d | 7d | 15d | 30d | 90d"
+    )
+    summary: Mapped[Optional[str]] = mapped_column(
+        Text, nullable=True, doc="Consolidated executive summary across findings, rules, detections, media, and tickets"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow, nullable=False
     )
     # Foreign keys at end of table
-    inspection_id: Mapped[uuid.UUID] = mapped_column(
+    inspection_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("inspections.inspection_id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
         index=True,
     )
     site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
@@ -78,7 +84,6 @@ class Report(Base):
         if "report_type" in kwargs and "format" not in kwargs:
             kwargs["format"] = kwargs.pop("report_type")
         self._transient_size = kwargs.pop("file_size_bytes", None)
-        self._transient_summary = kwargs.pop("summary", None)
         kwargs.pop("updated_at", None)
         super().__init__(**kwargs)
 
@@ -103,18 +108,11 @@ class Report(Base):
         return 0
 
     @property
-    def summary(self) -> Optional[str]:
-        explicit = getattr(self, "_transient_summary", None)
-        if explicit is not None:
-            return explicit
-        return f"SiteSense {str(self.format or 'pdf').upper()} compliance report"
-
-    @property
     def updated_at(self) -> datetime:
         return self.created_at
 
     # Relationships
-    inspection: Mapped["Inspection"] = relationship("Inspection", back_populates="reports")
+    inspection: Mapped[Optional["Inspection"]] = relationship("Inspection", back_populates="reports")
     site: Mapped[Optional["Site"]] = relationship(
         "Site", back_populates="reports", foreign_keys=[site_id]
     )
@@ -194,75 +192,6 @@ class Notification(Base):
 
     # Relationships
     user: Mapped["User"] = relationship("User")
-
-
-class AuditLog(Base):
-    """System-wide audit trail aligned strictly with Neon audit_logs schema."""
-
-    __tablename__ = "audit_logs"
-
-    serial_no: Mapped[Optional[int]] = mapped_column(
-        Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
-    )
-    id: Mapped[uuid.UUID] = mapped_column(
-        "audit_logs_id",
-        Uuid(as_uuid=True),
-        primary_key=True,
-        default=uuid.uuid4,
-        nullable=False,
-        doc="Primary UUID identifier (audit_logs_id)",
-    )
-    action: Mapped[str] = mapped_column(
-        String(100),
-        nullable=False,
-        index=True,
-        doc="Action identifier: upload_media | approve_ticket | correct_review | update_rule | agent_run",
-    )
-    entity_type: Mapped[str] = mapped_column(
-        String(100),
-        nullable=False,
-        doc="Target domain entity: inspection | ticket | review | rule | media | policy",
-    )
-    entity_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        nullable=True,
-        index=True,
-        doc="Primary key of the affected entity",
-    )
-    details: Mapped[Optional[Dict[str, Any]]] = mapped_column(
-        JSON, nullable=True, doc="Structured payload of the change / action"
-    )
-    ip_address: Mapped[Optional[str]] = mapped_column(
-        String(50), nullable=True, doc="Client IP address"
-    )
-    user_agent: Mapped[Optional[str]] = mapped_column(
-        String(255), nullable=True, doc="Client browser / agent user string"
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=datetime.utcnow, nullable=False, index=True
-    )
-    # Foreign key at end of table
-    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("users.user_id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
-        doc="User who initiated the action",
-    )
-
-    def __init__(self, **kwargs: Any) -> None:
-        if "audit_logs_id" in kwargs and "id" not in kwargs:
-            kwargs["id"] = kwargs.pop("audit_logs_id")
-        else:
-            kwargs.pop("audit_logs_id", None)
-        super().__init__(**kwargs)
-
-    @property
-    def audit_logs_id(self) -> uuid.UUID:
-        return self.id
-
-    # Relationships
-    user: Mapped[Optional["User"]] = relationship("User", back_populates="audit_logs")
 
 
 class RequestTraceRecord(Base):

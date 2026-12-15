@@ -511,6 +511,7 @@ export interface ApiSite {
   company_id?: string | null
   company_name?: string | null
   user_id?: string | null
+  supervisor_name?: string | null
   total_inspections?: number
 }
 
@@ -540,6 +541,7 @@ export async function getSitesApi(): Promise<DemoSite[]> {
     companyId: s.company_id ?? null,
     companyName: s.company_name ?? null,
     userId: s.user_id ?? null,
+    supervisorName: s.supervisor_name ?? null,
   }))
 }
 
@@ -553,6 +555,7 @@ export async function createSiteApi(payload: {
   pincode?: string | null
   company_id?: string | null
   user_id?: string | null
+  supervisor_name?: string | null
   active?: boolean
   is_active?: boolean
 }): Promise<DemoSite> {
@@ -577,6 +580,38 @@ export async function createSiteApi(payload: {
     companyId: s.company_id ?? null,
     companyName: s.company_name ?? null,
     userId: s.user_id ?? null,
+    supervisorName: s.supervisor_name ?? null,
+  }
+}
+
+export async function updateSiteApi(
+  siteId: string,
+  payload: {
+    name?: string
+    type?: string
+    city?: string | null
+    state?: string | null
+    country?: string | null
+    pincode?: string | null
+    supervisor_name?: string | null
+    active?: boolean
+  },
+): Promise<DemoSite> {
+  const s = await apiFetch<ApiSite>(`/sites/${siteId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+  return {
+    id: s.id,
+    name: s.name,
+    region: s.location || [s.city, s.state, s.country].filter(Boolean).join(', '),
+    type: s.type,
+    location: s.location || [s.city, s.state, s.country].filter(Boolean).join(', ') || 'Operational Zone',
+    active: s.active,
+    companyId: s.company_id ?? null,
+    companyName: s.company_name ?? null,
+    userId: s.user_id ?? null,
+    supervisorName: s.supervisor_name ?? null,
   }
 }
 
@@ -593,6 +628,7 @@ export interface BackendInspectionItem {
   job_id?: string
   pass_rate?: number
   created_at: string
+  media?: BackendMediaItem[]
 }
 
 export async function getInspectionsApi(siteId?: string): Promise<BackendInspectionItem[]> {
@@ -610,10 +646,13 @@ export interface BackendDetectionItem {
   media_id: string
   site_id?: string | null
   class_name: string
-  bbox: number[]
+  bbox?: number[] | null
   confidence: number
   zone?: string | null
   frame_no?: number | null
+  track_id?: number | null
+  timestamp_seconds?: number | null
+  created_at?: string | null
 }
 
 export interface BackendMediaItem {
@@ -967,6 +1006,8 @@ export interface ChatSessionSummary {
   message_count?: number
   created_at?: string | null
   updated_at?: string | null
+  summary?: string | null
+  summary_status?: 'pending' | 'generating' | 'completed' | 'failed' | string
 }
 
 export interface ChatMessageDto {
@@ -1429,6 +1470,25 @@ export async function generateReportApi(
   })
 }
 
+export type ReportPeriodCode = '1d' | '7d' | '15d' | '30d' | '90d'
+
+export async function generatePeriodReportApi(payload: {
+  period: ReportPeriodCode
+  siteId?: string | null
+  format?: 'pdf' | 'json'
+  summary?: string
+}): Promise<any> {
+  return await apiFetch<any>('/reports/generate-period', {
+    method: 'POST',
+    body: JSON.stringify({
+      period: payload.period,
+      site_id: payload.siteId || undefined,
+      format: payload.format || 'pdf',
+      summary: payload.summary,
+    }),
+  })
+}
+
 export function getReportDownloadUrl(reportId: string): string {
   const token = getStoredAccessToken()
   return `${API_BASE_URL}/reports/${reportId}/download?token=${encodeURIComponent(token || '')}`
@@ -1569,7 +1629,6 @@ export function getPolicyFileUrl(policyId: string): string {
 }
 
 export async function uploadPolicyApi(payload: {
-  siteId?: string
   title: string
   version?: string
   effectiveDate?: string
@@ -1577,9 +1636,6 @@ export async function uploadPolicyApi(payload: {
   file: File
 }): Promise<any> {
   const formData = new FormData()
-  if (payload.siteId) {
-    formData.append('site_id', payload.siteId)
-  }
   formData.append('title', payload.title)
   formData.append('version', payload.version || '1.0')
   if (payload.effectiveDate) {
@@ -1606,7 +1662,6 @@ export async function uploadPolicyApi(payload: {
 }
 
 export async function uploadPoliciesBatchApi(payload: {
-  siteId?: string
   version?: string
   effectiveDate?: string
   description?: string
@@ -1619,9 +1674,6 @@ export async function uploadPoliciesBatchApi(payload: {
   message?: string
 }> {
   const formData = new FormData()
-  if (payload.siteId) {
-    formData.append('site_id', payload.siteId)
-  }
   formData.append('version', payload.version || '1.0')
   if (payload.effectiveDate) {
     formData.append('effective_date', payload.effectiveDate)
@@ -2054,17 +2106,6 @@ export interface BackendModuleInfo {
   notes: string
 }
 
-export interface BackendAuditLogEntry {
-  id: string
-  user_id?: string | null
-  user_name?: string | null
-  action: string
-  entity_type: string
-  entity_id?: string | null
-  details?: Record<string, any> | null
-  created_at: string
-}
-
 export async function getHealthApi(): Promise<BackendHealthStatus> {
   return await apiFetch<BackendHealthStatus>('/health')
 }
@@ -2075,25 +2116,6 @@ export async function getModulesApi(): Promise<{
   modules: BackendModuleInfo[]
 }> {
   return await apiFetch<any>('/modules')
-}
-
-export async function getAdminAuditLogsApi(params?: {
-  action?: string
-  entity_type?: string
-  limit?: number
-  offset?: number
-}): Promise<{ items: BackendAuditLogEntry[]; total: number }> {
-  const qs = new URLSearchParams()
-  if (params?.action) qs.set('action', params.action)
-  if (params?.entity_type) qs.set('entity_type', params.entity_type)
-  if (params?.limit) qs.set('limit', String(params.limit))
-  if (params?.offset) qs.set('offset', String(params.offset))
-  const suffix = qs.toString() ? `?${qs.toString()}` : ''
-  const data = await apiFetch<any>(`/admin/audit-logs${suffix}`)
-  return {
-    items: Array.isArray(data?.items) ? data.items : (Array.isArray(data) ? data : []),
-    total: typeof data?.total === 'number' ? data.total : (Array.isArray(data) ? data.length : 0),
-  }
 }
 
 // ==========================================
@@ -2564,11 +2586,6 @@ export async function savePlatformSettingsApi(payload: {
   })
 }
 
-export async function getPlatformAuditLogsApi(limit: number = 100): Promise<any[]> {
-  const data = await apiFetch<any[]>(`/platform/audit-logs?limit=${limit}`)
-  return Array.isArray(data) ? data : []
-}
-
 export async function fetchMediaBlobApi(mediaId: string): Promise<Blob> {
   const token = getStoredAccessToken()
   const res = await fetch(`${API_BASE_URL}/media/${encodeURIComponent(mediaId)}/file`, {
@@ -2589,4 +2606,124 @@ export async function fetchAnnotatedMediaBlobApi(mediaId: string): Promise<Blob>
     throw new Error(`Failed to load media (${res.status})`)
   }
   return res.blob()
+}
+
+export interface LocationCountryOption {
+  name: string
+  iso2: string
+  iso3: string
+}
+
+export interface LocationStateOption {
+  name: string
+  iso2: string
+}
+
+export interface LocationCityOption {
+  name: string
+}
+
+export interface PincodeLookupResult {
+  found: boolean
+  pincode: string
+  country: string | null
+  country_iso2: string | null
+  state: string | null
+  state_iso2: string | null
+  city: string | null
+  source: string | null
+}
+
+let cachedCountriesList: LocationCountryOption[] | null = null
+const cachedStatesByCountry = new Map<string, LocationStateOption[]>()
+const cachedCitiesByRegion = new Map<string, LocationCityOption[]>()
+
+export async function getCountriesApi(): Promise<LocationCountryOption[]> {
+  if (cachedCountriesList) return cachedCountriesList
+  const data = await apiFetch<{ items?: LocationCountryOption[] }>('/locations/countries')
+  const items = Array.isArray(data?.items) ? data.items : []
+  if (items.length > 0) cachedCountriesList = items
+  return items
+}
+
+export async function getStatesApi(country: string): Promise<LocationStateOption[]> {
+  const key = country.trim().toLowerCase()
+  if (!key) return []
+  const hit = cachedStatesByCountry.get(key)
+  if (hit) return hit
+  const data = await apiFetch<{ items?: LocationStateOption[] }>(
+    `/locations/states?country=${encodeURIComponent(country.trim())}`,
+  )
+  const items = Array.isArray(data?.items) ? data.items : []
+  if (items.length > 0) cachedStatesByCountry.set(key, items)
+  return items
+}
+
+export async function getCitiesApi(country: string, state?: string): Promise<LocationCityOption[]> {
+  const cKey = country.trim().toLowerCase()
+  if (!cKey) return []
+  const sKey = (state || '').trim().toLowerCase()
+  const cacheKey = `${cKey}::${sKey}`
+  const hit = cachedCitiesByRegion.get(cacheKey)
+  if (hit) return hit
+  const params = new URLSearchParams({ country: country.trim() })
+  if (state && state.trim()) params.set('state', state.trim())
+  const data = await apiFetch<{ items?: LocationCityOption[] }>(`/locations/cities?${params.toString()}`)
+  const items = Array.isArray(data?.items) ? data.items : []
+  if (items.length > 0) cachedCitiesByRegion.set(cacheKey, items)
+  return items
+}
+
+export async function lookupPincodeApi(
+  pincode: string,
+  country?: string,
+): Promise<PincodeLookupResult> {
+  const cleanPin = pincode.trim()
+  if (cleanPin.length < 3) {
+    return {
+      found: false,
+      pincode: cleanPin,
+      country: null,
+      country_iso2: null,
+      state: null,
+      state_iso2: null,
+      city: null,
+      source: null,
+    }
+  }
+  const params = new URLSearchParams({ pincode: cleanPin })
+  if (country && country.trim()) params.set('country', country.trim())
+  return apiFetch<PincodeLookupResult>(`/locations/lookup-pincode?${params.toString()}`)
+}
+
+export function reportUiEventApi(
+  tabName: string,
+  portal: 'standard' | 'super_admin' = 'standard',
+  eventType = 'nav_click',
+): void {
+  try {
+    const isTestEnv =
+      Boolean((import.meta as any).env?.VITEST) ||
+      (import.meta as any).env?.MODE === 'test' ||
+      Boolean((globalThis as any).process?.env?.VITEST)
+    if (isTestEnv) return
+    const token = getStoredAccessToken()
+    if (!token || !tabName.trim()) return
+    const base = (API_BASE_URL || '/api/v1').replace(/\/+$/, '')
+    void fetch(`${base}/traces/ui-event`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        event_type: eventType,
+        tab_name: tabName.trim(),
+        portal,
+      }),
+      keepalive: true,
+    }).catch(() => {})
+  } catch {
+    // Telemetry is strictly best-effort and must never interrupt navigation.
+  }
 }

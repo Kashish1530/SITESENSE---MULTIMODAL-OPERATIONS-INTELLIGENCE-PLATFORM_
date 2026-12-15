@@ -1,4 +1,4 @@
-"""End-to-end verification of PostgreSQL users (country/state/city/pincode), companies, sites & site_memberships."""
+"""End-to-end verification of PostgreSQL users (country/state/city/pincode/site_id), companies, and sites (supervisor_name)."""
 
 from __future__ import annotations
 
@@ -9,8 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.security import hash_password
 from app.db.session import SessionLocal, engine
-from app.models.system import AuditLog
-from app.models.users_sites import Company, Site, SiteMembership, User
+from app.models.users_sites import Company, Site, User
 
 
 def _seed_admin_and_sites(db: Session) -> dict:
@@ -70,9 +69,6 @@ def _seed_admin_and_sites(db: Session) -> dict:
         password_hash=pw,
     )
     db.add(admin)
-    db.flush()
-    db.add(SiteMembership(user_id=admin.id, site_id=site_a.id))
-    db.add(SiteMembership(user_id=admin.id, site_id=site_b.id))
     db.commit()
     db.refresh(admin)
     return {
@@ -86,18 +82,22 @@ def _seed_admin_and_sites(db: Session) -> dict:
 
 def test_every_users_column_crud_auth_site_and_security_link(client: TestClient):
     insp = sa_inspect(engine)
-    assert "addresses" not in insp.get_table_names()
+    table_names = set(insp.get_table_names())
+    assert "addresses" not in table_names
+    assert "site_memberships" not in table_names
+    assert "site_memory" not in table_names
     user_cols = [c["name"] for c in insp.get_columns("users")]
     user_col_set = set(user_cols)
     assert "phone_number" not in user_col_set
     assert "is_valid" not in user_col_set
     assert "token_version" not in user_col_set
-    assert "is_active" not in user_col_set
     assert "address" not in user_col_set
     assert "address_id" not in user_col_set
-    assert "site_id" not in user_col_set
-    assert {"company_id", "company_name", "country", "state", "city", "pincode"}.issubset(user_col_set)
-    assert user_cols[-1] == "company_id"
+    assert "user_context_archive" not in user_col_set
+    assert {"company_id", "company_name", "site_id", "is_active", "country", "state", "city", "pincode"}.issubset(user_col_set)
+
+    site_cols = {c["name"] for c in insp.get_columns("sites")}
+    assert "supervisor_name" in site_cols
 
     comp_cols = [c["name"] for c in insp.get_columns("companies")]
     comp_col_set = set(comp_cols)
@@ -106,8 +106,7 @@ def test_every_users_column_crud_auth_site_and_security_link(client: TestClient)
     assert "serial_no" in comp_col_set
     assert "contact_phone" not in comp_col_set
     assert "address" not in comp_col_set
-    assert "is_active" not in comp_col_set
-    assert {"country", "state", "city", "pincode", "user_id"}.issubset(comp_col_set)
+    assert {"country", "state", "city", "pincode", "is_active", "user_id"}.issubset(comp_col_set)
     assert comp_cols[-1] == "user_id"
 
     db = SessionLocal()
@@ -161,7 +160,7 @@ def test_every_users_column_crud_auth_site_and_security_link(client: TestClient)
     assert emp_login.status_code == 200
     assert emp_login.json()["user"]["email"] == admin_email
 
-    # 2. Create Supervisor/Reviewer with NULL site_id + multi-site site_memberships
+    # 2. Create Supervisor/Reviewer with NULL site_id + multi-site supervisor_name links
     tag = uuid.uuid4().hex[:6]
     sup_email = f"supervisor_{tag}@sitesense.io"
     sup_res = client.post(
@@ -329,11 +328,19 @@ def test_every_users_column_crud_auth_site_and_security_link(client: TestClient)
     assert ok_new_pw.status_code == 200
     user_token_2 = ok_new_pw.json()["token"]
 
-    # 7. Verify clearing site_id=None removes SiteMembership cleanly
-    clear_res = client.patch(
+    # 7. Verify clearing site_id=None inherits sites from matching supervision, and clearing both removes all site links
+    clear_sup_only = client.patch(
         f"/api/v1/admin/users/{uid}",
         headers=admin_hdr,
         json={"site_id": None},
+    )
+    assert clear_sup_only.status_code == 200
+    assert set(clear_sup_only.json()["site_ids"]) == {site_a_id, site_b_id}
+
+    clear_res = client.patch(
+        f"/api/v1/admin/users/{uid}",
+        headers=admin_hdr,
+        json={"site_id": None, "supervision": ""},
     )
     assert clear_res.status_code == 200
     assert clear_res.json()["site_id"] is None
@@ -348,18 +355,9 @@ def test_every_users_column_crud_auth_site_and_security_link(client: TestClient)
     )
     assert bad_role_res.status_code == 400
 
-    # 9. Verify AuditLog recorded create_user and update_user
+    # 9. Clean up test-scoped rows so shared SQLite DB stays isolated for subsequent tests
     db = SessionLocal()
     try:
-        logs = (
-            db.query(AuditLog)
-            .filter(AuditLog.entity_type == "user", AuditLog.entity_id == uuid.UUID(uid))
-            .all()
-        )
-        actions = {log.action for log in logs}
-        assert "create_user" in actions
-        assert "update_user" in actions
-        # Clean up test-scoped rows so shared SQLite DB stays isolated for subsequent tests
         db.query(Site).filter(Site.company_id == uuid.UUID(company_id)).delete(synchronize_session=False)
         db.query(User).filter(User.company_id == uuid.UUID(company_id)).delete(synchronize_session=False)
         db.query(Company).filter(Company.id == uuid.UUID(company_id)).delete(synchronize_session=False)

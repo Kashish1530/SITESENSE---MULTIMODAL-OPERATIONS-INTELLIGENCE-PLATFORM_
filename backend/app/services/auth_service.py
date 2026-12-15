@@ -15,6 +15,7 @@ from app.core.exceptions import (
     UnauthorizedError,
 )
 from app.core.logging import get_logger
+from app.core.tracing import log_flow_step
 from app.core.security import (
     create_access_token,
     create_refresh_token,
@@ -23,7 +24,7 @@ from app.core.security import (
     verify_password,
 )
 from app.models.password_reset import PasswordResetToken
-from app.models.users_sites import RefreshToken, SiteMembership, User
+from app.models.users_sites import RefreshToken, User
 from app.schemas.auth import (
     TokenRefreshResponse,
     TokenResponse,
@@ -43,15 +44,26 @@ class AuthService:
         return identifier.strip().lower()
 
     @classmethod
-    def _build_user_summary(cls, user: User, requires_onboarding: bool = False) -> UserSummary:
-        # Resolve sites via memberships when available, else fall back to
-        # users.site_id / company derivation (site_access) so login does not
-        # depend on the site_memberships table existing.
-        from sqlalchemy.orm import object_session
+    def _build_user_summary(
+        cls,
+        user: User,
+        requires_onboarding: bool = False,
+        db: Optional[Session] = None,
+    ) -> UserSummary:
+        ordered_sites: list[uuid.UUID] = []
+        direct_site_id = getattr(user, "site_id", None)
+        if direct_site_id is not None:
+            ordered_sites.append(direct_site_id)
+        if db is not None:
+            from app.api.deps import get_accessible_site_ids, get_user_assigned_sites
 
-        from app.services.site_access import resolve_user_site_ids
-
-        ordered_sites = resolve_user_site_ids(object_session(user), user)
+            for site in get_user_assigned_sites(db, user):
+                if site.id not in ordered_sites:
+                    ordered_sites.append(site.id)
+            if (user.role or "").strip().lower() in ("admin", "manager", "supervisor"):
+                for sid in get_accessible_site_ids(db, user) or []:
+                    if sid not in ordered_sites:
+                        ordered_sites.append(sid)
 
         role_low = (user.role or "").strip().lower()
         multi_site = role_low in ("admin", "super_admin", "supervisor", "reviewer")
@@ -105,19 +117,30 @@ class AuthService:
 
         if not user:
             logger.warning(f"Failed login attempt: email '{email}' not found")
+            log_flow_step("ISSUE", f"Login failed for '{email}': user not found", level="warning")
             raise UnauthorizedError(
                 message="Invalid email or password",
                 detail={"field": "credentials"},
             )
 
         if (user.role or "").lower() == "super_admin":
+            log_flow_step("ISSUE", f"Login rejected on standard portal for super_admin '{email}'", level="warning")
             raise UnauthorizedError(
                 message="Use the Platform Super Admin portal to sign in with this account.",
                 detail={"field": "credentials"},
             )
 
+        if not user.is_active:
+            logger.warning(f"Failed login attempt: inactive user '{email}'")
+            log_flow_step("ISSUE", f"Login failed for '{email}': account inactive", level="warning")
+            raise UnauthorizedError(
+                message="User account is inactive.",
+                detail={"field": "credentials"},
+            )
+
         if not verify_password(password, user.password_hash):
             logger.warning(f"Failed login attempt: incorrect password for user '{email}'")
+            log_flow_step("ISSUE", f"Login failed for '{email}': incorrect password", level="warning")
             raise UnauthorizedError(
                 message="Invalid email or password",
                 detail={"field": "credentials"},
@@ -156,6 +179,16 @@ class AuthService:
         # refreshing can force-load relationships (e.g. site_memberships)
         # whose absence would fail an otherwise successful login.
 
+        portal_name = "super_admin" if (user.role or "").strip().lower() == "super_admin" else "standard"
+        log_flow_step(
+            "AUTH",
+            f"User login through login page : {user.name}",
+            email=user.email,
+            role=user.role,
+            portal=portal_name,
+            onboarding=is_first_login,
+        )
+
         return TokenResponse(
             token=access_token,
             access_token=access_token,
@@ -163,7 +196,7 @@ class AuthService:
             token_type="bearer",
             expires_in_minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES,
             requires_onboarding=is_first_login,
-            user=cls._build_user_summary(user, requires_onboarding=is_first_login),
+            user=cls._build_user_summary(user, requires_onboarding=is_first_login, db=db),
         )
 
     @classmethod
@@ -232,7 +265,7 @@ class AuthService:
             token_type="bearer",
             expires_in_minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES,
             requires_onboarding=False,
-            user=cls._build_user_summary(user, requires_onboarding=False),
+            user=cls._build_user_summary(user, requires_onboarding=False, db=db),
         )
 
     @classmethod
@@ -276,7 +309,7 @@ class AuthService:
         user = db.query(User).filter(User.id == uuid.UUID(user_id)).first()
         if not user:
             raise UnauthorizedError(message="User associated with token no longer exists.")
-        if not user.password_hash:
+        if not user.is_active or not user.password_hash:
             raise UnauthorizedError(message="User account is inactive.")
 
         # Revoke the used refresh token (Token Rotation Security)
@@ -387,11 +420,19 @@ class AuthService:
         if normalized_portal == "super_admin":
             normalized_email = cls.normalize_login_identifier(clean_identifier)
             user = db.query(User).filter(User.email == normalized_email).first()
-            if not user or (user.role or "").strip().lower() != "super_admin":
+            if (
+                not user
+                or not user.is_active
+                or (user.role or "").strip().lower() != "super_admin"
+            ):
                 return {"success": True, "message": generic_message}
         else:
             user = cls._lookup_user_by_identifier(db, clean_identifier)
-            if not user or (user.role or "").strip().lower() == "super_admin":
+            if (
+                not user
+                or not user.is_active
+                or (user.role or "").strip().lower() == "super_admin"
+            ):
                 return {"success": True, "message": generic_message}
 
         # Supersede outstanding unused reset tokens for the same account & portal
@@ -420,7 +461,6 @@ class AuthService:
         portal_suffix = "&portal=super_admin" if normalized_portal == "super_admin" else ""
         reset_url = f"{base_url}/auth/reset-password?token={raw_token}{portal_suffix}"
 
-        from app.services.audit_service import AuditService
         from app.services.email_service import send_password_reset_email
 
         delivery = send_password_reset_email(
@@ -429,19 +469,6 @@ class AuthService:
             reset_url=reset_url,
             expires_at_iso=expires_at.isoformat(),
             portal_label="Platform Super Admin" if normalized_portal == "super_admin" else "SiteSense Workspace",
-        )
-        AuditService.record_event(
-            db,
-            action="password_reset_requested",
-            entity_type="authentication",
-            entity_id=user.id,
-            user_id=user.id,
-            details={
-                "portal": normalized_portal,
-                "delivery": "Sent" if delivery.success else "Failed",
-                "deliveryError": delivery.error,
-            },
-            commit=False,
         )
         db.commit()
         logger.info(
@@ -503,6 +530,8 @@ class AuthService:
         user = db.query(User).filter(User.id == token_row.user_id).first()
         if not user:
             raise NotFoundError(message="User account could not be found.")
+        if not user.is_active:
+            raise UnauthorizedError(message="User account is inactive.")
 
         user.password_hash = hash_password(password)
         token_row.used_at = now_utc
@@ -512,17 +541,6 @@ class AuthService:
             RefreshToken.revoked.is_(False),
         ).update({"revoked": True})
 
-        from app.services.audit_service import AuditService
-
-        AuditService.record_event(
-            db,
-            action="password_reset_completed",
-            entity_type="authentication",
-            entity_id=user.id,
-            user_id=user.id,
-            details={"portal": token_row.portal or "app"},
-            commit=False,
-        )
         db.commit()
         logger.info(f"Password reset completed for '{user.email}' (portal={token_row.portal})")
         return {

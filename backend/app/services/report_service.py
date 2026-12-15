@@ -1,26 +1,257 @@
+from datetime import datetime, timedelta, timezone
 import html
 import json
 import os
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 import uuid
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
-from app.api.deps import verify_site_access
+from app.api.deps import get_accessible_site_ids, verify_site_access
 from app.config.settings import get_settings
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
 from app.models.agent_review import Ticket
-from app.models.inspections_media import Inspection
+from app.models.computer_vision import Detection
+from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Extraction, Finding, Rule
 from app.models.system import Report
-from app.models.users_sites import Site, SiteMembership, User
-from app.services.site_access import resolve_user_site_ids
-from app.schemas.reports import CrossSiteSummaryResponse, ReportGenerateRequest, ReportResponse
+from app.models.users_sites import Site, User
+from app.schemas.reports import (
+    CrossSiteSummaryResponse,
+    PERIOD_WINDOW_MAP,
+    PeriodReportGenerateRequest,
+    ReportGenerateRequest,
+    ReportResponse,
+)
 
 settings = get_settings()
 
 
 class ReportService:
-    """Service handling inspection report compilation, storage, and retrieval."""
+    """Service handling inspection & period compliance report compilation, storage, and retrieval."""
+
+    @staticmethod
+    def _build_combined_sections(
+        *,
+        findings: Sequence[Finding],
+        rules_by_id: Dict[uuid.UUID, Rule],
+        media_items: Sequence[Media],
+        detections: Sequence[Detection],
+        extractions: Sequence[Extraction],
+        tickets: Sequence[Ticket],
+        site_name: str,
+        site_location: str,
+        inspector_name: str,
+        report_code: str,
+        inspection_date_str: str,
+        inspections_count: int = 1,
+        explicit_pass_rate: Optional[float] = None,
+        summary_override: Optional[str] = None,
+        period_label: Optional[str] = None,
+        date_range_label: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Compile findings + rules + detections + media + tickets into one unified payload."""
+        total_findings = len(findings)
+        passed_findings = sum(1 for f in findings if str(f.status or "").lower() == "pass")
+        failed_findings = sum(1 for f in findings if str(f.status or "").lower() == "fail")
+        review_findings = sum(1 for f in findings if str(f.status or "").lower() == "review")
+
+        if explicit_pass_rate is not None:
+            pass_rate_val = f"{explicit_pass_rate:.1f}%"
+        elif total_findings > 0:
+            pass_rate_val = f"{(passed_findings / total_findings * 100):.1f}%"
+        else:
+            pass_rate_val = "100.0%"
+
+        media_by_id = {m.id: m for m in media_items}
+
+        class_counts: Dict[str, int] = {}
+        zones: List[str] = []
+        seen_zones: set[str] = set()
+        media_summaries: List[str] = []
+        seen_media_sums: set[uuid.UUID] = set()
+        for d in detections:
+            cname = str(d.class_name or "object")
+            class_counts[cname] = class_counts.get(cname, 0) + 1
+            z = str(d.zone or "").strip()
+            if z and z not in seen_zones:
+                seen_zones.add(z)
+                zones.append(z)
+            if d.summary and d.media_id not in seen_media_sums:
+                seen_media_sums.add(d.media_id)
+                med = media_by_id.get(d.media_id)
+                prefix = f"{med.filename}: " if med and med.filename else ""
+                media_summaries.append(f"{prefix}{d.summary}")
+
+        detections_overview = {
+            "total_detections": len(detections),
+            "class_counts": class_counts,
+            "zones": zones,
+            "media_summaries": media_summaries,
+        }
+
+        by_type: Dict[str, int] = {}
+        by_source: Dict[str, int] = {}
+        annotated_count = 0
+        evidence_images: List[Dict[str, Any]] = []
+        for m in media_items:
+            mtype = str(m.type or "doc").lower()
+            by_type[mtype] = by_type.get(mtype, 0) + 1
+            msrc = str(getattr(m, "source", None) or "inspections")
+            by_source[msrc] = by_source.get(msrc, 0) + 1
+            m_meta = dict(m.metadata_json) if isinstance(m.metadata_json, dict) else {}
+            ann = m.annotated_path or m_meta.get("annotated_path")
+            if ann:
+                annotated_count += 1
+            if mtype in ("image", "photo"):
+                evidence_images.append({
+                    "media_id": str(m.id),
+                    "filename": m.filename or Path(str(ann or m.path or "evidence.jpg")).name,
+                    "media_path": m.path,
+                    "annotated_path": ann,
+                    "is_annotated": bool(ann),
+                    "caption": f"Uploaded {m.filename or 'site photo'}" + (" (YOLO Annotated)" if ann else ""),
+                })
+
+        media_overview = {
+            "total_media": len(media_items),
+            "by_type": by_type,
+            "by_source": by_source,
+            "annotated_count": annotated_count,
+        }
+
+        document_extractions = [
+            {
+                "extraction_id": str(ext.id),
+                "media_id": str(ext.media_id),
+                "field_name": ext.field_name,
+                "value": ext.value,
+                "value_type": ext.value_type,
+                "confidence": round(float(ext.confidence), 3),
+                "status": ext.status or "pending_review",
+            }
+            for ext in extractions
+        ]
+        tickets_detail = [
+            {
+                "ticket_id": str(t.id),
+                "finding_id": str(t.finding_id) if t.finding_id else None,
+                "title": t.title,
+                "status": t.status,
+                "priority": t.priority,
+            }
+            for t in tickets
+        ]
+
+        findings_detail: List[Dict[str, Any]] = []
+        for f in findings:
+            rule = rules_by_id.get(f.rule_id) if f.rule_id else None
+            src_media = media_by_id.get(f.media_id) if f.media_id else None
+            src_meta = (
+                dict(src_media.metadata_json)
+                if (src_media and isinstance(src_media.metadata_json, dict))
+                else {}
+            )
+            findings_detail.append({
+                "finding_id": str(f.id),
+                "media_id": str(f.media_id) if f.media_id else None,
+                "media_path": src_media.path if src_media else None,
+                "annotated_path": (src_media.annotated_path if src_media else None) or src_meta.get("annotated_path"),
+                "site_id": str(src_media.site_id) if (src_media and src_media.site_id) else str(f.site_id or ""),
+                "uploaded_by": str(src_media.uploaded_by) if (src_media and src_media.uploaded_by) else None,
+                "captured_at": src_meta.get("captured_at") or (
+                    src_media.created_at.isoformat() if (src_media and src_media.created_at) else None
+                ),
+                "device_type": src_meta.get("device_type"),
+                "gps": src_meta.get("gps"),
+                "status": f.status,
+                "severity": f.severity,
+                "title": f.title,
+                "evidence_ids": f.evidence_ids,
+                "rule_name": rule.name if rule else (f.title or "Compliance Rule"),
+                "policy_ref": rule.policy_ref if rule else "Policy",
+                "reasoning": f.reasoning or "",
+                "description": f.reasoning or (rule.description if rule else "") or "",
+            })
+
+        failures_detail = [item for item in findings_detail if str(item["status"] or "").lower() == "fail"]
+
+        import sys
+        root_dir = Path(__file__).resolve().parent.parent.parent.parent
+        if str(root_dir) not in sys.path:
+            sys.path.insert(0, str(root_dir))
+        from agentic.tools.generate_report import build_grounded_recommendations
+
+        recommended_actions = build_grounded_recommendations(
+            findings_detail, document_extractions, tickets_detail
+        )
+
+        if summary_override:
+            summary_text = summary_override
+        else:
+            top_rules = ", ".join(
+                sorted({item["rule_name"] for item in failures_detail})[:4]
+            ) or "none"
+            top_dets = ", ".join(
+                f"{cnt} {cname.replace('_', ' ')}"
+                for cname, cnt in sorted(class_counts.items(), key=lambda kv: -kv[1])[:5]
+            ) or "none"
+            scope_prefix = (
+                f"{period_label} Compliance Report for {site_name} covering {inspections_count} inspection(s). "
+                if period_label
+                else f"Inspection Report for {site_name} ({report_code}). "
+            )
+            summary_text = (
+                f"{scope_prefix}"
+                f"Evaluated {total_findings} rule findings ({passed_findings} passed, {failed_findings} failed, {review_findings} review; pass rate {pass_rate_val}). "
+                f"Top failed rules: {top_rules}. "
+                f"Processed {len(media_items)} media file(s) with {len(detections)} CV detection(s) ({top_dets}) "
+                f"and {len(tickets)} remediation ticket(s)."
+            )
+
+        pdf_payload = {
+            "report_id": report_code,
+            "site": site_name,
+            "location": site_location,
+            "inspector": inspector_name,
+            "inspection_date": inspection_date_str,
+            "period_label": period_label,
+            "date_range_label": date_range_label,
+            "narrative_summary": summary_text,
+            "summary": {
+                "total_checks": total_findings,
+                "passed": passed_findings,
+                "failed": failed_findings,
+                "needs_review": review_findings,
+                "compliance_score": pass_rate_val,
+            },
+            "findings_detail": findings_detail,
+            "failures_detail": failures_detail,
+            "document_extractions": document_extractions,
+            "tickets": tickets_detail,
+            "recommended_actions": recommended_actions,
+            "evidence_images": evidence_images,
+            "detections_overview": detections_overview,
+            "media_overview": media_overview,
+        }
+
+        return {
+            "total_findings": total_findings,
+            "passed_findings": passed_findings,
+            "failed_findings": failed_findings,
+            "review_findings": review_findings,
+            "pass_rate_val": pass_rate_val,
+            "summary_text": summary_text,
+            "findings_detail": findings_detail,
+            "failures_detail": failures_detail,
+            "document_extractions": document_extractions,
+            "tickets_detail": tickets_detail,
+            "evidence_images": evidence_images,
+            "recommended_actions": recommended_actions,
+            "detections_overview": detections_overview,
+            "media_overview": media_overview,
+            "pdf_payload": pdf_payload,
+        }
 
     @classmethod
     def generate_report(
@@ -33,25 +264,52 @@ class ReportService:
 
         verify_site_access(inspection.site_id, current_user, db)
 
+        from app.services.job_service import JobService
+
+        rep_job = None
+        if not JobService.has_active_job():
+            rep_job = JobService.start_job(
+                db,
+                job_type="report_generation",
+                inspection_id=inspection.id,
+                site_id=inspection.site_id,
+                user_id=current_user.id,
+                stage="compiling_inspection_report",
+                progress=15,
+                result_payload={"format": (payload.format or "pdf").lower().strip()},
+            )
+
+        try:
+            return cls._execute_generate_report(
+                db=db,
+                current_user=current_user,
+                payload=payload,
+                inspection=inspection,
+                rep_job=rep_job,
+            )
+        except Exception as exc:
+            if rep_job is not None:
+                db.rollback()
+                JobService.fail_job(
+                    db,
+                    rep_job,
+                    error_message=str(exc),
+                    stage="report_generation_failed",
+                    commit=True,
+                )
+            raise
+
+    @classmethod
+    def _execute_generate_report(
+        cls,
+        *,
+        db: Session,
+        current_user: User,
+        payload: ReportGenerateRequest,
+        inspection: Inspection,
+        rep_job: Optional[Any] = None,
+    ) -> ReportResponse:
         findings = db.query(Finding).filter(Finding.inspection_id == payload.inspection_id).all()
-        total_findings = len(findings)
-        passed_findings = sum(1 for f in findings if f.status == "pass")
-        failed_findings = sum(1 for f in findings if f.status == "fail")
-        review_findings = sum(1 for f in findings if f.status == "review")
-
-        pass_rate_val = (
-            f"{inspection.pass_rate:.1f}%"
-            if inspection.pass_rate is not None
-            else (f"{(passed_findings / total_findings * 100):.1f}%" if total_findings > 0 else "100.0%")
-        )
-
-        summary_text = payload.summary or (
-            f"Inspection Report for SiteSense ID {inspection.id}. "
-            f"Evaluated {total_findings} compliance points: {passed_findings} passed, {failed_findings} failed. "
-            f"Pass rate: {pass_rate_val}."
-        )
-
-        # Prepare report storage directory
         reports_dir = Path(settings.MEDIA_STORAGE_PATH) / "reports"
         reports_dir.mkdir(parents=True, exist_ok=True)
 
@@ -77,125 +335,65 @@ class ReportService:
             if rule_ids
             else {}
         )
-        media_by_id = {m.id: m for m in (inspection.media_items or [])}
-        media_ids = list(media_by_id.keys())
-        extraction_rows = (
+        media_items = list(inspection.media_items or [])
+        media_ids = [m.id for m in media_items]
+        detections = (
+            db.query(Detection)
+            .filter(Detection.media_id.in_(media_ids))
+            .order_by(Detection.serial_no.asc(), Detection.created_at.asc())
+            .all()
+            if media_ids
+            else []
+        )
+        extractions = (
             db.query(Extraction).filter(Extraction.media_id.in_(media_ids)).all()
             if media_ids
             else []
         )
-        ticket_rows = (
-            db.query(Ticket).filter(Ticket.inspection_id == inspection.id).all()
+        tickets = db.query(Ticket).filter(Ticket.inspection_id == inspection.id).all()
+
+        compiled = cls._build_combined_sections(
+            findings=findings,
+            rules_by_id=rules_by_id,
+            media_items=media_items,
+            detections=detections,
+            extractions=extractions,
+            tickets=tickets,
+            site_name=site_name,
+            site_location=site_location,
+            inspector_name=inspector_name,
+            report_code=report_code,
+            inspection_date_str=(
+                inspection.created_at.strftime("%d-%m-%Y %H:%M:%S")
+                if inspection.created_at
+                else "N/A"
+            ),
+            inspections_count=1,
+            explicit_pass_rate=inspection.pass_rate,
+            summary_override=payload.summary,
         )
-        document_extractions = [
-            {
-                "extraction_id": str(ext.id),
-                "media_id": str(ext.media_id),
-                "field_name": ext.field_name,
-                "value": ext.value,
-                "value_type": ext.value_type,
-                "confidence": round(float(ext.confidence), 3),
-                "status": ext.status or "pending_review",
-            }
-            for ext in extraction_rows
-        ]
-        tickets_detail = [
-            {
-                "ticket_id": str(t.id),
-                "finding_id": str(t.finding_id) if t.finding_id else None,
-                "title": t.title,
-                "status": t.status,
-                "priority": t.priority,
-            }
-            for t in ticket_rows
-        ]
 
-        findings_detail = []
-        for f in findings:
-            rule = rules_by_id.get(f.rule_id)
-            src_media = media_by_id.get(f.media_id) if f.media_id else None
-            src_meta = (
-                dict(src_media.metadata_json)
-                if (src_media and isinstance(src_media.metadata_json, dict))
-                else {}
-            )
-            findings_detail.append({
-                "finding_id": str(f.id),
-                "media_id": str(f.media_id) if f.media_id else None,
-                "media_path": src_media.path if src_media else None,
-                "annotated_path": (src_media.annotated_path if src_media else None) or src_meta.get("annotated_path"),
-                "site_id": str(src_media.site_id) if (src_media and src_media.site_id) else str(inspection.site_id),
-                "uploaded_by": str(src_media.uploaded_by) if (src_media and src_media.uploaded_by) else None,
-                "captured_at": src_meta.get("captured_at") or (
-                    src_media.created_at.isoformat() if (src_media and src_media.created_at) else None
-                ),
-                "device_type": src_meta.get("device_type"),
-                "gps": src_meta.get("gps"),
-                "status": f.status,
-                "severity": f.severity,
-                "title": f.title,
-                "evidence_ids": f.evidence_ids,
-                "rule_name": rule.name if rule else "Compliance Rule",
-                "policy_ref": rule.policy_ref if rule else "Policy",
-                "reasoning": f.reasoning or "",
-                "description": f.reasoning or (rule.description if rule else "") or "",
-            })
-
-        evidence_images = []
-        for m in (inspection.media_items or []):
-            if str(m.type or "").lower() in ("image", "photo"):
-                m_meta = dict(m.metadata_json) if isinstance(m.metadata_json, dict) else {}
-                ann = m.annotated_path or m_meta.get("annotated_path")
-                evidence_images.append({
-                    "media_id": str(m.id),
-                    "filename": m.filename or Path(str(ann or m.path or "evidence.jpg")).name,
-                    "media_path": m.path,
-                    "annotated_path": ann,
-                    "is_annotated": bool(ann),
-                    "caption": f"Uploaded {m.filename or 'site photo'}" + (" (YOLO Annotated)" if ann else ""),
-                })
+        summary_text = compiled["summary_text"]
+        total_findings = compiled["total_findings"]
+        passed_findings = compiled["passed_findings"]
+        failed_findings = compiled["failed_findings"]
+        pass_rate_val = compiled["pass_rate_val"]
+        findings_detail = compiled["findings_detail"]
+        failures_detail = compiled["failures_detail"]
+        document_extractions = compiled["document_extractions"]
+        tickets_detail = compiled["tickets_detail"]
+        recommended_actions = compiled["recommended_actions"]
 
         import sys
         root_dir = Path(__file__).resolve().parent.parent.parent.parent
         if str(root_dir) not in sys.path:
             sys.path.insert(0, str(root_dir))
-        from agentic.tools.generate_report import (
-            build_grounded_recommendations,
-            export_report_to_pdf,
-        )
-
-        failures_detail = [item for item in findings_detail if item["status"] == "fail"]
-        recommended_actions = build_grounded_recommendations(
-            findings_detail, document_extractions, tickets_detail
-        )
+        from agentic.tools.generate_report import export_report_to_pdf
 
         if target_format == "pdf":
             report_file_name = f"report_{inspection.id}.pdf"
             report_file_path = reports_dir / report_file_name
-            pdf_payload = {
-                "report_id": report_code,
-                "site": site_name,
-                "location": site_location,
-                "inspector": inspector_name,
-                "inspection_date": inspection.created_at.strftime("%d-%m-%Y %H:%M:%S")
-                if inspection.created_at
-                else "N/A",
-                "narrative_summary": summary_text,
-                "summary": {
-                    "total_checks": total_findings,
-                    "passed": passed_findings,
-                    "failed": failed_findings,
-                    "needs_review": review_findings,
-                    "compliance_score": pass_rate_val,
-                },
-                "findings_detail": findings_detail,
-                "failures_detail": failures_detail,
-                "document_extractions": document_extractions,
-                "tickets": tickets_detail,
-                "recommended_actions": recommended_actions,
-                "evidence_images": evidence_images,
-            }
-            export_report_to_pdf(pdf_payload, report_file_path)
+            export_report_to_pdf(compiled["pdf_payload"], report_file_path)
         elif target_format == "html":
             report_file_name = f"report_{inspection.id}.html"
             report_file_path = reports_dir / report_file_name
@@ -271,6 +469,8 @@ class ReportService:
                 "failed_count": failed_findings,
                 "findings": findings_detail,
                 "failures_with_evidence": failures_detail,
+                "detections_overview": compiled["detections_overview"],
+                "media_overview": compiled["media_overview"],
                 "document_extractions": document_extractions,
                 "tickets": tickets_detail,
                 "recommended_actions": recommended_actions,
@@ -280,6 +480,8 @@ class ReportService:
                 json.dump(report_content, f, indent=2)
 
         file_size = report_file_path.stat().st_size
+
+        from app.services.job_service import JobService
 
         report = Report(
             inspection_id=payload.inspection_id,
@@ -291,9 +493,358 @@ class ReportService:
             generated_by=current_user.id,
         )
         db.add(report)
+        db.flush()
+        JobService.complete_job(
+            db,
+            rep_job,
+            result_payload={
+                "report_id": str(report.id),
+                "inspection_id": str(inspection.id),
+                "format": target_format,
+                "file_size_bytes": file_size,
+            },
+            stage="report_generated",
+            commit=False,
+        )
         db.commit()
         db.refresh(report)
         return ReportResponse.model_validate(report)
+
+    @classmethod
+    def generate_period_report(
+        cls, db: Session, current_user: User, payload: PeriodReportGenerateRequest
+    ) -> ReportResponse:
+        """Generate a period-based (1d/7d/15d/30d/90d) consolidated PDF/JSON report for Admin/Manager/Supervisor."""
+        role = (current_user.role or "").strip().lower()
+        if role not in ("admin", "manager", "supervisor", "super_admin"):
+            raise ForbiddenError(
+                message="Only Administrators, Managers, and Supervisors can generate period compliance reports.",
+                detail={"user_role": current_user.role},
+            )
+
+        days, period_label = PERIOD_WINDOW_MAP[payload.period]
+        now_utc = datetime.now(timezone.utc)
+        start_dt = now_utc - timedelta(days=days)
+        date_range_label = f"{start_dt.strftime('%d-%m-%Y')} to {now_utc.strftime('%d-%m-%Y')}"
+
+        if payload.site_id is not None:
+            verify_site_access(payload.site_id, current_user, db)
+            site_rows = db.query(Site).filter(Site.id == payload.site_id, Site.active.is_(True)).all()
+            site_ids = [payload.site_id]
+        else:
+            accessible_ids = get_accessible_site_ids(db, current_user)
+            site_q = db.query(Site).filter(Site.active.is_(True))
+            if accessible_ids is not None:
+                site_q = site_q.filter(Site.id.in_(accessible_ids)) if accessible_ids else site_q.filter(False)
+            site_rows = site_q.all()
+            site_ids = [s.id for s in site_rows]
+
+        from app.services.job_service import JobService
+
+        rep_job = None
+        if not JobService.has_active_job():
+            rep_job = JobService.start_job(
+                db,
+                job_type="period_report_generation",
+                site_id=payload.site_id,
+                user_id=current_user.id,
+                stage=f"compiling_{payload.period}_period_report",
+                progress=15,
+                result_payload={
+                    "period": payload.period,
+                    "format": (payload.format or "pdf").lower().strip(),
+                },
+            )
+
+        try:
+            return cls._execute_generate_period_report(
+                db=db,
+                current_user=current_user,
+                payload=payload,
+                days=days,
+                period_label=period_label,
+                now_utc=now_utc,
+                start_dt=start_dt,
+                date_range_label=date_range_label,
+                site_rows=site_rows,
+                site_ids=site_ids,
+                rep_job=rep_job,
+            )
+        except Exception as exc:
+            if rep_job is not None:
+                db.rollback()
+                JobService.fail_job(
+                    db,
+                    rep_job,
+                    error_message=str(exc),
+                    stage="period_report_generation_failed",
+                    commit=True,
+                )
+            raise
+
+    @classmethod
+    def _execute_generate_period_report(
+        cls,
+        *,
+        db: Session,
+        current_user: User,
+        payload: PeriodReportGenerateRequest,
+        days: int,
+        period_label: str,
+        now_utc: datetime,
+        start_dt: datetime,
+        date_range_label: str,
+        site_rows: List[Site],
+        site_ids: List[uuid.UUID],
+        rep_job: Optional[Any] = None,
+    ) -> ReportResponse:
+        if payload.site_id is not None and site_rows:
+            site_name = site_rows[0].name
+            site_location = site_rows[0].city or site_rows[0].state or site_rows[0].country or "N/A"
+        else:
+            site_name = (
+                f"All Accessible Sites ({len(site_rows)})"
+                if site_rows
+                else "Company Portfolio"
+            )
+            cities = sorted({s.city for s in site_rows if s.city})
+            site_location = ", ".join(cities[:3]) if cities else "Multi-Site"
+
+        inspections: List[Inspection] = []
+        findings: List[Finding] = []
+        media_items: List[Media] = []
+        detections: List[Detection] = []
+        extractions: List[Extraction] = []
+        tickets: List[Ticket] = []
+
+        if site_ids:
+            inspections = (
+                db.query(Inspection)
+                .filter(
+                    Inspection.site_id.in_(site_ids),
+                    Inspection.is_active.is_(True),
+                    Inspection.created_at >= start_dt,
+                )
+                .order_by(Inspection.created_at.desc())
+                .all()
+            )
+            insp_ids = [i.id for i in inspections]
+
+            finding_conds = [Finding.site_id.in_(site_ids)]
+            if insp_ids:
+                finding_conds.append(Finding.inspection_id.in_(insp_ids))
+            findings = (
+                db.query(Finding)
+                .filter(or_(*finding_conds), Finding.created_at >= start_dt)
+                .order_by(Finding.created_at.desc())
+                .all()
+            )
+
+            media_conds = [Media.site_id.in_(site_ids)]
+            if insp_ids:
+                media_conds.append(Media.inspection_id.in_(insp_ids))
+            media_items = (
+                db.query(Media)
+                .filter(Media.is_active.is_(True), or_(*media_conds), Media.created_at >= start_dt)
+                .order_by(Media.created_at.desc())
+                .all()
+            )
+            media_ids = [m.id for m in media_items]
+
+            det_conds = [Detection.site_id.in_(site_ids)]
+            if media_ids:
+                det_conds.append(Detection.media_id.in_(media_ids))
+            detections = (
+                db.query(Detection)
+                .filter(or_(*det_conds), Detection.created_at >= start_dt)
+                .order_by(Detection.serial_no.asc(), Detection.created_at.asc())
+                .all()
+            )
+
+            if media_ids:
+                extractions = (
+                    db.query(Extraction)
+                    .filter(Extraction.media_id.in_(media_ids))
+                    .order_by(Extraction.created_at.desc())
+                    .all()
+                )
+
+            finding_ids = [f.id for f in findings]
+            ticket_conds = []
+            if finding_ids:
+                ticket_conds.append(Ticket.finding_id.in_(finding_ids))
+            if insp_ids:
+                ticket_conds.append(Ticket.inspection_id.in_(insp_ids))
+            if ticket_conds:
+                tickets = (
+                    db.query(Ticket)
+                    .filter(or_(*ticket_conds), Ticket.created_at >= start_dt)
+                    .order_by(Ticket.created_at.desc())
+                    .all()
+                )
+
+        rule_ids = {f.rule_id for f in findings if f.rule_id}
+        rules_by_id = (
+            {r.id: r for r in db.query(Rule).filter(Rule.id.in_(rule_ids)).all()}
+            if rule_ids
+            else {}
+        )
+
+        inspector_name = (
+            getattr(current_user, "full_name", None)
+            or f"{getattr(current_user, 'first_name', '')} {getattr(current_user, 'last_name', '')}".strip()
+            or current_user.email
+        )
+        report_uuid = uuid.uuid4()
+        report_code = f"PER-{payload.period.upper()}-{str(report_uuid)[:8].upper()}"
+
+        compiled = cls._build_combined_sections(
+            findings=findings,
+            rules_by_id=rules_by_id,
+            media_items=media_items,
+            detections=detections,
+            extractions=extractions,
+            tickets=tickets,
+            site_name=site_name,
+            site_location=site_location,
+            inspector_name=inspector_name,
+            report_code=report_code,
+            inspection_date_str=now_utc.strftime("%d-%m-%Y %H:%M:%S"),
+            inspections_count=len(inspections),
+            summary_override=payload.summary,
+            period_label=period_label,
+            date_range_label=date_range_label,
+        )
+
+        reports_dir = Path(settings.MEDIA_STORAGE_PATH) / "reports"
+        reports_dir.mkdir(parents=True, exist_ok=True)
+        target_format = (payload.format or "pdf").lower().strip()
+
+        import sys
+        root_dir = Path(__file__).resolve().parent.parent.parent.parent
+        if str(root_dir) not in sys.path:
+            sys.path.insert(0, str(root_dir))
+        from agentic.tools.generate_report import export_report_to_pdf
+
+        if target_format == "json":
+            report_file_name = f"period_report_{payload.period}_{report_uuid}.json"
+            report_file_path = reports_dir / report_file_name
+            with open(report_file_path, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "report_id": str(report_uuid),
+                        "report_code": report_code,
+                        "period": payload.period,
+                        "period_label": period_label,
+                        "date_range": date_range_label,
+                        "site_id": str(payload.site_id) if payload.site_id else None,
+                        "site_name": site_name,
+                        "inspections_count": len(inspections),
+                        "summary": compiled["summary_text"],
+                        "findings": compiled["findings_detail"],
+                        "rules_evaluated": [
+                            {
+                                "rule_id": str(r.id),
+                                "rule_name": r.name,
+                                "policy_ref": r.policy_ref,
+                                "severity": r.severity,
+                            }
+                            for r in rules_by_id.values()
+                        ],
+                        "detections_overview": compiled["detections_overview"],
+                        "media_overview": compiled["media_overview"],
+                        "tickets": compiled["tickets_detail"],
+                        "recommended_actions": compiled["recommended_actions"],
+                    },
+                    f,
+                    indent=2,
+                )
+        else:
+            target_format = "pdf"
+            report_file_name = f"period_report_{payload.period}_{report_uuid}.pdf"
+            report_file_path = reports_dir / report_file_name
+            export_report_to_pdf(compiled["pdf_payload"], report_file_path)
+
+        file_size = report_file_path.stat().st_size
+        from app.services.job_service import JobService
+
+        report = Report(
+            id=report_uuid,
+            inspection_id=None,
+            site_id=payload.site_id,
+            period=payload.period,
+            format=target_format,
+            file_path=str(report_file_path),
+            file_size_bytes=file_size,
+            summary=compiled["summary_text"],
+            generated_by=current_user.id,
+        )
+        db.add(report)
+        db.flush()
+        JobService.complete_job(
+            db,
+            rep_job,
+            result_payload={
+                "report_id": str(report.id),
+                "period": payload.period,
+                "format": target_format,
+                "file_size_bytes": file_size,
+                "inspections": len(inspections),
+                "findings": compiled["total_findings"],
+                "detections": len(detections),
+                "media": len(media_items),
+                "tickets": len(tickets),
+            },
+            stage="period_report_generated",
+            commit=False,
+        )
+        db.commit()
+        db.refresh(report)
+
+        resp = ReportResponse.model_validate(report)
+        resp.metrics = {
+            "period": payload.period,
+            "period_label": period_label,
+            "date_range": date_range_label,
+            "inspections": len(inspections),
+            "findings": compiled["total_findings"],
+            "passed": compiled["passed_findings"],
+            "failed": compiled["failed_findings"],
+            "review": compiled["review_findings"],
+            "pass_rate": compiled["pass_rate_val"],
+            "rules": len(rules_by_id),
+            "detections": len(detections),
+            "media": len(media_items),
+            "tickets": len(tickets),
+        }
+        return resp
+
+    @staticmethod
+    def verify_report_access(db: Session, report: Report, current_user: User) -> None:
+        """Enforce site or company RBAC on single-inspection and multi-site period reports."""
+        if report.site_id is not None:
+            verify_site_access(report.site_id, current_user, db)
+            return
+        if report.inspection_id is not None:
+            inspection = db.query(Inspection).filter(Inspection.id == report.inspection_id).first()
+            if inspection is None:
+                raise NotFoundError(message=f"Inspection for report '{report.id}' not found.")
+            verify_site_access(inspection.site_id, current_user, db)
+            return
+
+        role = (current_user.role or "").strip().lower()
+        if role not in ("admin", "manager", "supervisor", "super_admin"):
+            raise ForbiddenError(
+                message="Access denied: you are not authorized to access this compliance report.",
+                detail={"report_id": str(report.id), "user_role": current_user.role},
+            )
+        if role != "super_admin" and report.generated_by is not None:
+            creator = db.query(User).filter(User.id == report.generated_by).first()
+            if creator and creator.company_id != current_user.company_id:
+                raise ForbiddenError(
+                    message="Access denied: report belongs to another company.",
+                    detail={"report_id": str(report.id)},
+                )
 
     @classmethod
     def list_reports(
@@ -310,13 +861,16 @@ class ReportService:
         query = db.query(Report)
         joined_insp = False
         if current_user is not None and (current_user.role or "").lower() not in ("admin", "manager", "supervisor"):
-            member_site_ids = resolve_user_site_ids(db, current_user)
-            query = query.join(Inspection, Report.inspection_id == Inspection.id)
+            member_site_ids = get_accessible_site_ids(db, current_user) or []
+            query = query.outerjoin(Inspection, Report.inspection_id == Inspection.id)
             joined_insp = True
             from sqlalchemy import func
 
             query = query.filter(
-                func.coalesce(Report.site_id, Inspection.site_id).in_(member_site_ids)
+                or_(
+                    Report.site_id.in_(member_site_ids),
+                    Inspection.site_id.in_(member_site_ids),
+                )
                 if member_site_ids
                 else False
             )
@@ -337,19 +891,12 @@ class ReportService:
     def get_report(
         cls, db: Session, report_id: uuid.UUID, current_user: Optional[User] = None
     ) -> ReportResponse:
-        """Fetch report metadata by ID after verifying site access."""
+        """Fetch report metadata by ID after verifying site/company access."""
         report = db.query(Report).filter(Report.id == report_id).first()
         if not report:
             raise NotFoundError(message=f"Report '{report_id}' not found.")
         if current_user is not None:
-            from app.api.deps import verify_site_access
-
-            site_id = report.site_id
-            if site_id is None and report.inspection_id is not None:
-                inspection = db.query(Inspection).filter(Inspection.id == report.inspection_id).first()
-                site_id = inspection.site_id if inspection is not None else None
-            if site_id is not None:
-                verify_site_access(site_id, current_user, db)
+            cls.verify_report_access(db, report, current_user)
         return ReportResponse.model_validate(report)
 
     @classmethod
@@ -369,7 +916,7 @@ class ReportService:
 
         insp_q = db.query(Inspection, Site.name).join(Site, Inspection.site_id == Site.id)
         if current_user is not None and (current_user.role or "").lower() not in ("admin", "manager", "supervisor"):
-            member_site_ids = resolve_user_site_ids(db, current_user)
+            member_site_ids = get_accessible_site_ids(db, current_user) or []
             insp_q = insp_q.filter(Inspection.site_id.in_(member_site_ids) if member_site_ids else False)
 
         insp_rows = insp_q.order_by(Inspection.created_at.desc()).limit(limit_inspections).all()

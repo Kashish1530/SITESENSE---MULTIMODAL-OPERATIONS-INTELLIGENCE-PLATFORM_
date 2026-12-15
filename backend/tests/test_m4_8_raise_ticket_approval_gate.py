@@ -14,7 +14,6 @@ from app.core.security import create_access_token, hash_password
 from app.db.session import SessionLocal
 from app.models.knowledge_compliance import Finding, Rule
 from app.models.inspections_media import Inspection
-from app.models.system import AuditLog
 from app.models.users_sites import Site, User
 
 
@@ -186,7 +185,6 @@ def test_raise_ticket_tool_schema_and_approval_gate(monkeypatch):
         assert approved["approved_at"] is not None
         assert tickets_store[tck_id]["status"] == "approved"
         assert str(tickets_store[tck_id]["approved_by"]) == mgr_id
-        assert len(audit_store) >= 2
 
         # 5. Re-approving same ticket is blocked
         dup = approve_ticket(tck_id, mgr_id)
@@ -323,21 +321,6 @@ def test_ticket_api_approval_gate_rbac_and_audit(client):
         json={"approved": False, "resolution_notes": "Late reject"},
     )
     assert dup_app.status_code == 409
-
-    # 6. Verify audit trail recorded approver
-    check_db = SessionLocal()
-    try:
-        audit_row = (
-            check_db.query(AuditLog)
-            .filter(AuditLog.entity_id == uuid.UUID(tck_id), AuditLog.action == "approve_ticket")
-            .first()
-        )
-        assert audit_row is not None
-        assert str(audit_row.user_id) == mgr_id
-        assert audit_row.details.get("approver_name") == "Asha Manager"
-        assert audit_row.details.get("new_status") == "approved"
-    finally:
-        check_db.close()
 
 
 def test_chat_service_surfaces_conversational_raise_ticket_proposal(monkeypatch):

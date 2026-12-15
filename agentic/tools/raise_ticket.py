@@ -92,12 +92,15 @@ def raise_ticket(
             conn.autocommit = True
             cur = conn.cursor(cursor_factory=RealDictCursor)
 
-            # Check if finding exists, verify site scope, and verify failed / non-compliant status
+            # Check if finding exists, verify company & site scope, and verify failed / non-compliant status
             cur.execute(
                 """
-                SELECT f.findings_id AS id, f.inspection_id, f.status, f.rule_id, f.severity, i.site_id
+                SELECT f.findings_id AS id, f.inspection_id, f.status, f.rule_id, f.severity,
+                       COALESCE(f.site_id, i.site_id) AS site_id,
+                       s.company_id::text AS site_company_id
                 FROM findings f
                 LEFT JOIN inspections i ON f.inspection_id = i.inspection_id
+                LEFT JOIN sites s ON COALESCE(f.site_id, i.site_id) = s.site_id
                 WHERE f.findings_id::text = %s;
                 """,
                 (str(finding_id).strip(),),
@@ -106,13 +109,24 @@ def raise_ticket(
             if not finding:
                 return {"success": False, "error": f"Finding with ID '{finding_id}' not found."}
 
-            if not ctx.can_access_site(finding.get("site_id")):
+            finding_company_id = finding.get("site_company_id")
+            if (
+                ctx.company_id
+                and ctx.role != "super_admin"
+                and (not finding_company_id or str(finding_company_id).strip() != str(ctx.company_id).strip())
+            ):
+                return {
+                    "success": False,
+                    "authorization_denied": True,
+                    "error": "Access denied: finding belongs to a company outside your authorized scope.",
+                }
+
+            if not ctx.can_access_site(finding.get("site_id"), site_company_id=finding_company_id):
                 return {
                     "success": False,
                     "authorization_denied": True,
                     "error": "Access denied: finding belongs to a site outside your authorized scope.",
                 }
-                return {"success": False, "error": f"Finding with ID '{finding_id}' not found."}
 
             finding_status = str(finding.get("status") or "").strip().lower()
             if finding_status not in _FAILED_FINDING_STATUSES:
@@ -136,32 +150,6 @@ def raise_ticket(
             ticket = cur.fetchone()
             ticket_id = str(ticket["id"])
             ticket_code = f"TCK-{ticket_id[:8].upper()}"
-
-            # Best-effort audit log entry for AI ticket proposal
-            try:
-                cur.execute(
-                    """
-                    INSERT INTO audit_logs (action, entity_type, entity_id, details)
-                    VALUES (%s, %s, %s::uuid, %s::jsonb);
-                    """,
-                    (
-                        "propose_ticket",
-                        "ticket",
-                        ticket_id,
-                        json.dumps({
-                            "ticket_id": ticket_id,
-                            "ticket_code": ticket_code,
-                            "finding_id": str(ticket["finding_id"]),
-                            "inspection_id": str(ticket.get("inspection_id")) if ticket.get("inspection_id") else None,
-                            "title": ticket.get("title") or clean_title,
-                            "priority": clean_priority,
-                            "status": "proposed",
-                            "proposed_by_agent": True,
-                        }),
-                    ),
-                )
-            except Exception:
-                pass
 
             if span is not None:
                 span.set_attribute("ticket_id", ticket_id)
@@ -285,33 +273,6 @@ def approve_ticket(
             updated = cur.fetchone()
             if not updated:
                 return {"success": False, "error": f"Ticket '{ticket_id}' not found."}
-
-            # Best-effort audit log recording both approval decision and approver
-            try:
-                cur.execute(
-                    """
-                    INSERT INTO audit_logs (action, entity_type, entity_id, user_id, details)
-                    VALUES (%s, %s, %s::uuid, %s::uuid, %s::jsonb);
-                    """,
-                    (
-                        action_name,
-                        "ticket",
-                        str(updated["id"]),
-                        str(approver["id"]),
-                        json.dumps({
-                            "previous_status": prev_status,
-                            "new_status": updated["status"],
-                            "finding_id": str(updated["finding_id"]),
-                            "inspection_id": str(updated["inspection_id"]) if updated.get("inspection_id") else None,
-                            "title": updated.get("title"),
-                            "approver_name": approver.get("name"),
-                            "approver_role": approver_role,
-                            "resolution_notes": resolution_notes,
-                        }),
-                    ),
-                )
-            except Exception:
-                pass
 
             if span is not None:
                 span.set_attribute("status", updated["status"])

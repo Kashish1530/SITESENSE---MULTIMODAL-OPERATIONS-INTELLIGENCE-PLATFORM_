@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
-from sqlalchemy import Boolean, DateTime, FetchedValue, ForeignKey, Integer, JSON, String, UniqueConstraint, Uuid, inspect as sa_inspect
+from sqlalchemy import Boolean, DateTime, FetchedValue, ForeignKey, Integer, JSON, String, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base, ist_now
 
@@ -10,11 +10,11 @@ if TYPE_CHECKING:
     from app.models.computer_vision import Detection, ZoneConfig
     from app.models.knowledge_compliance import Finding
     from app.models.agent_review import ChatSession, Review
-    from app.models.system import AuditLog, Report
+    from app.models.system import Report
 
 
 class User(Base):
-    """User accounts aligned with normalized Neon users, companies, and site_memberships."""
+    """User accounts aligned with normalized Neon users, companies, and sites."""
 
     __tablename__ = "users"
 
@@ -76,8 +76,14 @@ class User(Base):
     pincode: Mapped[Optional[str]] = mapped_column(
         String(20), default=None, nullable=True, doc="Postal or ZIP code"
     )
-
-    # 4. Activity timestamps
+    # 4. Status & activity timestamps
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        server_default="true",
+        nullable=False,
+        doc="Activation flag; False soft-deletes the user and blocks sign-in",
+    )
     last_login_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True, doc="Timestamp of latest login"
     )
@@ -103,10 +109,18 @@ class User(Base):
         index=True,
         doc="Owning tenant company UUID (NULL for platform super_admin)",
     )
-    # NOTE: some existing DBs still carry a legacy users.site_id column. It is
-    # intentionally NOT mapped here (target schema keeps site assignment in
-    # site_memberships); site_access reads it via raw SQL only as a fallback
-    # when site_memberships is unavailable.
+    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey(
+            "sites.site_id",
+            ondelete="SET NULL",
+            use_alter=True,
+            name="fk_users_site_id",
+        ),
+        nullable=True,
+        index=True,
+        doc="Optional primary assigned site UUID",
+    )
 
     def __init__(self, **kwargs: Any) -> None:
         if "user_id" in kwargs and "id" not in kwargs:
@@ -119,8 +133,14 @@ class User(Base):
             kwargs["password_hash"] = kwargs.pop("hashed_password")
         else:
             kwargs.pop("hashed_password", None)
-        kwargs.pop("site_id", None)
-        kwargs.pop("is_active", None)
+        site_ids_arg = kwargs.pop("site_ids", None)
+        if "site_id" not in kwargs and isinstance(site_ids_arg, (list, tuple)) and site_ids_arg:
+            kwargs["site_id"] = site_ids_arg[0]
+        if "is_active" in kwargs:
+            if kwargs["is_active"] is None:
+                kwargs.pop("is_active")
+            else:
+                kwargs["is_active"] = bool(kwargs["is_active"])
         display_name = kwargs.pop("name", None)
         if display_name and "first_name" not in kwargs:
             parts = str(display_name).strip().split(None, 1)
@@ -134,49 +154,6 @@ class User(Base):
                 if key not in kwargs and val is not None and str(val).strip():
                     kwargs[key] = str(val).strip()
         super().__init__(**kwargs)
-
-    def _legacy_site_id_via_sql(self) -> Optional[uuid.UUID]:
-        """Read the legacy users.site_id column via raw SQL when present.
-        Runs in a SAVEPOINT so a missing column rolls back only the probe,
-        never the caller's outer transaction."""
-        try:
-            session = sa_inspect(self).session
-            if session is None:
-                return None
-            from sqlalchemy import text
-
-            with session.begin_nested():
-                row = session.execute(
-                    text("SELECT site_id FROM users WHERE user_id = :uid"),
-                    {"uid": self.id},
-                ).first()
-            return row[0] if row else None
-        except Exception:
-            return None
-
-    @property
-    def site_id(self) -> Optional[uuid.UUID]:
-        """Derived primary site UUID from site_memberships for single-site roles only.
-
-        Falls back to the legacy users.site_id column (raw SQL; the column is
-        not mapped) when memberships cannot be loaded, rolling the session
-        back so a failed query does not poison subsequent statements.
-        """
-        role_low = (self.role or "").strip().lower()
-        if role_low in ("admin", "super_admin", "supervisor", "reviewer"):
-            return None
-        try:
-            state = sa_inspect(self)
-            if state.session is None:
-                return None
-            if "site_memberships" in state.unloaded:
-                with state.session.begin_nested():
-                    memberships = list(self.site_memberships or [])
-            else:
-                memberships = list(self.site_memberships or [])
-            return memberships[0].site_id if memberships else self._legacy_site_id_via_sql()
-        except Exception:
-            return self._legacy_site_id_via_sql()
 
     @property
     def user_id(self) -> uuid.UUID:
@@ -220,17 +197,12 @@ class User(Base):
                 data[key] = str(val).strip()
         return data or None
 
-    @property
-    def is_active(self) -> bool:
-        """Derived activation state (true once password_hash is configured)."""
-        return bool(self.password_hash)
-
     # Relationships
     company: Mapped[Optional["Company"]] = relationship(
         "Company", back_populates="users", foreign_keys=[company_id]
     )
-    site_memberships: Mapped[List["SiteMembership"]] = relationship(
-        "SiteMembership", back_populates="user", cascade="all, delete-orphan"
+    assigned_site: Mapped[Optional["Site"]] = relationship(
+        "Site", foreign_keys=[site_id], post_update=True
     )
     inspections: Mapped[List["Inspection"]] = relationship(
         "Inspection", back_populates="inspector", foreign_keys="Inspection.user_id"
@@ -243,9 +215,6 @@ class User(Base):
     )
     reviews: Mapped[List["Review"]] = relationship(
         "Review", back_populates="reviewer"
-    )
-    audit_logs: Mapped[List["AuditLog"]] = relationship(
-        "AuditLog", back_populates="user"
     )
 
 
@@ -292,6 +261,10 @@ class Company(Base):
     pincode: Mapped[Optional[str]] = mapped_column(
         String(20), default=None, nullable=True, doc="Postal or ZIP code"
     )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False,
+        doc="Soft-delete flag; inactive companies are excluded from active tenant operations",
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=ist_now,
@@ -319,7 +292,8 @@ class Company(Base):
             kwargs["id"] = kwargs.pop("company_id")
         else:
             kwargs.pop("company_id", None)
-        kwargs.pop("is_active", None)
+        if "is_active" in kwargs and kwargs["is_active"] is None:
+            kwargs.pop("is_active")
         kwargs.pop("contact_phone", None)
         raw_addr = kwargs.pop("address", None)
         if isinstance(raw_addr, dict):
@@ -339,10 +313,6 @@ class Company(Base):
     def address(self) -> Optional[str]:
         parts = [p for p in (self.city, self.state, self.country, self.pincode) if p]
         return ", ".join(parts) if parts else None
-
-    @property
-    def is_active(self) -> bool:
-        return True
 
     admin_user: Mapped[Optional["User"]] = relationship(
         "User", foreign_keys=[user_id]
@@ -390,6 +360,12 @@ class Site(Base):
     )
     pincode: Mapped[Optional[str]] = mapped_column(
         String(20), default=None, nullable=True, doc="Postal/PIN code"
+    )
+    supervisor_name: Mapped[Optional[str]] = mapped_column(
+        String(255),
+        default=None,
+        nullable=True,
+        doc="Name of the site supervisor / person in charge overseeing this site",
     )
     active: Mapped[bool] = mapped_column(
         "is_active",
@@ -480,9 +456,6 @@ class Site(Base):
     company: Mapped[Optional["Company"]] = relationship(
         "Company", back_populates="sites", foreign_keys=[company_id]
     )
-    memberships: Mapped[List["SiteMembership"]] = relationship(
-        "SiteMembership", back_populates="site", cascade="all, delete-orphan"
-    )
     inspections: Mapped[List["Inspection"]] = relationship(
         "Inspection", back_populates="site"
     )
@@ -504,49 +477,6 @@ class Site(Base):
     zone_configs: Mapped[List["ZoneConfig"]] = relationship(
         "ZoneConfig", back_populates="site", cascade="all, delete-orphan"
     )
-
-
-class SiteMembership(Base):
-    """Associates users with sites and defines site-scoped access control."""
-
-    __tablename__ = "site_memberships"
-    __table_args__ = (
-        UniqueConstraint("user_id", "site_id", name="uq_user_site_membership"),
-    )
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        primary_key=True,
-        default=uuid.uuid4,
-        nullable=False,
-        doc="Unique UUID primary key",
-    )
-    role_override: Mapped[Optional[str]] = mapped_column(
-        String(50), nullable=True, doc="Optional site-level role override"
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        default=datetime.utcnow,
-        nullable=False,
-        doc="Membership assignment date in UTC",
-    )
-    # Foreign keys at end of table
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("users.user_id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-    site_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("sites.site_id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-
-    # Relationships
-    user: Mapped["User"] = relationship("User", back_populates="site_memberships")
-    site: Mapped["Site"] = relationship("Site", back_populates="memberships")
 
 
 class RefreshToken(Base):

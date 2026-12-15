@@ -10,7 +10,7 @@ from app.db.session import SessionLocal
 from app.models.computer_vision import Detection
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Finding, Rule
-from app.models.users_sites import Site, SiteMembership, User
+from app.models.users_sites import Site, User
 
 settings = get_settings()
 DEFAULT_PASSWORD = "SiteSense@2026"
@@ -343,7 +343,7 @@ def test_field_user_without_site_membership_is_forbidden(client: TestClient):
     assert response.status_code == 403
 
 
-def test_field_user_with_site_membership_can_read_report(client: TestClient):
+def test_field_user_with_site_assignment_can_read_report(client: TestClient):
     data = _seed_report_data()
     session: Session = SessionLocal()
     try:
@@ -352,13 +352,10 @@ def test_field_user_with_site_membership_can_read_report(client: TestClient):
             name="Report Field Member",
             email=email,
             role="field",
+            site_id=data["site_id"],
             password_hash=hash_password(DEFAULT_PASSWORD),
         )
         session.add(field_user)
-        session.flush()
-        session.add(
-            SiteMembership(user_id=field_user.id, site_id=data["site_id"])
-        )
         session.commit()
     finally:
         session.close()

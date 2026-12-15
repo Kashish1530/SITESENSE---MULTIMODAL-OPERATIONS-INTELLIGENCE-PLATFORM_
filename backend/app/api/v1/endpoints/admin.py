@@ -12,7 +12,6 @@ from app.schemas.admin import (
     AdminUserCreate,
     AdminUserResponse,
     AdminUserUpdate,
-    AuditLogResponse,
     ManagementDashboardResponse,
     OrganizationSettingsPayload,
 )
@@ -157,7 +156,7 @@ def get_user(
     "/users/{user_id}",
     response_model=AdminUserResponse,
     summary="Update User Profile, Role, or Sites (Admin Only)",
-    description="Updates user attributes (first_name, last_name, email, password, role, supervision, company_id, site_id, site_ids, gender, country, state, city, pincode). Automatically syncs site_memberships, linked companies, and audit trail.",
+    description="Updates user attributes (first_name, last_name, email, password, role, supervision, company_id, site_id, site_ids, gender, country, state, city, pincode). Automatically syncs site supervision links, linked companies, and audit trail.",
 )
 def update_user(
     user_id: uuid.UUID,
@@ -178,61 +177,8 @@ def delete_user(
     admin_user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> dict:
-    """Admin endpoint to permanently delete a user account within the admin's company."""
+    """Admin endpoint to soft-delete a user account within the admin's company."""
     return AdminService.delete_user(db, user_id, admin_user)
-
-
-@router.get(
-    "/audit-logs",
-    response_model=PaginatedResponse[AuditLogResponse],
-    summary="Query System Audit Logs (Admin Only)",
-    description="Retrieves system audit log entries recording uploads, approvals, reviews, agent runs, and config changes.",
-)
-def list_audit_logs(
-    user_id: Optional[uuid.UUID] = Query(None, description="Filter by user ID"),
-    action: Optional[str] = Query(None, description="Filter by action type"),
-    entity_type: Optional[str] = Query(None, description="Filter by entity type (media, ticket, finding, extraction, agent_run, rule, zone_config, site, policy, user)"),
-    entity_id: Optional[uuid.UUID] = Query(None, description="Filter by entity UUID"),
-    since: Optional[datetime] = Query(None, description="Filter entries created at or after ISO timestamp"),
-    until: Optional[datetime] = Query(None, description="Filter entries created at or before ISO timestamp"),
-    limit: int = Query(50, ge=1, le=100),
-    offset: int = Query(0, ge=0),
-    _admin: User = Depends(require_admin),
-    db: Session = Depends(get_db),
-) -> PaginatedResponse[AuditLogResponse]:
-    """Admin endpoint to inspect system audit trail."""
-    items, total = AdminService.list_audit_logs(
-        db,
-        user_id=user_id,
-        action=action,
-        entity_type=entity_type,
-        entity_id=entity_id,
-        since=since,
-        until=until,
-        limit=limit,
-        offset=offset,
-    )
-    return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
-
-
-@router.get(
-    "/audit-logs/reconstruct/{entity_type}/{entity_id}",
-    response_model=List[AuditLogResponse],
-    summary="Reconstruct Entity Audit History (Admin Only)",
-    description="Returns chronological audit entries for an approval, review, upload, config change, or agent action.",
-)
-def reconstruct_entity_audit_history(
-    entity_type: str,
-    entity_id: uuid.UUID,
-    _admin: User = Depends(require_admin),
-    db: Session = Depends(get_db),
-) -> List[AuditLogResponse]:
-    """Reconstruct complete timeline of an entity from the audit log."""
-    from app.services.audit_service import AuditService
-
-    return AuditService.reconstruct_entity_history(
-        db, entity_type=entity_type, entity_id=entity_id
-    )
 
 
 @router.get(

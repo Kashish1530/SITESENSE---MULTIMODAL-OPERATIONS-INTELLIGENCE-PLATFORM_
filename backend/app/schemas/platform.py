@@ -188,24 +188,6 @@ class PlatformSuperAdminStatusUpdate(BaseModel):
     isActive: bool
 
 
-class PlatformAuditActorSchema(BaseModel):
-    id: str
-    name: str
-    email: str
-
-
-class PlatformAuditEventResponse(BaseModel):
-    id: str
-    category: str
-    action: str
-    actor: PlatformAuditActorSchema
-    targetType: str
-    targetId: str
-    targetName: str
-    timestamp: str
-    details: Dict[str, Any] = Field(default_factory=dict)
-
-
 class PlatformBootstrapResponse(BaseModel):
     admin: PlatformAdminSummary
     settings: PlatformSettingsPayload
@@ -214,4 +196,3 @@ class PlatformBootstrapResponse(BaseModel):
     requests: List[PlatformCompanyRequestResponse]
     invitations: List[PlatformInvitationItemResponse]
     administrators: List[PlatformAdminSummary]
-    auditEvents: List[PlatformAuditEventResponse]

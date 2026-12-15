@@ -233,7 +233,7 @@ def stream_chat_message(
     response_model=ChatAttachmentUploadResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Upload Multimodal Chat Attachment",
-    description="Uploads photo, video, PDF, or Excel spreadsheet to MinIO for Intelligence Chat.",
+    description="Uploads photo, video, PDF, or Excel spreadsheet to MinIO and records a Media row for Intelligence Chat.",
 )
 def upload_chat_attachment(
     file: UploadFile = File(..., description="Binary media file (photo, video, PDF, Excel sheet)"),
@@ -241,14 +241,44 @@ def upload_chat_attachment(
     current_user: User = Depends(limit_upload_requests),
     db: Session = Depends(get_db),
 ) -> ChatAttachmentUploadResponse:
-    """Stream chat attachment to disk and MinIO bucket 'sitesense-media'."""
+    """Stream chat attachment to disk/MinIO and immediately persist a Media row."""
+    from app.models.inspections_media import Media
+
+    chat_session = None
     if session_id is not None:
-        ChatService.require_attachment_session(db, session_id, current_user)
+        chat_session = ChatService.require_attachment_session(db, session_id, current_user)
     res = storage_service.save_chat_attachment(
         file=file,
         session_id=session_id,
         owner_id=current_user.id,
     )
+    media_rec = Media(
+        id=res["id"],
+        inspection_id=None,
+        chat_message_id=None,
+        site_id=chat_session.site_id if chat_session is not None else None,
+        uploaded_by=current_user.id,
+        source="chat_messages",
+        type=res.get("media_type") or "doc",
+        path=res["path"],
+        filename=res["filename"],
+        mime_type=res["mime_type"],
+        file_size_bytes=res["file_size_bytes"],
+        metadata_json={
+            "source": "chat_messages",
+            "friendly_type": res["type"],
+            "sha256": res.get("sha256"),
+            "storage_backend": res.get("storage_backend") or "local",
+            "minio_bucket": res.get("minio_bucket") or storage_service.minio_bucket,
+            "minio_object_key": res.get("minio_key"),
+            "original_filename": res["filename"],
+            "chat_session_id": str(session_id) if session_id else None,
+            "attachment_id": str(res["id"]),
+        },
+        is_annotated=False,
+    )
+    db.add(media_rec)
+    db.commit()
     return ChatAttachmentUploadResponse(
         id=str(res["id"]),
         name=res["filename"],
@@ -318,6 +348,7 @@ async def answer_visual_question(
     question: str = Form(..., min_length=2, description="Question about the image (e.g. 'Is this acceptable under our policy?')"),
     include_policy: bool = Form(True, description="Whether to retrieve and cite policy clauses when answering"),
     _current_user: User = Depends(limit_agent_requests),
+    db: Session = Depends(get_db),
 ) -> MultimodalVQAResponse:
     """Direct multimodal visual Q&A endpoint combining photo inspection and policy retrieval."""
     from pathlib import Path
@@ -345,6 +376,7 @@ async def answer_visual_question(
 
     from genai.qa.multimodal_vqa import MultimodalVQA
 
+    tool_ctx = ChatService._build_tool_context(db, _current_user, None)
     vqa = MultimodalVQA()
     res = vqa.answer_image_question(
         question=question,
@@ -352,6 +384,7 @@ async def answer_visual_question(
         include_policy=include_policy,
         visual_detections=detections,
         obstacle_classification=obstacle_classification,
+        tool_context=tool_ctx,
     )
     res["trace_id"] = get_current_trace_id()
     return MultimodalVQAResponse(**res)

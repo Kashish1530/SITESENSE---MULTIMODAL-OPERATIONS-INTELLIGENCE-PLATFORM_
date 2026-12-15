@@ -3,7 +3,6 @@ export const PLATFORM_PAGES = [
   'Companies',
   'Company Requests',
   'Super Admin Management',
-  'Audit Logs',
   'Platform Settings',
 ] as const
 

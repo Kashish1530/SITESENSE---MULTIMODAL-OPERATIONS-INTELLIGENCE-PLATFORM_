@@ -1,3 +1,4 @@
+import os
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -32,6 +33,17 @@ def _run_document_retention_cleanup() -> None:
         logger.warning(f"Document retention cleanup skipped: {exc}")
     finally:
         db.close()
+
+
+def _run_idle_chat_summaries() -> None:
+    try:
+        from app.services.chat_summary_service import ChatSummaryService
+
+        count = ChatSummaryService.process_idle_sessions()
+        if count:
+            logger.info("Generated %s idle chat session summary/summaries", count)
+    except Exception as exc:
+        logger.warning("Idle chat summary pass skipped: %s", exc)
 
 
 def _ensure_media_columns() -> None:
@@ -201,6 +213,29 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             _run_document_retention_cleanup()
 
     threading.Thread(target=_retention_loop, daemon=True, name="doc-retention-cleanup").start()
+
+    def _chat_summary_loop() -> None:
+        while not stop_event.is_set():
+            _run_idle_chat_summaries()
+            if stop_event.wait(60):
+                break
+
+    threading.Thread(target=_chat_summary_loop, daemon=True, name="idle-chat-summaries").start()
+
+    if settings.ENVIRONMENT.strip().lower() != "test" and not os.getenv("PYTEST_CURRENT_TEST"):
+        def _warmup_retrieval_models() -> None:
+            try:
+                from genai.caching.cache_manager import cache_manager
+                from agentic.tools.search_policies import get_hybrid_search
+
+                if cache_manager is not None:
+                    cache_manager.embed_text("warmup")
+                get_hybrid_search()
+                logger.info("Retrieval embedding and cross-encoder models warmed up.")
+            except Exception as exc:
+                logger.warning(f"Retrieval model warmup skipped: {exc}")
+
+        threading.Thread(target=_warmup_retrieval_models, daemon=True, name="retrieval-warmup").start()
 
     logger.info(f"API v1 endpoints mounted under {settings.API_V1_PREFIX}")
     logger.info(f"Swagger Documentation available at /docs")

@@ -110,10 +110,13 @@ def route_query(
     if prior_user_text and not (has_policy or has_site or has_db or has_ticket_action or has_report_action):
         prior_has_policy = any(w in prior_user_text for w in policy_keywords)
         prior_has_site = bool(re.search(r"\bsite\s+\d+\b", prior_user_text)) or any(w in prior_user_text for w in site_evidence_keywords)
-        prior_has_db = any(w in prior_user_text for w in db_keywords)
+        prior_has_db = any(w in prior_user_text for w in db_keywords) or (
+            any(w in prior_user_text for w in ["violation", "violations", "finding", "findings", "ticket", "tickets", "inspection", "inspections"])
+            and any(t in q for t in ["last month", "this month", "previous month", "prior month", "last week", "quarter", "trend", "compare", "only ", "break down", "breakdown", "earlier"])
+        )
         if prior_has_policy and (prior_has_site or prior_has_db):
             return {"route": "hybrid", "confidence": 0.92, "reasoning": "Follow-up inherits hybrid compliance/site context from prior turn."}
-        if prior_has_db:
+        if prior_has_db and not prior_has_policy:
             return {"route": "database", "confidence": 0.91, "reasoning": "Follow-up inherits database/analytics context from prior turn."}
         if prior_has_site:
             return {"route": "vision" if any(w in prior_user_text for w in ["detected", "detections", "camera", "bounding box", "zone "]) else "hybrid", "confidence": 0.90, "reasoning": "Follow-up inherits site inspection context from prior turn."}

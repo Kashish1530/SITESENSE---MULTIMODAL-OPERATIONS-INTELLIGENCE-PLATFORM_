@@ -2,12 +2,12 @@ from typing import Any, Dict, List, Optional, Tuple
 import uuid
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, joinedload
-from app.api.deps import verify_site_access
+from app.api.deps import get_accessible_site_ids, get_user_assigned_sites, verify_site_access
 from app.core.exceptions import ConflictError, NotFoundError
-from app.models.inspections_media import Inspection
+from app.models.agent_review import ChatSession
+from app.models.inspections_media import Inspection, Media
 from app.models.computer_vision import ZoneConfig
-from app.models.users_sites import Company, Site, SiteMembership, User
-from app.services.site_access import resolve_user_site_ids
+from app.models.users_sites import Company, Site, User
 from app.schemas.sites import SiteCreate, SiteDetailResponse, SiteResponse, SiteUpdate
 
 
@@ -24,7 +24,7 @@ class SiteService:
         if comp_name:
             row = (
                 db.query(Company.id)
-                .filter(func.lower(Company.name) == comp_name.lower())
+                .filter(func.lower(Company.name) == comp_name.lower(), Company.is_active.is_(True))
                 .first()
             )
             if row:
@@ -61,14 +61,14 @@ class SiteService:
             if company_id is not None:
                 query = query.filter(Site.company_id == company_id)
             else:
+                assigned_ids = [s.id for s in get_user_assigned_sites(db, current_user)]
                 query = query.filter(
-                    or_(
-                        Site.user_id == current_user.id,
-                        Site.id.in_(resolve_user_site_ids(db, current_user)),
-                    )
+                    or_(Site.user_id == current_user.id, Site.id.in_(assigned_ids) if assigned_ids else False)
                 )
         else:
-            query = query.filter(Site.id.in_(resolve_user_site_ids(db, current_user)))
+            accessible_ids = get_accessible_site_ids(db, current_user)
+            if accessible_ids is not None:
+                query = query.filter(Site.id.in_(accessible_ids) if accessible_ids else False)
             if company_id is not None:
                 query = query.filter(Site.company_id == company_id)
 
@@ -95,6 +95,7 @@ class SiteService:
             name=site.name,
             type=site.type,
             location=site.location,
+            supervisor_name=site.supervisor_name,
             active=site.active,
             metadata_json=site.metadata_json,
             created_at=site.created_at,
@@ -108,7 +109,7 @@ class SiteService:
         cls, db: Session, current_user: Optional[User] = None
     ) -> List[Dict[str, Any]]:
         """List parent companies visible to the authenticated user."""
-        query = db.query(Company)
+        query = db.query(Company).filter(Company.is_active.is_(True))
         company_id = cls._resolve_user_company_id(db, current_user)
         if company_id is not None:
             query = query.filter(Company.id == company_id)
@@ -153,14 +154,22 @@ class SiteService:
         )
 
         if effective_company_id is not None:
-            company = db.query(Company).filter(Company.id == effective_company_id).first()
+            company = db.query(Company).filter(Company.id == effective_company_id, Company.is_active.is_(True)).first()
             if not company:
                 raise NotFoundError(message=f"Company '{effective_company_id}' not found.")
 
+        assigned_user: Optional[User] = None
         if effective_user_id is not None:
             assigned_user = db.query(User).filter(User.id == effective_user_id).first()
             if not assigned_user:
                 raise NotFoundError(message=f"User '{effective_user_id}' not found.")
+
+        supervisor_name_val = (getattr(payload, "supervisor_name", None) or "").strip() or None
+        if supervisor_name_val is None:
+            if assigned_user is not None:
+                supervisor_name_val = assigned_user.name
+            elif resolved_actor is not None:
+                supervisor_name_val = resolved_actor.name
 
         city_val = (payload.city or "").strip() or (
             (payload.location or "").strip()
@@ -179,6 +188,7 @@ class SiteService:
             state=state_val[:100] if state_val else None,
             country=country_val[:100] if country_val else None,
             pincode=pincode_val[:20] if pincode_val else None,
+            supervisor_name=supervisor_name_val,
             company_id=effective_company_id,
             user_id=effective_user_id,
             active=active_val,
@@ -186,48 +196,6 @@ class SiteService:
         )
         db.add(site)
         db.flush()
-
-        # Link company-level admins and assigned lead without duplicate SiteMembership rows
-        added_member_ids: set[uuid.UUID] = set()
-        if site.company_id is not None:
-            company_admins = (
-                db.query(User)
-                .filter(User.company_id == site.company_id, User.role == "admin")
-                .all()
-            )
-            for adm in company_admins:
-                if adm.id not in added_member_ids:
-                    db.add(SiteMembership(user_id=adm.id, site_id=site.id))
-                    added_member_ids.add(adm.id)
-        if site.user_id is not None and site.user_id not in added_member_ids:
-            has_lead = (
-                db.query(SiteMembership)
-                .filter(SiteMembership.user_id == site.user_id, SiteMembership.site_id == site.id)
-                .first()
-            )
-            if not has_lead:
-                db.add(SiteMembership(user_id=site.user_id, site_id=site.id))
-                added_member_ids.add(site.user_id)
-        from app.services.audit_service import AuditService
-
-        AuditService.record_event(
-            db,
-            action="create_site",
-            entity_type="site",
-            entity_id=site.id,
-            user_id=actor_user_id,
-            details={
-                "name": site.name,
-                "type": site.type,
-                "city": site.city,
-                "state": site.state,
-                "country": site.country,
-                "pincode": site.pincode,
-                "company_id": str(site.company_id) if site.company_id else None,
-                "user_id": str(site.user_id) if site.user_id else None,
-                "active": site.active,
-            },
-        )
         db.commit()
         db.refresh(site)
         return SiteResponse.model_validate(site)
@@ -263,6 +231,8 @@ class SiteService:
             site.company_id = payload.company_id
         if payload.user_id is not None:
             site.user_id = payload.user_id
+        if "supervisor_name" in payload.model_fields_set:
+            site.supervisor_name = (payload.supervisor_name or "").strip() or None
         if payload.active is not None:
             site.active = payload.active
         elif payload.is_active is not None:
@@ -270,19 +240,52 @@ class SiteService:
         if payload.metadata_json is not None:
             site.metadata_json = payload.metadata_json
 
-        from app.services.audit_service import AuditService
-
-        AuditService.record_event(
-            db,
-            action="update_site",
-            entity_type="site",
-            entity_id=site.id,
-            user_id=actor_user_id,
-            details={
-                "name": site.name,
-                "updated_fields": payload.model_dump(exclude_unset=True, mode="json"),
-            },
-        )
         db.commit()
         db.refresh(site)
         return SiteResponse.model_validate(site)
+
+    @classmethod
+    def delete_site(
+        cls,
+        db: Session,
+        site_id: uuid.UUID,
+        current_user: User,
+    ) -> dict:
+        """Soft-delete a site by marking active=False while preserving historical records."""
+        site = db.query(Site).filter(Site.id == site_id).first()
+        if not site or not site.active:
+            raise NotFoundError(message=f"Site '{site_id}' not found.")
+
+        verify_site_access(site_id, current_user, db)
+        site.active = False
+        inspection_ids = [row[0] for row in db.query(Inspection.id).filter(Inspection.site_id == site_id).all()]
+        media_ids = [row[0] for row in db.query(Media.id).filter(Media.site_id == site_id).all()]
+        db.query(Inspection).filter(Inspection.site_id == site_id).update(
+            {Inspection.is_active: False}, synchronize_session=False
+        )
+        db.query(Media).filter(Media.site_id == site_id).update(
+            {Media.is_active: False}, synchronize_session=False
+        )
+        if inspection_ids:
+            db.query(Media).filter(Media.inspection_id.in_(inspection_ids)).update(
+                {Media.is_active: False}, synchronize_session=False
+            )
+        db.query(ChatSession).filter(ChatSession.site_id == site_id).update(
+            {ChatSession.is_active: False}, synchronize_session=False
+        )
+        if media_ids:
+            from sqlalchemy import text
+            doc_ids = [str(value) for value in media_ids]
+            db.execute(text("UPDATE document SET is_active = false WHERE doc_id::text = ANY(:ids)"), {"ids": doc_ids})
+            db.execute(text("UPDATE document_chunks SET is_active = false WHERE doc_id::text = ANY(:ids)"), {"ids": doc_ids})
+        db.query(ZoneConfig).filter(ZoneConfig.site_id == site_id).update(
+            {ZoneConfig.is_active: False}, synchronize_session=False
+        )
+        db.commit()
+        return {
+            "success": True,
+            "is_active": False,
+            "active": False,
+            "message": f"Site '{site.name}' was deactivated.",
+            "deleted_id": str(site.id),
+        }

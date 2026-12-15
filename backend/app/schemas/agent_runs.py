@@ -36,6 +36,8 @@ class AgentRunSummary(BaseModel):
     token_source: Optional[str] = Field(default=None, description="provider | estimated | unavailable")
     cost_usd: Optional[float] = None
     cost_source: Optional[str] = Field(default=None, description="calculated | unavailable")
+    memory_used: bool = False
+    memory_type: Optional[str] = None
     tool_call_count: int = 0
     error: Optional[str] = None
 

@@ -1,20 +1,24 @@
 """
-Conversation and persistent per-user / per-site memory for the SiteSense agent.
+Conversation and persistent site inspection context memory for the SiteSense agent.
 
 Supports two tiers:
 1. Short-term session window for multi-turn chat dialogues (in-memory cache hydrated
    from PostgreSQL ``chat_messages`` across restarts, plus follow-up resolution).
-2. Longer-term persistent PostgreSQL context:
-   - Per-site memory (``site_memory`` table + recent ``inspections`` / ``findings`` / ``ticket`` summaries)
-   - Per-user memory (``user_memory`` table + recent ``chat_analysis`` / discussed issues)
+2. Live PostgreSQL site context derived directly from ``sites``, ``inspections``, and
+   ``findings`` tables.
 """
 
 import re
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import psycopg2
 from psycopg2.extras import RealDictCursor
 
+from agentic.toon import (
+    ensure_long_term_summary_prefix,
+    ensure_short_term_summary_prefix,
+    summarize_session_with_toon,
+)
 from agentic.tools.query_database import get_db_url
 
 _FOLLOWUP_STARTERS = (
@@ -34,35 +38,48 @@ _FOLLOWUP_STARTERS = (
     "which ones",
     "who ",
     "when ",
+    "only ",
+    "filter ",
+    "break down",
+    "breakdown",
+    "compare ",
+    "excluding ",
+    "except ",
 )
 
 _FOLLOWUP_MARKERS = (
     "last month",
     "this month",
+    "previous month",
+    "prior month",
     "last week",
     "this week",
+    "last quarter",
     "yesterday",
     "previous",
     "prior",
+    "earlier",
     "that site",
     "this site",
+    "same site",
     "that inspection",
     "that finding",
     "those ",
+    "these ",
     "them",
     "their",
     "there",
     "the same",
+    "any update",
 )
 
 
 class ConversationMemory:
-    """Manages active session dialogues and persistent per-user / per-site context."""
+    """Manages active session dialogue context and inspection-backed site context."""
 
     def __init__(self, max_turns: int = 10):
         self.max_turns = max_turns
         self.sessions: Dict[str, List[Dict[str, Any]]] = {}
-        self._init_db_tables()
 
     @staticmethod
     def _pg_url() -> Optional[str]:
@@ -70,56 +87,6 @@ class ConversationMemory:
         if not db_url or str(db_url).strip().lower().startswith("sqlite"):
             return None
         return db_url
-
-    def _init_db_tables(self) -> None:
-        """Ensures persistent site_memory and user_memory tables exist in PostgreSQL."""
-        db_url = self._pg_url()
-        if not db_url:
-            return
-        conn = None
-        cur = None
-        try:
-            conn = psycopg2.connect(db_url)
-            conn.autocommit = True
-            cur = conn.cursor()
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS site_memory (
-                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                    site_id UUID REFERENCES sites(site_id) ON DELETE CASCADE,
-                    site_name VARCHAR(255),
-                    key VARCHAR(100) NOT NULL,
-                    value TEXT NOT NULL,
-                    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-                    CONSTRAINT unique_site_key UNIQUE(site_id, key)
-                );
-                """
-            )
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS user_memory (
-                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                    user_id UUID REFERENCES users(user_id) ON DELETE CASCADE,
-                    key VARCHAR(100) NOT NULL,
-                    value TEXT NOT NULL,
-                    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-                    CONSTRAINT unique_user_key UNIQUE(user_id, key)
-                );
-                """
-            )
-        except Exception as err:
-            print(f"[Memory] Failed to verify memory tables: {err}")
-        finally:
-            if cur is not None:
-                try:
-                    cur.close()
-                except Exception:
-                    pass
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
 
     # --- Short-term in-session history ---
 
@@ -170,7 +137,7 @@ class ConversationMemory:
                 SELECT user_message, assistant_response
                 FROM chat_messages
                 WHERE session_id::text = %s
-                ORDER BY created_at DESC
+                ORDER BY COALESCE(started_at, completed_at) DESC NULLS LAST, serial_no DESC
                 LIMIT %s;
                 """,
                 (str(session_id), self.max_turns),
@@ -233,33 +200,68 @@ class ConversationMemory:
 
     @staticmethod
     def resolve_followup_hint(question: str, history: List[Dict[str, Any]]) -> str:
-        """Builds a context-enriched query hint from the latest prior user turns for routing."""
+        """Builds a context-enriched query hint from prior user & assistant turns for routing and tool use."""
         if not history:
             return question
         prior_users = [str(m.get("content") or "").strip() for m in history if m.get("role") == "user" and m.get("content")]
         if not prior_users:
             return question
         anchor = " | ".join(prior_users[-2:])[:320]
-        return f"{anchor} | Follow-up: {question}"
+        prior_assistants = [str(m.get("content") or "").strip() for m in history if m.get("role") == "assistant" and m.get("content")]
+        if prior_assistants:
+            last_reply = " ".join(prior_assistants[-1].split())[:180]
+            return f"Prior question(s): {anchor} | Prior answer focus: {last_reply} | Follow-up: {question}"
+        return f"Prior question(s): {anchor} | Follow-up: {question}"
 
     # --- Persistent per-site storage (PostgreSQL) ---
 
-    def _resolve_site(self, cur: Any, site_identifier: Optional[str]) -> Dict[str, Optional[str]]:
+    def _resolve_site(
+        self,
+        cur: Any,
+        site_identifier: Optional[str],
+        company_id: Optional[str] = None,
+    ) -> Dict[str, Optional[str]]:
         if not site_identifier:
             return {"site_id": None, "site_name": None}
         ident = str(site_identifier).strip()
         if not ident:
             return {"site_id": None, "site_name": None}
-        cur.execute(
-            """
+
+        resolved_company_id = company_id
+        allowed_site_ids: Optional[List[str]] = None
+        try:
+            from agentic.security import get_tool_context
+
+            ctx = get_tool_context()
+            if ctx is not None and not ctx.is_super_admin:
+                if resolved_company_id is None and ctx.company_id:
+                    resolved_company_id = str(ctx.company_id)
+                if not ctx.all_sites:
+                    allowed_site_ids = sorted(ctx.site_ids)
+        except Exception:
+            pass
+
+        if allowed_site_ids is not None and not allowed_site_ids:
+            return {"site_id": None, "site_name": None}
+
+        sql = """
             SELECT site_id::text AS site_id, name
             FROM sites
-            WHERE site_id::text = %s OR name ILIKE %s
+            WHERE (site_id::text = %s OR name ILIKE %s)
+        """
+        params: List[Any] = [ident, f"%{ident}%"]
+        if resolved_company_id:
+            sql += " AND company_id::text = %s"
+            params.append(str(resolved_company_id))
+        if allowed_site_ids is not None:
+            sql += " AND site_id::text = ANY(%s)"
+            params.append(allowed_site_ids)
+        sql += """
             ORDER BY CASE WHEN site_id::text = %s OR LOWER(name) = LOWER(%s) THEN 0 ELSE 1 END
             LIMIT 1;
-            """,
-            (ident, f"%{ident}%", ident, ident),
-        )
+        """
+        params.extend([ident, ident])
+        cur.execute(sql, tuple(params))
         row = cur.fetchone()
         if row:
             site_id = row["site_id"] if isinstance(row, dict) else row[0]
@@ -267,119 +269,76 @@ class ConversationMemory:
             return {"site_id": str(site_id), "site_name": str(name)}
         return {"site_id": None, "site_name": ident}
 
-    def set_site_context(self, site_identifier: str, key: str, value: str) -> bool:
-        """Stores or updates persistent key-value context for a facility."""
-        db_url = self._pg_url()
-        if not db_url or not site_identifier or not key:
-            return False
+    def _match_site_in_text(
+        self,
+        cur: Any,
+        text: str,
+        company_id: Optional[str] = None,
+    ) -> Optional[Dict[str, Optional[str]]]:
+        """Match any authorized site name directly inside free text (e.g. 'Urban Rise', 'German Warehouse Site')."""
+        lowered = " ".join((text or "").lower().split())
+        if not lowered:
+            return None
 
-        conn = None
-        cur = None
+        resolved_company_id = company_id
+        allowed_site_ids: Optional[List[str]] = None
+        is_super = False
         try:
-            conn = psycopg2.connect(db_url)
-            conn.autocommit = True
-            cur = conn.cursor()
-            resolved = self._resolve_site(cur, site_identifier)
-            site_id = resolved["site_id"]
-            site_name = resolved["site_name"] or str(site_identifier)
+            from agentic.security import get_tool_context
 
-            if site_id:
-                cur.execute(
-                    """
-                    INSERT INTO site_memory (site_id, site_name, key, value, updated_at)
-                    VALUES (%s, %s, %s, %s, CURRENT_TIMESTAMP)
-                    ON CONFLICT (site_id, key)
-                    DO UPDATE SET value = EXCLUDED.value, site_name = EXCLUDED.site_name, updated_at = CURRENT_TIMESTAMP;
-                    """,
-                    (site_id, site_name, key[:100], value),
-                )
-            else:
-                cur.execute(
-                    """
-                    UPDATE site_memory
-                    SET value = %s, updated_at = CURRENT_TIMESTAMP
-                    WHERE site_id IS NULL AND LOWER(site_name) = LOWER(%s) AND key = %s;
-                    """,
-                    (value, site_name, key[:100]),
-                )
-                if cur.rowcount == 0:
-                    cur.execute(
-                        """
-                        INSERT INTO site_memory (site_id, site_name, key, value, updated_at)
-                        VALUES (NULL, %s, %s, %s, CURRENT_TIMESTAMP);
-                        """,
-                        (site_name, key[:100], value),
-                    )
-            return True
-        except Exception as err:
-            print(f"[Memory] Could not persist site memory: {err}")
-            return False
-        finally:
-            if cur is not None:
-                try:
-                    cur.close()
-                except Exception:
-                    pass
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
+            ctx = get_tool_context()
+            if ctx is not None:
+                is_super = ctx.is_super_admin
+                if not is_super:
+                    if resolved_company_id is None and ctx.company_id:
+                        resolved_company_id = str(ctx.company_id)
+                    if not ctx.all_sites:
+                        allowed_site_ids = sorted(ctx.site_ids)
+        except Exception:
+            pass
 
-    def get_site_context(self, site_identifier: str) -> Dict[str, str]:
-        """Returns all stored key-value attributes for a site."""
-        db_url = self._pg_url()
-        if not db_url or not site_identifier:
-            return {}
+        if allowed_site_ids is not None and not allowed_site_ids:
+            return None
 
-        conn = None
-        cur = None
-        try:
-            conn = psycopg2.connect(db_url)
-            cur = conn.cursor(cursor_factory=RealDictCursor)
-            cur.execute(
-                """
-                SELECT key, value FROM site_memory
-                WHERE site_id::text = %s OR site_name ILIKE %s
-                ORDER BY updated_at DESC;
-                """,
-                (str(site_identifier), f"%{site_identifier}%"),
-            )
-            rows = cur.fetchall() or []
-            out: Dict[str, str] = {}
-            for r in rows:
-                k = r.get("key")
-                if k and k not in out:
-                    out[str(k)] = str(r.get("value") or "")
-            return out
-        except Exception as err:
-            print(f"[Memory] Could not load site memory: {err}")
-            return {}
-        finally:
-            if cur is not None:
-                try:
-                    cur.close()
-                except Exception:
-                    pass
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
+        sql = "SELECT site_id::text AS site_id, name FROM sites WHERE COALESCE(is_active, true) = true"
+        params: List[Any] = []
+        if resolved_company_id and not is_super:
+            sql += " AND company_id::text = %s"
+            params.append(str(resolved_company_id))
+        if allowed_site_ids is not None:
+            sql += " AND site_id::text = ANY(%s)"
+            params.append(allowed_site_ids)
+        cur.execute(sql, tuple(params))
+        rows = cur.fetchall() or []
+        best: Optional[Dict[str, Optional[str]]] = None
+        best_len = 0
+        for row in rows:
+            sid = row["site_id"] if isinstance(row, dict) else row[0]
+            name = row["name"] if isinstance(row, dict) else row[1]
+            norm_name = " ".join(str(name or "").lower().split())
+            if len(norm_name) >= 3 and norm_name in lowered and len(norm_name) > best_len:
+                best = {"site_id": str(sid), "site_name": str(name)}
+                best_len = len(norm_name)
+        return best
 
-    def get_site_long_term_summary(self, site_identifier: str) -> Dict[str, Any]:
-        """Returns persisted site memory notes plus recent inspections & failed issues."""
-        notes = self.get_site_context(site_identifier)
+    def get_site_long_term_summary(
+        self,
+        site_identifier: Optional[str] = None,
+        *,
+        exclude_session_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Returns recent inspections, failed issues, and previously discussed site issues from PostgreSQL."""
         summary: Dict[str, Any] = {
             "site_identifier": site_identifier,
             "site_id": None,
             "site_name": None,
-            "notes": notes,
             "recent_inspections": [],
             "recent_failed_issues": [],
+            "discussed_issues": [],
         }
         db_url = self._pg_url()
-        if not db_url or not site_identifier:
+        if not db_url:
             return summary
 
         conn = None
@@ -387,9 +346,10 @@ class ConversationMemory:
         try:
             conn = psycopg2.connect(db_url)
             cur = conn.cursor(cursor_factory=RealDictCursor)
-            resolved = self._resolve_site(cur, site_identifier)
+            resolved = self._resolve_site(cur, site_identifier) if site_identifier else {"site_id": None, "site_name": None}
             summary["site_id"] = resolved["site_id"]
             summary["site_name"] = resolved["site_name"]
+
             if resolved["site_id"]:
                 cur.execute(
                     """
@@ -405,17 +365,113 @@ class ConversationMemory:
 
                 cur.execute(
                     """
-                    SELECT f.findings_id::text AS finding_id, r.name AS rule_name, f.severity, LEFT(COALESCE(f.description, ''), 160) AS description
+                    SELECT f.findings_id::text AS finding_id,
+                           COALESCE(r.rule_name, f.title, 'Compliance Check') AS rule_name,
+                           f.severity,
+                           LEFT(COALESCE(NULLIF(f.description, ''), f.title, ''), 160) AS description
                     FROM findings f
-                    JOIN inspections i ON f.inspection_id = i.inspection_id
+                    LEFT JOIN inspections i ON f.inspection_id = i.inspection_id
                     LEFT JOIN rules r ON f.rule_id = r.rules_id
-                    WHERE i.site_id::text = %s AND LOWER(f.status) IN ('fail', 'failed', 'review')
+                    WHERE (f.site_id::text = %s OR i.site_id::text = %s)
+                      AND LOWER(f.status) IN ('fail', 'failed', 'review')
                     ORDER BY f.created_at DESC
                     LIMIT 4;
                     """,
-                    (resolved["site_id"],),
+                    (resolved["site_id"], resolved["site_id"]),
                 )
                 summary["recent_failed_issues"] = [dict(r) for r in (cur.fetchall() or [])]
+
+                try:
+                    discuss_params: List[Any] = [resolved["site_id"], resolved["site_id"]]
+                    discuss_sql = """
+                        SELECT cm.user_message,
+                               LEFT(COALESCE(cm.assistant_response, ''), 160) AS assistant_summary,
+                               cm.started_at
+                        FROM chat_messages cm
+                        LEFT JOIN chat_sessions cs ON cm.session_id = cs.session_id
+                        WHERE (cm.site_id::text = %s OR cs.site_id::text = %s)
+                          AND COALESCE(cs.is_active, true) = true
+                          AND cm.user_message IS NOT NULL
+                    """
+                    if exclude_session_id:
+                        discuss_sql += " AND (cm.session_id IS NULL OR cm.session_id::text <> %s)"
+                        discuss_params.append(str(exclude_session_id))
+                    try:
+                        from agentic.security import get_tool_context
+
+                        ctx = get_tool_context()
+                        if ctx is not None and not ctx.is_super_admin:
+                            if ctx.company_id:
+                                discuss_sql += (
+                                    " AND cm.user_id IN ("
+                                    "SELECT user_id FROM users WHERE company_id::text = %s"
+                                    ")"
+                                )
+                                discuss_params.append(str(ctx.company_id))
+                            elif user_id or ctx.user_id:
+                                discuss_sql += " AND cm.user_id::text = %s"
+                                discuss_params.append(str(user_id or ctx.user_id))
+                    except Exception:
+                        pass
+                    discuss_sql += " ORDER BY COALESCE(cm.started_at, cm.completed_at) DESC NULLS LAST, cm.serial_no DESC LIMIT 3;"
+                    cur.execute(discuss_sql, tuple(discuss_params))
+                    summary["discussed_issues"] = [dict(r) for r in (cur.fetchall() or [])]
+                except Exception:
+                    summary["discussed_issues"] = []
+            elif site_identifier is None:
+                # Company-wide inspection & failed-finding overview when no single site is specified
+                try:
+                    from agentic.security import get_tool_context
+
+                    ctx = get_tool_context()
+                except Exception:
+                    ctx = None
+                company_id = str(ctx.company_id) if (ctx is not None and ctx.company_id and not ctx.is_super_admin) else None
+                allowed_site_ids = sorted(ctx.site_ids) if (ctx is not None and not ctx.is_super_admin and not ctx.all_sites) else None
+                if allowed_site_ids is not None and not allowed_site_ids:
+                    return summary
+                if company_id or (ctx is not None and ctx.is_super_admin):
+                    where_parts: List[str] = []
+                    q_params: List[Any] = []
+                    if company_id:
+                        where_parts.append("s.company_id::text = %s")
+                        q_params.append(company_id)
+                    if allowed_site_ids is not None:
+                        where_parts.append("s.site_id::text = ANY(%s)")
+                        q_params.append(allowed_site_ids)
+                    where_sql = f"WHERE {' AND '.join(where_parts)}" if where_parts else ""
+
+                    cur.execute(
+                        f"""
+                        SELECT i.inspection_id::text AS id, i.status, i.created_at,
+                               CONCAT(s.name, ': ', LEFT(COALESCE(i.summary, 'Inspection run'), 130)) AS summary
+                        FROM inspections i
+                        JOIN sites s ON i.site_id = s.site_id
+                        {where_sql}
+                        ORDER BY i.created_at DESC
+                        LIMIT 3;
+                        """,
+                        tuple(q_params),
+                    )
+                    summary["recent_inspections"] = [dict(r) for r in (cur.fetchall() or [])]
+
+                    cur.execute(
+                        f"""
+                        SELECT f.findings_id::text AS finding_id,
+                               COALESCE(r.rule_name, f.title, 'Compliance Check') AS rule_name,
+                               f.severity,
+                               CONCAT(s.name, ': ', LEFT(COALESCE(NULLIF(f.description, ''), f.title, ''), 130)) AS description
+                        FROM findings f
+                        LEFT JOIN inspections i ON f.inspection_id = i.inspection_id
+                        JOIN sites s ON COALESCE(f.site_id, i.site_id) = s.site_id
+                        LEFT JOIN rules r ON f.rule_id = r.rules_id
+                        {where_sql + (' AND ' if where_sql else 'WHERE ')}LOWER(f.status) IN ('fail', 'failed', 'review')
+                        ORDER BY f.created_at DESC
+                        LIMIT 4;
+                        """,
+                        tuple(q_params),
+                    )
+                    summary["recent_failed_issues"] = [dict(r) for r in (cur.fetchall() or [])]
         except Exception:
             pass
         finally:
@@ -430,142 +486,6 @@ class ConversationMemory:
                 except Exception:
                     pass
         return summary
-
-    # --- Persistent per-user storage (PostgreSQL) ---
-
-    def set_user_context(self, user_id: str, key: str, value: str) -> bool:
-        """Stores or updates persistent key-value context for a user across sessions/restarts."""
-        db_url = self._pg_url()
-        if not db_url or not user_id or not key:
-            return False
-        try:
-            uid = str(uuid.UUID(str(user_id)))
-        except Exception:
-            return False
-
-        conn = None
-        cur = None
-        try:
-            conn = psycopg2.connect(db_url)
-            conn.autocommit = True
-            cur = conn.cursor()
-            cur.execute(
-                """
-                INSERT INTO user_memory (user_id, key, value, updated_at)
-                VALUES (%s, %s, %s, CURRENT_TIMESTAMP)
-                ON CONFLICT (user_id, key)
-                DO UPDATE SET value = EXCLUDED.value, updated_at = CURRENT_TIMESTAMP;
-                """,
-                (uid, key[:100], value),
-            )
-            return True
-        except Exception as err:
-            print(f"[Memory] Could not persist user memory: {err}")
-            return False
-        finally:
-            if cur is not None:
-                try:
-                    cur.close()
-                except Exception:
-                    pass
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-
-    def get_user_context(self, user_id: str) -> Dict[str, str]:
-        """Returns persistent key-value memory stored for a user."""
-        db_url = self._pg_url()
-        if not db_url or not user_id:
-            return {}
-        try:
-            uid = str(uuid.UUID(str(user_id)))
-        except Exception:
-            return {}
-
-        conn = None
-        cur = None
-        try:
-            conn = psycopg2.connect(db_url)
-            cur = conn.cursor(cursor_factory=RealDictCursor)
-            cur.execute(
-                """
-                SELECT key, value FROM user_memory
-                WHERE user_id::text = %s
-                ORDER BY updated_at DESC;
-                """,
-                (uid,),
-            )
-            return {str(r["key"]): str(r["value"]) for r in (cur.fetchall() or []) if r.get("key")}
-        except Exception:
-            return {}
-        finally:
-            if cur is not None:
-                try:
-                    cur.close()
-                except Exception:
-                    pass
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-
-    def get_user_long_term_summary(self, user_id: str) -> Dict[str, Any]:
-        """Returns persistent user memory notes plus recent discussed issues from chat_analysis."""
-        notes = self.get_user_context(user_id)
-        out: Dict[str, Any] = {"notes": notes, "recent_discussions": [], "assigned_sites": []}
-        db_url = self._pg_url()
-        if not db_url or not user_id:
-            return out
-        try:
-            uid = str(uuid.UUID(str(user_id)))
-        except Exception:
-            return out
-
-        conn = None
-        cur = None
-        try:
-            conn = psycopg2.connect(db_url)
-            cur = conn.cursor(cursor_factory=RealDictCursor)
-            cur.execute(
-                """
-                SELECT LEFT(summary, 180) AS summary, risk_level, updated_at
-                FROM chat_analysis
-                WHERE user_id::text = %s
-                ORDER BY updated_at DESC
-                LIMIT 3;
-                """,
-                (uid,),
-            )
-            out["recent_discussions"] = [dict(r) for r in (cur.fetchall() or [])]
-
-            cur.execute(
-                """
-                SELECT s.site_id::text AS site_id, s.name
-                FROM site_memberships sm
-                JOIN sites s ON sm.site_id = s.site_id
-                WHERE sm.user_id::text = %s
-                LIMIT 5;
-                """,
-                (uid,),
-            )
-            out["assigned_sites"] = [dict(r) for r in (cur.fetchall() or [])]
-        except Exception:
-            pass
-        finally:
-            if cur is not None:
-                try:
-                    cur.close()
-                except Exception:
-                    pass
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-        return out
 
     # --- Combined Context Injection & Turn Extraction ---
 
@@ -583,6 +503,385 @@ class ConversationMemory:
             return match.group(1).strip()
         return None
 
+    def get_user_long_term_memory(
+        self,
+        user_id: Optional[str],
+        limit: int = 4,
+        *,
+        query: str = "",
+        company_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Load consolidated 5-session user_summary rows via recency + pgvector semantic recall."""
+        if not user_id:
+            return []
+        try:
+            uuid.UUID(str(user_id))
+        except Exception:
+            return []
+
+        db_url = self._pg_url()
+        if not db_url:
+            return []
+
+        conn = None
+        cur = None
+        try:
+            conn = psycopg2.connect(db_url)
+            cur = conn.cursor(cursor_factory=RealDictCursor)
+            cur.execute(
+                """
+                SELECT column_name
+                FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'chat_analysis';
+                """
+            )
+            avail_cols = {r["column_name"] for r in (cur.fetchall() or [])}
+            has_fact_cols = {
+                "company_id",
+                "site_ids",
+                "hazard_classes",
+                "unresolved_topics",
+                "user_facts",
+            }.issubset(avail_cols)
+
+            company_clause = ""
+            params: List[Any] = [str(user_id)]
+            if has_fact_cols and company_id:
+                company_clause = " AND (company_id IS NULL OR company_id::text = %s)"
+                params.append(str(company_id))
+
+            if has_fact_cols:
+                cur.execute(
+                    f"""
+                    SELECT batch_index, session_ids, session_count, user_summary,
+                           risk_level, safety_action, site_ids,
+                           hazard_classes, unresolved_topics, user_facts
+                    FROM public.chat_analysis
+                    WHERE user_id::text = %s
+                      AND user_summary IS NOT NULL
+                      AND TRIM(user_summary) <> ''{company_clause}
+                    ORDER BY batch_index DESC, created_at DESC
+                    LIMIT %s;
+                    """,
+                    (*params, max(int(limit) * 3, 12)),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT batch_index, session_count, user_summary, risk_level, safety_action
+                    FROM public.chat_analysis
+                    WHERE user_id::text = %s
+                      AND user_summary IS NOT NULL
+                      AND TRIM(user_summary) <> ''
+                    ORDER BY batch_index DESC, created_at DESC
+                    LIMIT %s;
+                    """,
+                    (*params, int(limit)),
+                )
+            recent_rows = [dict(r) for r in (cur.fetchall() or [])]
+
+            if has_fact_cols and recent_rows:
+                all_sids = list({
+                    str(sid)
+                    for r in recent_rows
+                    for sid in (r.get("site_ids") or [])
+                    if sid
+                })
+                site_name_map: Dict[str, str] = {}
+                if all_sids:
+                    cur.execute(
+                        "SELECT site_id::text, name FROM public.sites WHERE site_id::text = ANY(%s);",
+                        (all_sids,),
+                    )
+                    site_name_map = {str(sr["site_id"]): str(sr["name"]) for sr in (cur.fetchall() or []) if sr.get("name")}
+                for r in recent_rows:
+                    r["site_names"] = [
+                        site_name_map[str(sid)]
+                        for sid in (r.get("site_ids") or [])
+                        if str(sid) in site_name_map
+                    ]
+
+            if has_fact_cols and query and query.strip() and len(recent_rows) > int(limit):
+                q_tokens = {tok for tok in re.findall(r"[a-z0-9]{3,}", query.lower())}
+                if q_tokens:
+                    def _score_row(r: Dict[str, Any]) -> Tuple[int, int]:
+                        haystack_parts = [
+                            str(r.get("user_summary") or ""),
+                            " ".join(str(x) for x in (r.get("site_names") or [])),
+                            " ".join(str(x) for x in (r.get("hazard_classes") or [])),
+                            " ".join(str(x) for x in (r.get("unresolved_topics") or [])),
+                            str(r.get("user_facts") or ""),
+                        ]
+                        hay = " ".join(haystack_parts).lower()
+                        hits = sum(1 for tok in q_tokens if tok in hay)
+                        return (hits, int(r.get("batch_index") or 0))
+
+                    top_recent = recent_rows[:2]
+                    seen_b = {r.get("batch_index") for r in top_recent}
+                    remaining = sorted(
+                        [r for r in recent_rows[2:] if r.get("batch_index") not in seen_b],
+                        key=_score_row,
+                        reverse=True,
+                    )
+                    return (top_recent + remaining)[: int(limit)]
+
+            return recent_rows[: int(limit)]
+        except Exception:
+            return []
+        finally:
+            if cur is not None:
+                try:
+                    cur.close()
+                except Exception:
+                    pass
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    def get_previous_session_summary(
+        self, user_id: Optional[str], current_session_id: Optional[str]
+    ) -> Optional[Dict[str, str]]:
+        """Load the user's latest previous active session summary when starting a new session."""
+        if not user_id:
+            return None
+        try:
+            uuid.UUID(str(user_id))
+        except Exception:
+            return None
+
+        db_url = self._pg_url()
+        if not db_url:
+            return None
+
+        conn = None
+        cur = None
+        try:
+            conn = psycopg2.connect(db_url)
+            cur = conn.cursor(cursor_factory=RealDictCursor)
+            cur.execute(
+                """
+                SELECT cs.session_id::text AS id, cs.title, cs.summary
+                FROM public.chat_sessions cs
+                WHERE cs.user_id::text = %s
+                  AND cs.is_active = true
+                  AND (%s IS NULL OR cs.session_id::text <> %s)
+                  AND EXISTS (
+                      SELECT 1 FROM public.chat_messages cm
+                      WHERE cm.session_id = cs.session_id
+                  )
+                ORDER BY cs.updated_at DESC, cs.created_at DESC
+                LIMIT 1;
+                """,
+                (str(user_id), current_session_id, current_session_id),
+            )
+            prev_row = cur.fetchone()
+            if not prev_row:
+                return None
+
+            summary_txt = str(prev_row.get("summary") or "").strip()
+            if not summary_txt:
+                cur.execute(
+                    """
+                    SELECT cm.user_message,
+                           cm.assistant_response,
+                           cm.route,
+                           cm.risk_level,
+                           COALESCE(
+                               (
+                                   SELECT MAX(d.summary)
+                                   FROM public.detections d
+                                   WHERE d.message_id = cm.chat_message_id
+                                      OR (cm.attached_media_id IS NOT NULL AND d.media_id = cm.attached_media_id)
+                               ),
+                               (
+                                   SELECT m.metadata->>'detection_summary_text'
+                                   FROM public.media m
+                                   WHERE m.media_id = cm.attached_media_id
+                                   LIMIT 1
+                               )
+                           ) AS detection_summary
+                    FROM public.chat_messages cm
+                    WHERE cm.session_id::text = %s
+                    ORDER BY cm.started_at ASC, cm.serial_no ASC
+                    LIMIT 20;
+                    """,
+                    (str(prev_row["id"]),),
+                )
+                prev_turns = [dict(r) for r in (cur.fetchall() or [])]
+                if prev_turns:
+                    toon_res = summarize_session_with_toon(
+                        prev_turns, session_title=prev_row.get("title")
+                    )
+                    summary_txt = str(toon_res.get("summary") or "").strip()
+
+            if not summary_txt:
+                return None
+            return {
+                "session_id": str(prev_row["id"]),
+                "title": str(prev_row.get("title") or "Previous Session"),
+                "summary": ensure_short_term_summary_prefix(summary_txt),
+            }
+        except Exception:
+            return None
+        finally:
+            if cur is not None:
+                try:
+                    cur.close()
+                except Exception:
+                    pass
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    @staticmethod
+    def _history_to_turns(history: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        turns: List[Dict[str, Any]] = []
+        current: Dict[str, Any] = {}
+        for msg in history or []:
+            role = str(msg.get("role") or "").lower()
+            content = str(msg.get("content") or "").strip()
+            if not content:
+                continue
+            if role == "user":
+                if current:
+                    turns.append(current)
+                current = {"user_message": content, "assistant_response": ""}
+            elif role == "assistant":
+                if not current:
+                    current = {"user_message": "", "assistant_response": content}
+                else:
+                    current["assistant_response"] = content
+                turns.append(current)
+                current = {}
+        if current:
+            turns.append(current)
+        return turns
+
+    def build_dual_memory_context(
+        self,
+        *,
+        session_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        site_id: Optional[str] = None,
+        question: str = "",
+        session_history: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Assemble long_term_memory (chat_analysis) + short_term_memory (turns, new-session summary, TOON)."""
+        history = (
+            list(session_history)
+            if session_history is not None
+            else (self.get_history(session_id) if session_id else [])
+        )
+
+        # 1. Long-term user memory from chat_analysis (5-session user_summary batches)
+        try:
+            long_term_rows = self.get_user_long_term_memory(user_id, query=question)
+        except TypeError:
+            long_term_rows = self.get_user_long_term_memory(user_id)
+        long_term_lines: List[str] = []
+        for row in reversed(long_term_rows):
+            summary_body = " ".join(str(row.get("user_summary") or "").split())
+            if summary_body:
+                normalized_long_term = ensure_long_term_summary_prefix(summary_body)[:520]
+                batch_no = row.get("batch_index") or 1
+                site_names = row.get("site_names") if isinstance(row.get("site_names"), list) else []
+                hazards = row.get("hazard_classes") if isinstance(row.get("hazard_classes"), list) else []
+                unresolved = row.get("unresolved_topics") if isinstance(row.get("unresolved_topics"), list) else []
+                facts = row.get("user_facts") if isinstance(row.get("user_facts"), dict) else {}
+
+                fact_bits: List[str] = []
+                if site_names:
+                    fact_bits.append("sites=" + ", ".join(str(s) for s in site_names[:3]))
+                if hazards:
+                    fact_bits.append("hazards=" + ", ".join(str(h) for h in hazards[:4]))
+                if facts.get("preferred_language") and facts.get("preferred_language") != "en":
+                    fact_bits.append(f"lang={facts['preferred_language']}")
+                if facts.get("communication_style"):
+                    fact_bits.append(f"style={facts['communication_style']}")
+                if unresolved:
+                    fact_bits.append("open=" + "; ".join(str(u)[:80] for u in unresolved[:2]))
+                facts_suffix = f" [{' | '.join(fact_bits)}]" if fact_bits else ""
+                long_term_lines.append(f"- Batch {batch_no} summary: {normalized_long_term}{facts_suffix}")
+        long_term_block = ""
+        if long_term_lines:
+            long_term_block = (
+                "Long-Term User Memory (adapt warmly to how the user chats, remember their prior interests, "
+                "recurring sites, and preferences so replies feel friendly and continuous; still verify live facts with tools):\n"
+                + "\n".join(long_term_lines)
+            )
+
+        # 2. Short-term memory: previous messages + prior session_summary if new session + TOON summary
+        short_term_parts: List[str] = []
+        prior_session_info: Optional[Dict[str, str]] = None
+        toon_summary_text: Optional[str] = None
+        if not history:
+            prior_session_info = self.get_previous_session_summary(user_id, session_id)
+            if prior_session_info:
+                normalized_prior = ensure_short_term_summary_prefix(prior_session_info["summary"])[:480]
+                short_term_parts.append(
+                    f"- Previous session summary ({prior_session_info['title']}): "
+                    f"{normalized_prior}"
+                )
+        else:
+            turns = self._history_to_turns(history)
+            if turns:
+                toon_res = summarize_session_with_toon(turns)
+                toon_summary_text = str(toon_res.get("summary") or "").strip() or None
+                toon_payload = str(toon_res.get("toon") or "").strip()
+                if toon_summary_text:
+                    normalized_short = ensure_short_term_summary_prefix(toon_summary_text)[:480]
+                    toon_summary_text = normalized_short
+                    short_term_parts.append(f"- Current session summary (TOON): {normalized_short}")
+                elif toon_payload:
+                    short_term_parts.append(f"- Current session TOON context:\n{toon_payload[:500]}")
+
+        short_term_block = ""
+        if short_term_parts:
+            short_term_block = "Short-Term Conversation Continuity:\n" + "\n".join(short_term_parts)
+
+        site_context_block = self.build_memory_context_block(
+            session_id=session_id,
+            user_id=user_id,
+            site_id=site_id,
+            question=question,
+        )
+
+        combined_sections = [
+            section
+            for section in (long_term_block, short_term_block, site_context_block)
+            if section
+        ]
+        combined_system_context = "\n\n".join(combined_sections)
+
+        has_long_term = bool(long_term_rows)
+        has_short_term = bool(history or prior_session_info or toon_summary_text or site_context_block)
+        memory_used = has_long_term or has_short_term
+        if has_long_term and has_short_term:
+            memory_type: Optional[str] = "long_term_memory,short_term_memory"
+        elif has_long_term:
+            memory_type = "long_term_memory"
+        elif has_short_term:
+            memory_type = "short_term_memory"
+        else:
+            memory_type = None
+
+        return {
+            "memory_used": memory_used,
+            "memory_type": memory_type,
+            "has_long_term": has_long_term,
+            "has_short_term": has_short_term,
+            "long_term_block": long_term_block,
+            "short_term_block": short_term_block,
+            "site_context_block": site_context_block,
+            "combined_system_context": combined_system_context,
+            "toon_summary": toon_summary_text,
+            "previous_session_summary": prior_session_info["summary"] if prior_session_info else None,
+        }
+
     def build_memory_context_block(
         self,
         *,
@@ -591,56 +890,73 @@ class ConversationMemory:
         site_id: Optional[str] = None,
         question: str = "",
     ) -> str:
-        """Builds a grounded prompt section with persistent per-user and per-site context."""
-        sections: List[str] = []
-
-        user_summary = self.get_user_long_term_summary(user_id) if user_id else {}
-        if user_summary.get("notes") or user_summary.get("recent_discussions") or user_summary.get("assigned_sites"):
-            u_lines: List[str] = []
-            if user_summary.get("assigned_sites"):
-                sites_str = ", ".join(s.get("name") or s.get("site_id", "") for s in user_summary["assigned_sites"])
-                u_lines.append(f"- User assigned sites: {sites_str}")
-            for k, v in list((user_summary.get("notes") or {}).items())[:4]:
-                u_lines.append(f"- User memory [{k}]: {v}")
-            for disc in (user_summary.get("recent_discussions") or [])[:2]:
-                u_lines.append(f"- Prior discussion ({disc.get('risk_level', 'info')}): {disc.get('summary', '')}")
-            if u_lines:
-                sections.append("Per-User Long-Term Context:\n" + "\n".join(u_lines))
-
-        # Resolve target site from explicit site_id, current question, prior session turns, or user's last_active_site
+        """Build grounded context from current/prior session turns and live site/company inspection records."""
+        history = self.get_history(session_id) if session_id else []
         target_site = site_id or self._extract_site_reference(question)
-        if not target_site and session_id:
-            for m in reversed(self.sessions.get(session_id, [])):
-                found_site = self._extract_site_reference(str(m.get("content") or ""))
-                if found_site:
-                    target_site = found_site
+        if not target_site and history:
+            for message in reversed(history):
+                target_site = self._extract_site_reference(str(message.get("content") or ""))
+                if target_site:
                     break
-        if not target_site and user_summary.get("notes", {}).get("last_active_site"):
-            target_site = user_summary["notes"]["last_active_site"]
 
-        if target_site:
-            site_summary = self.get_site_long_term_summary(target_site)
-            s_lines: List[str] = []
-            site_label = site_summary.get("site_name") or target_site
-            if site_summary.get("notes"):
-                for k, v in list(site_summary["notes"].items())[:5]:
-                    s_lines.append(f"- Site note [{k}]: {v}")
-            for insp in (site_summary.get("recent_inspections") or [])[:3]:
-                s_lines.append(
-                    f"- Recent inspection ({insp.get('status', 'unknown')}): {insp.get('summary') or insp.get('id')}"
-                )
-            for issue in (site_summary.get("recent_failed_issues") or [])[:3]:
-                s_lines.append(
-                    f"- Open/failed finding [{issue.get('rule_name') or 'Rule'}, {issue.get('severity', 'medium')}]: {issue.get('description', '')}"
-                )
-            if s_lines:
-                sections.append(f"Per-Site Long-Term Context ({site_label}):\n" + "\n".join(s_lines))
+        if not target_site:
+            db_url = self._pg_url()
+            if db_url:
+                conn = None
+                cur = None
+                try:
+                    conn = psycopg2.connect(db_url)
+                    cur = conn.cursor(cursor_factory=RealDictCursor)
+                    matched = self._match_site_in_text(cur, question)
+                    if not matched and history:
+                        for message in reversed(history):
+                            matched = self._match_site_in_text(cur, str(message.get("content") or ""))
+                            if matched:
+                                break
+                    if matched and matched.get("site_id"):
+                        target_site = matched["site_id"]
+                except Exception:
+                    pass
+                finally:
+                    if cur is not None:
+                        try:
+                            cur.close()
+                        except Exception:
+                            pass
+                    if conn is not None:
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
 
-        if not sections:
+        site_summary = self.get_site_long_term_summary(
+            target_site,
+            exclude_session_id=session_id,
+            user_id=user_id,
+        )
+        lines: List[str] = []
+        for inspection in (site_summary.get("recent_inspections") or [])[:3]:
+            lines.append(
+                f"- Recent inspection ({inspection.get('status', 'unknown')}): "
+                f"{inspection.get('summary') or inspection.get('id')}"
+            )
+        for issue in (site_summary.get("recent_failed_issues") or [])[:3]:
+            lines.append(
+                f"- Open/failed finding [{issue.get('rule_name') or 'Rule'}, "
+                f"{issue.get('severity', 'medium')}]: {issue.get('description', '')}"
+            )
+        for discussed in (site_summary.get("discussed_issues") or [])[:3]:
+            u_q = " ".join(str(discussed.get("user_message") or "").split())[:100]
+            a_sum = " ".join(str(discussed.get("assistant_summary") or "").split())[:120]
+            if u_q:
+                snippet = f"{u_q} -> {a_sum}" if a_sum else u_q
+                lines.append(f"- Previously discussed issue: {snippet}")
+        if not lines:
             return ""
+        site_label = site_summary.get("site_name") or target_site or "Accessible Company Sites"
         return (
-            "Persistent Operational Memory Context (use when resolving references, recent inspections, or prior issues; "
-            "still run fresh tools for live counts/reports):\n" + "\n\n".join(sections)
+            "Site Inspection Context (use when resolving references, recent inspections, or previously discussed issues; "
+            "still run fresh tools for live counts/reports) for " + site_label + ":\n" + "\n".join(lines)
         )
 
     def record_turn_context(
@@ -653,32 +969,9 @@ class ConversationMemory:
         answer: str,
         tools_called: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
-        """Persists short-term turn plus extracted per-user / per-site context across restarts."""
+        """Updates the short-term in-process session window."""
         self.add_message(session_id, "user", question)
         self.add_message(session_id, "assistant", answer)
-
-        q_clean = " ".join((question or "").split())[:220]
-        a_clean = " ".join((answer or "").split())[:240]
-        resolved_site = site_id or self._extract_site_reference(question) or self._extract_site_reference(answer)
-
-        if user_id:
-            if resolved_site:
-                self.set_user_context(user_id, "last_active_site", resolved_site)
-            if q_clean:
-                self.set_user_context(user_id, "last_discussed_topic", f"Q: {q_clean} | A: {a_clean}")
-
-        if resolved_site and q_clean:
-            tools_used = ", ".join(
-                str(t.get("tool") or "") for t in (tools_called or []) if isinstance(t, dict) and t.get("tool")
-            )
-            note = f"Discussed: {q_clean} -> {a_clean}"
-            if tools_used:
-                note = f"{note} [tools: {tools_used}]"
-            self.set_site_context(resolved_site, "last_discussed_issue", note[:500])
-
-    # Backward-compatible aliases
-    set_site_memory = set_site_context
-    get_all_site_memory = get_site_context
 
 
 # Shared singleton instance

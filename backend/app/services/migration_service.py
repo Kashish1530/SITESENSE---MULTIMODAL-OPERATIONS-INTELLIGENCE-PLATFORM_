@@ -15,7 +15,7 @@ from app.models.computer_vision import Detection, ZoneConfig
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Finding, Rule
 from app.models.system import Report
-from app.models.users_sites import Company, Site, SiteMembership, User
+from app.models.users_sites import Company, Site, User
 
 MULTI_SITE_OWNED_TABLES = (
     "media",
@@ -192,12 +192,12 @@ class MultiSiteMigrationService:
                 )
                 if "sites" in existing_tables:
                     needs_policy_backfill = (
-                        conn.execute(
+                        "site_id" in pol_cols
+                        and conn.execute(
                             text(
                                 "SELECT 1 FROM policies WHERE company_id IS NULL AND site_id IS NOT NULL LIMIT 1"
                             )
-                        ).first()
-                        is not None
+                        ).first() is not None
                     )
                     if needs_policy_backfill:
                         if is_pg:
@@ -227,6 +227,90 @@ class MultiSiteMigrationService:
                                     """
                                 )
                             )
+
+                # Policies are company-owned and may cover multiple company
+                # sites. Retire the legacy single-site column after preserving
+                # any company ownership that can be resolved from its site.
+                if is_pg and "site_id" in pol_cols:
+                    unresolved = conn.execute(
+                        text(
+                            "SELECT 1 FROM public.policies "
+                            "WHERE company_id IS NULL AND site_id IS NOT NULL LIMIT 1"
+                        )
+                    ).first()
+                    if unresolved is None:
+                        for fk in inspector.get_foreign_keys("policies", schema="public"):
+                            if "site_id" in (fk.get("constrained_columns") or []):
+                                fk_name = (fk.get("name") or "").replace('"', '""')
+                                if fk_name:
+                                    conn.exec_driver_sql(
+                                        f'ALTER TABLE public.policies DROP CONSTRAINT IF EXISTS "{fk_name}"'
+                                    )
+                        for index in inspector.get_indexes("policies", schema="public"):
+                            if "site_id" in (index.get("column_names") or []):
+                                index_name = (index.get("name") or "").replace('"', '""')
+                                if index_name:
+                                    conn.exec_driver_sql(
+                                        f'DROP INDEX IF EXISTS public."{index_name}"'
+                                    )
+                        conn.execute(text("ALTER TABLE public.policies DROP COLUMN IF EXISTS site_id"))
+                        added_columns.append("policies.site_id (removed)")
+
+                if "is_active" not in pol_cols:
+                    conn.execute(
+                        text(
+                            "ALTER TABLE policies ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT true"
+                            if is_pg
+                            else "ALTER TABLE policies ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT 1"
+                        )
+                    )
+                    added_columns.append("policies.is_active")
+
+            if "users" in existing_tables:
+                usr_cols = {c["name"] for c in inspector.get_columns("users")}
+                if "is_active" not in usr_cols:
+                    conn.execute(
+                        text(
+                            "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT true"
+                            if is_pg
+                            else "ALTER TABLE users ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT 1"
+                        )
+                    )
+                    added_columns.append("users.is_active")
+                if "user_context_archive" in usr_cols:
+                    if is_pg:
+                        conn.execute(text("ALTER TABLE public.users DROP COLUMN IF EXISTS user_context_archive"))
+                    else:
+                        conn.execute(text("ALTER TABLE users DROP COLUMN user_context_archive"))
+                    added_columns.append("users.user_context_archive (removed)")
+
+            existing_views = set(inspector.get_view_names())
+            for legacy_tbl in (
+                "agent_tool_calls",
+                "agent_runs",
+                "account_setup_tokens",
+                "user_memory",
+                "site_memory",
+                "site_memberships",
+            ):
+                if legacy_tbl in existing_views:
+                    conn.execute(
+                        text(
+                            f"DROP VIEW IF EXISTS public.{legacy_tbl} CASCADE"
+                            if is_pg
+                            else f"DROP VIEW IF EXISTS {legacy_tbl}"
+                        )
+                    )
+                    added_columns.append(f"{legacy_tbl} view (removed)")
+                elif legacy_tbl in existing_tables:
+                    conn.execute(
+                        text(
+                            f"DROP TABLE IF EXISTS public.{legacy_tbl} CASCADE"
+                            if is_pg
+                            else f"DROP TABLE IF EXISTS {legacy_tbl}"
+                        )
+                    )
+                    added_columns.append(f"{legacy_tbl} (removed)")
 
             counts = cls.backfill_site_ids_in_connection(
                 conn, existing_tables=existing_tables, is_pg=is_pg
@@ -566,17 +650,8 @@ class MultiSiteMigrationService:
             user_id_map[raw_uid] = target_user.id
 
             assign_site = mapped_usite or default_site_uuid
-            if assign_site:
-                has_mem = (
-                    target_db.query(SiteMembership)
-                    .filter(
-                        SiteMembership.user_id == target_user.id,
-                        SiteMembership.site_id == assign_site,
-                    )
-                    .first()
-                )
-                if not has_mem:
-                    target_db.add(SiteMembership(user_id=target_user.id, site_id=assign_site))
+            if assign_site and getattr(target_user, "site_id", None) is None:
+                target_user.site_id = assign_site
 
         # 3. Rules (dedup by rule_name)
         for r in _fetch_rows("rules"):
@@ -683,9 +758,11 @@ class MultiSiteMigrationService:
                         site_id=resolved_site,
                         class_name=str(d.get("class_name") or "object"),
                         confidence=float(d.get("confidence") or 0.5),
+                        bounding_box=_parse_json_val(d.get("bounding_box") or d.get("bbox"), None),
+                        timestamp_seconds=round(float(d.get("timestamp_seconds") or d.get("timestamp_sec") or 0.0), 2),
                         zone=d.get("zone"),
-                        frame_no=d.get("frame_no"),
-                        track_id=d.get("track_id"),
+                        frame_no=int(d.get("frame_no") or 0),
+                        track_id=int(d.get("track_id") or 0),
                         model_version=d.get("model_version"),
                         metadata_json=_parse_json_val(d.get("metadata") or d.get("metadata_json"), None),
                         created_at=_parse_dt(d.get("created_at")),
@@ -908,20 +985,13 @@ class MultiSiteMigrationService:
                         role="field",
                         company_id=company.id,
                         company_name=company.name,
+                        site_id=site.id,
                         is_active=True,
                     )
                     db.add(site_user)
                     db.flush()
-                has_mem = (
-                    db.query(SiteMembership)
-                    .filter(
-                        SiteMembership.user_id == site_user.id,
-                        SiteMembership.site_id == site.id,
-                    )
-                    .first()
-                )
-                if not has_mem:
-                    db.add(SiteMembership(user_id=site_user.id, site_id=site.id))
+                elif getattr(site_user, "site_id", None) is None:
+                    site_user.site_id = site.id
 
                 if not create_sample_records:
                     continue
@@ -976,9 +1046,13 @@ class MultiSiteMigrationService:
                     det = Detection(
                         media_id=med.id,
                         site_id=site.id,
+                        user_id=site_user.id,
                         class_name="person",
                         confidence=0.92,
+                        timestamp_seconds=0.0,
                         zone="Primary Operations Floor",
+                        frame_no=0,
+                        track_id=1,
                         model_version="yolo11s_sitesense_best3",
                     )
                     db.add(det)

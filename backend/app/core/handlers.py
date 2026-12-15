@@ -4,6 +4,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.core.exceptions import AppException
 from app.core.logging import get_logger
+from app.core.tracing import log_flow_step
 
 logger = get_logger("app.handlers")
 
@@ -17,6 +18,11 @@ def register_exception_handlers(app: FastAPI) -> None:
     async def app_exception_handler(request: Request, exc: AppException) -> JSONResponse:
         logger.warning(
             f"AppException: {exc.code} - {exc.message} on {request.method} {request.url.path}"
+        )
+        log_flow_step(
+            "ISSUE",
+            f"API {exc.status_code} ({exc.code}) on {request.method} {request.url.path}: {exc.message}",
+            level="warning",
         )
         return JSONResponse(
             status_code=exc.status_code,
@@ -52,6 +58,11 @@ def register_exception_handlers(app: FastAPI) -> None:
         message = str(exc.detail) if not detail else "HTTP Error"
 
         logger.warning(f"HTTPException: {code} - {message} on {request.method} {request.url.path}")
+        log_flow_step(
+            "ISSUE",
+            f"HTTP {exc.status_code} ({code}) on {request.method} {request.url.path}: {message}",
+            level="warning",
+        )
         return JSONResponse(
             status_code=exc.status_code,
             content={
@@ -75,6 +86,11 @@ def register_exception_handlers(app: FastAPI) -> None:
             errors.append({"field": loc or "payload", "issue": msg, "type": err.get("type")})
 
         logger.info(f"Validation error on {request.method} {request.url.path}: {errors}")
+        log_flow_step(
+            "ISSUE",
+            f"Validation error (422) on {request.method} {request.url.path}: {errors[:3]}",
+            level="warning",
+        )
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             content={
@@ -89,6 +105,11 @@ def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
         logger.exception(f"Unhandled exception on {request.method} {request.url.path}: {str(exc)}")
+        log_flow_step(
+            "ISSUE",
+            f"Unhandled 500 on {request.method} {request.url.path}: {type(exc).__name__}: {exc}",
+            level="error",
+        )
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content={

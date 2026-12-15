@@ -50,13 +50,19 @@ def run_migrations_online() -> None:
     )
 
     with connectable.connect() as connection:
+        if connection.dialect.name == "postgresql":
+            connection.exec_driver_sql("SET search_path TO public")
+            connection.commit()
         context.configure(
             connection=connection,
             target_metadata=target_metadata,
+            version_table_schema="public" if connection.dialect.name == "postgresql" else None,
         )
 
         with context.begin_transaction():
             context.run_migrations()
+        if connection.in_transaction():
+            connection.commit()
 
 
 if context.is_offline_mode():

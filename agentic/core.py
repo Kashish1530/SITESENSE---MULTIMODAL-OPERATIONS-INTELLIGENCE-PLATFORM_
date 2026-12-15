@@ -3,7 +3,7 @@ SiteSense Operations Agent - Core Runtime.
 
 Orchestrates the ReAct (Reason-Act-Observe) loop using Groq function calling,
 delegates tasks to registered domain tools, and records full audit traces
-to the Postgres 'agent_runs' table.
+with each turn in the Postgres 'chat_messages' table.
 """
 
 import os
@@ -11,8 +11,9 @@ import re
 import json
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, Any, Iterable, List, Optional, Callable
+from typing import Dict, Any, Iterable, List, Optional, Callable, Set, Tuple
 from dotenv import load_dotenv
 from groq import Groq
 import psycopg2
@@ -30,6 +31,7 @@ from app.config.settings import get_settings as _get_settings
 from agentic.tools import registry
 from agentic.tools.search_policies import has_indexed_knowledge_pdfs
 from agentic.router import route_query
+from agentic.tools.query_database import get_db_url
 from agentic.guardrails import (
     check_input_guardrail,
     enforce_least_privilege_tool,
@@ -53,11 +55,11 @@ from agentic.security import (
     reset_tool_context,
     set_tool_context,
 )
-from agentic.tools.query_database import get_db_url
 from agentic.tracing_bridge import (
     ensure_root_trace,
     get_current_trace,
     link_agent_run,
+    log_flow_step,
     trace_span,
 )
 
@@ -72,6 +74,148 @@ except Exception:
     cache_manager = None
 
 
+def resolve_token_cost_breakdown(
+    *,
+    prompt_text: str = "",
+    output_text: str = "",
+    prompt_tokens: Optional[int] = None,
+    completion_tokens: Optional[int] = None,
+    total_tokens: Optional[int] = None,
+    cost_usd: Optional[float] = None,
+    cost_per_1k_tokens: float = 0.003,
+    provider_usage_seen: bool = False,
+) -> Dict[str, Any]:
+    """Compute non-null prompt/completion/total token counts, cost_usd, and provenance labels."""
+    pt_in = int(prompt_tokens) if prompt_tokens is not None and int(prompt_tokens) >= 0 else None
+    ct_in = int(completion_tokens) if completion_tokens is not None and int(completion_tokens) >= 0 else None
+    tt_in = int(total_tokens) if total_tokens is not None and int(total_tokens) >= 0 else None
+
+    if provider_usage_seen and pt_in is not None and ct_in is not None and (pt_in > 0 or ct_in > 0):
+        pt = pt_in
+        ct = ct_in
+        tt = tt_in if (tt_in is not None and tt_in >= pt + ct) else (pt + ct)
+        token_source = "provider"
+    elif pt_in is not None and ct_in is not None and (pt_in > 0 or ct_in > 0):
+        pt = pt_in
+        ct = ct_in
+        tt = tt_in if (tt_in is not None and tt_in >= pt + ct) else (pt + ct)
+        token_source = "provider" if provider_usage_seen else "estimated"
+    elif tt_in is not None and tt_in > 0:
+        tt = tt_in
+        out_chars = max(len((output_text or "").strip()), 1)
+        in_chars = max(len((prompt_text or "").strip()), 1)
+        raw_ct = max(1, round(out_chars / 4))
+        if raw_ct < tt:
+            ct = raw_ct
+            pt = tt - ct
+        elif tt == 1:
+            pt, ct = 0, 1
+        else:
+            pt = max(1, min(tt - 1, round(tt * (in_chars / (in_chars + out_chars)))))
+            ct = tt - pt
+        token_source = "estimated"
+    else:
+        has_text = bool((prompt_text or "").strip() or (output_text or "").strip())
+        if has_text and tt_in is None:
+            pt = max(1, round(len((prompt_text or "").strip()) / 4)) if (prompt_text or "").strip() else 0
+            ct = max(1, round(len((output_text or "").strip()) / 4)) if (output_text or "").strip() else 0
+            tt = pt + ct
+            token_source = "estimated"
+        else:
+            pt, ct, tt = 0, 0, 0
+            token_source = "zero"
+
+    if cost_usd is not None:
+        final_cost = round(float(cost_usd), 6)
+    elif tt > 0:
+        final_cost = round((tt / 1000.0) * float(cost_per_1k_tokens or 0.003), 6)
+    else:
+        final_cost = 0.0
+
+    cost_source = "estimated" if (tt > 0 or final_cost > 0) else "zero"
+    return {
+        "prompt_tokens": int(pt),
+        "completion_tokens": int(ct),
+        "total_tokens": int(tt),
+        "token_source": token_source,
+        "cost_usd": float(final_cost),
+        "cost_source": cost_source,
+    }
+
+
+def deduplicate_tool_results(calls: List[Dict[str, Any]]) -> Tuple[List[str], List[Any]]:
+    """Deduplicate repeated tool calls by tool_name, merging results cleanly."""
+    grouped: Dict[str, List[Any]] = {}
+    order: List[str] = []
+    for call in calls or []:
+        if not isinstance(call, dict):
+            continue
+        name = str(call.get("tool_name") or call.get("tool") or call.get("name") or "agent_tool")[:100]
+        if name not in grouped:
+            grouped[name] = []
+            order.append(name)
+        grouped[name].append(call.get("result"))
+
+    dedup_names: List[str] = []
+    dedup_results: List[Any] = []
+    for name in order:
+        res_list = grouped[name]
+        if len(res_list) == 1:
+            merged = res_list[0]
+        elif name == "query_database":
+            merged_rows: List[Any] = []
+            seen_rows: Set[str] = set()
+            last_dict: Optional[Dict[str, Any]] = None
+            for res in res_list:
+                if isinstance(res, dict):
+                    if res.get("success", True):
+                        last_dict = res
+                    for r in (res.get("rows") or []):
+                        key = json.dumps(r, sort_keys=True, default=str)
+                        if key not in seen_rows:
+                            seen_rows.add(key)
+                            merged_rows.append(r)
+            if last_dict is not None:
+                merged = dict(last_dict)
+                merged["rows"] = merged_rows
+                merged["row_count"] = len(merged_rows)
+            else:
+                merged = res_list[-1]
+        elif name == "search_policies":
+            merged_hits: List[Any] = []
+            seen_hits: Set[str] = set()
+            any_found = False
+            last_dict = None
+            for res in res_list:
+                if isinstance(res, dict):
+                    last_dict = res
+                    if res.get("found"):
+                        any_found = True
+                    for h in (res.get("results") or res.get("hits") or []):
+                        if isinstance(h, dict):
+                            key = f"{h.get('source_file')}|{h.get('page_number')}|{h.get('section_heading')}|{str(h.get('summary') or '')[:60]}"
+                        else:
+                            key = str(h)
+                        if key not in seen_hits:
+                            seen_hits.add(key)
+                            merged_hits.append(h)
+            if last_dict is not None:
+                merged = dict(last_dict)
+                merged["found"] = any_found or bool(merged_hits)
+                if merged_hits:
+                    merged["results"] = merged_hits
+                    merged["count"] = len(merged_hits)
+            else:
+                merged = res_list[-1]
+        else:
+            non_none = [r for r in res_list if r is not None]
+            merged = non_none[-1] if non_none else None
+
+        dedup_names.append(name)
+        dedup_results.append(merged)
+    return dedup_names, dedup_results
+
+
 def log_agent_run_to_neon(
     user_id: Optional[str],
     question: str,
@@ -84,129 +228,98 @@ def log_agent_run_to_neon(
     output: Optional[str] = None,
     status: Optional[str] = None,
     error: Optional[str] = None,
+    prompt_tokens: Optional[int] = None,
+    completion_tokens: Optional[int] = None,
+    token_source: Optional[str] = None,
+    cost_source: Optional[str] = None,
+    memory_used: bool = False,
+    memory_type: Optional[str] = None,
 ) -> Optional[str]:
-    """Logs the full execution trace (agent_runs + agent_tool_calls) to Neon PostgreSQL."""
+    """Persist standalone agent runs as rows in chat_messages."""
     db_url = get_db_url()
     if not db_url:
         return None
 
-    parsed_user_id = None
-    if user_id:
+    def _valid_uuid(value: Optional[str]) -> Optional[str]:
         try:
-            parsed_user_id = str(uuid.UUID(str(user_id)))
-        except Exception:
-            parsed_user_id = None
+            return str(uuid.UUID(str(value))) if value else None
+        except (ValueError, TypeError, AttributeError):
+            return None
 
-    parsed_session_id = None
-    if session_id:
-        try:
-            parsed_session_id = str(uuid.UUID(str(session_id)))
-        except Exception:
-            parsed_session_id = None
-
-    run_id = str(uuid.uuid4())
-    run_status = status or ("blocked" if route == "blocked" else "success")
-    run_output = output if output is not None else (
-        f"Completed via {route} route ({len(tools_called)} tools, {tokens} tokens, {round(latency, 2)}s)"
-    )
+    user_uuid = _valid_uuid(user_id)
+    session_uuid = _valid_uuid(session_id)
+    chat_message_id = str(uuid.uuid4())
+    completed_at = datetime.now(timezone.utc)
     latency_ms = round(float(latency or 0.0) * 1000.0, 2)
+    started_at = completed_at - timedelta(seconds=max(0.0, float(latency or 0.0)))
+    calls = []
+    for step, call in enumerate(tools_called or [], start=1):
+        if not isinstance(call, dict):
+            continue
+        raw_args = call.get("arguments")
+        raw_result = call.get("result")
+        calls.append({
+            "id": str(uuid.uuid4()),
+            "step_index": step,
+            "tool_name": str(call.get("tool") or call.get("name") or "agent_tool")[:100],
+            "arguments": raw_args if isinstance(raw_args, dict) else {"raw_arguments": raw_args},
+            "result": raw_result if isinstance(raw_result, (dict, list, str, int, float, bool)) else None,
+            "status": str(call.get("status") or "success")[:50],
+            "latency_ms": float(call.get("latency_ms") or 0.0),
+            "created_at": completed_at.isoformat(),
+        })
+    tool_names, results = deduplicate_tool_results(calls)
+    tool_latency_ms = round(sum(call["latency_ms"] for call in calls), 2)
+    final_output = output or f"Completed via {route} route ({len(calls)} tools, {tokens} tokens)."
+    usage_meta = resolve_token_cost_breakdown(
+        prompt_text=question,
+        output_text=final_output,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=int(tokens or 0),
+        cost_usd=float(cost) if cost is not None else None,
+        provider_usage_seen=(token_source == "provider"),
+    )
+    resolved_token_source = token_source or usage_meta["token_source"]
+    resolved_cost_source = cost_source or usage_meta["cost_source"]
 
     try:
         with psycopg2.connect(db_url) as conn:
-            conn.autocommit = True
             with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    INSERT INTO agent_runs (
-                        agent_runs_id, user_id, session_id, status,
-                        input, output, route, total_tokens,
-                        estimated_cost_usd, latency_ms, error,
-                        started_at, completed_at
-                    )
-                    VALUES (
-                        %s, %s, %s, %s,
-                        %s, %s, %s, %s,
-                        %s, %s, %s,
-                        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
-                    )
-                    RETURNING agent_runs_id;
-                    """,
-                    (
-                        run_id,
-                        parsed_user_id,
-                        parsed_session_id,
-                        run_status[:50],
-                        question,
-                        run_output[:32000],
-                        (route or "multimodal")[:50],
-                        int(tokens or 0),
-                        float(cost or 0.0),
-                        latency_ms,
-                        error,
-                    ),
-                )
-                row = cur.fetchone()
-                persisted_run_id = str(row[0]) if row else run_id
-
-                for tc in (tools_called or []):
-                    if not isinstance(tc, dict):
-                        continue
-                    tc_name = str(tc.get("tool") or tc.get("name") or "agent_tool")[:100]
-                    tc_args = tc.get("arguments")
-                    if not isinstance(tc_args, dict):
-                        tc_args = {"raw_arguments": tc_args}
-                    tc_res = tc.get("result")
-                    if tc_res is not None and not isinstance(tc_res, dict):
-                        tc_res = {"value": tc_res}
-                    tc_status = str(tc.get("status") or "success")[:50]
-                    tc_lat = float(tc.get("latency_ms") or 0.0)
-                    cur.execute(
-                        """
-                        INSERT INTO agent_tool_calls (
-                            agent_tool_calls_id, agent_run_id, tool_name,
-                            arguments, result, status, latency_ms, created_at
-                        )
-                        VALUES (%s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, CURRENT_TIMESTAMP);
-                        """,
-                        (
-                            str(uuid.uuid4()),
-                            persisted_run_id,
-                            tc_name,
-                            json.dumps(tc_args, default=str),
-                            json.dumps(tc_res, default=str) if tc_res is not None else None,
-                            tc_status,
-                            tc_lat,
-                        ),
-                    )
-                audit_payload = {
-                    "agent_run_id": persisted_run_id,
-                    "session_id": parsed_session_id,
-                    "question": question,
-                    "route": route or "multimodal",
-                    "status": run_status,
-                    "total_tokens": int(tokens or 0),
-                    "estimated_cost_usd": float(cost or 0.0),
-                    "latency_ms": latency_ms,
-                    "tools_called": tools_called or [],
-                    "output": run_output[:8000],
-                }
-                cur.execute(
-                    """
-                    INSERT INTO audit_logs (
-                        audit_logs_id, user_id, action, entity_type, entity_id, details, created_at
-                    )
-                    VALUES (%s, %s, 'agent_run', 'agent_run', %s, %s::json, CURRENT_TIMESTAMP);
-                    """,
-                    (
-                        str(uuid.uuid4()),
-                        parsed_user_id,
-                        persisted_run_id,
-                        json.dumps(audit_payload, default=str),
-                    ),
-                )
-                return persisted_run_id
-    except Exception as err:
-        print(f"[Audit Log Warning] Could not persist agent run: {err}")
+                cur.execute("""
+                    INSERT INTO public.chat_messages (
+                        chat_message_id, user_message, assistant_response,
+                        memory_used, memory_type,
+                        started_at, completed_at, route,
+                        total_tokens, prompt_tokens, completion_tokens,
+                        agent_tool_calls_latency_ms, total_latency_ms,
+                        token_source, cost_usd, cost_source, tool_name,
+                        result, user_id, session_id
+                    ) VALUES (
+                        %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                        %s, %s, %s, %s, %s,
+                        %s::jsonb, %s::jsonb, %s, %s
+                    ) RETURNING chat_message_id
+                """, (
+                    chat_message_id, question, final_output,
+                    bool(memory_used), memory_type,
+                    started_at, completed_at, (route or "multimodal")[:50],
+                    usage_meta["total_tokens"], usage_meta["prompt_tokens"], usage_meta["completion_tokens"],
+                    tool_latency_ms, latency_ms,
+                    resolved_token_source, usage_meta["cost_usd"], resolved_cost_source,
+                    json.dumps(tool_names),
+                    json.dumps(results), user_uuid, session_uuid,
+                ))
+                persisted_id = str(cur.fetchone()[0])
+                if session_uuid:
+                    cur.execute("""
+                        UPDATE public.chat_sessions
+                        SET updated_at = %s, summary_status = 'pending'
+                        WHERE session_id = %s
+                    """, (completed_at, session_uuid))
+                return persisted_id
+    except Exception as exc:
+        print(f"[Agent Audit Warning] Could not persist consolidated chat turn: {exc}")
         return None
 
 
@@ -380,11 +493,58 @@ class SiteSenseAgent:
         start_time = time.time()
         tool_trace: List[Dict[str, Any]] = []
         total_tokens = 0
+        prompt_tokens_acc = 0
+        completion_tokens_acc = 0
+        provider_usage_seen = False
+
+        def _record_usage(usage_obj: Any) -> None:
+            nonlocal total_tokens, prompt_tokens_acc, completion_tokens_acc, provider_usage_seen
+            if not usage_obj:
+                return
+            u_tot = getattr(usage_obj, "total_tokens", None)
+            u_pt = getattr(usage_obj, "prompt_tokens", None)
+            u_ct = getattr(usage_obj, "completion_tokens", None)
+            if u_pt is not None:
+                prompt_tokens_acc += int(u_pt)
+                provider_usage_seen = True
+            if u_ct is not None:
+                completion_tokens_acc += int(u_ct)
+                provider_usage_seen = True
+            if u_tot is not None:
+                total_tokens += int(u_tot)
+            elif u_pt is not None or u_ct is not None:
+                total_tokens += int(u_pt or 0) + int(u_ct or 0)
         run_max_iterations = self.max_iterations if max_iterations is None else int(max_iterations)
         run_timeout = self.timeout_seconds if timeout_seconds is None else float(timeout_seconds)
         run_max_cost = self.max_cost_usd if max_cost_usd is None else float(max_cost_usd)
         stop_reason = "completed"
         streamed_answer_live = False
+
+        def _usage_fields(
+            output_text: str,
+            *,
+            tokens_override: Optional[int] = None,
+            cost_override: Optional[float] = None,
+        ) -> Dict[str, Any]:
+            if tokens_override is not None:
+                return resolve_token_cost_breakdown(
+                    prompt_text=question,
+                    output_text=output_text,
+                    total_tokens=tokens_override,
+                    cost_usd=cost_override,
+                    cost_per_1k_tokens=self.cost_per_1k_tokens,
+                    provider_usage_seen=False,
+                )
+            return resolve_token_cost_breakdown(
+                prompt_text=question,
+                output_text=output_text,
+                prompt_tokens=prompt_tokens_acc if provider_usage_seen else None,
+                completion_tokens=completion_tokens_acc if provider_usage_seen else None,
+                total_tokens=total_tokens,
+                cost_usd=cost_override,
+                cost_per_1k_tokens=self.cost_per_1k_tokens,
+                provider_usage_seen=provider_usage_seen,
+            )
 
         def _emit(evt: Dict[str, Any]) -> None:
             if event_callback is None:
@@ -422,19 +582,24 @@ class SiteSenseAgent:
             _emit({"type": "route", "route": "blocked"})
             _emit_text_tokens(blocked_ans)
             elapsed = time.time() - start_time
+            blocked_usage = _usage_fields(blocked_ans, tokens_override=0, cost_override=0.0)
             run_id = (
                 log_agent_run_to_neon(
                     user_id=user_id,
                     question=question,
                     route="blocked",
                     tools_called=[],
-                    tokens=0,
-                    cost=0.0,
+                    tokens=blocked_usage["total_tokens"],
+                    cost=blocked_usage["cost_usd"],
                     latency=elapsed,
                     session_id=session_id,
                     output=blocked_ans,
                     status="blocked",
                     error=guard_reason,
+                    prompt_tokens=blocked_usage["prompt_tokens"],
+                    completion_tokens=blocked_usage["completion_tokens"],
+                    token_source=blocked_usage["token_source"],
+                    cost_source=blocked_usage["cost_source"],
                 )
                 if log_run
                 else None
@@ -443,8 +608,12 @@ class SiteSenseAgent:
                 "answer": blocked_ans,
                 "route": "blocked",
                 "tools_called": [],
-                "tokens": 0,
-                "cost": 0.0,
+                "tokens": blocked_usage["total_tokens"],
+                "prompt_tokens": blocked_usage["prompt_tokens"],
+                "completion_tokens": blocked_usage["completion_tokens"],
+                "token_source": blocked_usage["token_source"],
+                "cost": blocked_usage["cost_usd"],
+                "cost_source": blocked_usage["cost_source"],
                 "latency": round(elapsed, 3),
                 "audit_run_id": run_id,
             }
@@ -463,16 +632,25 @@ class SiteSenseAgent:
             elapsed = time.time() - start_time
             _emit({"type": "route", "route": "blocked"})
             _emit_text_tokens(refusal_msg)
+            refusal_usage = _usage_fields(refusal_msg, tokens_override=25, cost_override=0.0001)
             run_id = log_agent_run_to_neon(
-                user_id, question, "blocked", [], 25, 0.0001, elapsed,
-                session_id=session_id, output=refusal_msg, status="blocked"
+                user_id, question, "blocked", [], refusal_usage["total_tokens"], refusal_usage["cost_usd"], elapsed,
+                session_id=session_id, output=refusal_msg, status="blocked",
+                prompt_tokens=refusal_usage["prompt_tokens"],
+                completion_tokens=refusal_usage["completion_tokens"],
+                token_source=refusal_usage["token_source"],
+                cost_source=refusal_usage["cost_source"],
             ) if log_run else None
             return {
                 "answer": refusal_msg,
                 "route": "blocked",
                 "tools_called": [],
-                "tokens": 25,
-                "cost": 0.0001,
+                "tokens": refusal_usage["total_tokens"],
+                "prompt_tokens": refusal_usage["prompt_tokens"],
+                "completion_tokens": refusal_usage["completion_tokens"],
+                "token_source": refusal_usage["token_source"],
+                "cost": refusal_usage["cost_usd"],
+                "cost_source": refusal_usage["cost_source"],
                 "latency": round(elapsed, 3),
                 "audit_run_id": run_id
             }
@@ -521,7 +699,11 @@ class SiteSenseAgent:
                             "route": cached_route,
                             "tools_called": cached_data.get("tools_called", []),
                             "tokens": 0,
+                            "prompt_tokens": 0,
+                            "completion_tokens": 0,
+                            "token_source": "cache",
                             "cost": 0.0,
+                            "cost_source": "cache",
                             "latency": 0.002,
                             "audit_run_id": cached_data.get("audit_run_id"),
                             "cache_hit": True,
@@ -543,17 +725,22 @@ class SiteSenseAgent:
                 route_span.set_attribute("confidence", routing.get("confidence"))
         _emit({"type": "route", "route": route})
 
-        # Load longer-term per-user & per-site operational memory context
+        # Load long_term_memory (chat_analysis) + short_term_memory (turns, new-session summary, TOON)
         with trace_span("memory", "memory.context_load", {"history_turns": len(session_history) // 2}) as mem_span:
-            long_term_block = memory.build_memory_context_block(
+            mem_plan = memory.build_dual_memory_context(
                 session_id=session_id,
                 user_id=user_id,
                 site_id=site_id,
                 question=question,
+                session_history=session_history,
             )
+            long_term_block = mem_plan["combined_system_context"]
+            memory_used = bool(mem_plan["memory_used"])
+            memory_type = mem_plan["memory_type"]
             if mem_span is not None:
-                mem_span.set_attribute("has_long_term", bool(long_term_block))
-        memory_used = bool(session_history or long_term_block)
+                mem_span.set_attribute("has_long_term", bool(mem_plan["has_long_term"]))
+                mem_span.set_attribute("has_short_term", bool(mem_plan["has_short_term"]))
+                mem_span.set_attribute("memory_type", memory_type or "none")
 
         is_db_query = route == "database" or any(kw in question.lower() for kw in db_keywords)
 
@@ -570,18 +757,31 @@ class SiteSenseAgent:
             )
             elapsed = time.time() - start_time
             _emit_text_tokens(greeting)
+            greet_usage = _usage_fields(greeting, tokens_override=35, cost_override=0.0001)
             run_id = log_agent_run_to_neon(
-                user_id, question, route, [], 35, 0.0001, elapsed,
-                session_id=session_id, output=greeting
+                user_id, question, route, [], greet_usage["total_tokens"], greet_usage["cost_usd"], elapsed,
+                session_id=session_id, output=greeting,
+                prompt_tokens=greet_usage["prompt_tokens"],
+                completion_tokens=greet_usage["completion_tokens"],
+                token_source=greet_usage["token_source"],
+                cost_source=greet_usage["cost_source"],
+                memory_used=memory_used,
+                memory_type=memory_type,
             ) if log_run else None
             return {
                 "answer": greeting,
                 "route": route,
                 "tools_called": [],
-                "tokens": 35,
-                "cost": 0.0001,
+                "tokens": greet_usage["total_tokens"],
+                "prompt_tokens": greet_usage["prompt_tokens"],
+                "completion_tokens": greet_usage["completion_tokens"],
+                "token_source": greet_usage["token_source"],
+                "cost": greet_usage["cost_usd"],
+                "cost_source": greet_usage["cost_source"],
                 "latency": round(elapsed, 3),
-                "audit_run_id": run_id
+                "audit_run_id": run_id,
+                "memory_used": memory_used,
+                "memory_type": memory_type,
             }
 
         # When no PDFs/documents are uploaded, give a friendly companion response instead of a generic policy answer
@@ -594,17 +794,31 @@ class SiteSenseAgent:
             _emit_text_tokens(companion_reply)
             memory.add_message(session_id, "user", question)
             memory.add_message(session_id, "assistant", companion_reply)
+            comp_usage = _usage_fields(companion_reply, tokens_override=None, cost_override=None)
             run_id = log_agent_run_to_neon(
-                user_id, question, route, [], 0, 0.0, elapsed, session_id=session_id, output=companion_reply
+                user_id, question, route, [], comp_usage["total_tokens"], comp_usage["cost_usd"], elapsed,
+                session_id=session_id, output=companion_reply,
+                prompt_tokens=comp_usage["prompt_tokens"],
+                completion_tokens=comp_usage["completion_tokens"],
+                token_source=comp_usage["token_source"],
+                cost_source=comp_usage["cost_source"],
+                memory_used=memory_used,
+                memory_type=memory_type,
             ) if log_run else None
             return {
                 "answer": companion_reply,
                 "route": route,
                 "tools_called": [],
-                "tokens": 0,
-                "cost": 0.0,
+                "tokens": comp_usage["total_tokens"],
+                "prompt_tokens": comp_usage["prompt_tokens"],
+                "completion_tokens": comp_usage["completion_tokens"],
+                "token_source": comp_usage["token_source"],
+                "cost": comp_usage["cost_usd"],
+                "cost_source": comp_usage["cost_source"],
                 "latency": round(elapsed, 3),
-                "audit_run_id": run_id
+                "audit_run_id": run_id,
+                "memory_used": memory_used,
+                "memory_type": memory_type,
             }
 
         # If an actual image payload was provided, route directly through MultimodalVQA (vision + policy)
@@ -641,6 +855,7 @@ class SiteSenseAgent:
                         visual_detections=resolved_dets,
                         obstacle_classification=obs_cls,
                         policy_clauses=policy_clauses,
+                        tool_context=tool_context,
                     )
                     if vqa_span is not None:
                         vqa_span.set_attribute("vision_provider", vqa_res.get("vision_provider"))
@@ -663,10 +878,22 @@ class SiteSenseAgent:
                     answer=vqa_res["answer"],
                     tools_called=vqa_tools,
                 )
+                vqa_usage = _usage_fields(
+                    vqa_res["answer"],
+                    tokens_override=vqa_res.get("total_tokens") or vqa_res.get("tokens"),
+                    cost_override=vqa_res.get("cost_usd"),
+                )
                 run_id = (
                     log_agent_run_to_neon(
-                        user_id, question, "multimodal", vqa_tools, 0, 0.0, elapsed,
-                        session_id=session_id, output=vqa_res["answer"]
+                        user_id, question, "multimodal", vqa_tools,
+                        vqa_usage["total_tokens"], vqa_usage["cost_usd"], elapsed,
+                        session_id=session_id, output=vqa_res["answer"],
+                        prompt_tokens=vqa_usage["prompt_tokens"],
+                        completion_tokens=vqa_usage["completion_tokens"],
+                        token_source=vqa_usage["token_source"],
+                        cost_source=vqa_usage["cost_source"],
+                        memory_used=memory_used,
+                        memory_type=memory_type,
                     )
                     if log_run
                     else None
@@ -681,10 +908,16 @@ class SiteSenseAgent:
                     "obstacle_classification": vqa_res.get("obstacle_classification"),
                     "policy_citations": vqa_res["policy_citations"],
                     "compliance_verdict": vqa_res["compliance_verdict"],
-                    "tokens": 0,
-                    "cost": 0.0,
+                    "tokens": vqa_usage["total_tokens"],
+                    "prompt_tokens": vqa_usage["prompt_tokens"],
+                    "completion_tokens": vqa_usage["completion_tokens"],
+                    "token_source": vqa_usage["token_source"],
+                    "cost": vqa_usage["cost_usd"],
+                    "cost_source": vqa_usage["cost_source"],
                     "latency": round(elapsed, 3),
                     "audit_run_id": run_id,
+                    "memory_used": memory_used,
+                    "memory_type": memory_type,
                 }
             except Exception as vqa_err:
                 print(f"[MultimodalVQA Warning] Falling back to ReAct loop: {vqa_err}")
@@ -755,19 +988,32 @@ class SiteSenseAgent:
                 answer=answer,
                 tools_called=tools_called,
             )
+            offline_usage = _usage_fields(answer, tokens_override=65, cost_override=0.0001)
             run_id = log_agent_run_to_neon(
-                user_id, question, route, tools_called, 65, 0.0001, elapsed,
-                session_id=session_id, output=answer
+                user_id, question, route, tools_called,
+                offline_usage["total_tokens"], offline_usage["cost_usd"], elapsed,
+                session_id=session_id, output=answer,
+                prompt_tokens=offline_usage["prompt_tokens"],
+                completion_tokens=offline_usage["completion_tokens"],
+                token_source=offline_usage["token_source"],
+                cost_source=offline_usage["cost_source"],
+                memory_used=memory_used,
+                memory_type=memory_type,
             ) if log_run else None
             return {
                 "answer": answer,
                 "route": route,
                 "tools_called": tools_called,
-                "tokens": 65,
-                "cost": 0.0001,
+                "tokens": offline_usage["total_tokens"],
+                "prompt_tokens": offline_usage["prompt_tokens"],
+                "completion_tokens": offline_usage["completion_tokens"],
+                "token_source": offline_usage["token_source"],
+                "cost": offline_usage["cost_usd"],
+                "cost_source": offline_usage["cost_source"],
                 "latency": round(elapsed, 3),
                 "audit_run_id": run_id,
                 "memory_used": memory_used,
+                "memory_type": memory_type,
             }
 
         # Prepare context and least-privilege tool schemas
@@ -780,6 +1026,14 @@ class SiteSenseAgent:
         system_prompt = AGENT_PROMPT
         if long_term_block:
             system_prompt += f"\n\n{long_term_block}"
+        if is_followup and session_history:
+            followup_hint = memory.resolve_followup_hint(question, session_history)
+            system_prompt += (
+                "\n\nFollow-up Resolution Directive:\n"
+                f"- {followup_hint}\n"
+                "- Resolve elliptical time periods ('last month', 'yesterday', 'earlier'), site references ('there', 'that site'), "
+                "and filters from prior turns, and execute fresh tools (`query_database`, `analyse_media`, `search_policies`) for the updated scope."
+            )
         if not pdfs_available:
             schemas = [s for s in schemas if s.get("function", {}).get("name") != "search_policies"]
             system_prompt += (
@@ -859,8 +1113,8 @@ class SiteSenseAgent:
                                 d = getattr(chunk.choices[0], "delta", None)
                                 delta = getattr(d, "content", None) or ""
                             u = getattr(chunk, "usage", None) or getattr(getattr(chunk, "x_groq", None), "usage", None)
-                            if u and getattr(u, "total_tokens", None):
-                                total_tokens += int(u.total_tokens)
+                            if u:
+                                _record_usage(u)
                             if not delta:
                                 continue
                             chunks.append(delta)
@@ -905,7 +1159,7 @@ class SiteSenseAgent:
                             if model_span is not None and hasattr(synth_resp, "usage") and synth_resp.usage:
                                 model_span.set_attribute("tokens", synth_resp.usage.total_tokens)
                         if hasattr(synth_resp, "usage") and synth_resp.usage:
-                            total_tokens += synth_resp.usage.total_tokens
+                            _record_usage(synth_resp.usage)
                         raw = (synth_resp.choices[0].message.content or "").strip()
                         raw = re.sub(r'<tool_call>[\s\S]*?</tool_call>', '', raw).strip()
                         raw = re.sub(r'<function=[\s\S]*?</function>', '', raw).strip()
@@ -982,8 +1236,17 @@ class SiteSenseAgent:
                             "decommissioned",
                         )
                     ):
-                        print(f"  [Groq Fallback Warning] Model {m} failed ({type(call_err).__name__}), trying fallback...", flush=True)
+                        log_flow_step(
+                            "ISSUE",
+                            f"LLM fallback triggered on model={m}: {type(call_err).__name__}: {call_err}",
+                            level="warning",
+                        )
                         continue
+                    log_flow_step(
+                        "ISSUE",
+                        f"LLM API failure on model={m}: {type(call_err).__name__}: {call_err}",
+                        level="error",
+                    )
                     raise call_err
 
             if stop_reason == "timeout":
@@ -997,7 +1260,11 @@ class SiteSenseAgent:
                 )
                 if not is_tool_err and last_err:
                     # Only raise non-tool fatal errors if we also cannot recover below
-                    print(f"  [Groq Recovery Warning] All tool-calling models failed: {last_err}", flush=True)
+                    log_flow_step(
+                        "ISSUE",
+                        f"All tool-calling LLM models failed: {type(last_err).__name__}: {last_err}",
+                        level="warning",
+                    )
 
                 # Graceful recovery without tools: ground via search_policies only if indexed PDFs exist
                 if pdfs_available and not any(t.get("tool") == "search_policies" for t in tool_trace):
@@ -1036,7 +1303,7 @@ class SiteSenseAgent:
                             temperature=0.1,
                         )
                         if hasattr(rec_resp, "usage") and rec_resp.usage:
-                            total_tokens += rec_resp.usage.total_tokens
+                            _record_usage(rec_resp.usage)
                         raw_rec = (rec_resp.choices[0].message.content or "").strip()
                         raw_rec = re.sub(r'<tool_call>[\s\S]*?</tool_call>', '', raw_rec).strip()
                         raw_rec = re.sub(r'<function=[\s\S]*?</function>', '', raw_rec).strip()
@@ -1080,7 +1347,7 @@ class SiteSenseAgent:
             choice = response.choices[0]
             msg = choice.message
             if hasattr(response, "usage") and response.usage:
-                total_tokens += response.usage.total_tokens
+                _record_usage(response.usage)
 
             # Process tool calls (ignore hallucinated Harmony pseudo-tools such as 'commentary')
             if msg.tool_calls:
@@ -1170,13 +1437,28 @@ class SiteSenseAgent:
                                     tool_span.status = "error"
                                     tool_span.error = str(exec_result.get("error") or "Tool execution failed")
                     tool_latency_ms = round((time.perf_counter() - tool_t0) * 1000.0, 2)
+                    tool_status = "success" if exec_result.get("success", True) else "error"
+                    if tool_status == "success":
+                        log_flow_step(
+                            "TOOL",
+                            f"Tool call : {fn_name}",
+                            args=fn_args,
+                            status=tool_status,
+                            latency_ms=tool_latency_ms,
+                        )
+                    else:
+                        log_flow_step(
+                            "ISSUE",
+                            f"Tool call failed : {fn_name} -> {exec_result.get('error')}",
+                            level="warning",
+                            latency_ms=tool_latency_ms,
+                        )
                     safe_exec_result = (
                         _sanitize_nested_strings(exec_result)
                         if fn_name in ("search_policies", "review_extractions", "analyse_media")
                         else exec_result
                     )
                     output_str = json.dumps(safe_exec_result, default=str)
-                    tool_status = "success" if exec_result.get("success", True) else "error"
 
                     tool_trace.append({
                         "step": step_num,
@@ -1251,6 +1533,11 @@ class SiteSenseAgent:
                     "Synthesize a clear summary answer, exact findings/metrics, and policy citations from the observations above."
                 )
             else:
+                log_flow_step(
+                    "ISSUE",
+                    f"Agent stopped early due to {stop_reason} after {iteration} iteration(s)",
+                    level="warning",
+                )
                 steps_summary = "; ".join(
                     f"Step {t['step']} ({t['tool']}: {t['status']})" for t in tool_trace
                 )
@@ -1264,6 +1551,39 @@ class SiteSenseAgent:
                 f"Agent stopped due to {stop_reason.replace('_', ' ')}. "
                 "Please review the collected trace steps or adjust limits."
             )
+
+        # Align policy route with executed tools (never leave policy route silently missing search_policies)
+        executed_tools = {t.get("tool") for t in tool_trace if isinstance(t, dict) and t.get("tool")}
+        if route == "policy" and "search_policies" not in executed_tools:
+            if "query_database" in executed_tools:
+                route = "database"
+            elif not pdfs_available:
+                route = "general"
+            elif stop_reason in ("timeout", "cost_ceiling", "iteration_cap"):
+                route = "general"
+            else:
+                ans_low = (final_answer or "").lower()
+                is_refusal = any(
+                    tok in ans_low
+                    for tok in ("cannot ", "can't ", "read-only", "unable to ", "not permitted", "stopped due to timeout")
+                )
+                if is_refusal:
+                    route = "general"
+                else:
+                    try:
+                        pol_res = registry.execute("search_policies", {"query": question})
+                        pol_payload = pol_res.get("result") if pol_res.get("success", True) else pol_res.get("error")
+                        tool_trace.append({
+                            "step": len(tool_trace) + 1,
+                            "iteration": iteration,
+                            "tool": "search_policies",
+                            "arguments": {"query": question},
+                            "status": "success" if pol_res.get("success", True) else "error",
+                            "latency_ms": 0.0,
+                            "result": pol_payload,
+                        })
+                    except Exception:
+                        route = "general"
 
         # Enforce grounded [source_file, Page X] citation validation on policy answers
         retrieved_policy_hits = []
@@ -1308,17 +1628,24 @@ class SiteSenseAgent:
         )
 
         # Log to Neon DB
+        final_usage = _usage_fields(final_answer, cost_override=cost)
         run_id = (
             log_agent_run_to_neon(
                 user_id=user_id,
                 question=question,
                 route=route,
                 tools_called=tool_trace,
-                tokens=total_tokens,
-                cost=cost,
+                tokens=final_usage["total_tokens"],
+                cost=final_usage["cost_usd"],
                 latency=elapsed,
                 session_id=session_id,
                 output=final_answer,
+                prompt_tokens=final_usage["prompt_tokens"],
+                completion_tokens=final_usage["completion_tokens"],
+                token_source=final_usage["token_source"],
+                cost_source=final_usage["cost_source"],
+                memory_used=memory_used,
+                memory_type=memory_type,
             )
             if log_run
             else None
@@ -1330,13 +1657,18 @@ class SiteSenseAgent:
             "tools_called": tool_trace,
             "iterations": iteration,
             "stop_reason": stop_reason,
-            "tokens": total_tokens,
-            "cost": cost,
+            "tokens": final_usage["total_tokens"],
+            "prompt_tokens": final_usage["prompt_tokens"],
+            "completion_tokens": final_usage["completion_tokens"],
+            "token_source": final_usage["token_source"],
+            "cost": final_usage["cost_usd"],
+            "cost_source": final_usage["cost_source"],
             "max_cost_usd": run_max_cost,
             "timeout_seconds": run_timeout,
             "latency": round(elapsed, 3),
             "audit_run_id": run_id,
             "memory_used": memory_used,
+            "memory_type": memory_type,
         }
 
         # Cache result in GenAI Semantic Cache (avoid caching contextual follow-ups, empty-KB, unscoped, or visual-attachment turns)

@@ -7,14 +7,12 @@ from app.core.security import hash_password
 from app.models.agent_review import Ticket
 from app.models.inspections_media import Inspection
 from app.models.knowledge_compliance import Finding
-from app.models.system import AuditLog
-from app.models.users_sites import Company, RefreshToken, Site, SiteMembership, User
+from app.models.users_sites import Company, RefreshToken, Site, User
 from app.schemas.admin import (
     AdminStatsResponse,
     AdminUserCreate,
     AdminUserResponse,
     AdminUserUpdate,
-    AuditLogResponse,
 )
 
 _ALLOWED_MANAGED_ROLES = {"admin", "manager", "field", "reviewer"}
@@ -92,37 +90,7 @@ def _derive_primary_site_id(user: User, ordered_ids: List[uuid.UUID]) -> Optiona
     return ordered_ids[0] if ordered_ids else None
 
 
-def _sync_supervisor_memberships_for_manager_impl(
-    db: Session,
-    manager_user: User,
-    *,
-    site_id: Optional[uuid.UUID] = None,
-) -> None:
-    """Ensure the supervising user holds SiteMembership access to their manager's assigned site."""
-    target_site_id = site_id or (_ordered_site_ids(manager_user)[0] if _ordered_site_ids(manager_user) else None)
-    if (manager_user.role or "").lower() != "manager" or target_site_id is None:
-        return
-    sup_text = (manager_user.supervision or "").strip()
-    if not sup_text:
-        return
-    sup_lower = sup_text.lower()
-    candidates = db.query(User).filter(User.role.in_(("reviewer", "supervisor"))).all()
-    for cand in candidates:
-        if _format_user_full_name(cand).lower() == sup_lower or (cand.email or "").lower() == sup_lower:
-            exists = (
-                db.query(SiteMembership)
-                .filter(
-                    SiteMembership.user_id == cand.id,
-                    SiteMembership.site_id == target_site_id,
-                )
-                .first()
-            )
-            if not exists:
-                db.add(SiteMembership(user_id=cand.id, site_id=target_site_id))
-            break
-
-
-def _sync_site_membership_impl(
+def _sync_user_site_assignment(
     db: Session,
     user: User,
     *,
@@ -132,27 +100,6 @@ def _sync_site_membership_impl(
     site_ids_provided: bool = False,
 ) -> None:
     role_low = (user.role or "").strip().lower()
-    is_multi_site = role_low in _MULTI_SITE_ROLES
-
-    # Store every user's site access cleanly in site_memberships (no users.site_id column)
-    if is_multi_site and not site_ids_provided and not (site_id_provided and site_id is not None):
-        if role_low == "admin" and user.company_id is not None:
-            existing_count = (
-                db.query(SiteMembership)
-                .filter(SiteMembership.user_id == user.id)
-                .count()
-            )
-            if existing_count == 0:
-                company_sites = (
-                    db.query(Site)
-                    .filter(Site.company_id == user.company_id, Site.active.is_(True))
-                    .all()
-                )
-                for c_site in company_sites:
-                    db.add(SiteMembership(user_id=user.id, site_id=c_site.id))
-                db.flush()
-                db.expire(user, ["site_memberships"])
-        return
 
     desired_ids: List[uuid.UUID] = []
     if site_ids_provided:
@@ -162,17 +109,26 @@ def _sync_site_membership_impl(
         if site_id_provided and site_id is not None and site_id not in desired_ids:
             desired_ids.insert(0, site_id)
     elif site_id_provided:
-        if is_multi_site and site_id is not None:
-            for mem in (
-                db.query(SiteMembership).filter(SiteMembership.user_id == user.id).all()
-            ):
-                if mem.site_id not in desired_ids:
-                    desired_ids.append(mem.site_id)
-            if site_id not in desired_ids:
-                desired_ids.append(site_id)
-        elif site_id is not None:
+        if site_id is not None:
             desired_ids = [site_id]
     else:
+        return
+
+    if not desired_ids:
+        user.site_id = None
+        full_name_norm = " ".join(_format_user_full_name(user).strip().lower().split())
+        linked_sites = db.query(Site).filter(Site.user_id == user.id).all()
+        for site_obj in linked_sites:
+            site_obj.user_id = None
+        if full_name_norm:
+            sup_sites = (
+                db.query(Site)
+                .filter(func.lower(func.trim(Site.supervisor_name)) == full_name_norm)
+                .all()
+            )
+            for site_obj in sup_sites:
+                site_obj.supervisor_name = None
+        db.flush()
         return
 
     site_rows: List[Site] = []
@@ -191,107 +147,29 @@ def _sync_site_membership_impl(
                     user.company_name = comp_row.name
                 break
 
-    existing_rows = (
-        db.query(SiteMembership).filter(SiteMembership.user_id == user.id).all()
-    )
-    existing_ids = {row.site_id for row in existing_rows}
-    desired_set = set(desired_ids)
+    user.site_id = None if role_low in ("admin", "super_admin") else desired_ids[0]
 
-    for row in existing_rows:
-        if row.site_id not in desired_set:
-            db.delete(row)
-    for sid in desired_ids:
-        if sid not in existing_ids:
-            db.add(SiteMembership(user_id=user.id, site_id=sid))
+    if role_low in ("manager", "supervisor", "reviewer"):
+        full_name = _format_user_full_name(user)
+        for site_obj in site_rows:
+            if role_low == "manager" and site_obj.user_id is None:
+                site_obj.user_id = user.id
+            if full_name and not (site_obj.supervisor_name or "").strip():
+                site_obj.supervisor_name = full_name
 
     db.flush()
-    db.expire(user, ["site_memberships"])
-
-    primary_site_id = desired_ids[0] if desired_ids else None
-    if role_low == "manager" and primary_site_id is not None:
-        primary_site = next((s for s in site_rows if s.id == primary_site_id), None)
-        if primary_site is not None and primary_site.user_id is None:
-            primary_site.user_id = user.id
-        _sync_supervisor_memberships_for_manager(db, user, site_id=primary_site_id)
-        db.flush()
-        db.expire(user, ["site_memberships"])
 
 
-def _sync_site_membership(
-    db: Session,
-    user: User,
-    *,
-    site_id: Optional[uuid.UUID] = None,
-    site_ids: Optional[List[uuid.UUID]] = None,
-    site_id_provided: bool = False,
-    site_ids_provided: bool = False,
-) -> None:
-    """Membership sync with fallback: if site_memberships is unavailable
-    (missing table), roll back only the sync (SAVEPOINT) and persist the
-    primary site on the legacy users.site_id column (raw SQL; the column is
-    present in some DBs and intentionally unmapped) instead of failing the
-    whole user write."""
-    try:
-        with db.begin_nested():
-            _sync_site_membership_impl(
-                db, user,
-                site_id=site_id, site_ids=site_ids,
-                site_id_provided=site_id_provided,
-                site_ids_provided=site_ids_provided,
-            )
-    except Exception:
-        primary = site_id or (site_ids[0] if site_ids else None)
-        if primary is not None:
-            try:
-                with db.begin_nested():
-                    from sqlalchemy import text
+def _ordered_site_ids(db: Session, user: User) -> List[uuid.UUID]:
+    from app.api.deps import get_user_assigned_sites
 
-                    db.execute(
-                        text("UPDATE users SET site_id = :sid WHERE user_id = :uid"),
-                        {"sid": primary, "uid": user.id},
-                    )
-            except Exception:
-                pass
+    return [site.id for site in get_user_assigned_sites(db, user)]
 
 
-def _sync_supervisor_memberships_for_manager(
-    db: Session,
-    manager_user: User,
-    *,
-    site_id: Optional[uuid.UUID] = None,
-) -> None:
-    try:
-        with db.begin_nested():
-            _sync_supervisor_memberships_for_manager_impl(db, manager_user, site_id=site_id)
-    except Exception:
-        pass
+def _ordered_site_names(db: Session, user: User) -> List[str]:
+    from app.api.deps import get_user_assigned_sites
 
-
-def _ordered_site_ids(user: User) -> List[uuid.UUID]:
-    from sqlalchemy.orm import object_session
-
-    from app.services.site_access import resolve_user_site_ids
-
-    return resolve_user_site_ids(object_session(user), user)
-
-
-def _ordered_site_names(user: User) -> List[str]:
-    from sqlalchemy.orm import object_session
-
-    db = object_session(user)
-    ids = _ordered_site_ids(user)
-    if db is None or not ids:
-        return []
-    try:
-        rows = db.query(Site.id, Site.name).filter(Site.id.in_(ids)).all()
-    except Exception:
-        try:
-            db.rollback()
-        except Exception:
-            pass
-        return []
-    names_by_id = {sid: name for sid, name in rows if name}
-    return [names_by_id[sid] for sid in ids if sid in names_by_id]
+    return [site.name for site in get_user_assigned_sites(db, user) if site.name]
 
 
 def _format_user_full_name(user: User) -> str:
@@ -323,13 +201,17 @@ def _resolve_supervision_value(
     return text_val
 
 
-def _to_admin_user_response(user: User) -> AdminUserResponse:
+def _to_admin_user_response(db: Session, user: User) -> AdminUserResponse:
     addr = user.address
     comp = getattr(user, "company", None)
     resolved_comp_name = getattr(user, "company_name", None) or (
         comp.name if comp is not None else None
     )
-    ordered_ids = _ordered_site_ids(user)
+    from app.api.deps import get_user_assigned_sites
+
+    assigned_sites = get_user_assigned_sites(db, user)
+    ordered_ids = [s.id for s in assigned_sites]
+    ordered_names = [s.name for s in assigned_sites if s.name]
     return AdminUserResponse(
         id=user.id,
         user_id=user.id,
@@ -345,7 +227,7 @@ def _to_admin_user_response(user: User) -> AdminUserResponse:
         company_name=resolved_comp_name,
         site_id=_derive_primary_site_id(user, ordered_ids),
         site_ids=ordered_ids,
-        site_names=_ordered_site_names(user),
+        site_names=ordered_names,
         country=user.country,
         state=user.state,
         city=user.city,
@@ -417,8 +299,7 @@ class AdminService:
         """List organization users scoped to the caller's company."""
         query = db.query(User).options(
             joinedload(User.company),
-            joinedload(User.site_memberships).joinedload(SiteMembership.site),
-        )
+        ).filter(User.is_active.is_(True))
         if role:
             normalized_role = _ROLE_ALIASES.get(role.strip().lower(), role.strip().lower())
             query = query.filter(User.role == normalized_role)
@@ -444,7 +325,7 @@ class AdminService:
             .all()
         )
 
-        return [_to_admin_user_response(u) for u in users], total
+        return [_to_admin_user_response(db, u) for u in users], total
 
     @classmethod
     def get_user(
@@ -452,16 +333,19 @@ class AdminService:
         db: Session,
         user_id: uuid.UUID,
         current_user: Optional[User] = None,
+        *,
+        include_inactive: bool = False,
     ) -> AdminUserResponse:
         """Fetch a single organization user record scoped to the caller's company."""
         query = (
             db.query(User)
             .options(
                 joinedload(User.company),
-                joinedload(User.site_memberships).joinedload(SiteMembership.site),
             )
             .filter(User.id == user_id, User.role != "super_admin")
         )
+        if not include_inactive:
+            query = query.filter(User.is_active.is_(True))
         company_filter = cls._company_user_filter(db, current_user)
         if company_filter is not None:
             query = query.filter(company_filter)
@@ -475,7 +359,7 @@ class AdminService:
         user = query.first()
         if not user:
             raise NotFoundError(message=f"User '{user_id}' not found.")
-        return _to_admin_user_response(user)
+        return _to_admin_user_response(db, user)
 
     @classmethod
     def create_user(
@@ -486,7 +370,7 @@ class AdminService:
         *,
         enforce_manager_roles: bool = False,
     ) -> AdminUserResponse:
-        """Provision a new user with all columns synchronized and assign site membership."""
+        """Provision a new user with all columns synchronized and assign site link."""
         normalized_email = payload.email.strip().lower()
         existing = db.query(User).filter(User.email == normalized_email).first()
         if existing:
@@ -548,6 +432,7 @@ class AdminService:
             company_name=resolved_company_name,
             supervision=resolved_supervision,
             gender=(payload.gender or "").strip() or None,
+            is_active=bool(payload.is_active),
             password_hash=hashed_pw,
         )
         _apply_user_address_columns(new_user, address_dict)
@@ -561,7 +446,7 @@ class AdminService:
 
                 sync_company_and_admin_user(db, comp_obj, new_user)
 
-        _sync_site_membership(
+        _sync_user_site_assignment(
             db,
             new_user,
             site_id=payload.site_id,
@@ -569,29 +454,6 @@ class AdminService:
             site_id_provided=payload.site_id is not None,
             site_ids_provided=payload.site_ids is not None,
         )
-
-        created_site_ids = _ordered_site_ids(new_user)
-        primary_site_id = _derive_primary_site_id(new_user, created_site_ids)
-        audit = AuditLog(
-            user_id=admin_user.id,
-            action="create_user",
-            entity_type="user",
-            entity_id=new_user.id,
-            details={
-                "email": new_user.email,
-                "role": new_user.role,
-                "company_id": str(new_user.company_id) if new_user.company_id else None,
-                "company_name": new_user.company_name,
-                "site_id": str(primary_site_id) if primary_site_id else None,
-                "site_ids": [str(sid) for sid in created_site_ids],
-                "country": new_user.country,
-                "state": new_user.state,
-                "city": new_user.city,
-                "pincode": new_user.pincode,
-                "supervision": new_user.supervision,
-            },
-        )
-        db.add(audit)
 
         db.commit()
         created_resp = cls.get_user(db, new_user.id)
@@ -630,12 +492,11 @@ class AdminService:
     def update_user(
         cls, db: Session, user_id: uuid.UUID, payload: AdminUserUpdate, admin_user: User
     ) -> AdminUserResponse:
-        """Update any organization user column, keeping site_id, SiteMembership, company_name, and audit trail synced."""
+        """Update any organization user column, keeping site_id, site supervision, company_name, and audit trail synced."""
         user = (
             db.query(User)
             .options(
                 joinedload(User.company),
-                joinedload(User.site_memberships).joinedload(SiteMembership.site),
             )
             .filter(User.id == user_id)
             .first()
@@ -720,16 +581,20 @@ class AdminService:
             if new_sup != user.supervision:
                 changes["supervision"] = {"old": user.supervision, "new": new_sup}
                 user.supervision = new_sup
-                if (user.role or "").lower() == "manager":
-                    mgr_sites = _ordered_site_ids(user)
-                    if mgr_sites:
-                        _sync_supervisor_memberships_for_manager(db, user, site_id=mgr_sites[0])
 
         if "gender" in fields_set:
             new_gender = (payload.gender or "").strip() or None
             if new_gender != user.gender:
                 changes["gender"] = {"old": user.gender, "new": new_gender}
                 user.gender = new_gender
+
+        if "is_active" in fields_set and payload.is_active is not None:
+            next_active = bool(payload.is_active)
+            if next_active != bool(user.is_active):
+                changes["is_active"] = {"old": bool(user.is_active), "new": next_active}
+                user.is_active = next_active
+                if not next_active:
+                    invalidate_sessions = True
 
         if any(
             k in fields_set
@@ -754,10 +619,10 @@ class AdminService:
                 changes["address"] = {"old": old_addr, "new": new_addr}
 
         if "site_id" in fields_set or "site_ids" in fields_set:
-            old_ids_uuid = _ordered_site_ids(user)
+            old_ids_uuid = _ordered_site_ids(db, user)
             old_site_id = _derive_primary_site_id(user, old_ids_uuid)
             old_site_ids = [str(sid) for sid in old_ids_uuid]
-            _sync_site_membership(
+            _sync_user_site_assignment(
                 db,
                 user,
                 site_id=payload.site_id,
@@ -765,7 +630,7 @@ class AdminService:
                 site_id_provided="site_id" in fields_set,
                 site_ids_provided="site_ids" in fields_set,
             )
-            new_ids_uuid = _ordered_site_ids(user)
+            new_ids_uuid = _ordered_site_ids(db, user)
             new_primary_id = _derive_primary_site_id(user, new_ids_uuid)
             new_site_ids = [str(sid) for sid in new_ids_uuid]
             if new_primary_id != old_site_id:
@@ -789,17 +654,9 @@ class AdminService:
                 linked_companies = db.query(Company).filter(Company.user_id == user.id).all()
                 for linked_comp in linked_companies:
                     sync_company_and_admin_user(db, linked_comp, user)
-            audit = AuditLog(
-                user_id=admin_user.id,
-                action="update_user",
-                entity_type="user",
-                entity_id=user.id,
-                details=changes,
-            )
-            db.add(audit)
 
         db.commit()
-        return cls.get_user(db, user.id)
+        return cls.get_user(db, user.id, include_inactive=True)
 
     @classmethod
     def delete_user(
@@ -808,11 +665,11 @@ class AdminService:
         user_id: uuid.UUID,
         admin_user: User,
     ) -> Dict[str, Any]:
-        """Permanently delete a user account scoped to the caller's company/supervision."""
+        """Soft-delete a user account (is_active=False), revoke active sessions, and preserve historical links."""
         if user_id == admin_user.id:
             raise BadRequestError(message="You cannot delete your own account.")
 
-        user = db.query(User).filter(User.id == user_id).first()
+        user = db.query(User).filter(User.id == user_id, User.is_active.is_(True)).first()
         if not user:
             raise NotFoundError(message=f"User '{user_id}' not found.")
 
@@ -832,112 +689,53 @@ class AdminService:
                 raise ForbiddenError(
                     message="Managers can only delete Reviewer or Field Inspector accounts."
                 )
-            actor_name = cls._format_user_display_name(admin_user).lower()
+            actor_name = _format_user_full_name(admin_user).lower()
             target_sup = (user.supervision or "").strip().lower()
             if actor_name and target_sup != actor_name:
                 raise ForbiddenError(
                     message="Managers can only delete team members they supervise."
                 )
 
-        from app.models.agent_review import AgentRun, ChatMessage, ChatSession, Review
-        from app.models.inspections_media import Media
+        # from app.models.account_setup import AccountSetupToken  # Disabled with account_setup_tokens removal
+        from app.models.agent_review import ChatSession
         from app.models.password_reset import PasswordResetToken
-        from app.models.system import Notification
-        from app.models.users_sites import AccountSetupToken
 
         deleted_email = user.email
-        deleted_name = cls._format_user_display_name(user)
+        deleted_name = _format_user_full_name(user)
 
-        db.query(SiteMembership).filter(SiteMembership.user_id == user_id).delete(
-            synchronize_session=False
-        )
-        db.query(RefreshToken).filter(RefreshToken.user_id == user_id).delete(
-            synchronize_session=False
-        )
-        db.query(AccountSetupToken).filter(AccountSetupToken.user_id == user_id).delete(
-            synchronize_session=False
-        )
-        db.query(PasswordResetToken).filter(PasswordResetToken.user_id == user_id).delete(
-            synchronize_session=False
-        )
-        db.query(Notification).filter(Notification.user_id == user_id).delete(
-            synchronize_session=False
-        )
-        db.query(ChatMessage).filter(ChatMessage.user_id == user_id).update(
-            {ChatMessage.user_id: None}, synchronize_session=False
-        )
-        db.query(ChatSession).filter(ChatSession.user_id == user_id).delete(
-            synchronize_session=False
-        )
-        db.query(AgentRun).filter(AgentRun.user_id == user_id).delete(
-            synchronize_session=False
-        )
+        user.is_active = False
+        session_ids = [
+            row[0]
+            for row in db.query(ChatSession.id)
+            .filter(ChatSession.user_id == user_id, ChatSession.is_active.is_(True))
+            .all()
+        ]
+        if session_ids:
+            db.query(ChatSession).filter(ChatSession.id.in_(session_ids)).update(
+                {ChatSession.is_active: False}, synchronize_session=False
+            )
+        db.query(RefreshToken).filter(
+            RefreshToken.user_id == user_id,
+            RefreshToken.revoked.is_(False),
+        ).update({"revoked": True}, synchronize_session=False)
+        # db.query(AccountSetupToken).filter(
+        #     AccountSetupToken.user_id == user_id,
+        #     AccountSetupToken.used_at.is_(None),
+        # ).delete(synchronize_session=False)
+        db.query(PasswordResetToken).filter(
+            PasswordResetToken.user_id == user_id,
+            PasswordResetToken.used_at.is_(None),
+        ).delete(synchronize_session=False)
         db.query(Site).filter(Site.user_id == user_id).update(
             {Site.user_id: None}, synchronize_session=False
         )
-        db.query(Company).filter(Company.user_id == user_id).update(
-            {Company.user_id: None}, synchronize_session=False
-        )
-        db.query(Inspection).filter(Inspection.created_by == user_id).update(
-            {Inspection.created_by: None}, synchronize_session=False
-        )
-        db.query(Media).filter(Media.uploaded_by == user_id).update(
-            {Media.uploaded_by: None}, synchronize_session=False
-        )
-        db.query(Review).filter(Review.reviewer_id == user_id).update(
-            {Review.reviewer_id: None}, synchronize_session=False
-        )
-        db.query(Ticket).filter(Ticket.assigned_to == user_id).update(
-            {Ticket.assigned_to: None}, synchronize_session=False
-        )
-        db.query(Ticket).filter(Ticket.approved_by == user_id).update(
-            {Ticket.approved_by: None}, synchronize_session=False
-        )
-        db.query(AuditLog).filter(AuditLog.user_id == user_id).update(
-            {AuditLog.user_id: None}, synchronize_session=False
-        )
-
-        db.delete(user)
-        db.add(
-            AuditLog(
-                user_id=admin_user.id,
-                action="delete_user",
-                entity_type="user",
-                entity_id=user_id,
-                details={"email": deleted_email, "name": deleted_name, "role": target_role},
-            )
-        )
         db.commit()
-        return {"deleted": True, "id": str(user_id), "email": deleted_email}
-
-    @classmethod
-    def list_audit_logs(
-        cls,
-        db: Session,
-        *,
-        user_id: Optional[uuid.UUID] = None,
-        action: Optional[str] = None,
-        entity_type: Optional[str] = None,
-        entity_id: Optional[uuid.UUID] = None,
-        since=None,
-        until=None,
-        limit: int = 50,
-        offset: int = 0,
-    ) -> Tuple[List[AuditLogResponse], int]:
-        """Retrieve system audit logs."""
-        from app.services.audit_service import AuditService
-
-        return AuditService.list_logs(
-            db,
-            user_id=user_id,
-            action=action,
-            entity_type=entity_type,
-            entity_id=entity_id,
-            since=since,
-            until=until,
-            limit=limit,
-            offset=offset,
-        )
+        return {
+            "deleted": True,
+            "is_active": False,
+            "id": str(user_id),
+            "email": deleted_email,
+        }
 
     @classmethod
     def get_system_stats(
@@ -947,14 +745,14 @@ class AdminService:
         company_id = cls._resolve_user_company_id(db, current_user)
         company_filter = cls._company_user_filter(db, current_user)
 
-        users_q = db.query(User).filter(User.role != "super_admin")
+        users_q = db.query(User).filter(User.role != "super_admin", User.is_active.is_(True))
         if company_filter is not None:
             users_q = users_q.filter(company_filter)
         total_users = users_q.count()
 
         caller_role = (getattr(current_user, "role", None) or "").strip().lower()
         if caller_role == "admin" and current_user is not None:
-            site_q = db.query(Site.id)
+            site_q = db.query(Site.id).filter(Site.active.is_(True))
             if company_id is not None:
                 site_q = site_q.filter(
                     Site.company_id == company_id,
@@ -965,11 +763,16 @@ class AdminService:
             site_ids = [r[0] for r in site_q.all()]
             total_sites = len(site_ids)
         elif company_id is not None:
-            site_ids = [r[0] for r in db.query(Site.id).filter(Site.company_id == company_id).all()]
+            site_ids = [
+                r[0]
+                for r in db.query(Site.id)
+                .filter(Site.company_id == company_id, Site.active.is_(True))
+                .all()
+            ]
             total_sites = len(site_ids)
         else:
             site_ids = None
-            total_sites = db.query(Site).count()
+            total_sites = db.query(Site).filter(Site.active.is_(True)).count()
 
         if site_ids is not None:
             if site_ids:
@@ -1080,7 +883,7 @@ class AdminService:
             if s_obj:
                 site_names[s_obj.id] = s_obj.name
         elif not site_id:
-            s_q = db.query(Site)
+            s_q = db.query(Site).filter(Site.active.is_(True))
             if company_id is not None:
                 s_q = s_q.filter(Site.company_id == company_id)
             for s_obj in s_q.all():

@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import PlatformLayout from '../../src/components/platform/PlatformLayout'
-import AdminAuditLogs from '../../src/components/admin/AdminAuditLogs'
 import AdminDashboard from '../../src/components/admin/AdminDashboard'
 import AdminSettings from '../../src/components/admin/AdminSettings'
 import AdminSystemConfig from '../../src/components/admin/AdminSystemConfig'
@@ -167,33 +166,6 @@ describe('Super Admin & Company Admin PostgreSQL Sync', () => {
           },
         })
       }
-      if (url.includes('/admin/audit-logs')) {
-        return jsonResponse({
-          total: 2,
-          items: [
-            {
-              id: 'aud-1',
-              user_id: 'sa-1',
-              user_name: 'Platform Super Admin',
-              action: 'company_deactivated',
-              entity_type: 'company',
-              entity_id: 'comp-sync-2',
-              details: { targetName: 'Suspended Foundry', code: 'SUSP' },
-              created_at: new Date().toISOString(),
-            },
-            {
-              id: 'aud-2',
-              user_id: 'sa-1',
-              user_name: 'Platform Super Admin',
-              action: 'platform_settings_updated',
-              entity_type: 'platform_settings',
-              entity_id: 'PLATFORM-SETTINGS',
-              details: { targetName: 'SiteSense Cloud' },
-              created_at: new Date().toISOString(),
-            },
-          ],
-        })
-      }
       if (url.includes('/admin/stats')) {
         return jsonResponse({ total_users: 4, total_sites: 3, total_inspections: 2, pass_rate: 85 })
       }
@@ -231,22 +203,10 @@ describe('Super Admin & Company Admin PostgreSQL Sync', () => {
       expect(screen.getByText('Platform: SiteSense Cloud')).toBeInTheDocument()
       expect(screen.getByText(/Harbor Logistics \(HARB\)/)).toBeInTheDocument()
       expect(screen.getByText(/Suspended Foundry \(SUSP\)/)).toBeInTheDocument()
-      expect(screen.getByText('Company deactivated: Suspended Foundry')).toBeInTheDocument()
-      expect(screen.getByText('Platform settings updated: SiteSense Cloud')).toBeInTheDocument()
     })
 
     fireEvent.click(screen.getByRole('button', { name: /View governance/i }))
     expect(onNavigate).toHaveBeenCalledWith('Settings')
-
-    cleanup()
-
-    render(<AdminAuditLogs />)
-    await waitFor(() => {
-      expect(screen.getByText('company_deactivated')).toBeInTheDocument()
-      expect(screen.getByText('platform_settings_updated')).toBeInTheDocument()
-    })
-    expect(screen.getByRole('option', { name: 'Companies' })).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: 'Platform Settings' })).toBeInTheDocument()
   })
 
   it('routes synced Super Admin PlatformLayout edits through async persistence handlers cleanly', async () => {

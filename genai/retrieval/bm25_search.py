@@ -75,10 +75,13 @@ def load_live_db_chunks() -> List[Dict]:
                     p.file_path,
                     pc.page_number,
                     pc.section_heading,
-                    pc.content
+                    pc.content,
+                    p.company_id::text AS company_id,
+                    NULL::text AS site_id
                 FROM policy_chunks pc
                 JOIN policies p ON pc.policy_id = p.policy_id
                 WHERE COALESCE(p.status, 'active') = 'active'
+                  AND COALESCE(p.is_active, true) = true
                   AND COALESCE(pc.content, '') <> ''
                 UNION ALL
                 SELECT
@@ -90,10 +93,15 @@ def load_live_db_chunks() -> List[Dict]:
                     d.file_path,
                     COALESCE(dc.page_number, 1),
                     dc.section_heading,
-                    dc.content
+                    dc.content,
+                    s.company_id::text AS company_id,
+                    d.site_id::text AS site_id
                 FROM document_chunks dc
                 LEFT JOIN document d ON dc.doc_id = d.doc_id
+                LEFT JOIN sites s ON d.site_id = s.site_id
                 WHERE dc.created_at >= NOW() - INTERVAL '30 days'
+                  AND COALESCE(dc.is_active, true) = true
+                  AND COALESCE(d.is_active, true) = true
                   AND COALESCE(dc.content, '') <> ''
                 """
             )
@@ -109,6 +117,8 @@ def load_live_db_chunks() -> List[Dict]:
                     "page_number": row[6],
                     "section_heading": row[7],
                     "text": row[8],
+                    "company_id": row[9],
+                    "site_id": row[10],
                 })
         return chunks
     except Exception as exc:
@@ -147,7 +157,7 @@ class BM25Search:
 
         print(f"BM25 indexed {len(self.chunks)} chunks.")
 
-    def search(self, query: str, top_k: int = 5):
+    def search(self, query: str, top_k: int = 5, company_id: str | None = None):
 
         if not query or not query.strip():
             raise ValueError("Query cannot be empty.")
@@ -157,6 +167,8 @@ class BM25Search:
 
         if not self.bm25 or not self.chunks:
             return []
+
+        target_company = str(company_id).strip() if company_id is not None and str(company_id).strip() else None
 
         query_tokens = tokenize(query)
         if not query_tokens:
@@ -175,13 +187,17 @@ class BM25Search:
         results = []
 
         for index in ranked_indices:
+            chunk = self.chunks[index]
+            if target_company is not None:
+                chunk_company = str(chunk.get("company_id") or "").strip()
+                if chunk_company != target_company:
+                    continue
+
             overlap_count = len(q_set & set(self.tokenized_corpus[index]))
             if overlap_count == 0:
                 continue
             if not small_corpus and scores[index] <= 0.0:
                 continue
-
-            chunk = self.chunks[index]
 
             results.append({
                 "chunk_id": chunk["chunk_id"],
@@ -194,6 +210,8 @@ class BM25Search:
                 "page_number": chunk["page_number"],
                 "section_heading": chunk.get("section_heading"),
                 "text": chunk["text"],
+                "company_id": chunk.get("company_id"),
+                "site_id": chunk.get("site_id"),
                 "bm25_score": float(scores[index] if scores[index] > 0.0 else float(overlap_count)),
             })
             if len(results) >= top_k:

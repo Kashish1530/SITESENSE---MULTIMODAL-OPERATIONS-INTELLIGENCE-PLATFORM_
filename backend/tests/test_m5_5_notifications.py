@@ -15,7 +15,7 @@ from app.db.session import SessionLocal
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Extraction, Finding, Rule
 from app.models.system import Notification
-from app.models.users_sites import Site, SiteMembership, User
+from app.models.users_sites import Site, User
 from app.services.notification_service import NotificationService
 
 
@@ -101,8 +101,8 @@ def test_completing_inspection_with_low_confidence_extraction_notifies_reviewer(
         db.add_all([field_user, reviewer, manager])
         db.flush()
 
-        db.add(SiteMembership(user_id=field_user.id, site_id=site.id))
-        db.add(SiteMembership(user_id=reviewer.id, site_id=site.id))
+        field_user.site_id = site.id
+        reviewer.site_id = site.id
 
         insp = Inspection(site_id=site.id, user_id=field_user.id, status="processing")
         db.add(insp)

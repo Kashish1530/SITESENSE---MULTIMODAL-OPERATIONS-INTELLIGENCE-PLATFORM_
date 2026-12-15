@@ -11,6 +11,7 @@ export type DemoSite = {
     companyId?: string | null
     companyName?: string | null
     userId?: string | null
+    supervisorName?: string | null
 }
 
 export type SiteRecord = DemoSite

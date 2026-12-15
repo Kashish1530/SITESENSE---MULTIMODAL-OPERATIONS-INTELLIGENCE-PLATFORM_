@@ -7,8 +7,9 @@ from app.api.v1.endpoints import (
     findings,
     health,
     inspections,
-    invitations,
+    # invitations,  # Disabled while direct SMTP credentials flow is active
     jobs,
+    locations,
     media,
     modules,
     notifications,
@@ -35,6 +36,7 @@ api_router.include_router(auth.router, prefix="/auth", tags=["Authentication & R
 
 # REST API Layer (Core Specification Surface)
 api_router.include_router(sites.router, prefix="/sites", tags=["Sites & Locations"])
+api_router.include_router(locations.router, prefix="/locations", tags=["Locations & Pincode Lookup"])
 api_router.include_router(media.router, prefix="/media", tags=["Media & File Upload"])
 
 # harsh changes starts
@@ -57,4 +59,4 @@ api_router.include_router(subscriptions.router, prefix="/subscriptions", tags=["
 api_router.include_router(rules.router, prefix="/rules", tags=["Compliance Rules"])
 api_router.include_router(zones.router, prefix="/zones", tags=["Zone Engine & Geometries"])
 api_router.include_router(tickets.router, prefix="/tickets", tags=["Tickets & Approvals"])
-api_router.include_router(invitations.router, tags=["Company Invitations"])
+# api_router.include_router(invitations.router, tags=["Company Invitations"])  # Disabled while direct SMTP credentials flow is active

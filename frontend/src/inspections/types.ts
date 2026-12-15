@@ -91,6 +91,9 @@ export type InspectionDetectionItem = {
     confidence: number
     zone?: string | null
     frameNo?: number | null
+    trackId?: number | null
+    timestampSeconds?: number | null
+    createdAt?: string | null
 }
 
 export type InspectionExtractionItem = {

@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { Eye, EyeOff, ShieldCheck } from 'lucide-react'
 import { firstLoginSetupApi } from '../../api/client'
 import type { DemoUser } from '../../data/users'
+import LocationFields from '../common/LocationFields'
 
 type FirstLoginOnboardingProps = {
   user: DemoUser
@@ -198,53 +199,29 @@ export default function FirstLoginOnboarding({ user, onComplete, onLogout }: Fir
             />
           </label>
 
-          <label className="block text-sm font-medium text-slate-700">
-            Country
-            <input
-              type="text"
-              required
-              value={country}
-              onChange={e => setCountry(e.target.value)}
-              placeholder="e.g. India"
-              className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15"
-            />
-          </label>
-
-          <label className="block text-sm font-medium text-slate-700">
-            State
-            <input
-              type="text"
-              required
-              value={state}
-              onChange={e => setState(e.target.value)}
-              placeholder="e.g. Maharashtra"
-              className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15"
-            />
-          </label>
-
-          <label className="block text-sm font-medium text-slate-700">
-            City
-            <input
-              type="text"
-              required
-              value={city}
-              onChange={e => setCity(e.target.value)}
-              placeholder="e.g. Pune"
-              className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15"
-            />
-          </label>
-
-          <label className="block text-sm font-medium text-slate-700">
-            Pincode
-            <input
-              type="text"
-              required
-              value={pincode}
-              onChange={e => setPincode(e.target.value)}
-              placeholder="e.g. 411001"
-              className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15"
-            />
-          </label>
+          <LocationFields
+            required
+            country={country}
+            state={state}
+            city={city}
+            pincode={pincode}
+            countryLabel="Country"
+            stateLabel="State"
+            cityLabel="City"
+            pincodeLabel="Pincode"
+            countryPlaceholder="Select country"
+            statePlaceholder="Select state"
+            cityPlaceholder="Select city"
+            pincodePlaceholder="e.g. 411001 (auto-fills)"
+            labelTextClassName="mb-1 block text-sm font-medium text-slate-700"
+            inputClassName="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-3 pr-9 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15"
+            onChange={(next) => {
+              setCountry(next.country)
+              setState(next.state)
+              setCity(next.city)
+              setPincode(next.pincode)
+            }}
+          />
 
           {error && (
             <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 sm:col-span-2">

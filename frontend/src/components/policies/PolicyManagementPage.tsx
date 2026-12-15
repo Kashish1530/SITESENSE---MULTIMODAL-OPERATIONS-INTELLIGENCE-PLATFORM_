@@ -18,7 +18,7 @@ import {
   FileCode,
   Layers,
 } from 'lucide-react'
-import { getPermittedSiteIds, type DemoSite, type DemoUser } from '../../data/users'
+import { type DemoSite, type DemoUser } from '../../data/users'
 import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
 import { useUiState } from '../../contexts/UiStateContext'
 import {
@@ -51,14 +51,13 @@ export type PolicyItem = {
   effective_date?: string | null
   description?: string | null
   chunks_count?: number
-  site_id?: string
   company_id?: string
-  admin_name?: string | null
   sections_count?: number
   pages_count?: number
   file_size?: string
   blobUrl?: string
   status?: string
+  is_active?: boolean
 }
 
 export type DocumentSection = {
@@ -83,7 +82,6 @@ export default function PolicyManagementPage({ currentUser }: Props) {
   const [isLoading, setIsLoading] = useState(() => !cachedEntry)
   const [fetchErrorState, setFetchErrorState] = useState<ClassifiedApiError | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
-  const [selectedSiteFilter, setSelectedSiteFilter] = useState('all')
   const { mode: uiStateMode, resetMode } = useUiState()
 
   // Document Reader Modal State
@@ -105,7 +103,6 @@ export default function PolicyManagementPage({ currentUser }: Props) {
 
   // Upload modal state
   const [isUploadOpen, setIsUploadOpen] = useState(false)
-  const [uploadSiteId, setUploadSiteId] = useState('')
   const [title, setTitle] = useState('')
   const [version, setVersion] = useState('1.0')
   const [description, setDescription] = useState('')
@@ -120,15 +117,10 @@ export default function PolicyManagementPage({ currentUser }: Props) {
 
   const roleLow = (currentUser?.role || '').toLowerCase()
   const isAdmin = roleLow === 'admin'
-  const isAdminRole = isAdmin || roleLow === 'super_admin'
-  const canViewPdf = isAdminRole
-  const canUploadPolicies = isAdminRole
-  const permittedSiteIds = useMemo(() => {
-    if (isAdminRole) return null
-    return getPermittedSiteIds(currentUser)
-  }, [currentUser, isAdminRole])
+  const canViewPdf = ['admin', 'super_admin', 'supervisor'].includes(roleLow)
+  const canUploadPolicies = ['admin', 'manager', 'reviewer', 'supervisor', 'super_admin'].includes(roleLow)
   const isPolicyVisible = (p: PolicyItem) => {
-    if (!isAdminRole || (p.admin_name && p.admin_name !== currentUser?.name)) {
+    if (p.is_active === false) {
       return false
     }
     if (
@@ -138,19 +130,23 @@ export default function PolicyManagementPage({ currentUser }: Props) {
     ) {
       return false
     }
-    if (
-      permittedSiteIds !== null &&
-      p.site_id &&
-      !permittedSiteIds.includes(p.site_id)
-    ) {
-      return false
-    }
     return true
   }
   const visiblePolicies = useMemo(
-    () => policies.filter((p) => isPolicyVisible(p)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [policies, permittedSiteIds, currentUser?.companyId, isAdminRole, currentUser?.name],
+    () => policies.filter((p) => {
+      if (p.is_active === false) {
+        return false
+      }
+      if (
+        currentUser?.companyId &&
+        p.company_id &&
+        p.company_id !== currentUser.companyId
+      ) {
+        return false
+      }
+      return true
+    }),
+    [policies, currentUser?.companyId],
   )
 
   // Close the reader if the effective user's permissions no longer cover it
@@ -164,7 +160,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
       })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAdminRole, currentUser?.name, selectedDocForView])
+  }, [selectedDocForView, currentUser?.companyId])
 
   const loadData = async () => {
     setIsLoading(true)
@@ -174,7 +170,6 @@ export default function PolicyManagementPage({ currentUser }: Props) {
       .then((siteData) => {
         if (Array.isArray(siteData) && siteData.length > 0) {
           setSites(siteData)
-          if (!uploadSiteId) setUploadSiteId(siteData[0].id)
           if (!_isTestMode) {
             const prev = _policyPageCache.get(cacheKey)
             _policyPageCache.set(cacheKey, {
@@ -187,7 +182,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
       .catch(() => {})
 
     try {
-      const polData = isAdminRole ? await getPoliciesApi() : []
+      const polData = await getPoliciesApi()
 
       if (Array.isArray(polData)) {
         const mapped: PolicyItem[] = polData.map((p: any) => ({
@@ -201,9 +196,8 @@ export default function PolicyManagementPage({ currentUser }: Props) {
           sections_count: typeof p.sections_count === 'number' ? p.sections_count : undefined,
           pages_count: typeof p.pages_count === 'number' ? p.pages_count : undefined,
           file_size: p.file_path ? 'PDF Document' : '—',
-          site_id: p.site_id || undefined,
           company_id: p.company_id || undefined,
-          admin_name: p.admin_name ?? null,
+          is_active: p.is_active,
           status: p.status || undefined,
         }))
         setPolicies(mapped)
@@ -339,7 +333,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
     }
   }
 
-  // Delete Policy Action (Admin only — permanently removes from Postgres, chunks, storage & cache)
+  // Delete Policy Action (Admin only — marks is_active=false in Postgres & clears AI retrieval cache)
   const handleDeletePolicy = async () => {
     if (!policyToDelete) return
     if (!isAdmin) {
@@ -355,7 +349,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
       const deletedTitle = policyToDelete.title
       const deletedId = policyToDelete.id
       setPolicies((prev) => prev.filter((p) => p.id !== deletedId))
-      setToastMessage(`Policy "${deletedTitle}" was permanently deleted.`)
+      setToastMessage(`Policy "${deletedTitle}" was deactivated and excluded from active policies.`)
 
       if (selectedDocForView?.id === deletedId) {
         setSelectedDocForView(null)
@@ -430,10 +424,6 @@ export default function PolicyManagementPage({ currentUser }: Props) {
       setUploadError('Your role does not have permission to upload policies.')
       return
     }
-    if (permittedSiteIds !== null && uploadSiteId && !permittedSiteIds.includes(uploadSiteId)) {
-      setUploadError('You do not have permission to upload policies to the selected site.')
-      return
-    }
     if (selectedFiles.length === 0) {
       setUploadError('Please select at least one PDF file to upload.')
       return
@@ -484,7 +474,6 @@ export default function PolicyManagementPage({ currentUser }: Props) {
           chunks_count: res?.chunks_created ?? 0,
           pages_count: res?.pages_extracted ?? undefined,
           file_size: `${(single.file.size / 1024 / 1024).toFixed(1)} MB`,
-          site_id: uploadSiteId,
           blobUrl: URL.createObjectURL(single.file),
         })
         setUploadSuccess(`Successfully indexed "${resolvedTitle}" into authoritative knowledge base.`)
@@ -512,7 +501,6 @@ export default function PolicyManagementPage({ currentUser }: Props) {
             chunks_count: item.chunks_created ?? 0,
             pages_count: item.pages_extracted ?? undefined,
             file_size: origFile ? `${(origFile.size / 1024 / 1024).toFixed(1)} MB` : '—',
-            site_id: uploadSiteId,
             blobUrl: origFile ? URL.createObjectURL(origFile) : undefined,
           })
         }
@@ -559,14 +547,9 @@ export default function PolicyManagementPage({ currentUser }: Props) {
         (p.description && p.description.toLowerCase().includes(query)) ||
         p.version.toLowerCase().includes(query)
 
-      const matchesSite =
-        selectedSiteFilter === 'all' ||
-        !p.site_id ||
-        p.site_id === selectedSiteFilter
-
-      return matchesSearch && matchesSite
+      return matchesSearch
     })
-  }, [visiblePolicies, searchQuery, selectedSiteFilter])
+  }, [visiblePolicies, searchQuery])
 
   const filteredSections = useMemo(() => {
     if (!docSearchQuery.trim()) return docSections
@@ -577,12 +560,6 @@ export default function PolicyManagementPage({ currentUser }: Props) {
         sec.text.toLowerCase().includes(q)
     )
   }, [docSections, docSearchQuery])
-
-  const siteMap = useMemo(() => {
-    const map = new Map<string, string>()
-    sites.forEach((s) => map.set(s.id, s.name))
-    return map
-  }, [sites])
 
   const totalClauses = useMemo(() => {
     return visiblePolicies.reduce((acc, p) => acc + (p.chunks_count ?? 0), 0)
@@ -664,7 +641,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
         <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
           <div className="flex items-center justify-between">
             <span className="text-sm font-medium text-slate-500">
-              Facility Coverage
+              Company Site Coverage
             </span>
             <span className="rounded-lg bg-indigo-500/10 p-2 text-indigo-600">
               <Building2 className="h-4 w-4" />
@@ -679,8 +656,40 @@ export default function PolicyManagementPage({ currentUser }: Props) {
             </span>
           </div>
           <p className="mt-1 text-xs text-slate-400">
-            Site-scoped & enterprise standards
+            Company-wide standards across these facilities
           </p>
+        </div>
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
+          <div className="flex items-center justify-between">
+            <span className="text-sm font-medium text-slate-500">
+              Compliance Standard
+            </span>
+            <span className="rounded-lg bg-purple-500/10 p-2 text-purple-600">
+              <ShieldCheck className="h-4 w-4" />
+            </span>
+          </div>
+          <div className="mt-3 flex items-baseline gap-2">
+            <span className="text-2xl font-bold text-slate-900">
+              ISO / OSHA
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-slate-400">
+            Authoritative corporate operations
+          </p>
+        </div>
+      </div>
+
+      {/* Filter & Search Bar */}
+      <div className="flex flex-col gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
+        <div className="relative flex-1">
+          <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <input
+            type="text"
+            placeholder="Search uploaded documents by title, filename, or topic..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            className="w-full rounded-xl border border-slate-200 bg-slate-50/50 py-2 pl-10 pr-4 text-sm text-slate-800 outline-none transition focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-500/20"
+          />
         </div>
       </div>
 
@@ -715,18 +724,6 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                   className="w-full rounded-lg border border-slate-200 py-2 pl-9 pr-3 text-sm text-slate-800 outline-none transition focus:border-blue-500 sm:w-64"
                 />
               </div>
-              <select
-                value={selectedSiteFilter}
-                onChange={(e) => setSelectedSiteFilter(e.target.value)}
-                className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 outline-none transition hover:bg-slate-50"
-              >
-                <option value="all">All Facilities ({sites.length})</option>
-                {sites.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
               <button
                 onClick={loadData}
                 disabled={isLoading}
@@ -773,7 +770,6 @@ export default function PolicyManagementPage({ currentUser }: Props) {
               }
               onAction={() => {
                 setSearchQuery('')
-                setSelectedSiteFilter('all')
                 resetMode()
                 if (uiStateMode === 'service_unavailable') void loadData()
               }}
@@ -815,20 +811,13 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                   : 'No policy documents match your criteria'
               }
               description={
-                searchQuery || selectedSiteFilter !== 'all'
-                  ? 'Clear your search query or facility filter to view available standards.'
+                Boolean(searchQuery)
+                  ? 'Clear your search query to view available standards.'
                   : 'Upload your company safety manual or warehouse standards using the top-right button to begin.'
               }
-              actionLabel={
-                searchQuery || selectedSiteFilter !== 'all' ? 'Clear filters' : undefined
-              }
+              actionLabel={searchQuery ? 'Clear search' : undefined}
               onAction={
-                searchQuery || selectedSiteFilter !== 'all'
-                  ? () => {
-                      setSearchQuery('')
-                      setSelectedSiteFilter('all')
-                    }
-                  : undefined
+                searchQuery ? () => setSearchQuery('') : undefined
               }
             />
           </div>
@@ -838,17 +827,13 @@ export default function PolicyManagementPage({ currentUser }: Props) {
               <thead className="sticky top-0 z-10 bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500 shadow-[0_1px_0_0_rgb(241,245,249)] max-lg:hidden">
                 <tr>
                   <th className="px-6 py-3.5">Policy Document</th>
-                  <th className="px-6 py-3.5">Facility</th>
+                  <th className="px-6 py-3.5">Coverage</th>
                   <th className="px-6 py-3.5">Effective Date</th>
                   <th className="px-6 py-3.5 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200/80 max-lg:block max-lg:space-y-3 max-lg:p-4 max-lg:divide-y-0">
                 {filteredPolicies.map((policy) => {
-                  const facilityName = policy.site_id
-                    ? siteMap.get(policy.site_id) || policy.site_id
-                    : 'Enterprise Universal'
-
                   return (
                     <tr
                       key={policy.id}
@@ -882,7 +867,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                       <td data-label="Facility" className={`px-6 py-4 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                         <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700">
                           <Building2 className="h-3.5 w-3.5 text-slate-400" />
-                          {facilityName}
+                          All company sites
                         </span>
                       </td>
 
@@ -943,11 +928,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                     <span>•</span>
                     <span>Effective: {selectedDocForView.effective_date || 'Not recorded'}</span>
                     <span>•</span>
-                    <span>
-                      {selectedDocForView.site_id
-                        ? siteMap.get(selectedDocForView.site_id) || selectedDocForView.site_id
-                        : 'Enterprise Universal'}
-                    </span>
+                    <span>All company sites</span>
                   </div>
                 </div>
               </div>
@@ -1137,7 +1118,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                   Delete Policy Document?
                 </h3>
                 <p className="text-xs text-slate-400">
-                  This action is permanent and restricted to Administrators.
+                  This archives the policy and is restricted to Administrators.
                 </p>
               </div>
             </div>
@@ -1147,7 +1128,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
                 Are you sure you want to delete <strong className="font-semibold text-slate-900">"{policyToDelete.title}"</strong>?
               </p>
               <p className="mt-2 text-slate-500">
-                This will delete the file (<code className="rounded bg-white/80 px-1 py-0.5">{policyToDelete.source_file}</code>) and permanently purge all associated vector embeddings from PostgreSQL pgvector. AI Agent queries and automated compliance checks will no longer reference this standard.
+                This archives <code className="rounded bg-white/80 px-1 py-0.5">{policyToDelete.source_file}</code>. Its database record and embeddings are preserved, while active policy listings and retrieval stop using it.
               </p>
             </div>
 

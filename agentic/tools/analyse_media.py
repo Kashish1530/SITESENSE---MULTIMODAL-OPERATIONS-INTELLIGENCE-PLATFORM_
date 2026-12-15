@@ -312,13 +312,14 @@ def _execute_analyse_media(
                         m.media_type AS media_type,
                         m.file_path AS media_path,
                         m.created_at AS media_created_at,
-                        d.id::text AS detection_id,
+                        d.detection_id::text AS detection_id,
                         d.class_name,
                         d.bounding_box AS bbox,
                         d.confidence,
                         d.zone,
                         d.frame_no,
                         d.track_id,
+                        d.timestamp_seconds,
                         d.created_at AS detected_at
                     FROM detections d
                     JOIN media m ON d.media_id = m.media_id
@@ -327,6 +328,9 @@ def _execute_analyse_media(
                     WHERE 1=1
                 """
                 det_params: List[Any] = []
+                if ctx.company_id and ctx.role != "super_admin":
+                    det_query += " AND s.company_id::text = %s"
+                    det_params.append(str(ctx.company_id))
                 if not ctx.all_sites:
                     det_query += " AND s.site_id::text = ANY(%s)"
                     det_params.append(sorted(ctx.site_ids))
@@ -377,6 +381,9 @@ def _execute_analyse_media(
                     WHERE 1=1
                 """
                 ze_params: List[Any] = []
+                if ctx.company_id and ctx.role != "super_admin":
+                    zone_eval_query += " AND s.company_id::text = %s"
+                    ze_params.append(str(ctx.company_id))
                 if not ctx.all_sites:
                     zone_eval_query += " AND s.site_id::text = ANY(%s)"
                     ze_params.append(sorted(ctx.site_ids))
@@ -418,6 +425,9 @@ def _execute_analyse_media(
                     WHERE 1=1
                 """
                 tr_params: List[Any] = []
+                if ctx.company_id and ctx.role != "super_admin":
+                    track_query += " AND s.company_id::text = %s"
+                    tr_params.append(str(ctx.company_id))
                 if not ctx.all_sites:
                     track_query += " AND s.site_id::text = ANY(%s)"
                     tr_params.append(sorted(ctx.site_ids))
@@ -467,6 +477,9 @@ def _execute_analyse_media(
                         WHERE 1=1
                     """
                     cls_params: List[Any] = []
+                    if ctx.company_id and ctx.role != "super_admin":
+                        cls_query += " AND s.company_id::text = %s"
+                        cls_params.append(str(ctx.company_id))
                     if not ctx.all_sites:
                         cls_query += " AND s.site_id::text = ANY(%s)"
                         cls_params.append(sorted(ctx.site_ids))
@@ -504,6 +517,15 @@ def _execute_analyse_media(
                         WHERE m.media_type IN ('image', 'video')
                     """
                     ml_params: List[Any] = []
+                    if ctx.company_id and ctx.role != "super_admin":
+                        media_lookup += " AND s.company_id::text = %s"
+                        ml_params.append(str(ctx.company_id))
+                    if not ctx.all_sites:
+                        media_lookup += " AND s.site_id::text = ANY(%s)"
+                        ml_params.append(sorted(ctx.site_ids))
+                    if site_id:
+                        media_lookup += " AND (s.site_id::text = %s OR s.name ILIKE %s)"
+                        ml_params.extend([site_id, f"%{site_id}%"])
                     if media_id:
                         media_lookup += " AND m.media_id::text = %s"
                         ml_params.append(media_id)
@@ -570,6 +592,7 @@ def _execute_analyse_media(
                 "bbox_xyxy": d["bbox"],
                 "frame_no": d.get("frame_no"),
                 "track_id": d.get("track_id"),
+                "timestamp_seconds": float(d["timestamp_seconds"]) if d.get("timestamp_seconds") is not None else 0.0,
                 "detected_at": d["detected_at"].isoformat() if d.get("detected_at") else None,
                 "media_path": m_path,
                 "annotated_output_path": annotated_out,

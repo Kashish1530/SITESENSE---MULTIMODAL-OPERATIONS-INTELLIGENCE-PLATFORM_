@@ -2,15 +2,12 @@ import { Activity, Building2, Clock3, ShieldCheck } from 'lucide-react'
 import type { PlatformAdmin } from '../../data/platformAdmin'
 import type { PlatformCompany } from '../../data/platformCompanies'
 import { countOutstandingCompanyRequests, type PlatformCompanyRequest } from '../../data/platformCompanyRequests'
-import { formatPlatformAuditAction, sortPlatformAuditEventsNewestFirst, type PlatformAuditEvent } from '../../data/platformAuditLogs'
-import { formatPlatformDateTime, type PlatformDashboardDensity, type PlatformDateFormat } from '../../data/platformSettings'
+import type { PlatformDashboardDensity } from '../../data/platformSettings'
 
 type PlatformDashboardProps = {
   admin: PlatformAdmin
   companies: PlatformCompany[]
   requests: PlatformCompanyRequest[]
-  auditEvents: PlatformAuditEvent[]
-  dateFormat: PlatformDateFormat
   density: PlatformDashboardDensity
   isSynced?: boolean
 }
@@ -22,12 +19,11 @@ const iconTones = {
   amber: 'bg-amber-50 text-amber-600',
 }
 
-export default function PlatformDashboard({ admin, companies, requests, auditEvents, dateFormat, density, isSynced = false }: PlatformDashboardProps) {
+export default function PlatformDashboard({ admin, companies, requests, density, isSynced = false }: PlatformDashboardProps) {
   const compact = density === 'Compact'
   const linkedAdminsCount = companies.filter(company => Boolean(company.userId)).length
   const totalSitesCount = companies.reduce((sum, company) => sum + (company.siteCount || 0), 0)
   const outstandingRequests = countOutstandingCompanyRequests(requests)
-  const recentEvents = sortPlatformAuditEventsNewestFirst(auditEvents).slice(0, 5)
   const summaries = [
     { label: 'Total Companies', value: companies.length, Icon: Building2, tone: 'blue' },
     { label: 'Assigned Admins', value: linkedAdminsCount, Icon: ShieldCheck, tone: 'emerald' },
@@ -57,29 +53,6 @@ export default function PlatformDashboard({ admin, companies, requests, auditEve
         ))}
       </section>
 
-      <section className={`rounded-2xl border border-slate-200 bg-white shadow-sm ${compact ? 'p-4' : 'p-6'}`}>
-        <div className="flex items-center gap-2">
-          <Activity size={18} className="text-blue-600" />
-          <h2 className="text-base font-semibold text-slate-900">Recent activity</h2>
-        </div>
-        {recentEvents.length === 0 ? (
-          <p className="mt-3 text-sm text-slate-600">No platform activity recorded yet. Successful actions will appear here.</p>
-        ) : (
-          <ol aria-label="Recent platform activity" className="mt-3 divide-y divide-slate-100">
-            {recentEvents.map(event => (
-              <li key={event.id} className="py-3 first:pt-0">
-                <p className="text-sm font-medium text-slate-800">{formatPlatformAuditAction(event.action)} · {event.targetName}</p>
-                <p className="mt-1 text-xs text-slate-500">{event.actor.name} · {formatPlatformDateTime(event.timestamp, dateFormat)}</p>
-              </li>
-            ))}
-          </ol>
-        )}
-        <p className="mt-4 border-t border-slate-100 pt-4 text-xs font-medium text-slate-500">
-          {isSynced
-            ? 'Synced with PostgreSQL audit_logs and mirrored to the Company Admin portal.'
-            : 'Demo-only activity for this app session; events reset on reload.'}
-        </p>
-      </section>
       <p className="text-xs text-slate-500">
         {isSynced
           ? 'Company totals, requests, and platform settings reflect live PostgreSQL database records.'

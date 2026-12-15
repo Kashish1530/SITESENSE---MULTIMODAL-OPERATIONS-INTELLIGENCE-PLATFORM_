@@ -24,6 +24,8 @@ class ChatSessionResponse(BaseModel):
     message_count: int = 0
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
+    summary: Optional[str] = None
+    summary_status: str = "pending"
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -69,6 +71,8 @@ class ChatMessageResponse(BaseModel):
     total_tokens: Optional[int] = None
     estimated_cost_usd: Optional[float] = None
     latency_ms: Optional[float] = None
+    memory_used: bool = False
+    memory_type: Optional[str] = None
     tools_called: Optional[List[Dict[str, Any]]] = None
     trace_id: Optional[str] = None
     trace_spans: List[Dict[str, Any]] = Field(default_factory=list)
@@ -99,6 +103,8 @@ class AgentRunAuditResponse(BaseModel):
     total_tokens: int = 0
     estimated_cost_usd: float = 0.0
     latency_ms: float = 0.0
+    memory_used: bool = False
+    memory_type: Optional[str] = None
     error: Optional[str] = None
     started_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None

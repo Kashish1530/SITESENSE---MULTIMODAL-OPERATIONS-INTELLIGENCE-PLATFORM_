@@ -2,14 +2,17 @@ import { useEffect, useMemo, useState } from 'react'
 import { FileText, ImageOff } from 'lucide-react'
 import {
     API_BASE_URL,
+    generatePeriodReportApi,
     generateReportApi,
     getInspectionDetailApi,
     getReportDownloadUrl,
+    getSitesApi,
     getStoredAccessToken,
+    type ReportPeriodCode,
 } from '../../api/client'
 import { INSPECTION_TEMPLATES } from '../../data/inspectionData'
 import { formatStandardDateTime } from '../../data/platformSettings'
-import type { DemoUser } from '../../data/users'
+import type { DemoSite, DemoUser } from '../../data/users'
 import type {
     ChecklistAnswer,
     CorrectiveAction,
@@ -78,6 +81,32 @@ export default function ReportViewer({
         () => getVisibleReportInspections(currentUser, users, inspections),
         [currentUser, users, inspections],
     )
+
+    const canGeneratePeriodReport = ['admin', 'manager', 'supervisor'].includes(
+        (currentUser.role || '').toLowerCase(),
+    )
+    const [periodCode, setPeriodCode] = useState<ReportPeriodCode>('7d')
+    const [periodSiteId, setPeriodSiteId] = useState<string>('')
+    const [periodSites, setPeriodSites] = useState<DemoSite[]>([])
+    const [generatingPeriodPdf, setGeneratingPeriodPdf] = useState(false)
+    const [periodReportResult, setPeriodReportResult] = useState<{
+        id: string
+        summary?: string
+        metrics?: Record<string, any>
+    } | null>(null)
+
+    useEffect(() => {
+        if (!canGeneratePeriodReport || !getStoredAccessToken()) return
+        let cancelled = false
+        getSitesApi()
+            .then(list => {
+                if (!cancelled) setPeriodSites(list)
+            })
+            .catch(() => {})
+        return () => {
+            cancelled = true
+        }
+    }, [canGeneratePeriodReport])
 
     const [selectedId, setSelectedId] = useState(initialInspectionId ?? '')
     const [activeReportTab, setActiveReportTab] = useState<ReportTab>('inspection')
@@ -373,6 +402,60 @@ export default function ReportViewer({
         { id: 'detections', label: 'Detection Report' },
     ]
 
+    const handleExportPeriodPdf = async () => {
+        if (!canGeneratePeriodReport) return
+        const token = getStoredAccessToken()
+        if (!token) {
+            setExportStatus({
+                kind: 'error',
+                message: 'Sign in with a live backend session to generate period PDF reports.',
+            })
+            return
+        }
+        setGeneratingPeriodPdf(true)
+        setExportStatus(null)
+        try {
+            const generated = await generatePeriodReportApi({
+                period: periodCode,
+                siteId: periodSiteId || null,
+                format: 'pdf',
+            })
+            setPeriodReportResult({
+                id: generated.id,
+                summary: generated.summary,
+                metrics: generated.metrics,
+            })
+            const downloadUrl = getReportDownloadUrl(generated.id)
+            const resp = await fetch(downloadUrl, {
+                headers: { Authorization: `Bearer ${token}` },
+            })
+            if (!resp.ok) {
+                throw new Error(`Failed to download period PDF (${resp.status})`)
+            }
+            const blob = await resp.blob()
+            const blobUrl = URL.createObjectURL(blob)
+            const link = document.createElement('a')
+            link.href = blobUrl
+            link.download = `SiteSense_Period_Report_${periodCode}_${String(generated.id || '').slice(0, 8)}.pdf`
+            document.body.appendChild(link)
+            link.click()
+            link.remove()
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
+            setExportStatus({
+                kind: 'success',
+                message: `Generated & downloaded ${periodCode.toUpperCase()} compliance PDF (${Math.max(1, Math.round((generated.file_size_bytes || blob.size) / 1024))} KB).`,
+            })
+        } catch (err: any) {
+            setExportStatus({
+                kind: 'error',
+                message: err?.message || 'Period PDF generation failed.',
+            })
+        } finally {
+            setGeneratingPeriodPdf(false)
+        }
+    }
+
+
     return (
         <div className="space-y-6">
             <div
@@ -406,6 +489,115 @@ export default function ReportViewer({
                 />
             ) : (
             <>
+            {canGeneratePeriodReport && (
+                <div className="report-controls rounded-xl border border-blue-200 bg-gradient-to-br from-blue-50/70 to-white p-5">
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                        <div>
+                            <h2 className="text-base font-semibold text-slate-900">
+                                Generate Compliance Period Report (PDF)
+                            </h2>
+                            <p className="mt-0.5 text-xs text-slate-600">
+                                Compiles findings, rules, CV detections, media evidence, tickets, and unified summary for Admin, Manager, and Supervisor roles.
+                            </p>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={handleExportPeriodPdf}
+                            disabled={generatingPeriodPdf}
+                            className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                            {generatingPeriodPdf ? 'Generating Period PDF...' : 'Generate & Download PDF'}
+                        </button>
+                    </div>
+
+                    <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                        <div>
+                            <label
+                                htmlFor="report-period"
+                                className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-600"
+                            >
+                                Time Window
+                            </label>
+                            <div id="report-period" className="flex flex-wrap gap-1.5">
+                                {([
+                                    { code: '1d', label: '1 Day' },
+                                    { code: '7d', label: '1 Week' },
+                                    { code: '15d', label: '15 Days' },
+                                    { code: '30d', label: '1 Month' },
+                                    { code: '90d', label: '3 Months' },
+                                ] as Array<{ code: ReportPeriodCode; label: string }>).map(opt => (
+                                    <button
+                                        key={opt.code}
+                                        type="button"
+                                        onClick={() => setPeriodCode(opt.code)}
+                                        className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+                                            periodCode === opt.code
+                                                ? 'border-blue-600 bg-blue-600 text-white'
+                                                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                                        }`}
+                                    >
+                                        {opt.label}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+
+                        <div>
+                            <label
+                                htmlFor="report-period-site"
+                                className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-600"
+                            >
+                                Site Scope
+                            </label>
+                            <select
+                                id="report-period-site"
+                                value={periodSiteId}
+                                onChange={e => setPeriodSiteId(e.target.value)}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:border-blue-500 focus:outline-none"
+                            >
+                                <option value="">All Accessible Sites</option>
+                                {periodSites.map(s => (
+                                    <option key={s.id} value={s.id}>
+                                        {s.name}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+                    </div>
+
+                    {periodReportResult && (
+                        <div className="mt-4 rounded-lg border border-slate-200 bg-white p-3.5 text-xs text-slate-700">
+                            <p className="font-semibold text-slate-900">
+                                {periodReportResult.metrics?.period_label || periodCode.toUpperCase()} Summary
+                            </p>
+                            <p className="mt-1 text-slate-700">{periodReportResult.summary}</p>
+                            {periodReportResult.metrics && (
+                                <div className="mt-2.5 flex flex-wrap gap-2">
+                                    <span className="rounded-md bg-slate-100 px-2 py-1 font-medium">
+                                        Inspections: {periodReportResult.metrics.inspections ?? 0}
+                                    </span>
+                                    <span className="rounded-md bg-slate-100 px-2 py-1 font-medium">
+                                        Findings: {periodReportResult.metrics.findings ?? 0} (Pass Rate {periodReportResult.metrics.pass_rate || '100.0%'})
+                                    </span>
+                                    <span className="rounded-md bg-slate-100 px-2 py-1 font-medium">
+                                        Rules: {periodReportResult.metrics.rules ?? 0}
+                                    </span>
+                                    <span className="rounded-md bg-slate-100 px-2 py-1 font-medium">
+                                        Detections: {periodReportResult.metrics.detections ?? 0}
+                                    </span>
+                                    <span className="rounded-md bg-slate-100 px-2 py-1 font-medium">
+                                        Media: {periodReportResult.metrics.media ?? 0}
+                                    </span>
+                                    <span className="rounded-md bg-slate-100 px-2 py-1 font-medium">
+                                        Tickets: {periodReportResult.metrics.tickets ?? 0}
+                                    </span>
+                                </div>
+                            )}
+                        </div>
+                    )}
+                </div>
+            )}
+
             <div className="report-controls flex flex-wrap items-center justify-end gap-2">
                 <button
                     type="button"

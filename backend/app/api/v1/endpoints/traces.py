@@ -1,15 +1,59 @@
-from typing import Optional
+from typing import Any, Dict, Optional
 import uuid
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, status
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from app.api.deps import get_current_user, get_db
 from app.core.exceptions import NotFoundError
+from app.core.tracing import log_flow_step, trace_span
 from app.models.users_sites import User
 from app.schemas.common import PaginatedResponse
 from app.schemas.traces import RequestTraceDetail, RequestTraceSummary
 from app.services.trace_service import TraceService
 
 router = APIRouter()
+
+
+class UiEventTracePayload(BaseModel):
+    event_type: str = Field(default="nav_click", max_length=64)
+    tab_name: str = Field(..., min_length=1, max_length=120)
+    portal: str = Field(default="standard", max_length=40)
+    details: Optional[Dict[str, Any]] = None
+
+
+@router.post(
+    "/ui-event",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Record UI Navigation / Interaction Trace",
+    description="Logs navbar tab clicks and user interaction checkpoints into the terminal flow and request trace.",
+)
+def record_ui_event(
+    payload: UiEventTracePayload,
+    current_user: User = Depends(get_current_user),
+) -> None:
+    """Emit structured UI navigation trace in terminal and active trace span."""
+    tab_clean = payload.tab_name.strip()
+    with trace_span(
+        "ui",
+        f"ui.{payload.event_type}.{tab_clean.lower().replace(' ', '_')}",
+        {"tab_name": tab_clean, "portal": payload.portal, "user_id": str(current_user.id)},
+    ):
+        if "intelligence chat" in tab_clean.lower():
+            log_flow_step(
+                "UI_NAV",
+                f"User clicked : {tab_clean}",
+                user=current_user.name,
+                role=current_user.role,
+                portal=payload.portal,
+            )
+        else:
+            log_flow_step(
+                "UI_NAV",
+                f"User clicked on tab in nav bar : {tab_clean}",
+                user=current_user.name,
+                role=current_user.role,
+                portal=payload.portal,
+            )
 
 
 @router.get(

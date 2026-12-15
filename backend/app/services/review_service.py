@@ -3,14 +3,14 @@ import os
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
 from sqlalchemy.orm import Session
+from app.api.deps import get_accessible_site_ids
 from app.core.exceptions import BadRequestError, ConflictError, NotFoundError
 from app.models.agent_review import Review
 from app.models.computer_vision import Detection
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Extraction, Finding
-from app.models.users_sites import Site, SiteMembership, User
+from app.models.users_sites import Site, User
 from app.schemas.reviews import ReviewCreate, ReviewQueueItem, ReviewResponse
-from app.services.site_access import permitted_site_ids as _resolve_permitted_site_ids
 
 VALID_REVIEW_ACTIONS = {"accepted", "corrected", "rejected"}
 VALID_REVIEW_ITEM_TYPES = {"extraction", "detection", "finding"}
@@ -112,9 +112,15 @@ class ReviewService:
     def _permitted_site_ids(
         cls, db: Session, current_user: Optional[User]
     ) -> Optional[set]:
-        """Site IDs the caller may see in review data (see site_access):
-        memberships when available, else users.site_id / company derivation."""
-        return _resolve_permitted_site_ids(db, current_user)
+        """Site IDs the caller may see in review data.
+
+        `None` means unrestricted: super admins, anonymous internal callers
+        (legacy), and admin/manager/supervisor users with no company linkage
+        (pre-provisioning accounts). Company-linked privileged users are
+        scoped to their company's sites; everyone else to their memberships.
+        """
+        site_ids = get_accessible_site_ids(db, current_user)
+        return set(site_ids) if site_ids is not None else None
 
     @classmethod
     def get_queue(
@@ -488,25 +494,6 @@ class ReviewService:
             )
             db.add(review)
             db.flush()
-
-            from app.services.audit_service import AuditService
-
-            AuditService.record_event(
-                db,
-                action=f"review_{action}",
-                entity_type=item_type,
-                entity_id=payload.item_id,
-                user_id=current_user.id,
-                details={
-                    "review_id": str(review.id),
-                    "inspection_id": str(inspection_id) if inspection_id else None,
-                    "action": action,
-                    "original_value": original_value,
-                    "corrected_value": payload.corrected_value,
-                    "reviewer_notes": payload.reviewer_notes,
-                    "reviewer_name": current_user.full_name,
-                },
-            )
             db.commit()
             db.refresh(review)
             return cls._serialize_review(review, reviewer=current_user)

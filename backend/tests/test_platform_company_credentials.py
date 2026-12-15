@@ -6,7 +6,6 @@ import uuid
 from fastapi.testclient import TestClient
 
 from app.db.session import SessionLocal, engine
-from app.models.system import AuditLog
 from app.models.users_sites import Company, User
 from app.services.email_service import EmailDeliveryResult
 from app.services.platform_service import (
@@ -114,16 +113,10 @@ def test_create_company_provisions_admin_and_emails_credentials(
         assert login_by_email.status_code == 200, login_by_email.text
     finally:
         if company_id:
-            session.query(AuditLog).filter(AuditLog.entity_id == company_id).delete(
-                synchronize_session=False
-            )
             session.query(Company).filter(Company.id == company_id).delete(
                 synchronize_session=False
             )
         if admin_user_id:
-            session.query(AuditLog).filter(AuditLog.user_id == admin_user_id).delete(
-                synchronize_session=False
-            )
             session.query(User).filter(User.id == admin_user_id).delete(
                 synchronize_session=False
             )
@@ -172,9 +165,6 @@ def test_create_company_succeeds_even_when_smtp_fails(client: TestClient, monkey
         assert payload["emailDeliveryError"] == "SMTP connection refused"
     finally:
         if company_id:
-            session.query(AuditLog).filter(AuditLog.entity_id == company_id).delete(
-                synchronize_session=False
-            )
             session.query(Company).filter(Company.id == company_id).delete(
                 synchronize_session=False
             )

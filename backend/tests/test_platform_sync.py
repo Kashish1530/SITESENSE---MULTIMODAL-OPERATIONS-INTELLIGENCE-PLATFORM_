@@ -9,7 +9,6 @@ from app.core.security import hash_password
 from app.db.session import SessionLocal, engine
 from app.models.account_setup import AccountSetupToken
 from app.models.platform import PlatformCompanyRequest, PlatformSetting
-from app.models.system import AuditLog
 from app.models.users_sites import Company, User
 from app.services.platform_service import (
     SEED_SUPER_ADMIN_EMAIL,
@@ -155,7 +154,7 @@ def test_platform_superadmin_syncs_to_db_and_admin_endpoints(client: TestClient)
         assert synced_comp["contact_person"] == "Updated Director"
         assert synced_comp["city"] == "Manchester"
 
-        # 2. Super Admin issues invitation linked to company -> persisted + visible in invitations & admin audit logs
+        # 2. Super Admin issues invitation linked to company -> persisted + visible in invitations
         inv_res = client.post(
             "/api/v1/invitations",
             headers=sa_headers,
@@ -259,33 +258,14 @@ def test_platform_superadmin_syncs_to_db_and_admin_endpoints(client: TestClient)
         assert admin_users_res.status_code == 200
         assert all(u["email"] != new_sa_email for u in admin_users_res.json()["items"])
 
-        # 5. Admin's Audit Logs (/admin/audit-logs) immediately reflect Super Admin actions
-        admin_logs = client.get("/api/v1/admin/audit-logs?limit=50", headers=admin_headers)
-        assert admin_logs.status_code == 200
-        actions = {entry["action"] for entry in admin_logs.json()["items"]}
-        assert "company_created" in actions
-        assert "company_edited" in actions
-        assert "platform_settings_updated" in actions
-        assert "administrator_added" in actions
-
     finally:
         # Clean test artifacts from shared DB
-        session.query(AuditLog).filter(AuditLog.entity_id == company_id).delete(synchronize_session=False)
         if invited_user_id:
             session.query(AccountSetupToken).filter(AccountSetupToken.user_id == invited_user_id).delete(
                 synchronize_session=False
             )
-            session.query(AuditLog).filter(AuditLog.user_id == invited_user_id).delete(
-                synchronize_session=False
-            )
             session.query(User).filter(User.id == invited_user_id).delete(synchronize_session=False)
         if new_sa_id:
-            session.query(AuditLog).filter(AuditLog.entity_id == new_sa_id).delete(
-                synchronize_session=False
-            )
-            session.query(AuditLog).filter(AuditLog.user_id == new_sa_id).delete(
-                synchronize_session=False
-            )
             session.query(User).filter(User.id == new_sa_id).delete(synchronize_session=False)
         if company_id:
             session.query(Company).filter(Company.id == company_id).delete(synchronize_session=False)

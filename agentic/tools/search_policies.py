@@ -8,6 +8,7 @@ Queries:
 """
 
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Dict, Any, List, Optional
@@ -25,6 +26,7 @@ if _BACKEND_DIR not in sys.path:
 from app.config.settings import get_settings as _get_settings
 
 _hybrid_search_instance = None
+_hybrid_search_lock = threading.Lock()
 _last_bm25_refresh_ts = 0.0
 _BM25_REFRESH_TTL_SECONDS = 30.0
 _SETTINGS = _get_settings()
@@ -32,34 +34,54 @@ MIN_COSINE_SIMILARITY = _SETTINGS.RETRIEVAL_MIN_COSINE_SIMILARITY
 MIN_RERANK_SCORE = _SETTINGS.RETRIEVAL_MIN_RERANK_SCORE
 
 
-def has_indexed_knowledge_pdfs() -> bool:
+def has_indexed_knowledge_pdfs(company_id: Optional[str] = None) -> bool:
     """Return True if at least one active policy chunk or non-expired (<30d) uploaded document chunk exists."""
+    if company_id is None:
+        ctx = get_tool_context()
+        if ctx is not None and ctx.authenticated and not ctx.is_super_admin:
+            if not ctx.company_id:
+                return False
+            company_id = str(ctx.company_id).strip()
+
     db_url = get_db_url()
     if not db_url:
         return False
     try:
         import psycopg2
 
+        target_company = str(company_id).strip() if company_id is not None and str(company_id).strip() else None
+        policy_company_sql = "AND p.company_id::text = %s" if target_company else ""
+        doc_company_sql = "AND s.company_id::text = %s" if target_company else ""
+        params = (target_company, target_company) if target_company else ()
+
         with psycopg2.connect(db_url, connect_timeout=10) as conn:
             with conn.cursor() as cur:
                 cur.execute(
-                    """
+                    f"""
                     SELECT (
                         EXISTS (
                             SELECT 1
                             FROM policy_chunks pc
                             JOIN policies p ON pc.policy_id = p.policy_id
                             WHERE COALESCE(p.status, 'active') = 'active'
+                              AND COALESCE(p.is_active, true) = true
                               AND COALESCE(pc.content, '') <> ''
+                              {policy_company_sql}
                         )
                         OR EXISTS (
                             SELECT 1
                             FROM document_chunks dc
+                            LEFT JOIN document d ON dc.doc_id = d.doc_id
+                            LEFT JOIN sites s ON d.site_id = s.site_id
                             WHERE dc.created_at >= NOW() - INTERVAL '30 days'
+                              AND COALESCE(dc.is_active, true) = true
+                              AND COALESCE(d.is_active, true) = true
                               AND COALESCE(dc.content, '') <> ''
+                              {doc_company_sql}
                         )
                     )
-                    """
+                    """,
+                    params,
                 )
                 row = cur.fetchone()
                 return bool(row and row[0])
@@ -96,13 +118,15 @@ def get_hybrid_search():
     """Lazy-load singleton HybridSearch (Dense + BM25 + RRF + CrossEncoder Reranker)."""
     global _hybrid_search_instance, _last_bm25_refresh_ts
     if _hybrid_search_instance is None:
-        try:
-            from genai.retrieval.hybrid_search import HybridSearch
+        with _hybrid_search_lock:
+            if _hybrid_search_instance is None:
+                try:
+                    from genai.retrieval.hybrid_search import HybridSearch
 
-            _hybrid_search_instance = HybridSearch()
-            _last_bm25_refresh_ts = time.monotonic()
-        except Exception as err:
-            print(f"[PolicySearch] Could not load HybridSearch pipeline: {err}")
+                    _hybrid_search_instance = HybridSearch()
+                    _last_bm25_refresh_ts = time.monotonic()
+                except Exception as err:
+                    print(f"[PolicySearch] Could not load HybridSearch pipeline: {err}")
     return _hybrid_search_instance
 
 
@@ -242,6 +266,7 @@ def search_policies(query: str, clause_id: Optional[str] = None, policy_type: Op
                     allowed_site_ids=scope.get("allowed_site_ids"),
                     require_explicit_site=scope.get("require_explicit_site", False),
                     company_id=scope.get("company_id"),
+                    require_explicit_company=scope.get("require_explicit_company", False),
                 )
                 for r in results or []:
                     rerank_score = r.get("rerank_score")
@@ -263,13 +288,21 @@ def search_policies(query: str, clause_id: Optional[str] = None, policy_type: Op
                     {"query": query[:120], "min_cosine": min_cosine},
                 ) as ret_span:
                     scope = scope_for_context(ctx)
-                    results = cosine_search_fn(query=query, top_k=max(10, s.RETRIEVAL_TOP_K * 2))
+                    try:
+                        results = cosine_search_fn(
+                            query=query,
+                            top_k=max(10, s.RETRIEVAL_TOP_K * 2),
+                            company_id=scope.get("company_id"),
+                        )
+                    except TypeError:
+                        results = cosine_search_fn(query=query, top_k=max(10, s.RETRIEVAL_TOP_K * 2))
                     results = filter_authorized_chunks(
                         results,
                         all_sites=scope.get("all_sites", False),
                         allowed_site_ids=scope.get("allowed_site_ids"),
                         require_explicit_site=scope.get("require_explicit_site", False),
                         company_id=scope.get("company_id"),
+                        require_explicit_company=scope.get("require_explicit_company", False),
                     )
                     results = sorted(
                         results or [],

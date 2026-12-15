@@ -1,15 +1,15 @@
 """SiteSense unified ORM models.
 Organized into 6 core operational groups:
-A. User and site management (User, Site, SiteMembership, RefreshToken)
+A. User and site management (User, Site, RefreshToken)
 B. Inspection and media (Inspection, Media, Job)
 C. Computer Vision (Detection, TrackingResult, ZoneConfig)
 D. Knowledge and compliance (Policy, PolicyChunk, Extraction, Rule, Finding)
-E. Agent and human review (ChatSession, ChatMessage, AgentRun, AgentToolCall, Review, Ticket)
-F. System management (Report, Notification, AuditLog)
+E. Agent and human review (ChatSession, ChatMessage, Review, Ticket)
+F. System management (Report, Notification, RequestTraceRecord)
 """
 
 from app.models.base import Base, TimestampMixin, UUIDMixin
-from app.models.account_setup import AccountSetupToken
+# from app.models.account_setup import AccountSetupToken  # Disabled while direct SMTP credentials flow is active
 from app.models.password_reset import PasswordResetToken
 from app.models.platform import PlatformCompanyRequest, PlatformSetting
 from app.models.subscriptions import Subscription
@@ -19,7 +19,6 @@ from app.models.users_sites import (
     Company,
     RefreshToken,
     Site,
-    SiteMembership,
     User,
 )
 
@@ -49,8 +48,7 @@ from app.models.knowledge_compliance import (
 
 # Group E: Agent and human review
 from app.models.agent_review import (
-    AgentRun,
-    AgentToolCall,
+    ChatAnalysis,
     ChatMessage,
     ChatSession,
     Review,
@@ -59,7 +57,6 @@ from app.models.agent_review import (
 
 # Group F: System management
 from app.models.system import (
-    AuditLog,
     Notification,
     Report,
     RequestTraceRecord,
@@ -79,9 +76,8 @@ __all__ = [
     "Company",
     "User",
     "Site",
-    "SiteMembership",
     "RefreshToken",
-    "AccountSetupToken",
+    # "AccountSetupToken",
     "PasswordResetToken",
     # Group B
     "Inspection",
@@ -99,16 +95,14 @@ __all__ = [
     "Rule",
     "Finding",
     # Group E
+    "ChatAnalysis",
     "ChatSession",
     "ChatMessage",
-    "AgentRun",
-    "AgentToolCall",
     "Review",
     "Ticket",
     # Group F
     "Report",
     "Notification",
-    "AuditLog",
     "RequestTraceRecord",
     "PlatformSetting",
     "PlatformCompanyRequest",

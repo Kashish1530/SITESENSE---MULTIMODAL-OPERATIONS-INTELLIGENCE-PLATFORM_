@@ -182,6 +182,15 @@ def export_report_to_pdf(report_data: Dict[str, Any], output_path: Path) -> str:
     y += 16
     page.insert_text(fitz.Point(50, y), f"Inspector: {report_data.get('inspector', 'N/A')}", fontsize=9.5, fontname="helv", color=c_dark)
     page.insert_text(fitz.Point(320, y), f"Date: {report_data.get('inspection_date', 'N/A')}", fontsize=9.5, fontname="helv", color=c_dark)
+    if report_data.get("period_label"):
+        y += 15
+        page.insert_text(
+            fitz.Point(50, y),
+            f"Reporting Window: {report_data.get('period_label')} ({report_data.get('date_range_label', '')})",
+            fontsize=9.0,
+            fontname="helv",
+            color=c_primary,
+        )
     y += 22
 
     # 1. Summary
@@ -325,6 +334,62 @@ def export_report_to_pdf(report_data: Dict[str, Any], output_path: Path) -> str:
             page.insert_image(img_rect, stream=item["resolved_bytes"], keep_proportion=True)
             y = box_top + card_height + 14
 
+    # 7. Detections Summary & Media Inventory (included whenever detection/media metrics are supplied)
+    det_section = report_data.get("detections_overview")
+    media_overview = report_data.get("media_overview")
+    if det_section or media_overview:
+        _section_header("6. DETECTIONS SUMMARY & MEDIA INVENTORY")
+        if det_section:
+            total_dets = int(det_section.get("total_detections", 0))
+            class_counts = det_section.get("class_counts") or {}
+            cls_txt = ", ".join(f"{k.replace('_', ' ')}: {v}" for k, v in class_counts.items()) or "None"
+            zones_txt = ", ".join(det_section.get("zones") or []) or "N/A"
+            _draw_wrapped(
+                55,
+                f"Total CV Detections: {total_dets} | Classes: {cls_txt} | Zones: {zones_txt}",
+                fontsize=8.5,
+                color=c_dark,
+                width_chars=92,
+                step=12,
+            )
+            for ds in (det_section.get("media_summaries") or [])[:12]:
+                _draw_wrapped(62, f"- {ds}", fontsize=8, color=c_gray, width_chars=88, step=11)
+        if media_overview:
+            total_media = int(media_overview.get("total_media", 0))
+            by_type = media_overview.get("by_type") or {}
+            by_src = media_overview.get("by_source") or {}
+            type_txt = ", ".join(f"{k}: {v}" for k, v in by_type.items()) or "None"
+            src_txt = ", ".join(f"{k}: {v}" for k, v in by_src.items()) or "None"
+            _draw_wrapped(
+                55,
+                f"Total Media Files: {total_media} | By Type: {type_txt} | By Source: {src_txt}",
+                fontsize=8.5,
+                color=c_dark,
+                width_chars=92,
+                step=12,
+            )
+
+    # 8. Remediation Tickets
+    tickets_list = report_data.get("tickets") or []
+    if tickets_list or report_data.get("period_label"):
+        _section_header("7. REMEDIATION TICKETS")
+        if not tickets_list:
+            _draw_wrapped(55, "No remediation tickets recorded for this reporting scope.", fontsize=8.5, color=c_gray)
+        else:
+            for tck in tickets_list[:25]:
+                t_status = str(tck.get("status") or "proposed").upper()
+                t_prio = str(tck.get("priority") or "medium").upper()
+                t_title = str(tck.get("title") or "Ticket")
+                f_ref = str(tck.get("finding_id") or "")[:8]
+                _draw_wrapped(
+                    55,
+                    f"- [{t_status} | {t_prio}] {t_title}" + (f" (Finding: {f_ref})" if f_ref else ""),
+                    fontsize=8.5,
+                    color=c_dark,
+                    width_chars=90,
+                    step=12,
+                )
+
     # Consistent professional page footer on every page
     total_pages = len(doc)
     for page_idx, pg in enumerate(doc, 1):
@@ -391,36 +456,59 @@ def generate_report(inspection_id: str, export_pdf: bool = True) -> Dict[str, An
             raw_ref = str(inspection_id or "").strip()
             base_select = """
                 SELECT i.inspection_id AS id, i.site_id AS site_id, i.created_at, i.status,
-                       s.name AS site_name,
+                       s.name AS site_name, s.company_id::text AS site_company_id,
                        TRIM(BOTH ', ' FROM CONCAT_WS(', ', s.city, s.state, s.country)) AS location,
                        COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''), u.email) AS inspector
                 FROM inspections i
                 JOIN sites s ON i.site_id = s.site_id
                 LEFT JOIN users u ON i.user_id = u.user_id
             """
+            company_clause = ""
+            company_params: List[Any] = []
+            if ctx.company_id and ctx.role != "super_admin":
+                company_clause = "s.company_id::text = %s"
+                company_params = [str(ctx.company_id)]
+
             if raw_ref.lower() in ("latest", "recent", "last"):
+                where_parts: List[str] = list([company_clause] if company_clause else [])
+                q_params: List[Any] = list(company_params)
                 if not ctx.all_sites and ctx.site_ids:
-                    cur.execute(
-                        f"{base_select} WHERE i.site_id::text = ANY(%s) ORDER BY i.created_at DESC LIMIT 1;",
-                        (list(ctx.site_ids),),
-                    )
-                else:
-                    cur.execute(f"{base_select} ORDER BY i.created_at DESC LIMIT 1;")
+                    where_parts.append("i.site_id::text = ANY(%s)")
+                    q_params.append(list(ctx.site_ids))
+                where_sql = f" WHERE {' AND '.join(where_parts)}" if where_parts else ""
+                cur.execute(f"{base_select}{where_sql} ORDER BY i.created_at DESC LIMIT 1;", tuple(q_params))
                 insp = cur.fetchone()
             else:
                 cur.execute(f"{base_select} WHERE i.inspection_id::text = %s;", (raw_ref,))
                 insp = cur.fetchone()
                 if not insp and len(raw_ref) >= 4:
+                    prefix_where = "(i.inspection_id::text ILIKE %s OR s.name ILIKE %s)"
+                    prefix_params: List[Any] = [f"{raw_ref}%", f"%{raw_ref}%"]
+                    if company_clause:
+                        prefix_where = f"{company_clause} AND {prefix_where}"
+                        prefix_params = [*company_params, *prefix_params]
                     cur.execute(
-                        f"{base_select} WHERE i.inspection_id::text ILIKE %s OR s.name ILIKE %s ORDER BY i.created_at DESC LIMIT 1;",
-                        (f"{raw_ref}%", f"%{raw_ref}%"),
+                        f"{base_select} WHERE {prefix_where} ORDER BY i.created_at DESC LIMIT 1;",
+                        tuple(prefix_params),
                     )
                     insp = cur.fetchone()
 
             if not insp:
                 return {"success": False, "error": f"Inspection '{inspection_id}' not found."}
 
-            if not ctx.can_access_site(insp.get("site_id")):
+            insp_company_id = insp.get("site_company_id")
+            if (
+                ctx.company_id
+                and ctx.role != "super_admin"
+                and (not insp_company_id or str(insp_company_id).strip() != str(ctx.company_id).strip())
+            ):
+                return {
+                    "success": False,
+                    "authorization_denied": True,
+                    "error": "Access denied: inspection belongs to a company outside your authorized scope.",
+                }
+
+            if not ctx.can_access_site(insp.get("site_id"), site_company_id=insp_company_id):
                 return {
                     "success": False,
                     "authorization_denied": True,
@@ -629,6 +717,21 @@ def generate_report(inspection_id: str, export_pdf: bool = True) -> Dict[str, An
 )
 def summarize_cross_site(limit_inspections: int = 20) -> Dict[str, Any]:
     """Return strictly database-grounded cross-site operations summary across recent inspections."""
+    ctx = get_tool_context()
+    denial = authorization_error("summarize_cross_site", ctx)
+    if denial:
+        return denial
+
     from genai.summarisation.cross_site_summary import generate_cross_site_summary
 
-    return generate_cross_site_summary(limit_inspections=int(limit_inspections))
+    company_id = str(ctx.company_id) if (ctx and ctx.company_id and ctx.role != "super_admin") else None
+    site_ids = sorted(ctx.site_ids) if (ctx and not ctx.all_sites) else None
+    if site_ids is not None and not site_ids:
+        return {"success": False, "error": "No accessible sites found for your account."}
+    if company_id is None and site_ids is None:
+        return generate_cross_site_summary(limit_inspections=int(limit_inspections))
+    return generate_cross_site_summary(
+        limit_inspections=int(limit_inspections),
+        site_ids=site_ids,
+        company_id=company_id,
+    )

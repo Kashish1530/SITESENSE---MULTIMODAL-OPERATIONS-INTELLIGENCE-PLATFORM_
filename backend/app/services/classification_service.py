@@ -77,7 +77,9 @@ class ClassificationService:
             import torch.nn as nn
             from torchvision import models, transforms
 
-            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+            from app.core.torch_device import resolve_torch_device
+
+            device = torch.device(resolve_torch_device())
             ckpt = torch.load(ckpt_path, map_location=device, weights_only=True)
             classes: List[str] = list(ckpt.get("classes") or ["no_obstacles", "obstacles"])
             image_size: int = int(ckpt.get("image_size", 224))

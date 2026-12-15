@@ -25,7 +25,7 @@ class DetectionRunRequest(BaseModel):
 class DetectionRunResponse(BaseModel):
     media_id: uuid.UUID
     inspection_id: uuid.UUID
-    model_version: str = "yolo11s_sitesense_best3"
+    model_version: str = "yolo_sitesense_best2"
     total_detections: int
     detections: List[DetectionItem]
     class_counts: Dict[str, int]

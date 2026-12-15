@@ -29,11 +29,12 @@ class Detection(Base):
     __tablename__ = "detections"
 
     id: Mapped[uuid.UUID] = mapped_column(
+        "detection_id",
         Uuid(as_uuid=True),
         primary_key=True,
         default=uuid.uuid4,
         nullable=False,
-        doc="Unique UUID primary key",
+        doc="Unique UUID primary key (detection_id)",
     )
     class_name: Mapped[str] = mapped_column(
         String(100),
@@ -48,10 +49,10 @@ class Detection(Base):
         String(100), nullable=True, doc="Name of the spatial zone this detection falls within"
     )
     frame_no: Mapped[Optional[int]] = mapped_column(
-        Integer, nullable=True, doc="Frame index if detected from video media"
+        Integer, nullable=True, default=0, doc="Frame index if detected from video media (0 for single images)"
     )
     track_id: Mapped[Optional[int]] = mapped_column(
-        Integer, nullable=True, doc="Track ID if tracking is active"
+        Integer, nullable=True, default=0, doc="Track ID if tracking is active (0 for single images)"
     )
     model_version: Mapped[Optional[str]] = mapped_column(
         String(50), nullable=True, doc="Model version string"

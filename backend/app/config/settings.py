@@ -98,7 +98,7 @@ class Settings(BaseSettings):
         default="./media_storage", description="Local filesystem path for media storage"
     )
     MAX_UPLOAD_SIZE_MB: int = Field(
-        default=100, description="Maximum single file upload size in MB"
+        default=500, description="Maximum single file upload size in MB"
     )
     PREPROCESS_IMAGE_MAX_DIMENSION: int = Field(
         default=2048, description="Maximum image long-edge dimension after central normalization"
@@ -180,9 +180,9 @@ class Settings(BaseSettings):
     GROQ_API_KEY: Optional[str] = Field(default=None, repr=False, description="Groq LLM API key")
 
     # Computer Vision & Video Tracking Models / Thresholds
-    YOLO_MODEL_PATH: str = Field(default="./app/weights/best_3.pt", description="Primary YOLO weights file")
+    YOLO_MODEL_PATH: str = Field(default="./app/weights/best_2.pt", description="Primary YOLO weights file")
     YOLO_SECONDARY_MODEL_PATH: str = Field(
-        default="./models/best_2.pt", description="Secondary/fallback YOLO weights file"
+        default="./app/weights/best_3.pt", description="Secondary/fallback YOLO weights file"
     )
     YOLO_CONFIDENCE_THRESHOLD: float = Field(
         default=0.25, ge=0.05, le=0.95, description="Default YOLO detection confidence threshold"
@@ -204,6 +204,21 @@ class Settings(BaseSettings):
     )
     VIDEO_TRACKER_MAX_MISSED: int = Field(
         default=15, ge=1, description="Maximum consecutive missed frames before dropping a video track"
+    )
+    VIDEO_PROCESSING_TIMEOUT_SECONDS: float = Field(
+        default=1200.0, ge=1.0, description="Maximum wall-clock seconds allowed for processing a single video"
+    )
+    VIDEO_MAX_CONSECUTIVE_DECODE_ERRORS: int = Field(
+        default=10, ge=1, description="Maximum consecutive frame decode failures before treating stream as ended/corrupt"
+    )
+    VIDEO_MAX_DECODE_ERROR_RATIO: float = Field(
+        default=0.25, ge=0.0, le=1.0, description="Maximum fraction of dropped/corrupt frames allowed before failing video processing"
+    )
+    VIDEO_MEMORY_CLEANUP_INTERVAL_FRAMES: int = Field(
+        default=50, ge=1, description="Interval in decoded frames between periodic GC/session flush/CUDA cache cleanup"
+    )
+    VIDEO_PROGRESS_INTERVAL_FRAMES: int = Field(
+        default=25, ge=1, description="Interval in decoded frames between progress callback updates"
     )
 
     # OCR Engine & Site Intelligence Thresholds

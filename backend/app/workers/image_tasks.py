@@ -243,7 +243,12 @@ def process_image_batch_task(self, job_id: str, media_ids: List[str], user_id: s
             except Exception as exc:
                 logger.error(f"Batch item {mid_str} failed: {exc}", exc_info=True)
                 db.rollback()
-                errors.append({"media_id": mid_str, "error": str(exc)})
+                errors.append({
+                    "media_id": mid_str,
+                    "error": str(exc),
+                    "reason": getattr(exc, "reason", str(exc)),
+                    "stage": getattr(exc, "stage", None),
+                })
 
             job = db.query(Job).filter(Job.id == job_uuid).first()
             if job:
@@ -296,11 +301,12 @@ def process_image_batch_task(self, job_id: str, media_ids: List[str], user_id: s
     except Exception as exc:
         logger.error(f"Celery batch task failed for job {job_id}: {exc}", exc_info=True)
         try:
+            db.rollback()
             job = db.query(Job).filter(Job.id == uuid.UUID(job_id)).first()
             if job:
                 job.status = "failed"
-                job.current_stage = "failed"
-                job.error_message = str(exc)
+                job.current_stage = getattr(exc, "stage", None) or "failed"
+                job.error_message = getattr(exc, "reason", None) or str(exc)
                 job.completed_at = ist_now()
                 db.commit()
         except Exception:

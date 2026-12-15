@@ -1,3 +1,10 @@
+import os
+
+# Bound OpenMP/MKL/BLAS thread arenas so CPU inference (PyTorch + PaddleOCR) stays memory-safe on 8GB hosts
+os.environ.setdefault("OMP_NUM_THREADS", "2")
+os.environ.setdefault("MKL_NUM_THREADS", "2")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
+
 import uvicorn
 from app.config.settings import get_settings
 

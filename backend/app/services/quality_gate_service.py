@@ -176,11 +176,11 @@ class QualityGateService:
         inspection_id: Optional[uuid.UUID] = None,
     ) -> Dict[str, Tuple[str, str]]:
         """Preload existing {sha256: (media_id, filename)} once per upload/batch to avoid N queries."""
-        query = db.query(Media.id, Media.filename, Media.metadata_json)
-        if site_id is not None:
-            query = query.filter(Media.site_id == site_id)
-        elif inspection_id is not None:
+        query = db.query(Media.id, Media.filename, Media.metadata_json).filter(Media.is_active.is_(True))
+        if inspection_id is not None:
             query = query.filter(Media.inspection_id == inspection_id)
+        elif site_id is not None:
+            query = query.filter(Media.site_id == site_id)
         else:
             return {}
 
@@ -189,8 +189,14 @@ class QualityGateService:
             if isinstance(meta, dict):
                 digest = meta.get("sha256")
                 q_flag = meta.get("quality_flag") or "passed"
-                # Prefer indexing non-corrupt originals as duplicate reference targets
-                if digest and q_flag != "corrupt" and digest not in hash_map:
+                vp_status = (meta.get("video_processing") or {}).get("status")
+                # Only index healthy, non-failed originals as duplicate reference targets
+                if (
+                    digest
+                    and q_flag not in ("corrupt", "duplicate")
+                    and vp_status != "failed"
+                    and digest not in hash_map
+                ):
                     hash_map[str(digest)] = (str(existing_id), str(existing_name or existing_id))
         return hash_map
 

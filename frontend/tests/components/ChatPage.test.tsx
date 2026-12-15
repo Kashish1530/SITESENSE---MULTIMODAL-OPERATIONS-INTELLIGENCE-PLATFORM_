@@ -575,14 +575,7 @@ describe('ChatPage Chat History sidebar', () => {
             return new Response(JSON.stringify({}), { status: 404 })
         })
 
-        // Header search hands its query over via this key (see Header.tsx).
-        sessionStorage.setItem('sitesense_chat_prefill', 'walkway clearance?')
-
         render(<ChatPage currentUser={admin} />)
-
-        // Prefilled from header search on mount.
-        expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('walkway clearance?')
-        expect(sessionStorage.getItem('sitesense_chat_prefill')).toBeNull()
 
         const addMediaButton = await screen.findByRole('button', {
             name: 'Add Media / File (Photo, Video, PDF, Excel)',

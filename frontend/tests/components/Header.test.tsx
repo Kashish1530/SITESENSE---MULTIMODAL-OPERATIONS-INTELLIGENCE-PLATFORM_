@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import Header from '../../src/components/layout/Header'
 import { DEMO_USERS } from '../../src/data/users'
+import * as apiClient from '../../src/api/client'
 
 afterEach(() => {
     cleanup()
@@ -160,7 +161,7 @@ describe('Header', () => {
         ).toBeInTheDocument()
     })
 
-    it('submitting header search navigates to Intelligence Chat with the query prefilled', () => {
+    it('submitting header search with no selected result does not transfer to Intelligence Chat', () => {
         const onNavigate = vi.fn()
         renderHeader({ onNavigate })
 
@@ -168,8 +169,98 @@ describe('Header', () => {
         fireEvent.change(input, { target: { value: 'walkway clearance rule' } })
         fireEvent.submit(input.closest('form')!)
 
-        expect(onNavigate).toHaveBeenCalledWith('Intelligence Chat')
-        expect(sessionStorage.getItem('sitesense_chat_prefill')).toBe('walkway clearance rule')
+        expect(onNavigate).not.toHaveBeenCalledWith('Intelligence Chat')
+        expect(sessionStorage.getItem('sitesense_chat_prefill')).toBeNull()
+    })
+
+    function mockSearchApis() {
+        vi.spyOn(apiClient, 'getUsersDirectoryApi').mockResolvedValue([
+            {
+                id: 'u-priya',
+                name: 'Priya Supervisor',
+                email: 'priya@apex.test',
+                role: 'supervisor',
+                company_name: 'Apex Logistics',
+                site_names: ['North Warehouse'],
+            },
+            {
+                id: 'u-raj',
+                name: 'Raj Kumar',
+                email: 'raj@apex.test',
+                role: 'employee',
+                company_name: 'Apex Logistics',
+            },
+        ] as never)
+        vi.spyOn(apiClient, 'getSitesApi').mockResolvedValue([
+            {
+                id: 'site-1',
+                name: 'North Warehouse',
+                type: 'warehouse',
+                region: 'Pune',
+                location: 'Pune',
+                active: true,
+            },
+        ] as never)
+        vi.spyOn(apiClient, 'getInspectionsApi').mockResolvedValue([
+            {
+                id: 'insp-001',
+                site_id: 'site-1',
+                site_name: 'North Warehouse',
+                status: 'completed',
+                created_at: '2026-12-01T10:00:00Z',
+            },
+        ] as never)
+        vi.spyOn(apiClient, 'getPoliciesApi').mockResolvedValue([
+            { id: 'pol-1', title: 'Walkway Clearance Policy', source_file: 'walkway.pdf' },
+        ] as never)
+    }
+
+    it('finds a person working in the organization and navigates to Team', async () => {
+        mockSearchApis()
+        const onNavigate = vi.fn()
+        renderHeader({ onNavigate })
+
+        fireEvent.change(screen.getByRole('searchbox', { name: 'Search' }), {
+            target: { value: 'priya' },
+        })
+
+        expect(
+            await screen.findByText('Priya Supervisor', {}, { timeout: 3000 }),
+        ).toBeInTheDocument()
+        expect(screen.getByText(/supervisor · priya@apex\.test/)).toBeInTheDocument()
+
+        fireEvent.click(screen.getByText('Priya Supervisor'))
+        expect(onNavigate).toHaveBeenCalledWith('Team')
+    })
+
+    it('finds sites, inspections and policies in header search', async () => {
+        mockSearchApis()
+        const onNavigate = vi.fn()
+        renderHeader({ onNavigate })
+
+        fireEvent.change(screen.getByRole('searchbox', { name: 'Search' }), {
+            target: { value: 'warehouse' },
+        })
+
+        expect(await screen.findByText('North Warehouse', {}, { timeout: 3000 })).toBeInTheDocument()
+        expect(screen.getByText('Inspection at North Warehouse')).toBeInTheDocument()
+
+        fireEvent.click(screen.getByText('Inspection at North Warehouse'))
+        expect(onNavigate).toHaveBeenCalledWith('Inspections')
+    })
+
+    it('shows a no-matches state when search finds nothing', async () => {
+        mockSearchApis()
+        vi.spyOn(apiClient, 'getPoliciesApi').mockResolvedValue([] as never)
+        renderHeader()
+
+        fireEvent.change(screen.getByRole('searchbox', { name: 'Search' }), {
+            target: { value: 'zzzznope' },
+        })
+
+        expect(
+            await screen.findByText(/No matches for “zzzznope”/, {}, { timeout: 3000 }),
+        ).toBeInTheDocument()
     })
 
     it('opens notifications panel showing notification title and message', async () => {

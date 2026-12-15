@@ -1117,24 +1117,6 @@ function ChatPage({
         }
     }, [currentUser?.id])
 
-    // Header search hands its query over via sessionStorage + this event:
-    // prefill the composer (on mount, in case chat was not mounted yet, and
-    // whenever the event fires while chat is already mounted).
-    useEffect(() => {
-        const applyPrefill = () => {
-            try {
-                const query = sessionStorage.getItem('sitesense_chat_prefill')
-                if (query) {
-                    sessionStorage.removeItem('sitesense_chat_prefill')
-                    setInput(query)
-                }
-            } catch {}
-        }
-        applyPrefill()
-        window.addEventListener('sitesense-chat-prefill', applyPrefill)
-        return () => window.removeEventListener('sitesense-chat-prefill', applyPrefill)
-    }, [])
-
     function mapBackendMessage(dto: ChatMessageDto): ChatMessage {
         const mappedCitations = mapRawCitations(dto.citations || [])
         const isAssistant = dto.role === 'assistant'

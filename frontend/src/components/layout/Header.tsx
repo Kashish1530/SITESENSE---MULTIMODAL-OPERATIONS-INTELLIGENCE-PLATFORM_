@@ -3,22 +3,40 @@ import {
     Bell,
     Bot,
     Building2,
+    ClipboardList,
     Crown,
+    FileText,
+    MapPin,
     Menu,
     Search,
     LogOut,
     Eye,
     HardHat,
     CheckCheck,
+    Users,
 } from 'lucide-react'
 import type { DemoUser } from '../../data/users'
 import {
+    getInspectionsApi,
     getNotificationsApi,
+    getPoliciesApi,
+    getSitesApi,
     getStoredAccessToken,
+    getUsersDirectoryApi,
     markAllNotificationsReadApi,
     markNotificationReadApi,
+    type BackendInspectionItem,
     type BackendNotification,
+    type BackendUserRecord,
 } from '../../api/client'
+
+type HeaderSearchResult = {
+    kind: 'People' | 'Sites' | 'Inspections' | 'Policies'
+    id: string
+    title: string
+    subtitle: string
+    page: string
+}
 import { formatStandardDateTime } from '../../data/platformSettings'
 
 type HeaderProps = {
@@ -66,18 +84,182 @@ export default function Header({
 }: HeaderProps) {
     const [profileOpen, setProfileOpen] = useState(false)
     const [searchQuery, setSearchQuery] = useState('')
+    const [searchResults, setSearchResults] = useState<HeaderSearchResult[]>([])
+    const [searchOpen, setSearchOpen] = useState(false)
+    const [searchLoading, setSearchLoading] = useState(false)
+    const [activeResultIndex, setActiveResultIndex] = useState(0)
+    const searchBoxRef = useRef<HTMLFormElement | null>(null)
+    const searchCacheRef = useRef<{
+        users?: BackendUserRecord[]
+        sites?: Awaited<ReturnType<typeof getSitesApi>>
+        inspections?: BackendInspectionItem[]
+    }>({})
+
+    const chooseSearchResult = (result: HeaderSearchResult) => {
+        setSearchOpen(false)
+        setSearchQuery('')
+        onNavigate?.(result.page)
+    }
 
     const submitSearch = (event: FormEvent) => {
         event.preventDefault()
-        const query = searchQuery.trim()
-        if (!query) return
-        try {
-            sessionStorage.setItem('sitesense_chat_prefill', query)
-        } catch {}
-        window.dispatchEvent(new Event('sitesense-chat-prefill'))
-        onNavigate?.('Intelligence Chat')
-        setSearchQuery('')
+        // Enter only opens the highlighted result. It never transfers to
+        // Intelligence Chat: with no match selected, stay put and let the
+        // dropdown show its loading/no-matches state.
+        const selected = searchResults[activeResultIndex]
+        if (selected && searchOpen) {
+            chooseSearchResult(selected)
+        }
     }
+
+    // Live global search: organization people (user directory), sites,
+    // inspections, and policies (server-side query). Lists are fetched once
+    // and cached; per-source failures degrade to no results for that group.
+    useEffect(() => {
+        const query = searchQuery.trim().toLowerCase()
+        if (query.length < 2) {
+            setSearchResults([])
+            setSearchOpen(false)
+            setSearchLoading(false)
+            return
+        }
+        let cancelled = false
+        setSearchLoading(true)
+        setSearchOpen(true)
+        const timer = window.setTimeout(async () => {
+            const loadUsers = async () => {
+                if (!searchCacheRef.current.users) {
+                    searchCacheRef.current.users = await getUsersDirectoryApi()
+                }
+                return searchCacheRef.current.users
+            }
+            const loadSites = async () => {
+                if (!searchCacheRef.current.sites) {
+                    searchCacheRef.current.sites = await getSitesApi()
+                }
+                return searchCacheRef.current.sites
+            }
+            const loadInspections = async () => {
+                if (!searchCacheRef.current.inspections) {
+                    searchCacheRef.current.inspections = await getInspectionsApi()
+                }
+                return searchCacheRef.current.inspections
+            }
+            const [usersRes, sitesRes, inspectionsRes, policiesRes] = await Promise.allSettled([
+                loadUsers(),
+                loadSites(),
+                loadInspections(),
+                getPoliciesApi(searchQuery.trim()),
+            ])
+            if (cancelled) return
+
+            const matches = (value: unknown) => String(value ?? '').toLowerCase().includes(query)
+            const results: HeaderSearchResult[] = []
+
+            if (usersRes.status === 'fulfilled') {
+                for (const user of usersRes.value) {
+                    const haystack = [
+                        user.name,
+                        user.email,
+                        user.role,
+                        user.company_name,
+                        user.supervision,
+                        user.city,
+                        user.state,
+                        user.country,
+                        ...(user.site_names ?? []),
+                        ...(user.sites ?? []).map(s => s.name),
+                    ]
+                    if (haystack.some(matches)) {
+                        results.push({
+                            kind: 'People',
+                            id: user.id,
+                            title: user.name,
+                            subtitle: [user.role, user.email, (user.site_names ?? []).join(', ') || user.company_name]
+                                .filter(Boolean)
+                                .join(' · '),
+                            page: 'Team',
+                        })
+                    }
+                    if (results.filter(r => r.kind === 'People').length >= 5) break
+                }
+            }
+
+            if (sitesRes.status === 'fulfilled') {
+                let count = 0
+                for (const site of sitesRes.value) {
+                    if (matches(site.name) || matches(site.type) || matches(site.region) || matches(site.companyName)) {
+                        results.push({
+                            kind: 'Sites',
+                            id: site.id,
+                            title: site.name,
+                            subtitle: [site.type, site.region].filter(Boolean).join(' · '),
+                            page: 'Sites & Zones',
+                        })
+                        count += 1
+                        if (count >= 5) break
+                    }
+                }
+            }
+
+            if (inspectionsRes.status === 'fulfilled') {
+                let count = 0
+                for (const inspection of inspectionsRes.value) {
+                    const title = inspection.site_name
+                        ? `Inspection at ${inspection.site_name}`
+                        : `Inspection ${inspection.id.slice(0, 8)}`
+                    if (matches(title) || matches(inspection.id) || matches(inspection.status)) {
+                        results.push({
+                            kind: 'Inspections',
+                            id: inspection.id,
+                            title,
+                            subtitle: [inspection.status, inspection.created_at?.slice(0, 10)]
+                                .filter(Boolean)
+                                .join(' · '),
+                            page: 'Inspections',
+                        })
+                        count += 1
+                        if (count >= 5) break
+                    }
+                }
+            }
+
+            if (policiesRes.status === 'fulfilled') {
+                for (const policy of policiesRes.value.slice(0, 5)) {
+                    const title = policy.title || policy.name || policy.source_file || 'Policy document'
+                    results.push({
+                        kind: 'Policies',
+                        id: String(policy.id ?? title),
+                        title: String(title),
+                        subtitle: [policy.source_file, policy.status, policy.version]
+                            .filter(Boolean)
+                            .join(' · '),
+                        page: 'Policies & Knowledge',
+                    })
+                }
+            }
+
+            if (!cancelled) {
+                setSearchResults(results)
+                setActiveResultIndex(0)
+                setSearchLoading(false)
+            }
+        }, 250)
+        return () => {
+            cancelled = true
+            window.clearTimeout(timer)
+        }
+    }, [searchQuery])
+
+    useEffect(() => {
+        const onPointerDown = (event: MouseEvent) => {
+            if (searchBoxRef.current && !searchBoxRef.current.contains(event.target as Node)) {
+                setSearchOpen(false)
+            }
+        }
+        document.addEventListener('mousedown', onPointerDown)
+        return () => document.removeEventListener('mousedown', onPointerDown)
+    }, [])
 
     // Notifications state
     const [notificationsOpen, setNotificationsOpen] = useState(false)
@@ -286,7 +468,12 @@ export default function Header({
             </div>
 
             <div className="flex items-center gap-2 sm:gap-3">
-                <form onSubmit={submitSearch} role="search" className="relative hidden md:block">
+                <form
+                    ref={searchBoxRef}
+                    onSubmit={submitSearch}
+                    role="search"
+                    className="relative w-28 min-[480px]:w-44 lg:w-56"
+                >
                     <Search
                         size={14}
                         className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400"
@@ -295,11 +482,93 @@ export default function Header({
                         type="search"
                         value={searchQuery}
                         onChange={e => setSearchQuery(e.target.value)}
-                        placeholder="Search…"
+                        onFocus={() => {
+                            if (searchQuery.trim().length >= 2) setSearchOpen(true)
+                        }}
+                        onKeyDown={e => {
+                            if (e.key === 'ArrowDown' && searchResults.length > 0) {
+                                e.preventDefault()
+                                setSearchOpen(true)
+                                setActiveResultIndex(i => (i + 1) % searchResults.length)
+                            } else if (e.key === 'ArrowUp' && searchResults.length > 0) {
+                                e.preventDefault()
+                                setActiveResultIndex(
+                                    i => (i - 1 + searchResults.length) % searchResults.length,
+                                )
+                            } else if (e.key === 'Escape') {
+                                setSearchOpen(false)
+                            }
+                        }}
+                        placeholder="Search people, sites…"
                         aria-label="Search"
-                        title="Search via Intelligence Chat"
-                        className="w-[170px] rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-2 text-xs font-medium text-slate-600 placeholder:text-slate-400 outline-none transition focus:border-indigo-400"
+                        title="Search people, sites, inspections and policies"
+                        className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-2 text-xs font-medium text-slate-600 placeholder:text-slate-400 outline-none transition focus:border-indigo-400"
                     />
+                    {searchOpen && searchQuery.trim().length >= 2 && (
+                        <div
+                            role="listbox"
+                            aria-label="Search results"
+                            className="absolute right-0 top-full z-50 mt-2 max-h-96 w-80 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xl"
+                        >
+                            {searchLoading ? (
+                                <p className="px-3 py-3 text-xs text-slate-500">Searching…</p>
+                            ) : searchResults.length === 0 ? (
+                                <p className="px-3 py-3 text-xs text-slate-500">
+                                    No matches for “{searchQuery.trim()}”.
+                                </p>
+                            ) : (
+                                (['People', 'Sites', 'Inspections', 'Policies'] as const).map(kind => {
+                                    const group = searchResults.filter(r => r.kind === kind)
+                                    if (group.length === 0) return null
+                                    const Icon =
+                                        kind === 'People'
+                                            ? Users
+                                            : kind === 'Sites'
+                                              ? MapPin
+                                              : kind === 'Inspections'
+                                                ? ClipboardList
+                                                : FileText
+                                    return (
+                                        <div key={kind} className="py-1.5">
+                                            <p className="px-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                                {kind}
+                                            </p>
+                                            {group.map(result => {
+                                                const globalIndex = searchResults.indexOf(result)
+                                                return (
+                                                    <button
+                                                        key={`${kind}-${result.id}`}
+                                                        type="button"
+                                                        role="option"
+                                                        aria-selected={globalIndex === activeResultIndex}
+                                                        onMouseEnter={() => setActiveResultIndex(globalIndex)}
+                                                        onClick={() => chooseSearchResult(result)}
+                                                        className={`flex w-full items-center gap-2.5 px-3 py-2 text-left transition ${
+                                                            globalIndex === activeResultIndex
+                                                                ? 'bg-indigo-50'
+                                                                : 'hover:bg-slate-50'
+                                                        }`}
+                                                    >
+                                                        <Icon size={15} className="shrink-0 text-indigo-600" />
+                                                        <span className="min-w-0">
+                                                            <span className="block truncate text-xs font-semibold text-slate-800">
+                                                                {result.title}
+                                                            </span>
+                                                            {result.subtitle && (
+                                                                <span className="block truncate text-[11px] text-slate-500">
+                                                                    {result.subtitle}
+                                                                </span>
+                                                            )}
+                                                        </span>
+                                                    </button>
+                                                )
+                                            })}
+                                        </div>
+                                    )
+                                })
+                            )}
+                        </div>
+                    )}
                 </form>
                 {onNavigate && activePage !== 'Intelligence Chat' && (
                     <button

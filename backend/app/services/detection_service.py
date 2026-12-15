@@ -1120,7 +1120,14 @@ class DetectionService:
         from app.services.job_service import JobService
 
         InspectionService.recompute_pass_rate(db, inspection, default_clean_rate=100.0)
-        inspection.status = "completed"
+        is_assigned_task_in_progress = (
+            getattr(inspection, "assigned_to_user_id", None) is not None
+            and (inspection.status or "").strip().lower() in ("pending", "scheduled", "in_progress")
+        )
+        if is_assigned_task_in_progress:
+            inspection.status = "in_progress"
+        else:
+            inspection.status = "completed"
         JobService.complete_job(
             db,
             cv_job,
@@ -1140,9 +1147,12 @@ class DetectionService:
         try:
             from app.services.notification_service import NotificationService
 
-            NotificationService.notify_inspection_completed(
-                db, inspection, actor=current_user
-            )
+            if is_assigned_task_in_progress:
+                NotificationService.notify_if_pending_review(db, inspection)
+            else:
+                NotificationService.notify_inspection_completed(
+                    db, inspection, actor=current_user
+                )
         except Exception:
             pass
 

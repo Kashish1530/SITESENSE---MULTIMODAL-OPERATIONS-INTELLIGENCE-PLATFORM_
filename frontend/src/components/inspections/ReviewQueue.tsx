@@ -136,6 +136,16 @@ function ReviewQueue({
 }: Props) {
     const [activeTab, setActiveTab] = useState<WorkspaceTab>(initialTab)
     const [aiFilter, setAiFilter] = useState<AiItemFilter>(initialFilter)
+    const [focusedInspectionPrefix, setFocusedInspectionPrefix] = useState<string | null>(() => {
+        try {
+            const stored = sessionStorage.getItem('sitesense_review_focus_insp')
+            if (stored) {
+                sessionStorage.removeItem('sitesense_review_focus_insp')
+                return stored.toLowerCase()
+            }
+        } catch {}
+        return null
+    })
     const [myReviewsOnly, setMyReviewsOnly] = useState(filterMyReviews)
     const [queueItems, setQueueItems] = useState<BackendReviewQueueItem[]>([])
     const [hasMoreQueue, setHasMoreQueue] = useState(false)
@@ -169,6 +179,7 @@ function ReviewQueue({
     } | null>(null)
     const [isInspectionSubmitting, setIsInspectionSubmitting] = useState(false)
     const inspectionSubmittingRef = useRef(false)
+    const skipNextSelfRefreshRef = useRef(false)
     // Matches backend review authorization (admin/manager/reviewer).
     // Live supervisor accounts map to the backend reviewer role.
     const canSubmitReviewDecisions = ['admin', 'manager', 'reviewer'].includes(
@@ -276,6 +287,14 @@ function ReviewQueue({
     }
 
     useEffect(() => {
+        try {
+            const focusedTab = sessionStorage.getItem('sitesense_review_focus_tab') as WorkspaceTab | null
+            if (focusedTab === 'ai_queue' || focusedTab === 'inspections' || focusedTab === 'history') {
+                sessionStorage.removeItem('sitesense_review_focus_tab')
+                setActiveTab(focusedTab)
+                return
+            }
+        } catch {}
         setActiveTab(initialTab)
     }, [initialTab])
 
@@ -291,10 +310,44 @@ function ReviewQueue({
         loadReviewData()
     }, [loadReviewData])
 
+    useEffect(() => {
+        const handleRefresh = () => {
+            if (skipNextSelfRefreshRef.current) {
+                skipNextSelfRefreshRef.current = false
+                return
+            }
+            void loadReviewData(Math.max(QUEUE_PAGE_SIZE, queueItems.length), { silent: true })
+        }
+        const handleFocusInspection = (evt: Event) => {
+            const detail = (evt as CustomEvent<{ inspectionPrefix?: string | null; tab?: WorkspaceTab }>).detail
+            if (detail?.tab) {
+                setActiveTab(detail.tab)
+            }
+            if (detail?.inspectionPrefix) {
+                setFocusedInspectionPrefix(detail.inspectionPrefix.toLowerCase())
+            }
+            void loadReviewData(Math.max(QUEUE_PAGE_SIZE, queueItems.length), { silent: true })
+        }
+        window.addEventListener('sitesense-notifications-refresh', handleRefresh)
+        window.addEventListener('sitesense-open-review-item', handleFocusInspection)
+        return () => {
+            window.removeEventListener('sitesense-notifications-refresh', handleRefresh)
+            window.removeEventListener('sitesense-open-review-item', handleFocusInspection)
+        }
+    }, [loadReviewData, queueItems.length])
+
     const filteredQueueItems = useMemo(() => {
-        if (aiFilter === 'all') return queueItems
-        return queueItems.filter(item => item.item_type === aiFilter)
-    }, [aiFilter, queueItems])
+        let base = aiFilter === 'all' ? queueItems : queueItems.filter(item => item.item_type === aiFilter)
+        if (focusedInspectionPrefix) {
+            const matching = base.filter(item =>
+                (item.inspection_id || '').toLowerCase().startsWith(focusedInspectionPrefix),
+            )
+            if (matching.length > 0) {
+                base = matching
+            }
+        }
+        return base
+    }, [aiFilter, queueItems, focusedInspectionPrefix])
 
     const selectedAiItem =
         filteredQueueItems.find(item => item.id === selectedItemId) ??
@@ -443,6 +496,8 @@ function ReviewQueue({
                         ? `Correction saved for ${selectedAiItem.field_label || selectedAiItem.title} and attributed to ${attributedRecord.reviewer_name || currentUser.name}.`
                         : `Review decision (${action}) recorded and attributed to ${attributedRecord.reviewer_name || currentUser.name}.`,
             })
+            skipNextSelfRefreshRef.current = true
+            window.dispatchEvent(new CustomEvent('sitesense-notifications-refresh'))
 
             const updatedHistory = await getReviewHistoryApi(50).catch(() => null)
             if (Array.isArray(updatedHistory) && updatedHistory.length > 0) {
@@ -514,6 +569,7 @@ function ReviewQueue({
                 ),
             )
             setInspectionReviewNotes('')
+            skipNextSelfRefreshRef.current = true
             window.dispatchEvent(new CustomEvent('sitesense-notifications-refresh'))
             setInspectionFeedback({
                 type: 'success',
@@ -562,6 +618,7 @@ function ReviewQueue({
                 ),
             )
             setInspectionReviewNotes('')
+            skipNextSelfRefreshRef.current = true
             window.dispatchEvent(new CustomEvent('sitesense-notifications-refresh'))
             setInspectionFeedback({
                 type: 'success',
@@ -704,8 +761,19 @@ function ReviewQueue({
                             )}
                         </div>
 
-                        <div className="text-xs text-slate-500">
-                            Showing {filteredQueueItems.length} item{filteredQueueItems.length === 1 ? '' : 's'} needing review
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                            {focusedInspectionPrefix && (
+                                <button
+                                    type="button"
+                                    onClick={() => setFocusedInspectionPrefix(null)}
+                                    className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                                >
+                                    Inspection {focusedInspectionPrefix} · Show all
+                                </button>
+                            )}
+                            <span>
+                                Showing {filteredQueueItems.length} item{filteredQueueItems.length === 1 ? '' : 's'} needing review
+                            </span>
                         </div>
                     </div>
 

@@ -624,3 +624,91 @@ def test_assigned_inspection_task_workflow_isolation_and_notifications(client):
     detail_res = client.get(f"/api/v1/inspections/{insp_id}", headers=mgr_h)
     assert detail_res.status_code == 200
     assert detail_res.json()["inspection"]["status"] == "completed"
+
+
+def test_manager_only_can_edit_inspection(client):
+    """PATCH /api/v1/inspections/{id} is restricted to the owning manager and updates task fields + assignee alerts."""
+    from app.core.security import create_access_token
+    from app.db.session import SessionLocal
+
+    db = SessionLocal()
+    suffix = uuid.uuid4().hex[:6]
+    pw = hash_password("Pass123!")
+    try:
+        comp = Company(name=f"EditCo {suffix}", code=f"EC{suffix.upper()}")
+        db.add(comp)
+        db.flush()
+
+        site = Site(name=f"EditSite {suffix}", type="warehouse", company_id=comp.id, active=True)
+        other_site = Site(name=f"OtherEditSite {suffix}", type="warehouse", company_id=comp.id, active=True)
+        db.add_all([site, other_site])
+        db.flush()
+
+        adm = User(
+            first_name="Co", last_name="Admin", email=f"eadm_{suffix}@edit.io",
+            password_hash=pw, role="admin", company_id=comp.id,
+        )
+        mgr = User(
+            first_name="Owner", last_name="Manager", email=f"emgr_{suffix}@edit.io",
+            password_hash=pw, role="manager", company_id=comp.id, site_id=site.id,
+        )
+        other_mgr = User(
+            first_name="Other", last_name="Manager", email=f"eomgr_{suffix}@edit.io",
+            password_hash=pw, role="manager", company_id=comp.id, site_id=other_site.id,
+        )
+        fld_1 = User(
+            first_name="Edit", last_name="One", email=f"ef1_{suffix}@edit.io",
+            password_hash=pw, role="field", company_id=comp.id, site_id=site.id, supervision="Owner Manager",
+        )
+        fld_2 = User(
+            first_name="Edit", last_name="Two", email=f"ef2_{suffix}@edit.io",
+            password_hash=pw, role="field", company_id=comp.id, site_id=site.id, supervision="Owner Manager",
+        )
+        db.add_all([adm, mgr, other_mgr, fld_1, fld_2])
+        db.commit()
+
+        adm_h = {"Authorization": f"Bearer {create_access_token(str(adm.id), adm.email, adm.role)}"}
+        mgr_h = {"Authorization": f"Bearer {create_access_token(str(mgr.id), mgr.email, mgr.role)}"}
+        other_mgr_h = {"Authorization": f"Bearer {create_access_token(str(other_mgr.id), other_mgr.email, other_mgr.role)}"}
+        fld_1_h = {"Authorization": f"Bearer {create_access_token(str(fld_1.id), fld_1.email, fld_1.role)}"}
+        fld_2_h = {"Authorization": f"Bearer {create_access_token(str(fld_2.id), fld_2.email, fld_2.role)}"}
+        site_id = str(site.id)
+        fld_1_id = str(fld_1.id)
+        fld_2_id = str(fld_2.id)
+    finally:
+        db.close()
+
+    create_res = client.post(
+        "/api/v1/inspections",
+        json={"site_id": site_id, "summary": "Initial Inspection", "assigned_to_user_id": fld_1_id},
+        headers=mgr_h,
+    )
+    assert create_res.status_code == 201
+    insp_id = create_res.json()["id"]
+
+    # Admin, field inspector, and other managers are forbidden from editing
+    assert client.patch(f"/api/v1/inspections/{insp_id}", json={"summary": "Admin Edit"}, headers=adm_h).status_code == 403
+    assert client.patch(f"/api/v1/inspections/{insp_id}", json={"summary": "Field Edit"}, headers=fld_1_h).status_code == 403
+    assert client.patch(f"/api/v1/inspections/{insp_id}", json={"summary": "Other Mgr Edit"}, headers=other_mgr_h).status_code == 403
+
+    # Owning manager can edit summary, status, and reassign to fld_2
+    patch_res = client.patch(
+        f"/api/v1/inspections/{insp_id}",
+        json={
+            "summary": "Updated Forklift Sweep (Bay 2): Revised scope",
+            "assigned_to_user_id": fld_2_id,
+            "status": "in_progress",
+            "comments": "Prioritize loading bay.",
+        },
+        headers=mgr_h,
+    )
+    assert patch_res.status_code == 200, patch_res.text
+    updated = patch_res.json()
+    assert updated["summary"] == "Updated Forklift Sweep (Bay 2): Revised scope"
+    assert updated["assigned_to_user_id"] == fld_2_id
+    assert updated["status"] == "in_progress"
+    assert updated["comments"] == "Prioritize loading bay."
+
+    # Newly assigned inspector receives a dashboard task notification
+    notif_2 = client.get("/api/v1/notifications", headers=fld_2_h).json()
+    assert any(n["notification_type"] == "task_assigned" for n in notif_2["items"])

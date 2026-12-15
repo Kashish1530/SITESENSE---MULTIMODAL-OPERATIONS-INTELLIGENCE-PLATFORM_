@@ -6,15 +6,14 @@ Dispatches notifications on key operational events:
   - ``review_needed``: when low-confidence extractions / pending detections / findings await human review
   - ``ticket_approval``: when an agent-proposed remediation ticket requires manager approval
 
-Supports in-app persistence (``notifications`` table), outbound email (SMTP),
-and outbound HTTP webhook JSON POST delivery.
+Supports in-app persistence (``notifications`` table) for dashboard delivery
+and optional outbound HTTP webhook JSON POST delivery. SMTP email is reserved
+exclusively for user credential/password creation and password-reset flows.
 """
 
 from datetime import datetime, timezone
-from email.message import EmailMessage
 import json
 import logging
-import smtplib
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 import urllib.request
 import uuid
@@ -33,37 +32,12 @@ logger = logging.getLogger("app.services.notification")
 
 
 class NotificationService:
-    """Central notification orchestration across DB, Email (SMTP), and Webhook channels."""
+    """Central notification orchestration across DB dashboard notifications and optional Webhook channels."""
 
     @staticmethod
     def _send_email(to_email: str, subject: str, body: str) -> bool:
-        settings = get_settings()
-        if not getattr(settings, "SMTP_ENABLED", True):
-            return False
-        if not settings.SMTP_HOST or not to_email:
-            return False
-
-        smtp_user = settings.SMTP_USER or settings.SMTP_USERNAME
-        use_tls = bool(getattr(settings, "SMTP_USE_TLS", True) and getattr(settings, "SMTP_STARTTLS", True))
-        from_email = settings.SMTP_FROM_EMAIL or smtp_user
-
-        msg = EmailMessage()
-        msg["Subject"] = subject
-        msg["From"] = from_email
-        msg["To"] = to_email
-        msg.set_content(body)
-
-        try:
-            with smtplib.SMTP(settings.SMTP_HOST, int(settings.SMTP_PORT), timeout=float(getattr(settings, "SMTP_TIMEOUT", 5) or 5)) as client:
-                if use_tls:
-                    client.starttls()
-                if smtp_user and settings.SMTP_PASSWORD:
-                    client.login(smtp_user, settings.SMTP_PASSWORD)
-                client.send_message(msg)
-            return True
-        except Exception as exc:
-            logger.warning("Email notification delivery failed for %s: %s", to_email, exc)
-            return False
+        """Operational notifications use DB dashboard alerts only; SMTP is restricted to password emails."""
+        return False
 
     @staticmethod
     def _send_webhook(payload: Dict[str, Any]) -> bool:
@@ -110,33 +84,43 @@ class NotificationService:
                 if site is not None
                 else ""
             )
-            scoped = [
-                u
-                for u in matching
-                if getattr(u, "site_id", None) == site_id
-                or (site is not None and site.user_id == u.id)
-                or (
-                    sup_norm
-                    and " ".join((getattr(u, "supervision", None) or "").strip().lower().split()) == sup_norm
-                    and (
-                        site is None
-                        or site.company_id is None
-                        or u.company_id is None
-                        or u.company_id == site.company_id
-                    )
+
+            def _same_company(user_obj: User) -> bool:
+                return (
+                    site is None
+                    or site.company_id is None
+                    or user_obj.company_id is None
+                    or user_obj.company_id == site.company_id
                 )
-                or (
-                    (u.role or "").strip().lower() in ("admin", "manager", "supervisor", "reviewer")
-                    and (
-                        site is None
-                        or site.company_id is None
-                        or u.company_id is None
-                        or u.company_id == site.company_id
-                    )
+
+            direct_site_matches: List[User] = []
+            company_unpinned_matches: List[User] = []
+            for u in matching:
+                if not _same_company(u):
+                    continue
+                u_site_id = getattr(u, "site_id", None)
+                u_name_norm = " ".join((getattr(u, "name", None) or "").strip().lower().split())
+                u_sup_norm = " ".join((getattr(u, "supervision", None) or "").strip().lower().split())
+                is_direct = (
+                    u_site_id == site_id
+                    or (site is not None and site.user_id == u.id)
+                    or (sup_norm and (u_sup_norm == sup_norm or u_name_norm == sup_norm))
                 )
-            ]
-            if scoped:
-                return scoped
+                if is_direct:
+                    direct_site_matches.append(u)
+                elif u_site_id is None and (u.role or "").strip().lower() in (
+                    "admin",
+                    "manager",
+                    "supervisor",
+                ):
+                    # Only include company-level privileged/unpinned users when no site-pinned match exists
+                    company_unpinned_matches.append(u)
+
+            if direct_site_matches:
+                return direct_site_matches
+            if company_unpinned_matches:
+                return company_unpinned_matches
+            return []
         return matching
 
     @classmethod
@@ -160,7 +144,6 @@ class NotificationService:
                 unique_recipients.append(user)
 
         created_ids: List[str] = []
-        emails_sent = 0
 
         for user in unique_recipients:
             notif = Notification(
@@ -173,8 +156,6 @@ class NotificationService:
             db.add(notif)
             db.flush()
             created_ids.append(str(notif.id))
-            if cls._send_email(user.email, title, message):
-                emails_sent += 1
 
         if commit and created_ids:
             db.commit()
@@ -198,7 +179,7 @@ class NotificationService:
             "notifications_created": len(created_ids),
             "notification_ids": created_ids,
             "recipient_ids": [str(u.id) for u in unique_recipients],
-            "emails_sent": emails_sent,
+            "emails_sent": 0,
             "webhooks_sent": 1 if webhook_sent else 0,
         }
 
@@ -346,28 +327,46 @@ class NotificationService:
         )
 
         review_summary = cls._collect_pending_review_summary(db, inspection.id)
-        review_res: Dict[str, Any] = {"notifications_created": 0}
-        if review_summary["total"] > 0:
-            detail_parts = review_summary["sample_fields"] or []
-            if review_summary["ocr_review_items"]:
-                detail_parts.append(f"{review_summary['ocr_review_items']} OCR item(s)")
-            if review_summary["low_conf_detections"]:
-                detail_parts.append(f"{review_summary['low_conf_detections']} detection(s)")
-            review_res = cls.notify_item_awaiting_review(
-                db,
-                inspection_id=inspection.id,
-                site_id=inspection.site_id,
-                items_count=review_summary["total"],
-                low_conf_extractions=review_summary["low_conf_extractions"] + review_summary["ocr_review_items"],
-                detail_note=", ".join(detail_parts),
-                commit=commit,
-            )
+        review_res = cls.notify_if_pending_review(
+            db,
+            inspection,
+            review_summary=review_summary,
+            commit=commit,
+        )
 
         return {
             "inspection_notifications": comp_res,
             "review_notifications": review_res,
             "review_summary": review_summary,
         }
+
+    @classmethod
+    def notify_if_pending_review(
+        cls,
+        db: Session,
+        inspection: Inspection,
+        *,
+        review_summary: Optional[Dict[str, Any]] = None,
+        commit: bool = True,
+    ) -> Dict[str, Any]:
+        """Notify site-assigned reviewers via dashboard notifications when low-confidence or flagged items need review."""
+        summary = review_summary or cls._collect_pending_review_summary(db, inspection.id)
+        if summary["total"] <= 0:
+            return {"notifications_created": 0}
+        detail_parts = list(summary["sample_fields"] or [])
+        if summary["ocr_review_items"]:
+            detail_parts.append(f"{summary['ocr_review_items']} OCR item(s)")
+        if summary["low_conf_detections"]:
+            detail_parts.append(f"{summary['low_conf_detections']} detection(s)")
+        return cls.notify_item_awaiting_review(
+            db,
+            inspection_id=inspection.id,
+            site_id=inspection.site_id,
+            items_count=summary["total"],
+            low_conf_extractions=summary["low_conf_extractions"] + summary["ocr_review_items"],
+            detail_note=", ".join(detail_parts),
+            commit=commit,
+        )
 
     @classmethod
     def notify_approval_required(
@@ -530,6 +529,74 @@ class NotificationService:
             metadata={
                 "inspection_id": str(inspection.id),
                 "site_id": str(inspection.site_id),
+                "action": action,
+            },
+            commit=commit,
+        )
+
+    @classmethod
+    def notify_ai_item_review_decision(
+        cls,
+        db: Session,
+        inspection: Inspection,
+        *,
+        reviewer: User,
+        item_type: str,
+        item_label: str,
+        action: str,
+        notes: Optional[str] = None,
+        commit: bool = True,
+    ) -> Dict[str, Any]:
+        """Notify the assigned inspector and assigner via dashboard notifications when a reviewer decides on a flagged AI item."""
+        recipient_ids = [
+            uid
+            for uid in (
+                getattr(inspection, "assigned_to_user_id", None),
+                inspection.user_id,
+                getattr(inspection, "assigned_by_user_id", None),
+            )
+            if uid is not None and uid != reviewer.id
+        ]
+        recipients: List[User] = []
+        if recipient_ids:
+            recipients = (
+                db.query(User)
+                .filter(User.id.in_(recipient_ids), User.is_active.is_(True))
+                .all()
+            )
+        if not recipients:
+            return {
+                "notifications_created": 0,
+                "notification_ids": [],
+                "recipient_ids": [],
+                "emails_sent": 0,
+                "webhooks_sent": 0,
+            }
+
+        reviewer_label = getattr(reviewer, "name", None) or getattr(reviewer, "email", None) or "Site Reviewer"
+        task_label = (inspection.summary or f"Inspection {str(inspection.id)[:8]}").strip()
+        verb = (
+            "approved"
+            if action == "accepted"
+            else "rejected"
+            if action == "rejected"
+            else "corrected"
+        )
+        note_txt = f" Note: {notes.strip()}" if notes and notes.strip() else ""
+        title = f"Human Review {verb.title()}: {item_label}"
+        message = (
+            f"{reviewer_label} {verb} low-confidence {item_type} '{item_label}' on '{task_label}'.{note_txt}"
+        )
+        return cls.emit_notification(
+            db,
+            recipients=recipients,
+            title=title,
+            message=message,
+            notification_type="review_decision",
+            metadata={
+                "inspection_id": str(inspection.id),
+                "site_id": str(inspection.site_id),
+                "item_type": item_type,
                 "action": action,
             },
             commit=commit,

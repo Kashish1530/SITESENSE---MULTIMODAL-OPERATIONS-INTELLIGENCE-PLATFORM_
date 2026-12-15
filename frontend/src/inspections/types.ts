@@ -94,6 +94,10 @@ export type InspectionDetectionItem = {
     trackId?: number | null
     timestampSeconds?: number | null
     createdAt?: string | null
+    reviewStatus?: string | null
+    reviewerName?: string | null
+    reviewerNotes?: string | null
+    reviewedAt?: string | null
 }
 
 export type InspectionExtractionItem = {

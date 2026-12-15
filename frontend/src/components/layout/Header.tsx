@@ -168,8 +168,30 @@ export default function Header({
             }
         }
         setNotificationsOpen(false)
+        const typeLow = (n.notification_type || '').toLowerCase()
+        const inspMatch = (n.message || '').match(/Inspection\s+([0-9a-f]{6,36})/i)
+        const inspPrefix = inspMatch ? inspMatch[1].toLowerCase() : null
+        if (typeLow === 'review_needed' || typeLow === 'task_submitted_review' || typeLow.includes('review')) {
+            try {
+                if (inspPrefix) {
+                    sessionStorage.setItem('sitesense_review_focus_insp', inspPrefix)
+                }
+                sessionStorage.setItem(
+                    'sitesense_review_focus_tab',
+                    typeLow === 'task_submitted_review' ? 'inspections' : 'ai_queue',
+                )
+            } catch {}
+            window.dispatchEvent(
+                new CustomEvent('sitesense-open-review-item', {
+                    detail: {
+                        inspectionPrefix: inspPrefix,
+                        tab: typeLow === 'task_submitted_review' ? 'inspections' : 'ai_queue',
+                    },
+                }),
+            )
+        }
+        window.dispatchEvent(new CustomEvent('sitesense-notifications-refresh'))
         if (onNavigate) {
-            const typeLow = (n.notification_type || '').toLowerCase()
             if (typeLow === 'task_assigned') {
                 onNavigate(isFieldSupervisor ? 'My Tasks' : 'Inspections')
             } else if (typeLow === 'task_submitted_review' || typeLow.includes('ticket') || typeLow.includes('review')) {

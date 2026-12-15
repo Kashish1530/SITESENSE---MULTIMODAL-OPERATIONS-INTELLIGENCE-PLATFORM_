@@ -535,4 +535,50 @@ describe('ReviewQueue (6.6 Human review queue)', () => {
             'true',
         )
     })
+
+    it('focuses matching inspection review items on notification event and supports Accept/Reject', async () => {
+        const detInsp1 = {
+            ...sampleDetectionItem,
+            id: 'det-insp-1',
+            inspection_id: '04ac1140-43aa-4e44-9a57-72681d49b008',
+            proposed_value: 'safety_vest',
+            title: 'Low-Confidence Object: safety_vest',
+        }
+        const detInsp2 = {
+            ...sampleDetectionItem,
+            id: 'det-insp-2',
+            inspection_id: '99999999-43aa-4e44-9a57-72681d49b008',
+            proposed_value: 'pallet',
+            title: 'Low-Confidence Object: pallet',
+        }
+        mockGetReviewQueueApi.mockResolvedValue([detInsp2, detInsp1])
+
+        render(
+            <ReviewQueue
+                currentUser={reviewerUser}
+                users={[reviewerUser]}
+                inspections={[]}
+                setInspections={vi.fn()}
+                evidence={[]}
+                findings={[]}
+                correctiveActions={[]}
+            />,
+        )
+
+        await waitFor(() => {
+            expect(screen.getByTestId('proposed-value-box')).toHaveTextContent('pallet')
+        })
+
+        // Clicking a notification focuses Review Queue directly onto the inspection's flagged item
+        window.dispatchEvent(
+            new CustomEvent('sitesense-open-review-item', {
+                detail: { inspectionPrefix: '04ac1140', tab: 'ai_queue' },
+            }),
+        )
+
+        await waitFor(() => {
+            expect(screen.getByTestId('proposed-value-box')).toHaveTextContent('safety_vest')
+        })
+        expect(screen.getByRole('button', { name: /Inspection 04ac1140 · Show all/i })).toBeInTheDocument()
+    })
 })

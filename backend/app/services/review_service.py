@@ -9,6 +9,7 @@ from app.models.agent_review import Review
 from app.models.computer_vision import Detection
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Extraction, Finding
+from app.models.site_text_intelligence import SiteTextEntity, SiteTextReport
 from app.models.users_sites import Site, User
 from app.schemas.reviews import ReviewCreate, ReviewQueueItem, ReviewResponse
 
@@ -185,24 +186,132 @@ class ReviewService:
                     )
                 )
 
+            # 1b. Low-confidence / flagged OCR entities (ocr_entities.verification_status == 'needs_review')
+            reviewed_ocr_ids = {
+                row[0]
+                for row in db.query(Review.item_id)
+                .filter(Review.item_type == "extraction")
+                .all()
+            }
+            ocr_rows = (
+                db.query(SiteTextEntity, SiteTextReport)
+                .join(SiteTextReport, SiteTextEntity.report_id == SiteTextReport.report_id)
+                .filter(SiteTextEntity.verification_status == "needs_review")
+                .order_by(SiteTextReport.timestamp.desc(), SiteTextEntity.confidence.asc())
+                .all()
+            )
+            for ent, report in ocr_rows:
+                if ent.entity_id in reviewed_ocr_ids:
+                    continue
+                insp_uuid: Optional[uuid.UUID] = None
+                if report.inspection_id:
+                    try:
+                        insp_uuid = uuid.UUID(str(report.inspection_id))
+                    except (ValueError, TypeError):
+                        insp_uuid = None
+                insp_obj = (
+                    db.query(Inspection).filter(Inspection.id == insp_uuid).first()
+                    if insp_uuid is not None
+                    else None
+                )
+                resolved_site_uuid: Optional[uuid.UUID] = insp_obj.site_id if insp_obj else None
+                if resolved_site_uuid is None and report.site_id:
+                    try:
+                        resolved_site_uuid = uuid.UUID(str(report.site_id))
+                    except (ValueError, TypeError):
+                        resolved_site_uuid = None
+
+                if site_id and resolved_site_uuid != site_id:
+                    continue
+                if permitted_site_ids is not None and resolved_site_uuid not in permitted_site_ids:
+                    continue
+
+                matched_media: Optional[Media] = None
+                if insp_uuid is not None:
+                    if report.media_name:
+                        matched_media = (
+                            db.query(Media)
+                            .filter(
+                                Media.inspection_id == insp_uuid,
+                                Media.filename == report.media_name,
+                            )
+                            .first()
+                        )
+                    if matched_media is None:
+                        matched_media = (
+                            db.query(Media)
+                            .filter(Media.inspection_id == insp_uuid)
+                            .order_by(Media.created_at.desc())
+                            .first()
+                        )
+                media_ctx = cls._build_media_context(
+                    db, matched_media, site_cache, fallback_inspection=insp_obj
+                )
+                proposed_ocr = ent.normalized_value or ent.raw_text
+                items.append(
+                    ReviewQueueItem(
+                        id=ent.entity_id,
+                        item_type="extraction",
+                        inspection_id=media_ctx.get("inspection_id") or insp_uuid,
+                        site_id=media_ctx.get("site_id") or resolved_site_uuid,
+                        site_name=media_ctx.get("site_name"),
+                        media_id=media_ctx.get("media_id"),
+                        media_filename=media_ctx.get("media_filename") or report.media_name,
+                        media_type=media_ctx.get("media_type"),
+                        media_url=media_ctx.get("media_url"),
+                        annotated_media_url=media_ctx.get("annotated_media_url"),
+                        field_label=ent.entity_type,
+                        proposed_value=proposed_ocr,
+                        title=f"OCR Verification: {ent.entity_type}",
+                        description=f"OCR extracted '{ent.raw_text}' (normalized: '{proposed_ocr}')",
+                        confidence_score=ent.confidence,
+                        original_payload={
+                            "field_name": ent.entity_type,
+                            "entity_type": ent.entity_type,
+                            "raw_text": ent.raw_text,
+                            "normalized_value": ent.normalized_value,
+                            "value": proposed_ocr,
+                            "report_id": str(report.report_id),
+                            "source": "ocr_entity",
+                        },
+                        flagged_reason="Low-confidence OCR extraction awaiting human verification",
+                        created_at=report.timestamp,
+                    )
+                )
+
         # 2. Low-confidence vision detections (< 0.65) not yet reviewed
         if normalized_type in (None, "detection"):
+            from sqlalchemy import func as sa_func
+
             reviewed_detection_ids = {
                 row[0]
                 for row in db.query(Review.item_id)
                 .filter(Review.item_type == "detection")
                 .all()
             }
-            det_query = db.query(Detection).filter(Detection.confidence < 0.65)
-            if reviewed_detection_ids:
-                det_query = det_query.filter(Detection.id.notin_(reviewed_detection_ids))
-            detections = (
-                det_query.order_by(Detection.confidence.asc(), Detection.created_at.desc())
-                # Cover the merged window the caller is paging through, instead
-                # of a fixed 30 that truncates deeper pages.
-                .limit(max(30, offset + limit))
-                .all()
-            )
+            if permitted_site_ids is not None and not permitted_site_ids:
+                detections = []
+            else:
+                det_query = (
+                    db.query(Detection)
+                    .outerjoin(Media, Detection.media_id == Media.id)
+                    .outerjoin(Inspection, Media.inspection_id == Inspection.id)
+                    .filter(Detection.confidence < 0.65)
+                )
+                site_col = sa_func.coalesce(
+                    Detection.site_id, Media.site_id, Inspection.site_id
+                )
+                if site_id is not None:
+                    det_query = det_query.filter(site_col == site_id)
+                if permitted_site_ids is not None:
+                    det_query = det_query.filter(site_col.in_(permitted_site_ids))
+                if reviewed_detection_ids:
+                    det_query = det_query.filter(Detection.id.notin_(reviewed_detection_ids))
+                detections = (
+                    det_query.order_by(Detection.created_at.desc(), Detection.confidence.asc())
+                    .limit(max(200, offset + limit))
+                    .all()
+                )
             for det in detections:
                 media_ctx = cls._build_media_context(db, det.media, site_cache)
                 if site_id and media_ctx.get("site_id") != site_id:
@@ -281,6 +390,10 @@ class ReviewService:
                     )
                 )
 
+        items.sort(
+            key=lambda item: item.created_at.timestamp() if item.created_at else 0.0,
+            reverse=True,
+        )
         total = len(items)
         paginated_items = items[offset : offset + limit]
         return paginated_items, total
@@ -308,14 +421,43 @@ class ReviewService:
             return insp, insp.id, insp.site_id
         if item_type == "extraction":
             ext = db.query(Extraction).filter(Extraction.id == payload.item_id).first()
-            if ext is None:
+            if ext is not None:
+                inspection_id = ext.media.inspection_id if ext.media else None
+                site_id = ext.media.site_id if ext.media else None
+                if site_id is None and inspection_id is not None:
+                    insp = db.query(Inspection).filter(Inspection.id == inspection_id).first()
+                    site_id = insp.site_id if insp else None
+                return ext, inspection_id, site_id
+
+            ocr_ent = (
+                db.query(SiteTextEntity)
+                .filter(SiteTextEntity.entity_id == payload.item_id)
+                .first()
+            )
+            if ocr_ent is None:
                 return None, None, None
-            inspection_id = ext.media.inspection_id if ext.media else None
-            site_id = ext.media.site_id if ext.media else None
-            if site_id is None and inspection_id is not None:
-                insp = db.query(Inspection).filter(Inspection.id == inspection_id).first()
-                site_id = insp.site_id if insp else None
-            return ext, inspection_id, site_id
+            report = (
+                db.query(SiteTextReport)
+                .filter(SiteTextReport.report_id == ocr_ent.report_id)
+                .first()
+            )
+            inspection_id = None
+            site_id = None
+            if report is not None:
+                if report.inspection_id:
+                    try:
+                        inspection_id = uuid.UUID(str(report.inspection_id))
+                    except (ValueError, TypeError):
+                        inspection_id = None
+                if inspection_id is not None:
+                    insp = db.query(Inspection).filter(Inspection.id == inspection_id).first()
+                    site_id = insp.site_id if insp else None
+                if site_id is None and report.site_id:
+                    try:
+                        site_id = uuid.UUID(str(report.site_id))
+                    except (ValueError, TypeError):
+                        site_id = None
+            return ocr_ent, inspection_id, site_id
         det = db.query(Detection).filter(Detection.id == payload.item_id).first()
         if det is None:
             return None, None, None
@@ -386,30 +528,59 @@ class ReviewService:
                     finding.severity = severity
                 if corrected.get("reasoning") is not None:
                     finding.reasoning = str(corrected["reasoning"])
+            if inspection_id is not None:
+                insp_row = db.query(Inspection).filter(Inspection.id == inspection_id).first()
+                if insp_row is not None:
+                    from app.services.inspection_service import InspectionService
+
+                    InspectionService.recompute_pass_rate(db, insp_row, default_clean_rate=100.0)
         elif item_type == "extraction":
-            ext = target
-            if not original_value:
-                original_value = {
-                    "field_name": ext.field_name,
-                    "value": ext.value,
-                    "confidence": ext.confidence,
-                    "media_id": str(ext.media_id),
-                }
-            if ext.media:
-                if inspection_id is None:
-                    inspection_id = ext.media.inspection_id
-                resolved_site_id = ext.media.site_id
-            ext.reviewed_by = current_user.id
-            if action == "accepted":
-                ext.status = "approved"
-            elif action == "rejected":
-                ext.status = "rejected"
+            if isinstance(target, SiteTextEntity):
+                ent = target
+                if not original_value:
+                    original_value = {
+                        "field_name": ent.entity_type,
+                        "entity_type": ent.entity_type,
+                        "raw_text": ent.raw_text,
+                        "normalized_value": ent.normalized_value,
+                        "value": ent.normalized_value or ent.raw_text,
+                        "confidence": ent.confidence,
+                        "report_id": str(ent.report_id),
+                    }
+                if action == "accepted":
+                    ent.verification_status = "auto_approved"
+                elif action == "rejected":
+                    ent.verification_status = "rejected"
+                else:
+                    ent.verification_status = "auto_approved"
+                    if payload.corrected_value:
+                        corrected_text = payload.corrected_value.get("value")
+                        if corrected_text is not None:
+                            ent.normalized_value = str(corrected_text)
             else:
-                ext.status = "corrected"
-                if payload.corrected_value:
-                    corrected_text = payload.corrected_value.get("value")
-                    if corrected_text is not None:
-                        ext.value = str(corrected_text)
+                ext = target
+                if not original_value:
+                    original_value = {
+                        "field_name": ext.field_name,
+                        "value": ext.value,
+                        "confidence": ext.confidence,
+                        "media_id": str(ext.media_id),
+                    }
+                if ext.media:
+                    if inspection_id is None:
+                        inspection_id = ext.media.inspection_id
+                    resolved_site_id = ext.media.site_id
+                ext.reviewed_by = current_user.id
+                if action == "accepted":
+                    ext.status = "approved"
+                elif action == "rejected":
+                    ext.status = "rejected"
+                else:
+                    ext.status = "corrected"
+                    if payload.corrected_value:
+                        corrected_text = payload.corrected_value.get("value")
+                        if corrected_text is not None:
+                            ext.value = str(corrected_text)
         elif item_type == "detection":
             det = target
             if not original_value:
@@ -443,8 +614,80 @@ class ReviewService:
                 if "zone" in payload.corrected_value and payload.corrected_value["zone"] is not None:
                     det.zone = str(payload.corrected_value["zone"]).strip() or None
             det.metadata_json = meta
+            cls._reconcile_detection_findings(
+                db,
+                det=det,
+                inspection_id=inspection_id,
+                action=action,
+                reviewer=current_user,
+                reviewer_notes=payload.reviewer_notes,
+            )
 
         return original_value, inspection_id, resolved_site_id
+
+    @staticmethod
+    def _reconcile_detection_findings(
+        db: Session,
+        *,
+        det: Detection,
+        inspection_id: Optional[uuid.UUID],
+        action: str,
+        reviewer: User,
+        reviewer_notes: Optional[str],
+    ) -> None:
+        """Reflect a human detection review decision on linked Findings and Inspection pass_rate."""
+        if inspection_id is None:
+            return
+        insp = db.query(Inspection).filter(Inspection.id == inspection_id).first()
+        if insp is None:
+            return
+
+        det_id_str = str(det.id)
+        reviewer_label = getattr(reviewer, "full_name", None) or getattr(reviewer, "name", None) or reviewer.email
+        note_suffix = f" ({reviewer_notes.strip()})" if reviewer_notes and reviewer_notes.strip() else ""
+        findings = db.query(Finding).filter(Finding.inspection_id == inspection_id).all()
+        sibling_dets = (
+            db.query(Detection).filter(Detection.media_id == det.media_id).all()
+            if det.media_id is not None
+            else [det]
+        )
+        det_by_id = {str(d.id): d for d in sibling_dets}
+        det_by_id[det_id_str] = det
+
+        for finding in findings:
+            ev_ids = [str(x) for x in (finding.evidence_ids or [])]
+            matches_det = det_id_str in ev_ids or (
+                finding.media_id is not None and finding.media_id == det.media_id
+            )
+            if not matches_det:
+                continue
+
+            if action == "rejected" and (finding.status or "").lower() in ("fail", "review"):
+                referenced_dets = [det_by_id[eid] for eid in ev_ids if eid in det_by_id]
+                if not referenced_dets:
+                    referenced_dets = [d for d in sibling_dets if d.id == det.id or (d.class_name or "").lower() == (det.class_name or "").lower()]
+                all_rejected = bool(referenced_dets) and all(
+                    isinstance(d.metadata_json, dict) and d.metadata_json.get("review_status") == "rejected"
+                    for d in referenced_dets
+                )
+                if all_rejected:
+                    finding.status = "pass"
+                    base_reason = (finding.reasoning or "").strip()
+                    audit_tag = f"[Rejected by {reviewer_label}: false-positive low-confidence '{det.class_name}'{note_suffix}]"
+                    if audit_tag not in base_reason:
+                        finding.reasoning = f"{base_reason} {audit_tag}".strip()
+            elif action == "accepted" and (finding.status or "").lower() == "review":
+                cls_low = (det.class_name or "").strip().lower()
+                is_hazard = any(tok in cls_low for tok in ("fire", "spill", "obstacle", "no_helmet", "no-helmet", "violation"))
+                finding.status = "fail" if is_hazard else "pass"
+                base_reason = (finding.reasoning or "").strip()
+                audit_tag = f"[Approved by {reviewer_label}: verified '{det.class_name}'{note_suffix}]"
+                if audit_tag not in base_reason:
+                    finding.reasoning = f"{base_reason} {audit_tag}".strip()
+
+        from app.services.inspection_service import InspectionService
+
+        InspectionService.recompute_pass_rate(db, insp, default_clean_rate=100.0)
 
     @classmethod
     def submit_review(
@@ -535,6 +778,30 @@ class ReviewService:
                         action=action,
                         notes=payload.reviewer_notes,
                     )
+                except Exception:
+                    pass
+            elif inspection_id is not None:
+                try:
+                    from app.services.notification_service import NotificationService
+
+                    insp_row = db.query(Inspection).filter(Inspection.id == inspection_id).first()
+                    if insp_row is not None:
+                        item_label = (
+                            getattr(target, "class_name", None)
+                            or getattr(target, "field_name", None)
+                            or getattr(target, "entity_type", None)
+                            or getattr(target, "reasoning", None)
+                            or str(payload.item_id)[:8]
+                        )
+                        NotificationService.notify_ai_item_review_decision(
+                            db,
+                            insp_row,
+                            reviewer=current_user,
+                            item_type=item_type,
+                            item_label=str(item_label),
+                            action=action,
+                            notes=payload.reviewer_notes,
+                        )
                 except Exception:
                     pass
             return cls._serialize_review(review, reviewer=current_user)

@@ -781,6 +781,49 @@ export async function createInspectionApi(
   })
 }
 
+export async function updateInspectionApi(
+  inspectionId: string,
+  payload: {
+    siteId?: string
+    summary?: string
+    assignedToUserId?: string | null
+    dueDate?: string | null
+    status?: string
+    comments?: string
+  },
+): Promise<BackendInspectionItem> {
+  const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+  const bodyPayload: Record<string, unknown> = {}
+  if (payload.siteId && uuidRe.test(payload.siteId)) {
+    bodyPayload.site_id = payload.siteId
+  }
+  if (payload.summary !== undefined) {
+    bodyPayload.summary = payload.summary
+  }
+  if (payload.assignedToUserId !== undefined) {
+    bodyPayload.assigned_to_user_id =
+      payload.assignedToUserId && uuidRe.test(payload.assignedToUserId)
+        ? payload.assignedToUserId
+        : null
+  }
+  if (payload.dueDate !== undefined) {
+    bodyPayload.due_date = payload.dueDate || null
+  }
+  if (payload.status !== undefined) {
+    bodyPayload.status = payload.status
+  }
+  if (payload.comments !== undefined) {
+    bodyPayload.comments = payload.comments
+  }
+  return await apiFetch<BackendInspectionItem>(
+    `/inspections/${encodeURIComponent(inspectionId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(bodyPayload),
+    },
+  )
+}
+
 export async function submitInspectionTaskApi(
   inspectionId: string,
   notes?: string,

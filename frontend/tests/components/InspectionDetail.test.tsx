@@ -554,4 +554,49 @@ describe('InspectionDetail', () => {
         fetchSpy.mockRestore()
         sessionStorage.clear()
     })
+
+    it('renders detection review statuses (Approved, Rejected, Needs Review) in the Detections Listed table', () => {
+        render(
+            <InspectionDetail
+                inspection={inspection}
+                users={DEMO_USERS}
+                evidence={relatedEvidence}
+                findings={relatedFindings}
+                correctiveActions={relatedActions}
+                detections={[
+                    {
+                        id: 'det-rev-1',
+                        mediaId: relatedEvidence[0]?.id || 'ev-1',
+                        className: 'person',
+                        bbox: [0, 0, 10, 10],
+                        confidence: 0.45,
+                        reviewStatus: 'accepted',
+                        reviewerName: 'Site Reviewer',
+                    },
+                    {
+                        id: 'det-rev-2',
+                        mediaId: relatedEvidence[0]?.id || 'ev-1',
+                        className: 'obstacle',
+                        bbox: [10, 10, 20, 20],
+                        confidence: 0.42,
+                        reviewStatus: 'rejected',
+                        reviewerName: 'Site Reviewer',
+                    },
+                    {
+                        id: 'det-rev-3',
+                        mediaId: relatedEvidence[0]?.id || 'ev-1',
+                        className: 'forklift',
+                        bbox: [20, 20, 30, 30],
+                        confidence: 0.51,
+                    },
+                ]}
+                onBack={vi.fn()}
+            />,
+        )
+
+        expect(screen.getByText('Approved')).toBeInTheDocument()
+        expect(screen.getByText('Rejected')).toBeInTheDocument()
+        expect(screen.getByText('Needs Review')).toBeInTheDocument()
+        expect(screen.getAllByText('by Site Reviewer').length).toBe(2)
+    })
 })

@@ -4,6 +4,7 @@ import uuid
 from fastapi import APIRouter, Depends, File, Query, UploadFile, status
 from sqlalchemy.orm import Session
 from app.api.deps import (
+    RoleChecker,
     get_current_user,
     get_db,
     limit_report_requests,
@@ -18,6 +19,7 @@ from app.schemas.inspections import (
     InspectionDetailResponse,
     InspectionListItem,
     InspectionSubmitRequest,
+    InspectionUpdate,
 )
 from app.schemas.media import MediaResponse, MediaUploadResponse
 from app.services.inspection_service import InspectionService
@@ -28,6 +30,7 @@ from app.services.detection_report_service import DetectionReportService
 from app.services.detection_service import DetectionService
 
 router = APIRouter()
+require_manager_only = RoleChecker(["manager"], allow_admin_override=False)
 
 
 @router.get(
@@ -107,6 +110,22 @@ def create_inspection(
 ) -> InspectionListItem:
     """Create an inspection session."""
     return InspectionService.create_inspection(db, current_user, payload)
+
+
+@router.patch(
+    "/{inspection_id}",
+    response_model=InspectionListItem,
+    summary="Update Inspection Session (Manager Only)",
+    description="Updates inspection metadata, site, assignee, due date, or status. Restricted to Managers within their company/team scope.",
+)
+def update_inspection(
+    inspection_id: uuid.UUID,
+    payload: InspectionUpdate,
+    current_user: User = Depends(require_manager_only),
+    db: Session = Depends(get_db),
+) -> InspectionListItem:
+    """Update an inspection session (Manager only)."""
+    return InspectionService.update_inspection(db, inspection_id, current_user, payload)
 
 
 @router.post(

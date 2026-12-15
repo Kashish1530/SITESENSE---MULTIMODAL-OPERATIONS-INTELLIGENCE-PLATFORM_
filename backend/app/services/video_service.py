@@ -345,9 +345,6 @@ class VideoService:
         timeout_seconds: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Run full video detection, tracking, zone analysis, evidence snapshots, and OCR."""
-        import torch
-        from annotator import VisualAnnotator
-        from zone_engine import ZoneEngine
         active_settings = get_settings()
         if conf_threshold is None:
             conf_threshold = active_settings.YOLO_CONFIDENCE_THRESHOLD
@@ -404,6 +401,12 @@ class VideoService:
                 max_ocr_snapshots=max_ocr_snapshots,
                 progress_callback=progress_callback,
                 vid_job=vid_job,
+                loop_t0=loop_t0,
+                effective_timeout=effective_timeout,
+                max_consec_errors=max_consec_errors,
+                max_decode_err_ratio=max_decode_err_ratio,
+                cleanup_interval=cleanup_interval,
+                progress_interval=progress_interval,
             )
         except Exception as exc:
             if vid_job is not None:
@@ -433,10 +436,19 @@ class VideoService:
         max_ocr_snapshots: int,
         progress_callback=None,
         vid_job: Optional[Any] = None,
+        loop_t0: Optional[float] = None,
+        effective_timeout: float = 600.0,
+        max_consec_errors: int = 10,
+        max_decode_err_ratio: float = 0.25,
+        cleanup_interval: int = 50,
+        progress_interval: int = 25,
     ) -> Dict[str, Any]:
         import torch
         from annotator import VisualAnnotator
         from zone_engine import ZoneEngine
+
+        if loop_t0 is None:
+            loop_t0 = time.monotonic()
 
         abs_video_path = str(storage_service.get_absolute_path(media.path))
         storage_root = str(storage_service.base_dir)

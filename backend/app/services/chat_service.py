@@ -15,6 +15,7 @@ from app.core.tracing import (
     get_current_trace,
     get_current_trace_id,
     link_agent_run,
+    log_flow_step,
     trace_span,
 )
 from app.models.agent_review import ChatAnalysis, ChatMessage, ChatSession
@@ -1064,6 +1065,14 @@ class ChatService:
             or bool(attachments_meta)
         )
         route = "multimodal" if has_attachment else "policy"
+        log_flow_step(
+            "CHAT",
+            f"User sends query : {user_prompt_text[:140]!r}",
+            user=user.name,
+            role=user.role,
+            attachments=len(attachments_meta),
+            session_id=str(session_id),
+        )
         citations: List[Dict[str, Any]] = []
         agent_result = None
         assistant_content = ""
@@ -1366,6 +1375,14 @@ class ChatService:
                                     "status": "success",
                                     "latency_ms": float((pipe_det_sum or {}).get("inference_time_ms") or 0.0),
                                 })
+                                log_flow_step(
+                                    "CV_MEDIA",
+                                    f"Photos processed : {att_name}",
+                                    detections=len(dets or []),
+                                    violations=int((pipe_det_sum or {}).get("violations_detected") or 0),
+                                    obstacle=cls_is_obstacle,
+                                    latency_ms=float((pipe_det_sum or {}).get("inference_time_ms") or 0.0),
+                                )
                             pipe_ocr_obj = (pipe or {}).get("ocr_summary") or {}
                             if pipe_ocr_obj.get("full_text") or pipe_ocr_obj.get("report_id"):
                                 pipeline_tools_audit.append({
@@ -1381,8 +1398,15 @@ class ChatService:
                                     "status": "success",
                                     "latency_ms": 0.0,
                                 })
+                                log_flow_step(
+                                    "CV_MEDIA",
+                                    f"OCR extracted from photo : {att_name}",
+                                    chars=len(str(pipe_ocr_obj.get("full_text") or "")),
+                                    report_id=pipe_ocr_obj.get("report_id"),
+                                )
                     except Exception as det_err:
                         logger.warning(f"Error running CV/OCR pipeline on chat image attachment: {det_err}")
+                        log_flow_step("ISSUE", f"Image CV/OCR pipeline issue on '{att_name}': {det_err}", level="warning")
 
                 elif att_path and is_video:
                     try:
@@ -1515,6 +1539,14 @@ class ChatService:
                                     "status": "success",
                                     "latency_ms": float(vres.get("processing_time_ms") or 0.0),
                                 })
+                                log_flow_step(
+                                    "CV_MEDIA",
+                                    f"Video processed : {att_name}",
+                                    frames=vres.get("frames_processed", 0),
+                                    tracks=vres.get("unique_tracks", 0),
+                                    detections=vres.get("total_detections", 0),
+                                    violations=v_viol_count,
+                                )
                                 if v_ocrs:
                                     pipeline_tools_audit.append({
                                         "name": "ocr_text_extraction",
@@ -1828,6 +1860,13 @@ class ChatService:
                         else None
                     )
                     vqa_t0 = datetime.now(timezone.utc)
+                    log_flow_step(
+                        "AGENT",
+                        "Agent activated : MultimodalVQA",
+                        route="multimodal",
+                        image=image_local_paths[0].name,
+                        session_id=str(session_id),
+                    )
                     vqa_res = vqa.answer_image_question(
                         question=user_query,
                         image_path=image_local_paths[0],
@@ -1869,6 +1908,7 @@ class ChatService:
                             ]
                 except Exception as vqa_exc:
                     logger.warning(f"MultimodalVQA invocation skipped: {vqa_exc}")
+                    log_flow_step("ISSUE", f"MultimodalVQA skipped/error: {vqa_exc}", level="warning")
 
             if not os.getenv("PYTEST_CURRENT_TEST") and not assistant_content:
                 try:
@@ -1880,6 +1920,13 @@ class ChatService:
                     from agentic.core import SiteSenseAgent
                     cls._hydrate_agent_memory(db, session_id)
                     agent = SiteSenseAgent()
+                    log_flow_step(
+                        "AGENT",
+                        "Agent activated : SiteSenseAgent (multimodal)",
+                        route="multimodal",
+                        user=user.name,
+                        session_id=str(session_id),
+                    )
                     agent_result = agent.run(
                         question=multimodal_agent_prompt,
                         session_id=str(session_id),
@@ -1901,6 +1948,7 @@ class ChatService:
                         route = agent_result.get("route", route)
                 except Exception as e:
                     logger.warning(f"Multimodal agent call failed: {e}")
+                    log_flow_step("ISSUE", f"Multimodal agent call failed: {type(e).__name__}: {e}", level="error")
 
             # Excel Feature 4.8 Human Approval Gate: Auto-propose remediation ticket on violation
             proposed_ticket = None
@@ -2001,6 +2049,13 @@ class ChatService:
                 from agentic.core import SiteSenseAgent
                 cls._hydrate_agent_memory(db, session_id)
                 agent = SiteSenseAgent()
+                log_flow_step(
+                    "AGENT",
+                    "Agent activated : SiteSenseAgent",
+                    route=route,
+                    user=user.name,
+                    session_id=str(session_id),
+                )
                 agent_result = agent.run(
                     question=payload.content or "",
                     session_id=str(session_id),
@@ -2532,6 +2587,32 @@ class ChatService:
 
         db.commit()
         db.refresh(turn_msg)
+
+        log_flow_step(
+            "LLM",
+            f"Response generated ({run_status})",
+            route=route,
+            tokens=usage_breakdown["total_tokens"],
+            cost_usd=usage_breakdown["cost_usd"],
+            latency_ms=latency_ms_val,
+        )
+        if citations:
+            cite_labels = ", ".join(
+                f"{c.get('document_title') or c.get('source_file') or 'Doc'} (p.{c.get('page_number') or c.get('page') or '?'})"
+                for c in (citations or [])[:5]
+                if isinstance(c, dict)
+            )
+            log_flow_step("CITATIONS", f"Citations ({len(citations)}) : {cite_labels}")
+        else:
+            log_flow_step("CITATIONS", "Citations : 0 attached")
+        log_flow_step(
+            "DB_SAVE",
+            "Saved response in DB",
+            session_id=str(session_id),
+            message_id=str(turn_msg.id),
+            memory_type=mem_type or "none",
+            job_id=str(agent_job.id) if agent_job is not None else None,
+        )
 
         active_trace = get_current_trace()
         trace_id_val = (

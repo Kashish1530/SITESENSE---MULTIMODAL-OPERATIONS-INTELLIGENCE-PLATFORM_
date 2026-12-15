@@ -86,6 +86,7 @@ import {
   getCurrentUserApi,
   getInspectionsApi,
   listChatSessionsApi,
+  reportUiEventApi,
   batchUploadMediaApi,
   createAdminUserApi,
   deleteAdminUserApi,
@@ -689,6 +690,7 @@ function AppContent() {
       return
     }
 
+    reportUiEventApi(page, 'standard')
     setSelectedPage(page)
   }
 

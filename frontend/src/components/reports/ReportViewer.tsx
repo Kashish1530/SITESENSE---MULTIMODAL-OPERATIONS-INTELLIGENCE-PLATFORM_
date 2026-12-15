@@ -9,10 +9,9 @@ import {
     getStoredAccessToken,
     type ReportPeriodCode,
 } from '../../api/client'
-import type { DemoSite } from '../../data/mockData'
 import { INSPECTION_TEMPLATES } from '../../data/inspectionData'
 import { formatStandardDateTime } from '../../data/platformSettings'
-import type { DemoUser } from '../../data/users'
+import type { DemoSite, DemoUser } from '../../data/users'
 import type {
     ChecklistAnswer,
     CorrectiveAction,

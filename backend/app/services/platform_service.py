@@ -552,6 +552,9 @@ class PlatformService:
             or not user.password_hash
             or not verify_password(password, user.password_hash)
         ):
+            from app.core.tracing import log_flow_step
+
+            log_flow_step("ISSUE", f"Super Admin login failed for '{normalized}'", level="warning")
             raise UnauthorizedError(message="Invalid platform admin email or password.")
 
         token_pair = AuthService.create_token_pair(db, user)

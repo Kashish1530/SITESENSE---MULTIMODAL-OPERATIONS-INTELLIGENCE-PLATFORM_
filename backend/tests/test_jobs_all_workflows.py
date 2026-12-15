@@ -454,3 +454,70 @@ def test_chat_agent_genai_and_multimodal_tools_recorded_with_rbac(tmp_path, monk
     finally:
         storage_service.base_dir = orig_base
         db.close()
+
+
+def test_review_history_and_ui_flow_trace(caplog):
+    from app.api.v1.endpoints.traces import UiEventTracePayload, record_ui_event
+    from app.services.review_service import ReviewService
+
+    SessionLocal = _build_session()
+    db = SessionLocal()
+    try:
+        world = _seed_world(db)
+        admin = world["admin"]
+        items, total = ReviewService.list_history(db, limit=10, offset=0, current_user=admin)
+        assert total == 0
+        assert items == []
+
+        with caplog.at_level("INFO", logger="app.flow"):
+            record_ui_event(
+                UiEventTracePayload(tab_name="Intelligence Chat", portal="standard"),
+                current_user=admin,
+            )
+            record_ui_event(
+                UiEventTracePayload(tab_name="Companies", portal="super_admin"),
+                current_user=admin,
+            )
+        flow_msgs = [r.message for r in caplog.records if r.name == "app.flow"]
+        assert any("User clicked : Intelligence Chat" in m for m in flow_msgs)
+        assert any("User clicked on tab in nav bar : Companies" in m for m in flow_msgs)
+    finally:
+        db.close()
+
+
+def test_chat_analysis_populates_session_id_and_site_id_fks():
+    from app.models.agent_review import ChatAnalysis
+    from app.services.chat_summary_service import ChatSummaryService
+
+    SessionLocal = _build_session()
+    db = SessionLocal()
+    try:
+        world = _seed_world(db)
+        site_a = world["site_a"]
+        worker_a = world["worker_a"]
+
+        sessions = []
+        for idx in range(5):
+            sess = ChatService.create_session(
+                db,
+                worker_a,
+                ChatSessionCreate(title=f"Site Safety Batch Session {idx + 1}", site_id=site_a.id),
+            )
+            ChatService.send_message(
+                db,
+                sess.id,
+                worker_a,
+                ChatMessageCreate(content=f"Check helmet compliance rule {idx + 1}"),
+            )
+            sessions.append(sess)
+
+        ChatSummaryService.sync_user_chat_analysis_batches(db, worker_a.id)
+        row = db.query(ChatAnalysis).filter(ChatAnalysis.user_id == worker_a.id).first()
+        assert row is not None
+        assert row.session_id == sessions[-1].id
+        assert row.site_id == site_a.id
+        assert row.company_id == world["company"].id
+        assert str(row.session_id) in (row.session_ids or [])
+        assert str(row.site_id) in (row.site_ids or [])
+    finally:
+        db.close()

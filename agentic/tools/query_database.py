@@ -8,6 +8,7 @@ them on a read-only PostgreSQL connection while returning rows plus the SQL.
 
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 import psycopg2
@@ -15,7 +16,7 @@ from psycopg2.extras import RealDictCursor
 
 from agentic.security import authorization_error, get_tool_context
 from agentic.tools.registry import registry
-from agentic.tracing_bridge import trace_span
+from agentic.tracing_bridge import log_flow_step, trace_span
 
 
 def get_db_url() -> str:
@@ -437,6 +438,7 @@ def query_database(sql: Optional[str] = None, question: Optional[str] = None) ->
         }
 
     try:
+        db_t0 = time.perf_counter()
         with trace_span(
             "database",
             "database.execute_readonly_sql",
@@ -454,6 +456,13 @@ def query_database(sql: Optional[str] = None, question: Optional[str] = None) ->
                     rows = cur.fetchall()
             if span is not None:
                 span.set_attribute("row_count", len(rows))
+        db_ms = round((time.perf_counter() - db_t0) * 1000.0, 2)
+        log_flow_step(
+            "DB_QUERY",
+            f"Database query run : {generated_sql[:140]}",
+            rows=len(rows),
+            latency_ms=db_ms,
+        )
 
         # Format and cap rows to prevent overflowing model context window
         formatted = [{k: str(v) for k, v in row.items()} for row in rows[:25]]
@@ -466,6 +475,12 @@ def query_database(sql: Optional[str] = None, question: Optional[str] = None) ->
             "executed_sql": generated_sql,
         }
     except Exception as err:
+        log_flow_step(
+            "ISSUE",
+            f"Database query failed : {type(err).__name__}: {err}",
+            level="error",
+            sql=generated_sql[:120],
+        )
         return {
             "success": False,
             "error": f"SQL Execution Error: {str(err)}",

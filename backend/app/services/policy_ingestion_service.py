@@ -175,7 +175,7 @@ class PolicyIngestionService:
                 pass
 
             uploader_name = (
-                (getattr(current_user, "name", None) or "").strip()
+                (getattr(current_user, "full_name", None) or getattr(current_user, "name", None) or "").strip()
                 or f"{getattr(current_user, 'first_name', '') or ''} {getattr(current_user, 'last_name', '') or ''}".strip()
                 or getattr(current_user, "email", None)
             ) if current_user is not None else None

@@ -21,6 +21,7 @@ type Props = {
     onCreate: (inspection: InspectionRecord, files: File[]) => void
     uploadAdapter?: UploadAdapter
     sites?: DemoSite[]
+    initialTemplateId?: string
 }
 
 type FormData = {
@@ -49,18 +50,22 @@ function CreateInspectionModal({
     onCreate,
     uploadAdapter = mockUploadAdapter,
     sites,
+    initialTemplateId,
 }: Props) {
-    const [step, setStep] = useState(1)
+    const initialTemplate = initialTemplateId
+        ? INSPECTION_TEMPLATES.find(item => item.id === initialTemplateId)
+        : undefined
+    const [step, setStep] = useState(initialTemplate ? 2 : 1)
     const [error, setError] = useState('')
     const [selectedFiles, setSelectedFiles] = useState<File[]>([])
     const [isSubmitting, setIsSubmitting] = useState(false)
     const [uploadProgress, setUploadProgress] = useState(0)
 
     const [form, setForm] = useState<FormData>({
-        templateId: '',
-        title: '',
-        description: '',
-        type: 'Custom',
+        templateId: initialTemplate?.id ?? '',
+        title: initialTemplate?.name ?? '',
+        description: initialTemplate?.description ?? '',
+        type: initialTemplate?.category ?? 'Custom',
         siteId: currentUser.siteId ?? '',
         zone: '',
         assignedToUserId: '',
@@ -75,36 +80,69 @@ function CreateInspectionModal({
         const baseSites = sites && sites.length > 0 ? sites : DEMO_SITES
         if (isAdmin) return baseSites
 
+        if (isManager) {
+            const hasUuidSites = baseSites.some(s => /^[0-9a-f]{8}-/i.test(s.id))
+            if (hasUuidSites) {
+                // Backend /api/v1/sites already returns sites strictly isolated to this manager
+                return baseSites
+            }
+            return baseSites.filter(
+                site =>
+                    site.id === currentUser.siteId ||
+                    Boolean(currentUser.siteIds?.includes(site.id)),
+            )
+        }
+
         return baseSites.filter(
             site => site.id === currentUser.siteId
         )
-    }, [isAdmin, currentUser.siteId, sites])
+    }, [isAdmin, isManager, currentUser.siteId, currentUser.siteIds, sites])
 
     const availableAssignees = useMemo(() => {
-        return users.filter(user => {
+        const eligibleUsers = users.filter(user => {
             if (!user.isActive || user.role === 'admin') return false
+            if (currentUser.companyId && user.companyId && user.companyId !== currentUser.companyId) {
+                return false
+            }
             if (form.siteId) {
                 const isUuidSite = /^[0-9a-f]{8}-/i.test(form.siteId)
                 if (!isUuidSite && user.siteId !== form.siteId) return false
             }
-
-            if (isAdmin || isSupervisor) {
-                return user.role === 'manager' || user.role === 'employee'
-            }
-
-            if (isManager) {
-                return (
-                    user.role === 'employee' &&
-                    user.managerId === currentUser.id
-                )
-            }
-
-            return false
+            return true
         })
+
+        if (isAdmin || isSupervisor) {
+            return eligibleUsers.filter(
+                user => user.role === 'manager' || user.role === 'employee',
+            )
+        }
+
+        if (isManager) {
+            const teamEmployees = eligibleUsers.filter(
+                user => user.role === 'employee' && user.managerId === currentUser.id,
+            )
+            const isBackendManager = /^[0-9a-f]{8}-/i.test(currentUser.id)
+            if (teamEmployees.length > 0 && !isBackendManager) {
+                return teamEmployees
+            }
+
+            const managerScopeAssignees = eligibleUsers.filter(user => {
+                if (user.id === currentUser.id) return true
+                if (user.role === 'manager') return false
+                if (user.managerId === currentUser.id) return true
+                return Boolean(form.siteId && user.siteId === form.siteId)
+            })
+            if (managerScopeAssignees.some(u => u.id === currentUser.id)) {
+                return managerScopeAssignees
+            }
+            return [currentUser, ...managerScopeAssignees]
+        }
+
+        return []
     }, [
         users,
         form.siteId,
-        currentUser.id,
+        currentUser,
         isAdmin,
         isSupervisor,
         isManager,

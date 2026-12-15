@@ -28,8 +28,11 @@ import type { InspectionRecord } from '../../inspections/types'
 import {
     batchUploadMediaApi,
     createInspectionApi,
+    getNotificationsApi,
     getSitesApi,
     getStoredAccessToken,
+    markNotificationReadApi,
+    type BackendNotification,
 } from '../../api/client'
 import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
 import { useUiState } from '../../contexts/UiStateContext'
@@ -175,6 +178,7 @@ export default function EmployeeDashboard({
         useState<InspectionRecord | null>(null)
     const [chatOpenSignal, setChatOpenSignal] = useState(0)
     const [chatInitialPrompt, setChatInitialPrompt] = useState('')
+    const [notifications, setNotifications] = useState<BackendNotification[]>([])
     const [sitesError, setSitesError] = useState<ClassifiedApiError | null>(null)
     const { mode: uiStateMode, resetMode } = useUiState()
 
@@ -245,19 +249,37 @@ export default function EmployeeDashboard({
         )
     }, [availableSites, currentUser.siteId])
 
+    useEffect(() => {
+        if (!getStoredAccessToken()) return
+        let cancelled = false
+        const fetchNotifs = () => {
+            getNotificationsApi(10)
+                .then(data => {
+                    if (!cancelled && Array.isArray(data?.items)) {
+                        setNotifications(data.items)
+                    }
+                })
+                .catch(() => {})
+        }
+        fetchNotifs()
+        window.addEventListener('sitesense-notifications-refresh', fetchNotifs)
+        return () => {
+            cancelled = true
+            window.removeEventListener('sitesense-notifications-refresh', fetchNotifs)
+        }
+    }, [currentUser.id])
+
     const myInspections = useMemo(() => {
         if (inspections.length === 0) return []
         const mine = inspections.filter(
-            item =>
-                item.assignedToUserId === currentUser.id ||
-                permittedSiteIds.includes(item.siteId),
+            item => item.assignedToUserId === currentUser.id,
         )
         return [...mine].sort(
             (a, b) =>
                 new Date(b.submittedAt || b.createdAt).getTime() -
                 new Date(a.submittedAt || a.createdAt).getTime(),
         )
-    }, [inspections, currentUser.id, permittedSiteIds])
+    }, [inspections, currentUser.id])
 
     const counts = useMemo(() => {
         let processing = 0
@@ -548,6 +570,59 @@ export default function EmployeeDashboard({
                     actionLabel={sitesError.kind === 'service_unavailable' ? 'Retry' : undefined}
                     onAction={sitesError.kind === 'service_unavailable' ? fetchSites : undefined}
                 />
+            )}
+            {(notifications.some(n => !n.is_read) || counts.actionRequired > 0) && (
+                <section
+                    aria-label="Assigned Inspection Notifications"
+                    className="rounded-2xl border border-blue-200 bg-blue-50/80 px-5 py-4 shadow-xs"
+                >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="space-y-1">
+                            <p className="text-xs font-bold uppercase tracking-wider text-blue-700">
+                                Assigned Inspection Alerts
+                            </p>
+                            {notifications.filter(n => !n.is_read).slice(0, 2).map(n => (
+                                <div key={n.id} className="flex flex-wrap items-center gap-2 text-xs text-slate-800">
+                                    <span className="font-semibold">{n.title}:</span>
+                                    <span>{n.message}</span>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setNotifications(prev =>
+                                                prev.map(it => (it.id === n.id ? { ...it, is_read: true, status: 'read' } : it)),
+                                            )
+                                            void markNotificationReadApi(n.id).catch(() => {})
+                                        }}
+                                        className="font-semibold text-blue-700 underline"
+                                    >
+                                        Dismiss
+                                    </button>
+                                </div>
+                            ))}
+                            {notifications.every(n => n.is_read) && counts.actionRequired > 0 && (
+                                <p className="text-xs font-medium text-slate-700">
+                                    You have {counts.actionRequired} active assigned inspection task(s) awaiting your submission.
+                                </p>
+                            )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={() => onNavigate('My Tasks')}
+                                className="rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-blue-700"
+                            >
+                                Perform Task
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => onNavigate('Inspections')}
+                                className="rounded-lg border border-blue-200 bg-white px-3.5 py-2 text-xs font-semibold text-blue-700 transition hover:bg-blue-50"
+                            >
+                                My Inspections
+                            </button>
+                        </div>
+                    </div>
+                </section>
             )}
             {/* 1. 4-Card KPI Matrix */}
             <section

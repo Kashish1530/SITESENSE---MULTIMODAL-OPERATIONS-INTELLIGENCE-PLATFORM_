@@ -17,6 +17,7 @@ from app.schemas.inspections import (
     InspectionCreate,
     InspectionDetailResponse,
     InspectionListItem,
+    InspectionSubmitRequest,
 )
 from app.schemas.media import MediaResponse, MediaUploadResponse
 from app.services.inspection_service import InspectionService
@@ -178,6 +179,27 @@ def run_inspection_detection(
         iou_threshold=payload.iou_threshold,
     )
     return InspectionDetectionRunResponse(**result)
+
+
+@router.post(
+    "/{inspection_id}/submit",
+    response_model=InspectionListItem,
+    summary="Submit Assigned Inspection Task for Review",
+    description="Marks an inspection task as under review and notifies the assigning manager/admin.",
+)
+def submit_inspection_for_review(
+    inspection_id: uuid.UUID,
+    payload: InspectionSubmitRequest = InspectionSubmitRequest(),
+    current_user: User = Depends(require_field),
+    db: Session = Depends(get_db),
+) -> InspectionListItem:
+    """Submit an assigned inspection task back to the assigner for review."""
+    return InspectionService.submit_inspection_for_review(
+        db,
+        inspection_id=inspection_id,
+        current_user=current_user,
+        notes=payload.notes,
+    )
 
 
 @router.post(

@@ -7,7 +7,13 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import uuid
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
-from app.api.deps import _resolve_user_company_id, get_accessible_site_ids, verify_site_access
+from app.api.deps import (
+    _resolve_user_company_id,
+    get_accessible_site_ids,
+    get_manager_team_user_ids,
+    get_other_company_manager_ids,
+    verify_site_access,
+)
 from app.config.settings import get_settings
 from app.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
 from app.models.agent_review import Ticket
@@ -861,6 +867,16 @@ class ReportService:
                 message="Access denied: report belongs to another company.",
                 detail={"report_id": str(report.id)},
             )
+        if role == "manager" and creator and creator.id in set(get_other_company_manager_ids(db, current_user)):
+            raise ForbiddenError(
+                message="Access denied: report belongs to another manager.",
+                detail={"report_id": str(report.id)},
+            )
+        target_site_id = report.site_id
+        if target_site_id is None and report.inspection_id is not None:
+            target_site_id = db.query(Inspection.site_id).filter(Inspection.id == report.inspection_id).scalar()
+        if target_site_id is not None:
+            verify_site_access(target_site_id, current_user, db)
 
     @classmethod
     def list_reports(
@@ -877,10 +893,10 @@ class ReportService:
         query = db.query(Report)
         joined_insp = False
         if current_user is not None and (current_user.role or "").lower() != "super_admin":
-            role = (current_user.role or "").lower()
+            role_low = (current_user.role or "").lower()
             member_site_ids = get_accessible_site_ids(db, current_user) or []
             caller_company = None
-            if role in ("admin", "manager", "supervisor"):
+            if role_low in ("admin", "manager", "supervisor"):
                 caller_company = _resolve_user_company_id(db, current_user)
                 if caller_company is None:
                     member_site_ids = []
@@ -911,7 +927,38 @@ class ReportService:
                             Report.generated_by.in_(same_company_creator_ids),
                         )
                     )
-            query = query.filter(or_(*conditions) if conditions else False)
+            if role_low == "manager":
+                other_mgr_ids = get_other_company_manager_ids(db, current_user)
+                team_ids = get_manager_team_user_ids(db, current_user)
+                site_filter = (
+                    or_(
+                        Report.site_id.in_(member_site_ids),
+                        Inspection.site_id.in_(member_site_ids),
+                    )
+                    if member_site_ids
+                    else False
+                )
+                own_or_team = or_(
+                    Report.generated_by == current_user.id,
+                    Inspection.user_id.in_(team_ids) if team_ids else False,
+                )
+                period_same_company = (
+                    and_(
+                        Report.site_id.is_(None),
+                        Report.inspection_id.is_(None),
+                        Report.generated_by.in_(same_company_creator_ids),
+                    )
+                    if caller_company is not None and same_company_creator_ids
+                    else False
+                )
+                query = query.filter(
+                    or_(own_or_team, site_filter, period_same_company),
+                    or_(Report.generated_by.is_(None), Report.generated_by.notin_(other_mgr_ids))
+                    if other_mgr_ids
+                    else True,
+                )
+            else:
+                query = query.filter(or_(*conditions) if conditions else False)
         if site_id:
             if not joined_insp:
                 query = query.outerjoin(Inspection, Report.inspection_id == Inspection.id)
@@ -954,11 +1001,29 @@ class ReportService:
 
         insp_q = db.query(Inspection, Site.name).join(Site, Inspection.site_id == Site.id)
         if current_user is not None and (current_user.role or "").lower() != "super_admin":
-            role = (current_user.role or "").lower()
+            role_low = (current_user.role or "").lower()
             member_site_ids = get_accessible_site_ids(db, current_user) or []
-            if role in ("admin", "manager", "supervisor") and _resolve_user_company_id(db, current_user) is None:
+            company_unresolved = (
+                role_low in ("admin", "manager", "supervisor")
+                and _resolve_user_company_id(db, current_user) is None
+            )
+            if company_unresolved:
                 member_site_ids = []
-            insp_q = insp_q.filter(Inspection.site_id.in_(member_site_ids) if member_site_ids else False)
+            if role_low == "manager":
+                if company_unresolved:
+                    insp_q = insp_q.filter(False)
+                else:
+                    team_ids = get_manager_team_user_ids(db, current_user)
+                    other_mgr_ids = get_other_company_manager_ids(db, current_user)
+                    insp_q = insp_q.filter(
+                        or_(
+                            Inspection.user_id.in_(team_ids) if team_ids else False,
+                            Inspection.site_id.in_(member_site_ids) if member_site_ids else False,
+                        ),
+                        Inspection.user_id.notin_(other_mgr_ids) if other_mgr_ids else True,
+                    )
+            else:
+                insp_q = insp_q.filter(Inspection.site_id.in_(member_site_ids) if member_site_ids else False)
 
         insp_rows = insp_q.order_by(Inspection.created_at.desc()).limit(limit_inspections).all()
         if not insp_rows:

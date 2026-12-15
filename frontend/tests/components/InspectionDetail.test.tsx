@@ -370,6 +370,43 @@ describe('InspectionDetail', () => {
         ).toBeInTheDocument()
     })
 
+    it('shows a helpful fallback instead of a black player when annotated video codec fails', () => {
+        const videoEvidence = [
+            {
+                ...relatedEvidence[0],
+                type: 'Video' as const,
+                fileName: 'bay-walkthrough.mp4',
+                mimeType: 'video/mp4',
+                previewUrl: 'data:video/mp4;base64,origvid',
+                annotatedPreviewUrl: 'data:video/mp4;base64,annotvid',
+                isAnnotated: true,
+            },
+        ]
+
+        render(
+            <InspectionDetail
+                inspection={inspection}
+                users={DEMO_USERS}
+                evidence={videoEvidence}
+                findings={[]}
+                correctiveActions={[]}
+                onBack={vi.fn()}
+            />,
+        )
+
+        const annotatedVideo = screen.getByLabelText(
+            'Video: Annotated Media - bay-walkthrough.mp4',
+        )
+        fireEvent.error(annotatedVideo)
+
+        expect(
+            screen.getByText('Video codec unsupported in browser player'),
+        ).toBeInTheDocument()
+        expect(
+            screen.getByRole('link', { name: 'Download video file' }),
+        ).toHaveAttribute('href', 'data:video/mp4;base64,annotvid')
+    })
+
     it('renders PDF document evidence in an embedded preview and shows the annotated-missing state', () => {
         const docEvidence = [
             {
@@ -510,6 +547,9 @@ describe('InspectionDetail', () => {
         expect(screen.getAllByText('PPE Helmet Mandatory').length).toBeGreaterThan(0)
         expect(screen.getByText('Full site visit summary loaded from backend.')).toBeInTheDocument()
         expect(screen.getByText('Pass rate: 85%')).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: /Run AI Detection/i })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /Complete Inspection/i })).not.toBeInTheDocument()
+        expect(screen.getByRole('button', { name: /Upload Evidence/i })).toBeInTheDocument()
 
         fetchSpy.mockRestore()
         sessionStorage.clear()

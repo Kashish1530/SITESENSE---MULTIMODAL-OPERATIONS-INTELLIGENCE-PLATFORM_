@@ -401,7 +401,6 @@ export default function ReportViewer({
         { id: 'inspection', label: 'Inspection Report' },
         { id: 'detections', label: 'Detection Report' },
     ]
-
     const handleExportPeriodPdf = async () => {
         if (!canGeneratePeriodReport) return
         const token = getStoredAccessToken()
@@ -597,7 +596,6 @@ export default function ReportViewer({
                     )}
                 </div>
             )}
-
             <div className="report-controls flex flex-wrap items-center justify-end gap-2">
                 <button
                     type="button"

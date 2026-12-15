@@ -1,8 +1,15 @@
 from typing import List, Optional, Tuple
 import uuid
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
-from app.api.deps import _resolve_user_company_id, get_accessible_site_ids, verify_site_access
+from app.api.deps import (
+    _resolve_user_company_id,
+    get_accessible_site_ids,
+    get_manager_team_user_ids,
+    get_other_company_manager_ids,
+    verify_inspection_access,
+    verify_site_access,
+)
 from app.core.exceptions import ForbiddenError, NotFoundError
 from app.models.inspections_media import Inspection
 from app.models.knowledge_compliance import Finding, Rule
@@ -49,7 +56,23 @@ class FindingService:
         if not finding:
             raise NotFoundError(message=f"Finding '{finding_id}' not found.")
         if current_user is not None:
-            cls._verify_finding_access(db, finding, current_user)
+            role_low = (current_user.role or "").strip().lower()
+            if role_low != "super_admin":
+                site_id = finding.site_id
+                inspection = (
+                    db.query(Inspection).filter(Inspection.id == finding.inspection_id).first()
+                    if finding.inspection_id is not None
+                    else None
+                )
+                if inspection is not None:
+                    verify_inspection_access(db, inspection, current_user)
+                elif site_id is not None:
+                    verify_site_access(site_id, current_user, db)
+                else:
+                    raise ForbiddenError(
+                        message="Access denied: finding site cannot be resolved for your scope.",
+                        detail={"finding_id": str(finding.id), "user_id": str(current_user.id)},
+                    )
         return FindingResponse.model_validate(finding)
 
     @classmethod
@@ -69,20 +92,43 @@ class FindingService:
         query = db.query(Finding)
         joined_insp = False
         if current_user is not None:
-            role = (current_user.role or "").lower()
-            if role == "super_admin":
+            role_low = (current_user.role or "").lower()
+            if role_low == "super_admin":
                 pass  # explicit global access
             else:
                 member_site_ids = get_accessible_site_ids(db, current_user) or []
-                if role in ("admin", "manager", "supervisor") and _resolve_user_company_id(db, current_user) is None:
+                company_unresolved = (
+                    role_low in ("admin", "manager", "supervisor")
+                    and _resolve_user_company_id(db, current_user) is None
+                )
+                if company_unresolved:
                     member_site_ids = []
                 query = query.outerjoin(Inspection, Finding.inspection_id == Inspection.id)
                 joined_insp = True
-                query = query.filter(
-                    func.coalesce(Finding.site_id, Inspection.site_id).in_(member_site_ids)
-                    if member_site_ids
-                    else False
-                )
+                if role_low == "manager":
+                    if company_unresolved:
+                        query = query.filter(False)
+                    else:
+                        team_ids = get_manager_team_user_ids(db, current_user)
+                        other_mgr_ids = get_other_company_manager_ids(db, current_user)
+                        site_clause = (
+                            and_(
+                                func.coalesce(Finding.site_id, Inspection.site_id).in_(member_site_ids),
+                                or_(Inspection.user_id.is_(None), Inspection.user_id.notin_(other_mgr_ids))
+                                if other_mgr_ids
+                                else True,
+                            )
+                            if member_site_ids
+                            else False
+                        )
+                        team_clause = Inspection.user_id.in_(team_ids) if team_ids else False
+                        query = query.filter(or_(team_clause, site_clause))
+                else:
+                    query = query.filter(
+                        func.coalesce(Finding.site_id, Inspection.site_id).in_(member_site_ids)
+                        if member_site_ids
+                        else False
+                    )
         if site_id:
             if not joined_insp:
                 query = query.outerjoin(Inspection, Finding.inspection_id == Inspection.id)

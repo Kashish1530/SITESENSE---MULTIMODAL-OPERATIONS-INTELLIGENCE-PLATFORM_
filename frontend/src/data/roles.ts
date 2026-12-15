@@ -60,12 +60,10 @@ export const ROLE_CONFIGS: RoleConfig[] = [
             'Overview',
             'Team',
             'Inspections',
-            'Upload',
-            'Policies & Knowledge',
             'Review Queue',
+            'Policies & Knowledge',
             'Intelligence Chat',
             'Report Viewer',
-            'Agent Trace',
         ],
     },
     {

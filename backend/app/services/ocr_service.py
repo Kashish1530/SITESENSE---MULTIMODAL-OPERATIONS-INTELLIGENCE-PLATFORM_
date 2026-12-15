@@ -213,6 +213,19 @@ class OCRService:
             )
 
         existing_meta = dict(media.metadata_json) if isinstance(media.metadata_json, dict) else {}
+        media_provenance = {
+            "media_id": str(media.id),
+            "site_id": str(resolved_site_id),
+            "uploaded_by": str(media.uploaded_by) if media.uploaded_by else None,
+            "captured_at": existing_meta.get("captured_at") or (
+                media.created_at.isoformat() if media.created_at else None
+            ),
+            "uploaded_at": existing_meta.get("uploaded_at") or (
+                media.created_at.isoformat() if media.created_at else None
+            ),
+            "device_type": existing_meta.get("device_type"),
+            "gps": existing_meta.get("gps"),
+        }
 
         # Link OCR report back on the Media metadata_json
         existing_meta["ocr_report_id"] = str(report_row.report_id)

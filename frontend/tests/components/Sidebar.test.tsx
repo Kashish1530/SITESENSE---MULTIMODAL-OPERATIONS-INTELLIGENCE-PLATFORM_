@@ -108,12 +108,24 @@ describe('Sidebar', () => {
         renderSidebar(manager)
 
         expect(
-            screen.getByRole('button', { name: 'Upload' }),
+            screen.getByRole('button', { name: 'Team' }),
         ).toBeInTheDocument()
 
         expect(
-            screen.getByRole('button', { name: 'Team' }),
+            screen.getByRole('button', { name: 'Inspections' }),
         ).toBeInTheDocument()
+
+        expect(
+            screen.getByRole('button', { name: 'Review Queue' }),
+        ).toBeInTheDocument()
+
+        expect(
+            screen.queryByRole('button', { name: 'Upload' }),
+        ).not.toBeInTheDocument()
+
+        expect(
+            screen.queryByRole('button', { name: 'Agent Trace' }),
+        ).not.toBeInTheDocument()
 
         expect(
             screen.queryByRole('button', { name: 'Settings' }),

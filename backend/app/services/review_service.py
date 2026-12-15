@@ -13,7 +13,7 @@ from app.models.users_sites import Site, User
 from app.schemas.reviews import ReviewCreate, ReviewQueueItem, ReviewResponse
 
 VALID_REVIEW_ACTIONS = {"accepted", "corrected", "rejected"}
-VALID_REVIEW_ITEM_TYPES = {"extraction", "detection", "finding"}
+VALID_REVIEW_ITEM_TYPES = {"extraction", "detection", "finding", "inspection"}
 
 
 class ReviewService:
@@ -292,13 +292,22 @@ class ReviewService:
         """Load the review target and derive its inspection/site linkage."""
         if item_type == "finding":
             finding = db.query(Finding).filter(Finding.id == payload.item_id).first()
-            if finding is None:
+            if finding is not None:
+                site_id = finding.site_id
+                if site_id is None and finding.inspection_id is not None:
+                    insp = db.query(Inspection).filter(Inspection.id == finding.inspection_id).first()
+                    site_id = insp.site_id if insp else None
+                return finding, finding.inspection_id, site_id
+            # Inspection-level review fallback when UI submits inspection UUID
+            insp = db.query(Inspection).filter(Inspection.id == payload.item_id).first()
+            if insp is not None:
+                return insp, insp.id, insp.site_id
+            return None, None, None
+        if item_type == "inspection":
+            insp = db.query(Inspection).filter(Inspection.id == payload.item_id).first()
+            if insp is None:
                 return None, None, None
-            site_id = finding.site_id
-            if site_id is None and finding.inspection_id is not None:
-                insp = db.query(Inspection).filter(Inspection.id == finding.inspection_id).first()
-                site_id = insp.site_id if insp else None
-            return finding, finding.inspection_id, site_id
+            return insp, insp.id, insp.site_id
         if item_type == "extraction":
             ext = db.query(Extraction).filter(Extraction.id == payload.item_id).first()
             if ext is None:
@@ -331,7 +340,26 @@ class ReviewService:
         inspection_id = payload.inspection_id
         resolved_site_id: Optional[uuid.UUID] = None
 
-        if item_type == "finding":
+        if isinstance(target, Inspection):
+            insp = target
+            if not original_value:
+                original_value = {
+                    "status": insp.status,
+                    "comments": insp.comments,
+                }
+            inspection_id = insp.id
+            resolved_site_id = insp.site_id
+            if action == "accepted":
+                insp.status = "completed"
+                if insp.pass_rate is None:
+                    from app.services.inspection_service import InspectionService
+
+                    InspectionService.recompute_pass_rate(db, insp, default_clean_rate=100.0)
+            else:
+                insp.status = "in_progress"
+            if payload.reviewer_notes and payload.reviewer_notes.strip():
+                insp.comments = payload.reviewer_notes.strip()
+        elif item_type == "finding":
             finding = target
             if not original_value:
                 original_value = {
@@ -504,6 +532,19 @@ class ReviewService:
             db.flush()
             db.commit()
             db.refresh(review)
+            if isinstance(target, Inspection):
+                try:
+                    from app.services.notification_service import NotificationService
+
+                    NotificationService.notify_task_review_decision(
+                        db,
+                        target,
+                        reviewer=current_user,
+                        action=action,
+                        notes=payload.reviewer_notes,
+                    )
+                except Exception:
+                    pass
             return cls._serialize_review(review, reviewer=current_user)
         except Exception:
             db.rollback()

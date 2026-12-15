@@ -209,11 +209,18 @@ export default function TeamManagement({
                 [formatFullName(currentUser).trim().toLowerCase(), (currentUser.name || '').trim().toLowerCase()]
                     .filter(Boolean),
             )
-            return base.filter(
-                user =>
-                    (user.role === 'reviewer' || user.role === 'supervisor' || user.role === 'employee') &&
-                    managerNames.has((user.supervision || '').trim().toLowerCase()),
-            )
+            return base.filter(user => {
+                if (currentUser.companyId && user.companyId && user.companyId !== currentUser.companyId) {
+                    return false
+                }
+                const isTeamRole =
+                    user.role === 'reviewer' || user.role === 'supervisor' || user.role === 'employee'
+                if (!isTeamRole) return false
+                return (
+                    managerNames.has((user.supervision || '').trim().toLowerCase()) ||
+                    user.managerId === currentUser.id
+                )
+            })
         }
         return base
     }, [isLiveSynced, organizationUsers, users, isManagerActor, currentUser])
@@ -1037,7 +1044,10 @@ export default function TeamManagement({
                                                         <Pencil size={13} /> Edit
                                                     </button>
                                                 )}
-                                                {user.role !== 'admin' && (
+                                                {user.role !== 'admin' &&
+                                                    (!isManagerActor ||
+                                                        (user.role !== 'manager' &&
+                                                            user.id !== currentUser?.id)) && (
                                                     <button
                                                         type="button"
                                                         onClick={() => onPreviewUser(user)}

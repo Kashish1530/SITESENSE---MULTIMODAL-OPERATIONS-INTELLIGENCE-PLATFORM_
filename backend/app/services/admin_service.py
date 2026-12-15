@@ -119,8 +119,6 @@ def _resolve_actor_company_id(db: Session, actor: Optional[User]) -> Optional[uu
 
 def _resolve_any_company_id(db: Session, user: Optional[User]) -> Optional[uuid.UUID]:
     return _resolve_actor_company_id(db, user)
-
-
 def _sync_user_site_assignment(
     db: Session,
     user: User,
@@ -980,14 +978,32 @@ class AdminService:
                 _acc = []
             restrict_site_ids = list(_acc) if _acc is not None else []
 
+        from app.api.deps import (
+            get_accessible_site_ids,
+            get_manager_team_user_ids,
+            get_other_company_manager_ids,
+        )
+
         # 1. Filtered inspections from DB
         insp_q = db.query(Inspection, Site.name.label("site_name")).join(
             Site, Site.id == Inspection.site_id
-        )
+        ).filter(Inspection.is_active.is_(True))
         if company_id is not None:
             insp_q = insp_q.filter(Site.company_id == company_id)
         if restrict_site_ids is not None:
             insp_q = insp_q.filter(Inspection.site_id.in_(restrict_site_ids))
+        manager_site_ids: Optional[List[uuid.UUID]] = None
+        if current_user is not None and (current_user.role or "").strip().lower() == "manager":
+            manager_site_ids = get_accessible_site_ids(db, current_user) or []
+            team_ids = get_manager_team_user_ids(db, current_user)
+            other_mgr_ids = get_other_company_manager_ids(db, current_user)
+            insp_q = insp_q.filter(
+                or_(
+                    Inspection.user_id.in_(team_ids) if team_ids else False,
+                    Inspection.site_id.in_(manager_site_ids) if manager_site_ids else False,
+                ),
+                Inspection.user_id.notin_(other_mgr_ids) if other_mgr_ids else True,
+            )
         if site_id:
             insp_q = insp_q.filter(Inspection.site_id == site_id)
         if start_dt:
@@ -1002,20 +1018,23 @@ class AdminService:
 
         # Ensure filtered site(s) also have names resolved even if zero inspections
         if site_id and site_id not in site_names:
-            s_q = db.query(Site).filter(Site.id == site_id)
-            if company_id is not None:
-                s_q = s_q.filter(Site.company_id == company_id)
-            if restrict_site_ids is not None:
-                s_q = s_q.filter(Site.id.in_(restrict_site_ids))
-            s_obj = s_q.first()
-            if s_obj:
-                site_names[s_obj.id] = s_obj.name
+            if manager_site_ids is None or site_id in manager_site_ids:
+                s_q = db.query(Site).filter(Site.id == site_id)
+                if company_id is not None:
+                    s_q = s_q.filter(Site.company_id == company_id)
+                if restrict_site_ids is not None:
+                    s_q = s_q.filter(Site.id.in_(restrict_site_ids))
+                s_obj = s_q.first()
+                if s_obj:
+                    site_names[s_obj.id] = s_obj.name
         elif not site_id:
             s_q = db.query(Site).filter(Site.active.is_(True))
             if company_id is not None:
                 s_q = s_q.filter(Site.company_id == company_id)
             if restrict_site_ids is not None:
                 s_q = s_q.filter(Site.id.in_(restrict_site_ids))
+            if manager_site_ids is not None:
+                s_q = s_q.filter(Site.id.in_(manager_site_ids) if manager_site_ids else False)
             for s_obj in s_q.all():
                 site_names.setdefault(s_obj.id, s_obj.name)
 

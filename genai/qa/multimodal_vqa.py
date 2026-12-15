@@ -647,8 +647,8 @@ class MultimodalVQA:
         ocr_text: Optional[str] = None,
         policy_clauses: Optional[List[Dict[str, Any]]] = None,
         vlm_fn: Optional[Callable[[str, str, str], str]] = None,
-        token_callback: Optional[Callable[[str], None]] = None,
         tool_context: Optional[Any] = None,
+        token_callback: Optional[Callable[[str], None]] = None,
     ) -> Dict[str, Any]:
         """Answer a visual question about an image, optionally combining retrieved policy text."""
         if not question or not question.strip():

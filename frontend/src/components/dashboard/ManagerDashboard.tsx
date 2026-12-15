@@ -226,7 +226,8 @@ export default function ManagerDashboard({
     onNavigate,
 }: ManagerDashboardProps) {
     const { mode: uiStateMode, resetMode } = useUiState()
-    const [taskStatusFilter, setTaskStatusFilter] = useState<'all' | 'In Progress' | 'Pending' | 'Review'>('all')
+    const [taskStatusFilter, setTaskStatusFilter] = useState<'all' | 'In Progress' | 'Pending' | 'Review' | 'Done'>('all')
+    const [reloadTick, setReloadTick] = useState(0)
     const hasToken = Boolean(getStoredAccessToken())
 
     const [selectedSiteId, setSelectedSiteId] = useState<string>('all')
@@ -246,6 +247,12 @@ export default function ManagerDashboard({
     const [liveMetricsError, setLiveMetricsError] = useState<string | null>(null)
     const [startDate, setStartDate] = useState('')
     const [endDate, setEndDate] = useState('')
+
+    useEffect(() => {
+        const onRefresh = () => setReloadTick(t => t + 1)
+        window.addEventListener('sitesense-notifications-refresh', onRefresh)
+        return () => window.removeEventListener('sitesense-notifications-refresh', onRefresh)
+    }, [])
 
     // DB-backed management figures (same endpoint as the admin Overview):
     // pass/fail rates, failing rules, site risk, pending reviews.
@@ -272,7 +279,7 @@ export default function ManagerDashboard({
         return () => {
             cancelled = true
         }
-    }, [hasToken, selectedSiteId, startDate, endDate])
+    }, [hasToken, selectedSiteId, startDate, endDate, reloadTick])
 
     useEffect(() => {
         if (!hasToken) return
@@ -292,37 +299,66 @@ export default function ManagerDashboard({
             }
             if (Array.isArray(insps)) {
                 setRemoteInspections(
-                    insps.map((item: any) => ({
-                        id: item.id,
-                        serialNo: item.serial_no ?? null,
-                        title: item.serial_no
-                            ? `INS-${1000 + Number(item.serial_no)}`
-                            : `Inspection ${String(item.id).slice(0, 8)}`,
-                        description: item.summary || 'Synchronized inspection record',
-                        type: 'Safety',
-                        siteId: item.site_id,
-                        siteName: item.site_name,
-                        zone: 'Zone A',
-                        status:
-                            item.status === 'completed'
+                    insps.map((item: any) => {
+                        const statusLow = String(item.status || '').toLowerCase()
+                        const mappedStatus =
+                            statusLow === 'completed'
                                 ? 'Completed'
-                                : item.status === 'in_progress'
-                                  ? 'In Progress'
-                                  : 'Scheduled',
-                        passRate: item.pass_rate ?? null,
-                        assignedToUserId: item.user_id || currentUser.id,
-                        assignedByUserId: currentUser.id,
-                        createdAt: item.created_at || new Date().toISOString(),
-                        scheduledAt: item.created_at || new Date().toISOString(),
-                        dueDate: item.created_at
-                            ? String(item.created_at).slice(0, 10)
-                            : new Date().toISOString().slice(0, 10),
-                        answers: [],
-                        observations: [],
-                        findingIds: [],
-                        evidenceIds: [],
-                        reviewStatus: item.status === 'completed' ? 'Approved' : 'Pending',
-                    })),
+                                : statusLow === 'under_review' ||
+                                    statusLow === 'submitted' ||
+                                    statusLow === 'review'
+                                  ? 'Under Review'
+                                  : statusLow === 'processing' || statusLow === 'in_progress'
+                                    ? 'In Progress'
+                                    : 'Scheduled'
+                        const rawSummary = String(item.summary || '').trim()
+                        const summaryHead = rawSummary.split(':')[0].trim()
+                        const parsedTitle =
+                            summaryHead ||
+                            (item.serial_no
+                                ? `INS-${1000 + Number(item.serial_no)}`
+                                : `Inspection ${String(item.id).slice(0, 8)}`)
+
+                        return {
+                            id: item.id,
+                            serialNo: item.serial_no ?? null,
+                            title: parsedTitle,
+                            description: rawSummary || 'Synchronized inspection record',
+                            type: 'Safety',
+                            siteId: item.site_id,
+                            siteName: item.site_name,
+                            zone: 'Zone A',
+                            status: mappedStatus,
+                            passRate: item.pass_rate ?? null,
+                            assignedToUserId: item.assigned_to_user_id || item.user_id || currentUser.id,
+                            assignedByUserId: item.assigned_by_user_id || item.user_id || currentUser.id,
+                            createdAt: item.created_at || new Date().toISOString(),
+                            scheduledAt: item.created_at || new Date().toISOString(),
+                            submittedAt:
+                                mappedStatus === 'Under Review'
+                                    ? item.updated_at || item.created_at || new Date().toISOString()
+                                    : undefined,
+                            completedAt:
+                                mappedStatus === 'Completed'
+                                    ? item.updated_at || item.created_at || new Date().toISOString()
+                                    : undefined,
+                            dueDate: item.due_date
+                                ? String(item.due_date).slice(0, 10)
+                                : item.created_at
+                                  ? String(item.created_at).slice(0, 10)
+                                  : new Date().toISOString().slice(0, 10),
+                            answers: [],
+                            observations: [],
+                            findingIds: [],
+                            evidenceIds: [],
+                            reviewStatus:
+                                mappedStatus === 'Completed'
+                                    ? 'Approved'
+                                    : mappedStatus === 'Under Review'
+                                      ? 'Pending'
+                                      : undefined,
+                        }
+                    }),
                 )
             }
             if (Array.isArray(fnds)) {
@@ -346,7 +382,7 @@ export default function ManagerDashboard({
         return () => {
             cancelled = true
         }
-    }, [hasToken, currentUser.id])
+    }, [hasToken, currentUser.id, reloadTick, propInspections?.length])
 
     const activeInspections = useMemo<InspectionRecord[]>(() => {
         if (remoteInspections !== null) return remoteInspections
@@ -691,6 +727,17 @@ export default function ManagerDashboard({
             user.isActive,
     )
 
+    const ongoingTasksCount = filteredInspections.filter(
+        (i) => i.status === 'Scheduled' || i.status === 'In Progress' || i.status === 'Draft',
+    ).length
+    const inReviewTasksCount = filteredInspections.filter(
+        (i) => i.status === 'Under Review' || i.status === 'Submitted',
+    ).length
+    const completedTasksCount = filteredInspections.filter(
+        (i) => i.status === 'Completed',
+    ).length
+    const effectivePendingReviewsCount = Math.max(pendingApprovalsCount, inReviewTasksCount)
+
     const teamMetrics = [
         {
             title: 'Team Members',
@@ -702,46 +749,67 @@ export default function ManagerDashboard({
         {
             title: 'Assigned Tasks',
             value: String(
-                filteredInspections.filter((i) => i.status !== 'Completed').length || 18,
+                hasToken || propInspections !== undefined
+                    ? ongoingTasksCount + inReviewTasksCount
+                    : ongoingTasksCount || 18,
             ),
-            change: '+3 active',
+            change: `${ongoingTasksCount} ongoing · ${inReviewTasksCount} in review`,
             trend: 'up',
-            description: 'Active operational tasks',
+            description: 'Active & submitted tasks',
         },
         {
             title: 'Pending Reviews',
-            value: String(pendingApprovalsCount),
-            change: pendingApprovalsCount > 0 ? 'Needs attention' : 'All clear',
-            trend: pendingApprovalsCount > 0 ? 'warning' : 'neutral',
-            description: 'Awaiting your attention',
+            value: String(effectivePendingReviewsCount),
+            change: effectivePendingReviewsCount > 0 ? 'Needs attention' : 'All clear',
+            trend: effectivePendingReviewsCount > 0 ? 'warning' : 'neutral',
+            description: 'Submitted tasks & reviews awaiting approval',
         },
         {
             title: 'Completed Inspections',
-            value: String(
-                filteredInspections.filter((i) => i.status === 'Completed').length,
-            ),
-            change: `${overallCompliance}% compliance`,
+            value: String(completedTasksCount),
+            change: `${overallCompliance}% compliance · ${ongoingTasksCount} ongoing`,
             trend: 'up',
-            description: 'Verified inspections',
+            description: 'Done & verified inspections',
         },
     ]
 
     const tasks = useMemo(() => {
+        const statusOrder: Record<string, number> = {
+            Review: 0,
+            'In Progress': 1,
+            Pending: 2,
+            Done: 3,
+        }
         const realTeamTasks = filteredInspections
-            .filter((i) => i.status !== 'Completed')
-            .slice(0, 4)
-            .map((insp, idx) => {
+            .map((insp) => {
                 const assigneeUser = users.find((u) => u.id === insp.assignedToUserId)
+                const assigneeLabel =
+                    assigneeUser?.name ??
+                    (insp.assignedToUserId === currentUser.id ? currentUser.name : 'Unassigned')
+                const mappedStatus =
+                    insp.status === 'Completed'
+                        ? 'Done'
+                        : insp.status === 'Under Review' ||
+                            insp.status === 'Submitted' ||
+                            insp.reviewStatus === 'Pending'
+                          ? 'Review'
+                          : insp.status === 'In Progress'
+                            ? 'In Progress'
+                            : 'Pending'
                 return {
                     id: formatInspectionDisplayId(insp),
                     title: insp.title || `Inspection at ${getSiteLabel(insp.siteId, insp.siteName)}`,
-                    assignee: assigneeUser?.name ?? employees[idx % Math.max(1, employees.length)]?.name ?? 'Unassigned',
+                    assignee: assigneeLabel,
                     due: formatShortDate(insp.dueDate),
-                    status: insp.status === 'In Progress' ? 'In Progress' : 'Pending',
+                    status: mappedStatus,
                 }
             })
+            .sort((a, b) => (statusOrder[a.status] ?? 9) - (statusOrder[b.status] ?? 9))
+            .slice(0, 8)
 
-        if (realTeamTasks.length > 0) return realTeamTasks
+        if (realTeamTasks.length > 0 || hasToken || propInspections !== undefined) {
+            return realTeamTasks
+        }
 
         return [
             {
@@ -766,18 +834,18 @@ export default function ManagerDashboard({
                 status: 'Review',
             },
         ]
-    }, [filteredInspections, users, employees])
+    }, [filteredInspections, users, employees, hasToken, propInspections, currentUser.id, currentUser.name])
 
     const activities = useMemo(() => {
-        if (recentInspectionRows.length > 0) {
+        if (recentInspectionRows.length > 0 || hasToken || propInspections !== undefined) {
             return recentInspectionRows.slice(0, 3).map((row, index) => ({
                 id: index + 1,
                 title:
                     row.status === 'Pass'
-                        ? `${row.displayId} passed inspection`
+                        ? `${row.displayId} completed`
                         : row.status === 'Fail'
                           ? `${row.displayId} flagged violations`
-                          : `${row.displayId} awaiting approval`,
+                          : `${row.displayId} ongoing / awaiting review`,
                 detail: `${row.siteName}${row.compliance !== null ? ` · ${row.compliance}% compliance` : ''}`,
                 time: row.dateLabel,
                 type:
@@ -812,12 +880,13 @@ export default function ManagerDashboard({
                 type: 'info',
             },
         ]
-    }, [recentInspectionRows])
+    }, [recentInspectionRows, hasToken, propInspections])
 
     const taskStyles: Record<string, string> = {
         'In Progress': 'border border-sky-200 bg-sky-100 text-sky-700',
         Pending: 'border border-amber-200 bg-amber-100 text-amber-800',
-        Review: 'border border-emerald-200 bg-emerald-100 text-emerald-700',
+        Review: 'border border-indigo-200 bg-indigo-100 text-indigo-700',
+        Done: 'border border-emerald-200 bg-emerald-100 text-emerald-700',
     }
 
     const activityIcons = {
@@ -1508,6 +1577,7 @@ export default function ManagerDashboard({
                                 <option value="In Progress">In Progress</option>
                                 <option value="Pending">Pending</option>
                                 <option value="Review">Review</option>
+                                <option value="Done">Done</option>
                             </select>
                         </div>
 

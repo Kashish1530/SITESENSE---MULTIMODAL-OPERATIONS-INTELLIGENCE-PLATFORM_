@@ -57,7 +57,10 @@ export function getReviewQueue(
                 return !reviewer.siteId || inspection.siteId === reviewer.siteId
             }
 
-            return directReportIds!.has(inspection.assignedToUserId)
+            return (
+                directReportIds!.has(inspection.assignedToUserId) ||
+                inspection.assignedByUserId === reviewer.id
+            )
         })
         .sort(
             (a, b) =>

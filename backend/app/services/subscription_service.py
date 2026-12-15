@@ -177,9 +177,9 @@ def _record_audit(
     subscription_id: Optional[uuid.UUID],
     details: Dict[str, Any],
 ) -> None:
-    # Audit logging removed with the audit_logs table (harsh schema rework);
-    # kept as a no-op, mirroring PlatformService._record_audit.
-    return None
+    # Audit log persistence was removed alongside the audit_logs table.
+    _ = (db, action, actor, company, subscription_id, details)
+    return
 
 
 def _rows_for_company(db: Session, company_id: uuid.UUID) -> List[Subscription]:

@@ -351,11 +351,20 @@ export default function Header({
         setLoadingNotifications(false)
     }, [currentUser.id, isPreview])
 
-    // Load notifications once on login when a session token is present.
-    // Skipped entirely in preview (see loadNotifications).
+    // Load notifications on login (skipped in preview) and refresh on app events or 30s intervals.
     useEffect(() => {
-        if (getStoredAccessToken()) {
+        if (!getStoredAccessToken()) return
+        void loadNotifications()
+        const onRefresh = () => {
             void loadNotifications()
+        }
+        window.addEventListener('sitesense-notifications-refresh', onRefresh)
+        const timer = window.setInterval(() => {
+            void loadNotifications()
+        }, 30000)
+        return () => {
+            window.removeEventListener('sitesense-notifications-refresh', onRefresh)
+            window.clearInterval(timer)
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [currentUser.id, isPreview])
@@ -407,10 +416,12 @@ export default function Header({
         setNotificationsOpen(false)
         if (onNavigate) {
             const typeLow = (n.notification_type || '').toLowerCase()
-            if (typeLow.includes('inspection')) {
-                onNavigate('Inspections')
-            } else if (typeLow.includes('ticket') || typeLow.includes('review')) {
+            if (typeLow === 'task_assigned') {
+                onNavigate(isFieldSupervisor ? 'My Tasks' : 'Inspections')
+            } else if (typeLow === 'task_submitted_review' || typeLow.includes('ticket') || typeLow.includes('review')) {
                 onNavigate(isFieldSupervisor ? 'My Tasks' : 'Review Queue')
+            } else if (typeLow.includes('inspection')) {
+                onNavigate('Inspections')
             } else {
                 onNavigate(isFieldSupervisor ? 'My Tasks' : 'Review Queue')
             }

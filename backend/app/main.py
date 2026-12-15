@@ -294,7 +294,10 @@ The backend serves as the **central integration and orchestration layer** connec
         window_seconds=settings.LOGIN_RATE_LIMIT_WINDOW_SECONDS,
         allow_dev_fallback=(
             settings.ENVIRONMENT.strip().lower() in {"development", "dev", "local"}
-            and "REDIS_URL" not in settings.model_fields_set
+            and (
+                not settings.REDIS_URL
+                or settings.REDIS_URL.startswith(("redis://localhost", "redis://127.0.0.1"))
+            )
         ),
     )
 

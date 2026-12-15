@@ -14,8 +14,22 @@ BACKEND_DIR = ROOT_DIR / "backend"
 FRONTEND_DIR = ROOT_DIR / "frontend"
 
 
+def _has_backend_runtime(python_exe: str) -> bool:
+    """Return True if the target Python interpreter can import core backend dependencies."""
+    try:
+        res = subprocess.run(
+            [python_exe, "-c", "import uvicorn, fastapi"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
 def _resolve_backend_python() -> Tuple[str, Optional[Path]]:
-    """Prefer repository `venv` / `.venv` Python so backend dependencies resolve even without shell activation."""
+    """Select an interpreter with backend dependencies installed (venv first, then base/system Python)."""
     for base_dir in (ROOT_DIR, BACKEND_DIR):
         for folder in ("venv", ".venv"):
             venv_dir = base_dir / folder
@@ -24,8 +38,19 @@ def _resolve_backend_python() -> Tuple[str, Optional[Path]]:
                 if os.name == "nt"
                 else venv_dir / "bin" / "python"
             )
-            if venv_python.is_file():
+            if venv_python.is_file() and _has_backend_runtime(str(venv_python)):
                 return str(venv_python), venv_dir
+
+    base_dir = Path(sys.base_prefix)
+    base_candidates = (
+        [base_dir / "python.exe", base_dir / "Scripts" / "python.exe"]
+        if os.name == "nt"
+        else [base_dir / "bin" / "python3", base_dir / "bin" / "python"]
+    )
+    for cand in [Path(sys.executable), *base_candidates]:
+        if cand.is_file() and _has_backend_runtime(str(cand)):
+            return str(cand), None
+
     return sys.executable, None
 
 
@@ -91,6 +116,8 @@ def main() -> int:
         venv_bin = venv_dir / ("Scripts" if os.name == "nt" else "bin")
         backend_env["VIRTUAL_ENV"] = str(venv_dir)
         backend_env["PATH"] = f"{venv_bin}{os.pathsep}{backend_env.get('PATH', '')}"
+    else:
+        backend_env.pop("VIRTUAL_ENV", None)
 
     backend_cmd = [backend_python, "run.py"]
     frontend_cmd = [npm_exe, "run", "dev", "--", "--host", "0.0.0.0"]
@@ -101,7 +128,7 @@ def main() -> int:
 
     backend_proc = subprocess.Popen(backend_cmd, cwd=str(BACKEND_DIR), env=backend_env)
     print("Waiting for backend API on http://localhost:8000 before starting frontend...")
-    ready = _wait_for_port("127.0.0.1", 8000, backend_proc, timeout_s=45.0)
+    ready = _wait_for_port("127.0.0.1", 8000, backend_proc, timeout_s=90.0)
     if backend_proc.poll() is not None:
         _terminate_proc_tree(backend_proc)
         print(f"Backend exited with code {backend_proc.returncode} during startup.")

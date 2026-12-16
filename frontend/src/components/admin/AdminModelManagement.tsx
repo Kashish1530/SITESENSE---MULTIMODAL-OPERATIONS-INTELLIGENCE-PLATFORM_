@@ -188,7 +188,7 @@ export default function AdminModelManagement({ onNavigate }: AdminModelManagemen
                 <button
                   type="button"
                   onClick={() => handleToggleStatus(model.id)}
-                  className="font-semibold text-indigo-600 hover:text-indigo-800"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100"
                 >
                   {model.status === 'Running' ? 'Set Standby' : 'Activate'}
                 </button>

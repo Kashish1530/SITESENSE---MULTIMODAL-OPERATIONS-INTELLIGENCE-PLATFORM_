@@ -85,7 +85,8 @@ export default function AppLayout({
                                     Preview Mode
                                 </p>
                                 <p className="text-xs text-amber-800">
-                                    Viewing {currentUser.name} ({currentUser.role}) as {actualUser.name}
+                                    Viewing {currentUser.name} ({currentUser.role}
+                                    {currentUser.companyName?.trim() ? ` @ ${currentUser.companyName.trim()}` : ''}) as {actualUser.name}
                                 </p>
                             </div>
                         </div>
@@ -102,24 +103,28 @@ export default function AppLayout({
                 )}
 
                 <Header
+                    // Remount on identity/preview switch so no notification
+                    // state fetched under the previous identity can linger.
+                    key={`${currentUser.id}:${isPreviewMode ? 'preview' : 'live'}`}
                     onMenuClick={() => setMobileOpen(true)}
                     activePage={activePage}
                     currentUser={currentUser}
                     onLogout={onLogout}
                     onNavigate={onNavigate}
+                    isPreview={isPreviewMode}
                 />
 
                 <main
                     className={`flex-1 p-4 sm:p-6 lg:p-8 ${
-                        activePage === 'Team'
-                            ? 'flex min-h-0 flex-col overflow-hidden'
+                        activePage === 'Team' || activePage === 'Policies & Knowledge'
+                            ? 'flex min-h-0 flex-col overflow-hidden max-lg:overflow-y-auto'
                             : 'overflow-y-auto'
                     }`}
                 >
                     <div
                         className={`mx-auto w-full max-w-[1600px] ${
-                            activePage === 'Team'
-                                ? 'flex min-h-0 flex-1 flex-col'
+                            activePage === 'Team' || activePage === 'Policies & Knowledge'
+                                ? 'flex min-h-0 flex-1 flex-col max-lg:flex-none'
                                 : 'space-y-5'
                         }`}
                     >

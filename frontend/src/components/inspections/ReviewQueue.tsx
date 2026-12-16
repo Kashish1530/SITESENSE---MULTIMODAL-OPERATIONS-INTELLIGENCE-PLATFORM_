@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type 
 import {
     AlertTriangle,
     CheckCircle2,
+    ChevronDown,
     ClipboardCheck,
     FileSearch,
     History,
@@ -54,6 +55,7 @@ type Props = {
     initialTab?: WorkspaceTab
     initialFilter?: AiItemFilter
     filterMyReviews?: boolean
+    initialSelectedItemId?: string
 }
 
 type WorkspaceTab = 'ai_queue' | 'inspections' | 'history'
@@ -97,6 +99,8 @@ function confidenceBadgeClasses(score?: number | null): string {
     return 'bg-emerald-50 text-emerald-700 border border-emerald-200'
 }
 
+const QUEUE_PAGE_SIZE = 50
+
 function itemTypeLabel(itemType: string): string {
     if (itemType === 'extraction') return 'Extraction'
     if (itemType === 'detection') return 'Detection'
@@ -128,13 +132,27 @@ function ReviewQueue({
     initialTab = 'ai_queue',
     initialFilter = 'all',
     filterMyReviews = false,
+    initialSelectedItemId,
 }: Props) {
     const [activeTab, setActiveTab] = useState<WorkspaceTab>(initialTab)
     const [aiFilter, setAiFilter] = useState<AiItemFilter>(initialFilter)
+    const [focusedInspectionPrefix, setFocusedInspectionPrefix] = useState<string | null>(() => {
+        try {
+            const stored = sessionStorage.getItem('sitesense_review_focus_insp')
+            if (stored) {
+                sessionStorage.removeItem('sitesense_review_focus_insp')
+                return stored.toLowerCase()
+            }
+        } catch {}
+        return null
+    })
     const [myReviewsOnly, setMyReviewsOnly] = useState(filterMyReviews)
     const [queueItems, setQueueItems] = useState<BackendReviewQueueItem[]>([])
+    const [hasMoreQueue, setHasMoreQueue] = useState(false)
+    const [queueListCollapsed, setQueueListCollapsed] = useState(false)
+    const [isLoadingMoreQueue, setIsLoadingMoreQueue] = useState(false)
     const [historyItems, setHistoryItems] = useState<BackendReviewRecord[]>([])
-    const [selectedItemId, setSelectedItemId] = useState<string>('')
+    const [selectedItemId, setSelectedItemId] = useState<string>(initialSelectedItemId ?? '')
     const [isLoadingQueue, setIsLoadingQueue] = useState(false)
     const [isSubmitting, setIsSubmitting] = useState(false)
     const [isCorrecting, setIsCorrecting] = useState(false)
@@ -161,43 +179,122 @@ function ReviewQueue({
     } | null>(null)
     const [isInspectionSubmitting, setIsInspectionSubmitting] = useState(false)
     const inspectionSubmittingRef = useRef(false)
+    const skipNextSelfRefreshRef = useRef(false)
     // Matches backend review authorization (admin/manager/reviewer).
     // Live supervisor accounts map to the backend reviewer role.
     const canSubmitReviewDecisions = ['admin', 'manager', 'reviewer'].includes(
         currentUser.role,
     )
 
-    const loadReviewData = useCallback(async () => {
-        setIsLoadingQueue(true)
-        setFetchErrorState(null)
-        try {
-            const [qRes, hRes] = await Promise.allSettled([
-                getReviewQueueApi(),
-                getReviewHistoryApi(50),
-            ])
-            if (qRes.status === 'fulfilled' && Array.isArray(qRes.value)) {
-                setQueueItems(qRes.value)
-            } else if (qRes.status === 'rejected') {
-                setFetchErrorState(
-                    classifyApiError(
-                        qRes.reason,
-                        'Review queue service is temporarily unavailable.',
-                    ),
-                )
+    // Fetch a window of up to `windowCount` pending items, one server page at
+    // a time. Returns false when the queue fetch failed (caller falls back to
+    // local state). Silent mode keeps the current workbench visible (used for
+    // the post-decision re-fetch so counts/list match the server again).
+    const loadReviewData = useCallback(
+        async (windowCount: number = QUEUE_PAGE_SIZE, options?: { silent?: boolean }) => {
+            const silent = options?.silent ?? false
+            if (!silent) {
+                setIsLoadingQueue(true)
+                setFetchErrorState(null)
             }
-            if (hRes.status === 'fulfilled' && Array.isArray(hRes.value)) {
-                setHistoryItems(hRes.value)
+            try {
+                const fetchWindow = async () => {
+                    const collected: BackendReviewQueueItem[] = []
+                    const seen = new Set<string>()
+                    let lastPageFull = false
+                    while (collected.length < windowCount) {
+                        const page = await getReviewQueueApi(
+                            undefined,
+                            undefined,
+                            QUEUE_PAGE_SIZE,
+                            collected.length,
+                        )
+                        if (!Array.isArray(page)) break
+                        for (const item of page) {
+                            if (!seen.has(item.id)) {
+                                seen.add(item.id)
+                                collected.push(item)
+                            }
+                        }
+                        lastPageFull = page.length === QUEUE_PAGE_SIZE
+                        if (!lastPageFull) break
+                    }
+                    return { collected, lastPageFull }
+                }
+                const [qRes, hRes] = await Promise.allSettled([
+                    fetchWindow(),
+                    getReviewHistoryApi(50),
+                ])
+                let queueOk = false
+                if (qRes.status === 'fulfilled') {
+                    setQueueItems(qRes.value.collected)
+                    setHasMoreQueue(qRes.value.lastPageFull)
+                    queueOk = true
+                } else if (!silent) {
+                    setFetchErrorState(
+                        classifyApiError(
+                            qRes.reason,
+                            'Review queue service is temporarily unavailable.',
+                        ),
+                    )
+                }
+                if (hRes.status === 'fulfilled' && Array.isArray(hRes.value)) {
+                    setHistoryItems(hRes.value)
+                }
+                return queueOk
+            } catch (err) {
+                if (!silent) {
+                    setFetchErrorState(
+                        classifyApiError(err, 'Review queue service is temporarily unavailable.'),
+                    )
+                }
+                return false
+            } finally {
+                if (!silent) setIsLoadingQueue(false)
+            }
+        },
+        [],
+    )
+
+    const handleLoadMoreQueue = async () => {
+        if (isLoadingMoreQueue || isLoadingQueue) return
+        setIsLoadingMoreQueue(true)
+        try {
+            const page = await getReviewQueueApi(
+                undefined,
+                undefined,
+                QUEUE_PAGE_SIZE,
+                queueItems.length,
+            )
+            if (Array.isArray(page)) {
+                setQueueItems(prev => {
+                    const seen = new Set(prev.map(item => item.id))
+                    return [...prev, ...page.filter(item => !seen.has(item.id))]
+                })
+                setHasMoreQueue(page.length === QUEUE_PAGE_SIZE)
             }
         } catch (err) {
-            setFetchErrorState(
-                classifyApiError(err, 'Review queue service is temporarily unavailable.'),
-            )
+            setAiFeedback({
+                type: 'error',
+                message:
+                    err instanceof Error
+                        ? err.message
+                        : 'Failed to load more review items.',
+            })
         } finally {
-            setIsLoadingQueue(false)
+            setIsLoadingMoreQueue(false)
         }
-    }, [])
+    }
 
     useEffect(() => {
+        try {
+            const focusedTab = sessionStorage.getItem('sitesense_review_focus_tab') as WorkspaceTab | null
+            if (focusedTab === 'ai_queue' || focusedTab === 'inspections' || focusedTab === 'history') {
+                sessionStorage.removeItem('sitesense_review_focus_tab')
+                setActiveTab(focusedTab)
+                return
+            }
+        } catch {}
         setActiveTab(initialTab)
     }, [initialTab])
 
@@ -213,10 +310,44 @@ function ReviewQueue({
         loadReviewData()
     }, [loadReviewData])
 
+    useEffect(() => {
+        const handleRefresh = () => {
+            if (skipNextSelfRefreshRef.current) {
+                skipNextSelfRefreshRef.current = false
+                return
+            }
+            void loadReviewData(Math.max(QUEUE_PAGE_SIZE, queueItems.length), { silent: true })
+        }
+        const handleFocusInspection = (evt: Event) => {
+            const detail = (evt as CustomEvent<{ inspectionPrefix?: string | null; tab?: WorkspaceTab }>).detail
+            if (detail?.tab) {
+                setActiveTab(detail.tab)
+            }
+            if (detail?.inspectionPrefix) {
+                setFocusedInspectionPrefix(detail.inspectionPrefix.toLowerCase())
+            }
+            void loadReviewData(Math.max(QUEUE_PAGE_SIZE, queueItems.length), { silent: true })
+        }
+        window.addEventListener('sitesense-notifications-refresh', handleRefresh)
+        window.addEventListener('sitesense-open-review-item', handleFocusInspection)
+        return () => {
+            window.removeEventListener('sitesense-notifications-refresh', handleRefresh)
+            window.removeEventListener('sitesense-open-review-item', handleFocusInspection)
+        }
+    }, [loadReviewData, queueItems.length])
+
     const filteredQueueItems = useMemo(() => {
-        if (aiFilter === 'all') return queueItems
-        return queueItems.filter(item => item.item_type === aiFilter)
-    }, [aiFilter, queueItems])
+        let base = aiFilter === 'all' ? queueItems : queueItems.filter(item => item.item_type === aiFilter)
+        if (focusedInspectionPrefix) {
+            const matching = base.filter(item =>
+                (item.inspection_id || '').toLowerCase().startsWith(focusedInspectionPrefix),
+            )
+            if (matching.length > 0) {
+                base = matching
+            }
+        }
+        return base
+    }, [aiFilter, queueItems, focusedInspectionPrefix])
 
     const selectedAiItem =
         filteredQueueItems.find(item => item.id === selectedItemId) ??
@@ -327,8 +458,14 @@ function ReviewQueue({
                 originalPayload,
             )
 
-            const remaining = queueItems.filter(item => item.id !== selectedAiItem.id)
-            setQueueItems(remaining)
+            // Re-fetch the loaded window from the server so the list/counts
+            // match persisted state; fall back to local removal if it fails.
+            const refreshed = await loadReviewData(Math.max(QUEUE_PAGE_SIZE, queueItems.length), {
+                silent: true,
+            })
+            if (!refreshed) {
+                setQueueItems(queueItems.filter(item => item.id !== selectedAiItem.id))
+            }
 
             const attributedRecord: BackendReviewRecord = {
                 id: savedRecord?.id || `rev-${Date.now()}`,
@@ -359,6 +496,8 @@ function ReviewQueue({
                         ? `Correction saved for ${selectedAiItem.field_label || selectedAiItem.title} and attributed to ${attributedRecord.reviewer_name || currentUser.name}.`
                         : `Review decision (${action}) recorded and attributed to ${attributedRecord.reviewer_name || currentUser.name}.`,
             })
+            skipNextSelfRefreshRef.current = true
+            window.dispatchEvent(new CustomEvent('sitesense-notifications-refresh'))
 
             const updatedHistory = await getReviewHistoryApi(50).catch(() => null)
             if (Array.isArray(updatedHistory) && updatedHistory.length > 0) {
@@ -430,6 +569,8 @@ function ReviewQueue({
                 ),
             )
             setInspectionReviewNotes('')
+            skipNextSelfRefreshRef.current = true
+            window.dispatchEvent(new CustomEvent('sitesense-notifications-refresh'))
             setInspectionFeedback({
                 type: 'success',
                 message: 'Inspection approved and recorded.',
@@ -477,6 +618,8 @@ function ReviewQueue({
                 ),
             )
             setInspectionReviewNotes('')
+            skipNextSelfRefreshRef.current = true
+            window.dispatchEvent(new CustomEvent('sitesense-notifications-refresh'))
             setInspectionFeedback({
                 type: 'success',
                 message: 'Changes requested. Task returned to inspector.',
@@ -501,7 +644,7 @@ function ReviewQueue({
             <div className="flex justify-end">
                 <button
                     type="button"
-                    onClick={loadReviewData}
+                    onClick={() => void loadReviewData()}
                     disabled={isLoadingQueue}
                     className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold disabled:opacity-60 ${
                         currentUser.role === 'manager'
@@ -618,8 +761,19 @@ function ReviewQueue({
                             )}
                         </div>
 
-                        <div className="text-xs text-slate-500">
-                            Showing {filteredQueueItems.length} item{filteredQueueItems.length === 1 ? '' : 's'} needing review
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                            {focusedInspectionPrefix && (
+                                <button
+                                    type="button"
+                                    onClick={() => setFocusedInspectionPrefix(null)}
+                                    className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                                >
+                                    Inspection {focusedInspectionPrefix} · Show all
+                                </button>
+                            )}
+                            <span>
+                                Showing {filteredQueueItems.length} item{filteredQueueItems.length === 1 ? '' : 's'} needing review
+                            </span>
                         </div>
                     </div>
 
@@ -655,7 +809,7 @@ function ReviewQueue({
                             }
                             onAction={
                                 fetchErrorState.kind === 'service_unavailable'
-                                    ? loadReviewData
+                                    ? () => void loadReviewData()
                                     : undefined
                             }
                         />
@@ -689,16 +843,42 @@ function ReviewQueue({
                                     <h3 className="text-sm font-bold text-slate-900">
                                         Review Queue ({filteredQueueItems.length})
                                     </h3>
-                                    {aiFilter !== 'all' && (
+                                    <div className="flex items-center gap-1">
+                                        {aiFilter !== 'all' && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setAiFilter('all')}
+                                                className="text-xs font-semibold text-indigo-600 hover:text-indigo-800"
+                                            >
+                                                View All &rarr;
+                                            </button>
+                                        )}
                                         <button
                                             type="button"
-                                            onClick={() => setAiFilter('all')}
-                                            className="text-xs font-semibold text-indigo-600 hover:text-indigo-800"
+                                            aria-label={
+                                                queueListCollapsed
+                                                    ? 'Expand review queue'
+                                                    : 'Collapse review queue'
+                                            }
+                                            aria-expanded={!queueListCollapsed}
+                                            onClick={() =>
+                                                setQueueListCollapsed(collapsed => !collapsed)
+                                            }
+                                            className="rounded-full p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 lg:hidden"
                                         >
-                                            View All &rarr;
+                                            <ChevronDown
+                                                size={16}
+                                                className={`transition-transform duration-200 ${
+                                                    queueListCollapsed ? 'rotate-180' : ''
+                                                }`}
+                                            />
                                         </button>
-                                    )}
+                                    </div>
                                 </div>
+                                <div
+                                    data-testid="review-queue-list"
+                                    className={`space-y-2.5 ${queueListCollapsed ? 'hidden lg:block' : ''}`}
+                                >
                                 {filteredQueueItems.map(item => {
                                     const active = item.id === selectedAiItem?.id
                                     const proposed = getProposedDisplayValue(item)
@@ -754,6 +934,17 @@ function ReviewQueue({
                                         </button>
                                     )
                                 })}
+                                {hasMoreQueue && (
+                                    <button
+                                        type="button"
+                                        onClick={() => void handleLoadMoreQueue()}
+                                        disabled={isLoadingMoreQueue || isLoadingQueue}
+                                        className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition hover:border-amber-200 hover:bg-amber-50 disabled:opacity-60"
+                                    >
+                                        {isLoadingMoreQueue ? 'Loading more items…' : 'Load more pending items'}
+                                    </button>
+                                )}
+                                </div>
                             </div>
 
                             {/* Side-by-Side Source Media + Proposed Value Workbench */}
@@ -866,6 +1057,61 @@ function ReviewQueue({
                                                             </div>
                                                         </div>
                                                     )}
+
+                                                {(selectedAiItem.original_payload?.chat_ticket_id ||
+                                                    selectedAiItem.original_payload?.ticket_code) && (
+                                                    <div
+                                                        data-testid="dispatched-ticket-review-content"
+                                                        className="space-y-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 p-3 text-xs text-slate-700"
+                                                    >
+                                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                                            <span className="font-bold uppercase tracking-wide text-indigo-900">
+                                                                Dispatched Human Review Ticket
+                                                            </span>
+                                                            {selectedAiItem.original_payload?.ticket_code && (
+                                                                <code className="rounded bg-indigo-100 px-1.5 py-0.5 font-mono font-bold text-indigo-900">
+                                                                    {String(selectedAiItem.original_payload.ticket_code)}
+                                                                </code>
+                                                            )}
+                                                        </div>
+                                                        {selectedAiItem.original_payload?.ticket_title && (
+                                                            <div className="font-semibold text-slate-900">
+                                                                {String(selectedAiItem.original_payload.ticket_title)}
+                                                            </div>
+                                                        )}
+                                                        {selectedAiItem.original_payload?.ticket_description && (
+                                                            <p className="leading-relaxed text-slate-700">
+                                                                {String(selectedAiItem.original_payload.ticket_description)}
+                                                            </p>
+                                                        )}
+                                                        <div className="flex flex-wrap gap-x-4 gap-y-1 pt-1 text-[11px] text-slate-600">
+                                                            {selectedAiItem.original_payload?.approved_by && (
+                                                                <span>
+                                                                    Dispatched by:{' '}
+                                                                    <strong className="text-slate-800">
+                                                                        {String(selectedAiItem.original_payload.approved_by)}
+                                                                    </strong>
+                                                                </span>
+                                                            )}
+                                                            {selectedAiItem.original_payload?.dispatched_to && (
+                                                                <span>
+                                                                    Dispatched to:{' '}
+                                                                    <strong className="text-slate-800">
+                                                                        {String(selectedAiItem.original_payload.dispatched_to)}
+                                                                    </strong>
+                                                                </span>
+                                                            )}
+                                                            {selectedAiItem.original_payload?.zone && (
+                                                                <span>
+                                                                    Zone:{' '}
+                                                                    <strong className="text-slate-800">
+                                                                        {String(selectedAiItem.original_payload.zone)}
+                                                                    </strong>
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                )}
 
                                                 {/* Inline Correction Input */}
                                                 {isCorrecting && (
@@ -1034,7 +1280,7 @@ function ReviewQueue({
                                 <button
                                     type="button"
                                     onClick={() => setActiveTab('history')}
-                                    className="text-xs font-semibold text-indigo-600 hover:underline"
+                                    className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100"
                                 >
                                     View all ({historyItems.length})
                                 </button>

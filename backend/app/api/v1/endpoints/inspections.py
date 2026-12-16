@@ -4,12 +4,14 @@ import uuid
 from fastapi import APIRouter, Depends, File, Query, UploadFile, status
 from sqlalchemy.orm import Session
 from app.api.deps import (
+    RoleChecker,
     get_current_user,
     get_db,
     limit_report_requests,
     limit_upload_requests,
     require_admin,
     require_field,
+    require_report_generator,
 )
 from app.models.users_sites import User
 from app.schemas.common import PaginatedResponse
@@ -17,14 +19,24 @@ from app.schemas.inspections import (
     InspectionCreate,
     InspectionDetailResponse,
     InspectionListItem,
+    InspectionSubmitRequest,
+    InspectionUpdate,
 )
 from app.schemas.media import MediaResponse, MediaUploadResponse
 from app.services.inspection_service import InspectionService
 from app.services.media_service import MediaService
 from app.schemas.detection import DetectionRunRequest, InspectionDetectionRunResponse
+from app.schemas.detection_report import (
+    DetectionAgentReportItem,
+    DetectionAgentReportRunRequest,
+    DetectionReportResponse,
+    InspectionDetectionAgentReportBatchResponse,
+)
+from app.services.detection_report_service import DetectionReportService
 from app.services.detection_service import DetectionService
 
 router = APIRouter()
+require_manager_only = RoleChecker(["manager"], allow_admin_override=False)
 
 
 @router.get(
@@ -72,6 +84,24 @@ def get_inspection(
     return InspectionService.get_inspection_detail(db, inspection_id, current_user)
 
 
+@router.get(
+    "/{inspection_id}/detections/{detection_id}/report",
+    response_model=DetectionReportResponse,
+    summary="Get Per-Detection Report",
+    description="Returns the generated report for a single detection: observation, compliance interpretation, policy reference, recommendation, and linked evidence.",
+)
+def get_detection_report(
+    inspection_id: uuid.UUID,
+    detection_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> DetectionReportResponse:
+    """Retrieve the per-detection report (6.12)."""
+    return DetectionReportService.get_detection_report(
+        db, inspection_id, detection_id, current_user
+    )
+
+
 @router.post(
     "",
     response_model=InspectionListItem,
@@ -86,6 +116,22 @@ def create_inspection(
 ) -> InspectionListItem:
     """Create an inspection session."""
     return InspectionService.create_inspection(db, current_user, payload)
+
+
+@router.patch(
+    "/{inspection_id}",
+    response_model=InspectionListItem,
+    summary="Update Inspection Session (Manager Only)",
+    description="Updates inspection metadata, site, assignee, due date, or status. Restricted to Managers within their company/team scope.",
+)
+def update_inspection(
+    inspection_id: uuid.UUID,
+    payload: InspectionUpdate,
+    current_user: User = Depends(require_manager_only),
+    db: Session = Depends(get_db),
+) -> InspectionListItem:
+    """Update an inspection session (Manager only)."""
+    return InspectionService.update_inspection(db, inspection_id, current_user, payload)
 
 
 @router.post(
@@ -161,6 +207,27 @@ def run_inspection_detection(
 
 
 @router.post(
+    "/{inspection_id}/submit",
+    response_model=InspectionListItem,
+    summary="Submit Assigned Inspection Task for Review",
+    description="Marks an inspection task as under review and notifies the assigning manager/admin.",
+)
+def submit_inspection_for_review(
+    inspection_id: uuid.UUID,
+    payload: InspectionSubmitRequest = InspectionSubmitRequest(),
+    current_user: User = Depends(require_field),
+    db: Session = Depends(get_db),
+) -> InspectionListItem:
+    """Submit an assigned inspection task back to the assigner for review."""
+    return InspectionService.submit_inspection_for_review(
+        db,
+        inspection_id=inspection_id,
+        current_user=current_user,
+        notes=payload.notes,
+    )
+
+
+@router.post(
     "/{inspection_id}/complete",
     response_model=InspectionListItem,
     summary="Complete Inspection & Notify Stakeholders",
@@ -179,6 +246,54 @@ def complete_inspection(
     )
 
 
+@router.post(
+    "/{inspection_id}/detections/{detection_id}/report",
+    response_model=DetectionAgentReportItem,
+    status_code=status.HTTP_201_CREATED,
+    summary="Generate Per-Detection Agent Report (Feature 4.12)",
+    description="Triggers an agent run for an eligible detection, retrieves visual evidence and policy context, generates a detection report, and stores it linked to detection_id, inspection_id, and site_id.",
+)
+def generate_detection_agent_report(
+    inspection_id: uuid.UUID,
+    detection_id: uuid.UUID,
+    payload: DetectionAgentReportRunRequest = DetectionAgentReportRunRequest(),
+    current_user: User = Depends(require_report_generator),
+    _rate_limit: User = Depends(limit_report_requests),
+    db: Session = Depends(get_db),
+) -> DetectionAgentReportItem:
+    """Run the Feature 4.12 agent workflow for a single detection."""
+    return DetectionReportService.generate_agent_report_for_detection(
+        db=db,
+        inspection_id=inspection_id,
+        detection_id=detection_id,
+        current_user=current_user,
+        payload=payload,
+    )
+
+
+@router.post(
+    "/{inspection_id}/detections/reports/generate",
+    response_model=InspectionDetectionAgentReportBatchResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Generate Agent Reports For All Eligible Detections (Feature 4.12)",
+    description="Triggers one dedicated agent run for every eligible detection in the inspection and stores each report linked to its detection_id, inspection_id, site_id, evidence, and policy reference.",
+)
+def generate_inspection_detection_reports(
+    inspection_id: uuid.UUID,
+    payload: DetectionAgentReportRunRequest = DetectionAgentReportRunRequest(),
+    current_user: User = Depends(require_report_generator),
+    _rate_limit: User = Depends(limit_report_requests),
+    db: Session = Depends(get_db),
+) -> InspectionDetectionAgentReportBatchResponse:
+    """Run the Feature 4.12 per-detection agent workflow across all eligible detections in an inspection."""
+    return DetectionReportService.generate_agent_reports_for_inspection(
+        db=db,
+        inspection_id=inspection_id,
+        current_user=current_user,
+        payload=payload,
+    )
+
+
 @router.delete(
     "/{inspection_id}",
     summary="Delete Inspection Session",
@@ -186,11 +301,11 @@ def complete_inspection(
 )
 def delete_inspection(
     inspection_id: uuid.UUID,
-    _admin: User = Depends(require_admin),
+    current_user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> dict:
     """Soft-delete an inspection and hide it from active records (Admin only)."""
-    return InspectionService.delete_inspection(db=db, inspection_id=inspection_id)
+    return InspectionService.delete_inspection(db=db, inspection_id=inspection_id, current_user=current_user)
 
 
 

@@ -25,6 +25,8 @@ export type PlatformCompanyRequestReminder = {
   recordedAt: string
 }
 
+export type PlatformCompanyRequestType = 'company_registration' | 'subscription'
+
 export type PlatformCompanyRequest = {
   id: string
   companyName: string
@@ -38,6 +40,107 @@ export type PlatformCompanyRequest = {
   reminderHistory: PlatformCompanyRequestReminder[]
   history: PlatformCompanyRequestHistoryEntry[]
   internalReviewNotes?: string
+  // Subscription-request categorization (absent => company registration request)
+  requestType?: PlatformCompanyRequestType
+  companyId?: string
+  planId?: string
+  planName?: string
+  billingCycle?: string
+  requestedDurationMonths?: number
+  comments?: string
+  rejectionReason?: string
+  reviewedByName?: string
+  reviewedByEmail?: string
+  previousSubscriptionSummary?: string
+  // The activated subscription linked to an approved subscription request
+  subscriptionId?: string
+  subscriptionStatus?: string
+  subscriptionStartDate?: string
+  subscriptionEndDate?: string
+  revocationReason?: string
+}
+
+export function getCompanyRequestType(request: PlatformCompanyRequest): PlatformCompanyRequestType {
+  return request.requestType ?? 'company_registration'
+}
+
+/** Structural shape of the backend subscription-request response (see client.ts). */
+export type BackendSubscriptionRequestLike = {
+  id: string
+  companyId: string
+  companyName?: string
+  requestedPlanId: string
+  planName?: string
+  billingCycle?: string
+  requestedDurationMonths?: number | null
+  comments?: string | null
+  status: string
+  requestedBy?: { name?: string; email?: string } | null
+  reviewedBy?: { name?: string; email?: string } | null
+  reviewedAt?: string | null
+  rejectionReason?: string | null
+  internalReviewNote?: string | null
+  history?: PlatformCompanyRequestHistoryEntry[] | null
+  subscription?: {
+    id: string
+    status?: string
+    startDate?: string
+    endDate?: string
+    revocationReason?: string | null
+  } | null
+  previousSubscription?: {
+    planName?: string | null
+    status?: string
+    startDate?: string
+    endDate?: string
+  } | null
+  createdAt?: string | null
+}
+
+export function mapSubscriptionRequestToCompanyRequest(
+  sub: BackendSubscriptionRequestLike,
+): PlatformCompanyRequest {
+  const planLabel = sub.planName || 'Subscription'
+  const durationLabel = sub.requestedDurationMonths ? ` for ${sub.requestedDurationMonths} months` : ''
+  const prev = sub.previousSubscription
+  return {
+    id: sub.id,
+    companyName: sub.companyName || 'Unknown company',
+    requesterName: sub.requestedBy?.name || 'Company Admin',
+    contactEmail: sub.requestedBy?.email || '',
+    message: sub.comments?.trim()
+      ? sub.comments
+      : `Requesting the ${planLabel} subscription plan (${sub.billingCycle || 'yearly'})${durationLabel}.`,
+    submittedAt: (sub.createdAt || '').slice(0, 10),
+    status: (['pending', 'approved', 'rejected'].includes(sub.status)
+      ? sub.status
+      : 'pending') as PlatformCompanyRequestStatus,
+    lastInformationRequestDate: null,
+    reminderHistory: [],
+    history: (sub.history || []).map(entry => ({
+      ...entry,
+      date: (entry.date || '').slice(0, 10),
+    })),
+    internalReviewNotes: sub.internalReviewNote || undefined,
+    requestType: 'subscription',
+    companyId: sub.companyId,
+    planId: sub.requestedPlanId,
+    planName: sub.planName,
+    billingCycle: sub.billingCycle,
+    requestedDurationMonths: sub.requestedDurationMonths ?? undefined,
+    comments: sub.comments || undefined,
+    rejectionReason: sub.rejectionReason || undefined,
+    reviewedByName: sub.reviewedBy?.name || undefined,
+    reviewedByEmail: sub.reviewedBy?.email || undefined,
+    previousSubscriptionSummary: prev
+      ? `${prev.planName || 'Previous plan'} — ${prev.status || ''} (${prev.startDate || ''} to ${prev.endDate || ''})`
+      : undefined,
+    subscriptionId: sub.subscription?.id,
+    subscriptionStatus: sub.subscription?.status,
+    subscriptionStartDate: sub.subscription?.startDate,
+    subscriptionEndDate: sub.subscription?.endDate,
+    revocationReason: sub.subscription?.revocationReason || undefined,
+  }
 }
 
 export type ReminderMilestoneState = {

@@ -12,6 +12,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from agentic.security import ToolContext, reset_tool_context, set_tool_context
 from agentic.tools import registry
 from agentic.tools.registry import ToolRegistry
 
@@ -64,6 +65,18 @@ def test_registry_rejects_invalid_registration_schemas():
 
 
 def test_registry_validates_arguments_before_executing_tool():
+    # Merged registry authorizes before validation; an authenticated admin
+    # context is required to reach argument validation at all.
+    token = set_tool_context(
+        ToolContext.create(user_id="admin-1", role="admin", all_sites=True)
+    )
+    try:
+        _validate_arguments()
+    finally:
+        reset_tool_context(token)
+
+
+def _validate_arguments():
     # Missing required field
     res_missing = registry.execute("query_database", {})
     assert res_missing["success"] is False
@@ -163,7 +176,13 @@ def test_adding_new_tool_requires_no_changes_to_agent_core(monkeypatch):
 
         agent = core_mod.SiteSenseAgent()
         agent.api_key = "test-groq-key"
-        out = agent.run("Check sensor calibration for Site 7", use_cache=False, log_run=False)
+        out = agent.run(
+            "Check sensor calibration for Site 7",
+            user_id="admin-1",
+            user_role="admin",
+            use_cache=False,
+            log_run=False,
+        )
 
         assert "check_sensor_calibration" in seen_tools_sent_to_llm
         assert [t["tool"] for t in out["tools_called"]] == ["check_sensor_calibration"]

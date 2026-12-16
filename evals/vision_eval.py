@@ -12,7 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional, Sequence
 
-from evals.harness import CaseOutcome, EvalReport, FAILED, INVALID, PASSED, Timer
+from evals.harness import CaseOutcome, EvalReport, FAILED, INVALID, PASSED, Timer, canonical_class_name
 
 
 def _check(
@@ -177,8 +177,12 @@ def evaluate_vision_dataset(
                     )
                 )
             else:
-                golden = set(cleaned)
-                detector = set(detector_classes)
+                # Compare canonical names: the golden set uses hyphenated/
+                # plural aliases (e.g. "safety-helmet", "pallets") while the
+                # detector config uses underscore/singular names. The alias
+                # map in evals.harness covers these known variants.
+                golden = {canonical_class_name(name) for name in cleaned}
+                detector = {canonical_class_name(name) for name in detector_classes}
                 only_golden = sorted(golden - detector)
                 only_detector = sorted(detector - golden)
                 _check(

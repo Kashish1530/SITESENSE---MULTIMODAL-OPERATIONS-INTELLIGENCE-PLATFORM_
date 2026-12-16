@@ -98,7 +98,7 @@ class Settings(BaseSettings):
         default="./media_storage", description="Local filesystem path for media storage"
     )
     MAX_UPLOAD_SIZE_MB: int = Field(
-        default=100, description="Maximum single file upload size in MB"
+        default=500, description="Maximum single file upload size in MB"
     )
     PREPROCESS_IMAGE_MAX_DIMENSION: int = Field(
         default=2048, description="Maximum image long-edge dimension after central normalization"
@@ -180,9 +180,9 @@ class Settings(BaseSettings):
     GROQ_API_KEY: Optional[str] = Field(default=None, repr=False, description="Groq LLM API key")
 
     # Computer Vision & Video Tracking Models / Thresholds
-    YOLO_MODEL_PATH: str = Field(default="./app/weights/best_3.pt", description="Primary YOLO weights file")
+    YOLO_MODEL_PATH: str = Field(default="./app/weights/best_2.pt", description="Primary YOLO weights file")
     YOLO_SECONDARY_MODEL_PATH: str = Field(
-        default="./models/best_2.pt", description="Secondary/fallback YOLO weights file"
+        default="./app/weights/best_3.pt", description="Secondary/fallback YOLO weights file"
     )
     YOLO_CONFIDENCE_THRESHOLD: float = Field(
         default=0.40, ge=0.05, le=0.95, description="Default YOLO detection confidence threshold"
@@ -204,6 +204,21 @@ class Settings(BaseSettings):
     )
     VIDEO_TRACKER_MAX_MISSED: int = Field(
         default=15, ge=1, description="Maximum consecutive missed frames before dropping a video track"
+    )
+    VIDEO_PROCESSING_TIMEOUT_SECONDS: float = Field(
+        default=1200.0, ge=1.0, description="Maximum wall-clock seconds allowed for processing a single video"
+    )
+    VIDEO_MAX_CONSECUTIVE_DECODE_ERRORS: int = Field(
+        default=10, ge=1, description="Maximum consecutive frame decode failures before treating stream as ended/corrupt"
+    )
+    VIDEO_MAX_DECODE_ERROR_RATIO: float = Field(
+        default=0.25, ge=0.0, le=1.0, description="Maximum fraction of dropped/corrupt frames allowed before failing video processing"
+    )
+    VIDEO_MEMORY_CLEANUP_INTERVAL_FRAMES: int = Field(
+        default=50, ge=1, description="Interval in decoded frames between periodic GC/session flush/CUDA cache cleanup"
+    )
+    VIDEO_PROGRESS_INTERVAL_FRAMES: int = Field(
+        default=25, ge=1, description="Interval in decoded frames between progress callback updates"
     )
 
     # OCR Engine & Site Intelligence Thresholds
@@ -276,6 +291,10 @@ class Settings(BaseSettings):
     )
 
     # GenAI LLM, Grounded Q&A, Extraction & Agentic Layer
+    LLM_PROVIDER: str = Field(
+        default="auto",
+        description="LLM provider preference ('auto', 'ollama', 'gemini', 'groq', or comma-separated fallback order)",
+    )
     GROQ_MODEL: str = Field(
         default="openai/gpt-oss-120b", description="Default Groq LLM model identifier for Q&A, extraction, and agent"
     )
@@ -284,6 +303,16 @@ class Settings(BaseSettings):
     )
     AGENT_MODEL: str = Field(
         default="openai/gpt-oss-20b", description="Primary Groq model identifier for the ReAct SiteSenseAgent loop"
+    )
+    GEMINI_MODEL: str = Field(
+        default="gemini-3.5-flash-lite", description="Default Gemini text/tool-calling model identifier (free AI Studio fallback)"
+    )
+    OPENAI_MODEL: str = Field(
+        default="gpt-4o-mini", description="Default OpenAI text/tool-calling model identifier"
+    )
+    TOON_PER_TURN_LLM_SUMMARY: bool = Field(
+        default=False,
+        description="When False, build_dual_memory_context uses fast extractive TOON per turn (zero LLM calls)",
     )
     AGENT_MAX_ITERATIONS: int = Field(
         default=6, ge=1, le=20, description="Maximum ReAct tool-calling iterations per agent turn"
@@ -294,8 +323,10 @@ class Settings(BaseSettings):
     AGENT_MAX_COST_USD: float = Field(
         default=0.10, ge=0.0001, description="Maximum estimated LLM cost ceiling in USD per agent run"
     )
-    AGENT_COST_PER_1K_TOKENS: float = Field(
-        default=0.003, ge=0.0, description="Estimated USD cost per 1,000 tokens for agent cost tracking and ceiling enforcement"
+    AGENT_COST_PER_1K_TOKENS: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        description="Trusted USD cost per 1,000 tokens for agent cost tracking. When unset, agent cost is reported as unavailable rather than estimated from a hardcoded rate.",
     )
     OLLAMA_BASE_URL: str = Field(
         default="http://localhost:11434", description="Local Ollama server URL for fallback/offline Q&A"
@@ -319,7 +350,7 @@ class Settings(BaseSettings):
         default=0.85, ge=0.0, le=1.0, description="Structured document extraction confidence below which human review is flagged"
     )
     GEMINI_VLM_MODEL: str = Field(
-        default="gemini-2.0-flash", description="Vision-capable Gemini model for multimodal VQA"
+        default="gemini-3.5-flash-lite", description="Vision-capable Gemini model for multimodal VQA"
     )
     OPENAI_VLM_MODEL: str = Field(
         default="gpt-4o-mini", description="Vision-capable OpenAI model for multimodal VQA"

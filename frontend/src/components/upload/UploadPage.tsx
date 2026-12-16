@@ -243,12 +243,12 @@ function classifyFile(file: File): {
 } {
     const ext = file.name.slice(file.name.lastIndexOf('.')).toLowerCase()
 
-    if (file.size > 100 * 1024 * 1024) {
+    if (file.size > 500 * 1024 * 1024) {
         return {
             type: 'doc',
             formatBadge: ext.replace('.', '').toUpperCase() || 'FILE',
             isValid: false,
-            validationError: 'File exceeds 100 MB limit',
+            validationError: 'File exceeds 500 MB limit',
         }
     }
 
@@ -591,7 +591,7 @@ export default function UploadPage({
         setSelectedFiles(prev =>
             prev.map(item =>
                 targetIdSet.has(item.id)
-                    ? { ...item, uploadStatus: 'uploading', progress: 10, uploadError: undefined }
+                    ? { ...item, uploadStatus: 'pending', progress: 0, uploadError: undefined }
                     : item,
             ),
         )
@@ -666,13 +666,9 @@ export default function UploadPage({
                     return targetInspectionId
                 }
 
-                // Chunk large multi-file batches (e.g. 15 files) into resilient chunks of 5 files for mobile reliability
-                const CHUNK_SIZE = targetItems.length > 6 ? 5 : targetItems.length
-                const chunks: SelectedFileItem[][] = []
-                for (let idx = 0; idx < targetItems.length; idx += CHUNK_SIZE) {
-                    chunks.push(targetItems.slice(idx, idx + CHUNK_SIZE))
-                }
-
+                // Upload one file per request so XHR progress is true per-file
+                // progress (not a chunk aggregate copied to every file), and a
+                // failure on one file never blocks or discards the others.
                 const pendingJobs: string[] = []
                 const inspId = await ensureInspectionId()
                 const collectedAnalysis: UploadAnalysisItem[] = []
@@ -681,8 +677,8 @@ export default function UploadPage({
                     if (ti.previewUrl) previewByFilename.set(ti.name.toLowerCase(), ti.previewUrl)
                 })
 
-                for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
-                    const chunkItems = chunks[cIdx]
+                for (let cIdx = 0; cIdx < targetItems.length; cIdx++) {
+                    const chunkItems = [targetItems[cIdx]]
                     const chunkIds = new Set(chunkItems.map(i => i.id))
                     const chunkFiles = chunkItems.map(i => i.file)
 
@@ -691,7 +687,7 @@ export default function UploadPage({
                             inspId,
                             chunkFiles,
                             progress => {
-                                const filePct = Math.min(85, Math.max(15, Math.round(progress * 0.85)))
+                                const filePct = Math.min(100, Math.max(0, Math.round(progress)))
                                 setSelectedFiles(prev =>
                                     prev.map(it =>
                                         chunkIds.has(it.id)
@@ -701,7 +697,7 @@ export default function UploadPage({
                                 )
                                 const overallPct = Math.min(
                                     75,
-                                    Math.max(10, Math.round(((cIdx + progress / 100) / chunks.length) * 75)),
+                                    Math.max(10, Math.round(((cIdx + progress / 100) / targetItems.length) * 75)),
                                 )
                                 setUploadProgress(overallPct)
                             },
@@ -717,35 +713,22 @@ export default function UploadPage({
                     try {
                         batchRes = await runChunk()
                     } catch (uploadErr: any) {
-                        const msg = String(uploadErr?.message || '')
-                        if (chunks.length > 1) {
-                            // Isolate failing chunk so already-uploaded files stay completed and remaining items can be retried
-                            const chunkErrMsg = uploadErr?.message || 'Upload failed — check connection and retry.'
-                            chunkItems.forEach(ci => {
-                                failedReasonById.set(ci.id, chunkErrMsg)
-                                batchErrors.push({ filename: ci.name, error: chunkErrMsg })
-                            })
-                            setSelectedFiles(prev =>
-                                prev.map(it =>
-                                    chunkIds.has(it.id)
-                                        ? { ...it, uploadStatus: 'failed', progress: 0, uploadError: chunkErrMsg }
-                                        : it,
-                                ),
-                            )
-                            continue
-                        } else {
-                            chunkItems.forEach(ci => {
-                                failedReasonById.set(ci.id, msg || 'Upload failed.')
-                            })
-                            setSelectedFiles(prev =>
-                                prev.map(it =>
-                                    chunkIds.has(it.id)
-                                        ? { ...it, uploadStatus: 'failed', progress: 0, uploadError: msg || 'Upload failed.' }
-                                        : it,
-                                ),
-                            )
-                            throw uploadErr
-                        }
+                        // Isolate the failing file: already-uploaded files stay
+                        // completed, remaining files continue, and this file
+                        // stays listed for Retry Failed.
+                        const chunkErrMsg = uploadErr?.message || 'Upload failed — check connection and retry.'
+                        chunkItems.forEach(ci => {
+                            failedReasonById.set(ci.id, chunkErrMsg)
+                            batchErrors.push({ filename: ci.name, error: chunkErrMsg })
+                        })
+                        setSelectedFiles(prev =>
+                            prev.map(it =>
+                                chunkIds.has(it.id)
+                                    ? { ...it, uploadStatus: 'failed', progress: 0, uploadError: chunkErrMsg }
+                                    : it,
+                            ),
+                        )
+                        continue
                     }
 
                     uploadCompleted = true
@@ -804,20 +787,26 @@ export default function UploadPage({
                 }
 
                 // M1.3: Poll background job status (queued -> processing -> completed/failed)
+                const hasVideoUpload = targetItems.some(f => f.type === 'video')
+                const pollTimeoutMs = hasVideoUpload ? 15 * 60 * 1000 : 120000
                 for (const jobId of pendingJobs) {
                     setPipelineStage('metadata')
                     setUploadProgress(80)
-                    const deadline = Date.now() + 60000
+                    const deadline = Date.now() + pollTimeoutMs
+                    let consecutivePollErrors = 0
+                    let terminalStateReached = false
                     while (Date.now() < deadline) {
-                        await new Promise(r => setTimeout(r, 600))
+                        await new Promise(r => setTimeout(r, hasVideoUpload ? 1000 : 600))
                         try {
                             const jobState = await getJobStatusApi(jobId)
+                            consecutivePollErrors = 0
                             if (typeof jobState.progress === 'number') {
                                 setUploadProgress(Math.min(98, Math.max(80, jobState.progress)))
                             }
                             if (jobState.status === 'processing') {
                                 setPipelineStage('ai_inference')
                             } else if (jobState.status === 'completed' || jobState.status === 'failed') {
+                                terminalStateReached = true
                                 const payload = jobState.result_payload
                                 if (payload) {
                                     if (typeof payload.total_doc_chunks === 'number') {
@@ -882,8 +871,16 @@ export default function UploadPage({
                                 break
                             }
                         } catch {
-                            break
+                            consecutivePollErrors += 1
+                            if (consecutivePollErrors >= 5) {
+                                break
+                            }
                         }
+                    }
+                    if (!terminalStateReached) {
+                        batchErrors.push({
+                            error: `Background processing is still running (job ${jobId}). Check Inspections or Reports shortly.`,
+                        })
                     }
                 }
 
@@ -1362,7 +1359,7 @@ export default function UploadPage({
                                 </button>
                             </div>
                             <p className="mt-2 text-[11px] text-slate-400">
-                                Maximum 100 MB per file · Streams directly into MinIO
+                                Maximum 500 MB per file · Streams directly into MinIO
                             </p>
                         </div>
 

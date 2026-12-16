@@ -4,7 +4,7 @@ import uuid
 
 from app.core.security import create_access_token, hash_password
 from app.db.session import SessionLocal
-from app.models.users_sites import Site, User
+from app.models.users_sites import Company, Site, User
 
 
 def _build_two_step_fake_groq_client():
@@ -54,19 +54,26 @@ def test_end_to_end_request_trace_api_agent_tool_model_and_diagnosis(client, mon
     db = SessionLocal()
     suffix = uuid.uuid4().hex[:8]
     try:
+        # Company linkage is required for the merged all-sites tool context
+        # (query_database) built for company admins.
+        company = Company(name=f"Trace Corp {suffix}", code=f"TRC{suffix[:6].upper()}")
+        db.add(company)
+        db.flush()
         admin = User(
             email=f"trace_admin_{suffix}@sitesense.io",
             full_name="Trace Admin",
             role="admin",
             password_hash=hash_password("AdminPass@2026"),
+            company_id=company.id,
         )
         field_user = User(
             email=f"trace_field_{suffix}@sitesense.io",
             full_name="Trace Field",
             role="field",
             password_hash=hash_password("FieldPass@2026"),
+            company_id=company.id,
         )
-        site = Site(name=f"Trace Site {suffix}", type="warehouse", city="Chicago")
+        site = Site(name=f"Trace Site {suffix}", type="warehouse", city="Chicago", company_id=company.id)
         db.add_all([admin, field_user, site])
         db.commit()
         db.refresh(admin)

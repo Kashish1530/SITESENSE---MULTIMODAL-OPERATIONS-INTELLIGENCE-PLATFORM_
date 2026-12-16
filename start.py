@@ -14,8 +14,22 @@ BACKEND_DIR = ROOT_DIR / "backend"
 FRONTEND_DIR = ROOT_DIR / "frontend"
 
 
+def _has_backend_runtime(python_exe: str) -> bool:
+    """Return True if the target Python interpreter can import core backend dependencies."""
+    try:
+        res = subprocess.run(
+            [python_exe, "-c", "import uvicorn, fastapi"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
 def _resolve_backend_python() -> Tuple[str, Optional[Path]]:
-    """Prefer repository `venv` / `.venv` Python so backend dependencies resolve even without shell activation."""
+    """Select an interpreter with backend dependencies installed (venv first, then base/system Python)."""
     for base_dir in (ROOT_DIR, BACKEND_DIR):
         for folder in ("venv", ".venv"):
             venv_dir = base_dir / folder
@@ -24,8 +38,19 @@ def _resolve_backend_python() -> Tuple[str, Optional[Path]]:
                 if os.name == "nt"
                 else venv_dir / "bin" / "python"
             )
-            if venv_python.is_file():
+            if venv_python.is_file() and _has_backend_runtime(str(venv_python)):
                 return str(venv_python), venv_dir
+
+    base_dir = Path(sys.base_prefix)
+    base_candidates = (
+        [base_dir / "python.exe", base_dir / "Scripts" / "python.exe"]
+        if os.name == "nt"
+        else [base_dir / "bin" / "python3", base_dir / "bin" / "python"]
+    )
+    for cand in [Path(sys.executable), *base_candidates]:
+        if cand.is_file() and _has_backend_runtime(str(cand)):
+            return str(cand), None
+
     return sys.executable, None
 
 
@@ -38,7 +63,7 @@ def _is_port_open(host: str, port: int) -> bool:
         return False
 
 
-def _wait_for_port(host: str, port: int, proc: subprocess.Popen, timeout_s: float = 45.0) -> bool:
+def _wait_for_port(host: str, port: int, proc: subprocess.Popen, timeout_s: float = 180.0) -> bool:
     """Wait until TCP port accepts connections or backend exits."""
     deadline = time.time() + timeout_s
     while time.time() < deadline:
@@ -66,20 +91,30 @@ def _terminate_proc_tree(proc: subprocess.Popen | None) -> None:
             proc.kill()
         return
 
-    proc.terminate()
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
     try:
         proc.wait(timeout=5)
     except subprocess.TimeoutExpired:
-        proc.kill()
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 def main() -> int:
     for label, port in (("Backend API", 8000), ("Frontend dev server", 5173)):
         if _is_port_open("127.0.0.1", port):
+            hint = (
+                f"find PID with `netstat -ano | findstr :{port}` and run `taskkill /F /T /PID <PID>`"
+                if os.name == "nt"
+                else f"run `lsof -ti :{port} | xargs -r kill -9`"
+            )
             print(
                 f"Error: {label} port {port} is already in use by an existing process.\n"
-                f"Stop the lingering process first (e.g. find PID with `netstat -ano | findstr :{port}` "
-                f"and run `taskkill /F /T /PID <PID>`), then re-run `python start.py`."
+                f"Stop the lingering process first (e.g. {hint}), then re-run `python start.py`."
             )
             return 1
 
@@ -91,6 +126,8 @@ def main() -> int:
         venv_bin = venv_dir / ("Scripts" if os.name == "nt" else "bin")
         backend_env["VIRTUAL_ENV"] = str(venv_dir)
         backend_env["PATH"] = f"{venv_bin}{os.pathsep}{backend_env.get('PATH', '')}"
+    else:
+        backend_env.pop("VIRTUAL_ENV", None)
 
     backend_cmd = [backend_python, "run.py"]
     frontend_cmd = [npm_exe, "run", "dev", "--", "--host", "0.0.0.0"]
@@ -99,23 +136,14 @@ def main() -> int:
     print(f"Using Python: {backend_python}")
     print("Press Ctrl+C to stop both services.\n")
 
-    backend_proc = subprocess.Popen(backend_cmd, cwd=str(BACKEND_DIR), env=backend_env)
-    print("Waiting for backend API on http://localhost:8000 before starting frontend...")
-    ready = _wait_for_port("127.0.0.1", 8000, backend_proc, timeout_s=45.0)
-    if backend_proc.poll() is not None:
-        _terminate_proc_tree(backend_proc)
-        print(f"Backend exited with code {backend_proc.returncode} during startup.")
-        return backend_proc.returncode or 1
-    if not ready:
-        print(
-            "Error: Backend API did not open port 8000 within 45s (check import/startup errors above).\n"
-            "Stopping backend and aborting startup."
-        )
-        _terminate_proc_tree(backend_proc)
-        return 1
-    frontend_proc = subprocess.Popen(frontend_cmd, cwd=str(FRONTEND_DIR))
+    popen_kwargs = {"start_new_session": True} if os.name != "nt" else {}
+    backend_proc: Optional[subprocess.Popen] = None
+    frontend_proc: Optional[subprocess.Popen] = None
+    shutting_down = False
 
     def shutdown(*_args) -> None:
+        nonlocal shutting_down
+        shutting_down = True
         _terminate_proc_tree(frontend_proc)
         _terminate_proc_tree(backend_proc)
 
@@ -124,16 +152,45 @@ def main() -> int:
         signal.signal(signal.SIGTERM, shutdown)
 
     try:
-        while True:
+        backend_proc = subprocess.Popen(
+            backend_cmd, cwd=str(BACKEND_DIR), env=backend_env, **popen_kwargs
+        )
+        print("Waiting for backend API on http://localhost:8000 before starting frontend...")
+        ready = _wait_for_port("127.0.0.1", 8000, backend_proc, timeout_s=180.0)
+        if shutting_down:
+            print("\nShutting down SiteSense services...")
+            shutdown()
+            return 0
+        if backend_proc.poll() is not None:
+            _terminate_proc_tree(backend_proc)
+            print(f"Backend exited with code {backend_proc.returncode} during startup.")
+            return backend_proc.returncode or 1
+        if not ready:
+            print(
+                "Error: Backend API did not open port 8000 within 180s (check import/startup errors above).\n"
+                "Stopping backend and aborting startup."
+            )
+            _terminate_proc_tree(backend_proc)
+            return 1
+        frontend_proc = subprocess.Popen(frontend_cmd, cwd=str(FRONTEND_DIR), **popen_kwargs)
+
+        while not shutting_down:
             if backend_proc.poll() is not None:
+                if shutting_down:
+                    break
                 print(f"Backend exited with code {backend_proc.returncode}. Stopping frontend...")
                 shutdown()
                 return backend_proc.returncode or 1
             if frontend_proc.poll() is not None:
+                if shutting_down:
+                    break
                 print(f"Frontend exited with code {frontend_proc.returncode}. Stopping backend...")
                 shutdown()
                 return frontend_proc.returncode or 1
             time.sleep(0.5)
+        print("\nShutting down SiteSense services...")
+        shutdown()
+        return 0
     except KeyboardInterrupt:
         print("\nShutting down SiteSense services...")
         shutdown()

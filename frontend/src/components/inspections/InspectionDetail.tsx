@@ -10,13 +10,19 @@ import {
     ScanSearch,
     ShieldAlert,
     Sparkles,
+    Upload,
 } from 'lucide-react'
 import {
     API_BASE_URL,
+    batchUploadMediaApi,
+    completeInspectionApi,
     generateReportApi,
     getInspectionDetailApi,
     getReportsApi,
     getStoredAccessToken,
+    getStoredAuthUser,
+    runInspectionDetectionApi,
+    submitInspectionTaskApi,
 } from '../../api/client'
 import { formatStandardDateTime } from '../../data/platformSettings'
 import { INSPECTION_TEMPLATES } from '../../data/inspectionData'
@@ -31,6 +37,7 @@ import type {
     InspectionReportData,
 } from '../../inspections/types'
 import ImageLightboxModal, { type LightboxImage } from '../common/ImageLightboxModal'
+import DetectionReportPage from '../detections/DetectionReportPage'
 
 type Props = {
     inspection: InspectionRecord
@@ -42,6 +49,8 @@ type Props = {
     extractions?: InspectionExtractionItem[]
     report?: InspectionReportData | null
     onBack: () => void
+    onInspectionUpdated?: () => void
+    onOpenReport?: (inspectionId: string) => void
 }
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -69,12 +78,31 @@ function resolveApiMediaUrl(path?: string | null): string {
     return `${base}${path.startsWith('/') ? '' : '/'}${path}`
 }
 
-function useAuthenticatedMediaSrc(rawUrl?: string | null): string {
-    const [resolvedSrc, setResolvedSrc] = useState('')
+interface AuthenticatedMediaState {
+    src: string
+    isLoading: boolean
+    error: string | null
+}
+
+function useAuthenticatedMediaSrc(rawUrl?: string | null): AuthenticatedMediaState {
+    const isDirectUrl = Boolean(
+        rawUrl &&
+            (rawUrl.startsWith('data:') ||
+                rawUrl.startsWith('blob:') ||
+                !rawUrl.includes('/api/v1/')),
+    )
+    const token = getStoredAccessToken()
+    const needsAuthFetch = Boolean(rawUrl && !isDirectUrl && token)
+
+    const [state, setState] = useState<AuthenticatedMediaState>(() => ({
+        src: !rawUrl ? '' : needsAuthFetch ? '' : resolveApiMediaUrl(rawUrl),
+        isLoading: needsAuthFetch,
+        error: null,
+    }))
 
     useEffect(() => {
         if (!rawUrl) {
-            setResolvedSrc('')
+            setState({ src: '', isLoading: false, error: null })
             return
         }
         if (
@@ -82,28 +110,44 @@ function useAuthenticatedMediaSrc(rawUrl?: string | null): string {
             rawUrl.startsWith('blob:') ||
             !rawUrl.includes('/api/v1/')
         ) {
-            setResolvedSrc(resolveApiMediaUrl(rawUrl))
+            setState({ src: resolveApiMediaUrl(rawUrl), isLoading: false, error: null })
             return
         }
 
         const fullUrl = resolveApiMediaUrl(rawUrl)
-        const token = getStoredAccessToken()
-        if (!token) {
-            setResolvedSrc(fullUrl)
+        const currentToken = getStoredAccessToken()
+        if (!currentToken) {
+            setState({ src: fullUrl, isLoading: false, error: null })
             return
         }
 
         let cancelled = false
         let objectUrl = ''
-        fetch(fullUrl, { headers: { Authorization: `Bearer ${token}` } })
-            .then(res => (res.ok ? res.blob() : null))
+        setState({ src: '', isLoading: true, error: null })
+        fetch(fullUrl, { headers: { Authorization: `Bearer ${currentToken}` } })
+            .then(res => {
+                if (!res.ok) {
+                    throw new Error(`HTTP ${res.status}`)
+                }
+                return res.blob()
+            })
             .then(blob => {
-                if (!blob || cancelled) return
+                if (cancelled) return
+                if (!blob || blob.size === 0) {
+                    setState({ src: '', isLoading: false, error: 'Empty media file returned' })
+                    return
+                }
                 objectUrl = URL.createObjectURL(blob)
-                setResolvedSrc(objectUrl)
+                setState({ src: objectUrl, isLoading: false, error: null })
             })
             .catch(() => {
-                if (!cancelled) setResolvedSrc('')
+                if (!cancelled) {
+                    setState({
+                        src: '',
+                        isLoading: false,
+                        error: 'Unable to load preview from backend storage',
+                    })
+                }
             })
 
         return () => {
@@ -112,7 +156,31 @@ function useAuthenticatedMediaSrc(rawUrl?: string | null): string {
         }
     }, [rawUrl])
 
-    return resolvedSrc
+    return state
+}
+
+type EvidenceMediaKind = 'image' | 'video' | 'document'
+
+function getEvidenceMediaKind(
+    item: Pick<InspectionEvidence, 'type' | 'mimeType' | 'fileName'>,
+): EvidenceMediaKind {
+    if (item.type === 'Video') return 'video'
+    if (item.type === 'Document') return 'document'
+    const mime = (item.mimeType || '').toLowerCase()
+    if (mime.startsWith('video/')) return 'video'
+    if (
+        mime === 'application/pdf' ||
+        mime.startsWith('application/msword') ||
+        mime.includes('officedocument') ||
+        mime === 'text/csv' ||
+        mime.startsWith('text/')
+    ) {
+        return 'document'
+    }
+    const name = (item.fileName || '').toLowerCase()
+    if (/\.(mp4|mov|avi|webm|mkv)$/i.test(name)) return 'video'
+    if (/\.(pdf|doc|docx|xls|xlsx|csv|txt)$/i.test(name)) return 'document'
+    return 'image'
 }
 
 function MediaPane({
@@ -121,6 +189,7 @@ function MediaPane({
     rawUrl,
     filename,
     emptyLabel,
+    mediaKind = 'image',
     onZoom,
 }: {
     title: string
@@ -128,9 +197,16 @@ function MediaPane({
     rawUrl?: string | null
     filename: string
     emptyLabel: string
+    mediaKind?: EvidenceMediaKind
     onZoom?: (url: string) => void
 }) {
-    const resolvedSrc = useAuthenticatedMediaSrc(rawUrl)
+    const { src: resolvedSrc, isLoading, error: loadError } = useAuthenticatedMediaSrc(rawUrl)
+    const [videoCodecError, setVideoCodecError] = useState(false)
+    useEffect(() => {
+        setVideoCodecError(false)
+    }, [resolvedSrc])
+    const isPdfDocument =
+        mediaKind === 'document' && filename.toLowerCase().endsWith('.pdf')
 
     return (
         <div className="flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-slate-50/70">
@@ -141,13 +217,45 @@ function MediaPane({
                 </span>
             </div>
             <div className="relative flex min-h-[190px] items-center justify-center bg-slate-900/5 p-2">
-                {resolvedSrc ? (
+                {resolvedSrc && !videoCodecError ? (
                     <>
-                        <img
-                            src={resolvedSrc}
-                            alt={`${title} - ${filename}`}
-                            className="max-h-56 w-full rounded-lg object-contain"
-                        />
+                        {mediaKind === 'video' ? (
+                            <video
+                                key={resolvedSrc}
+                                src={resolvedSrc}
+                                controls
+                                playsInline
+                                preload="metadata"
+                                onError={() => setVideoCodecError(true)}
+                                aria-label={`Video: ${title} - ${filename}`}
+                                className="max-h-56 w-full rounded-lg bg-black object-contain"
+                            />
+                        ) : mediaKind === 'document' && isPdfDocument ? (
+                            <iframe
+                                src={resolvedSrc}
+                                title={`Document preview of ${filename}`}
+                                className="h-56 w-full rounded-lg border-0 bg-white"
+                            />
+                        ) : mediaKind === 'document' ? (
+                            <div className="flex flex-col items-center px-4 py-6 text-center text-xs text-slate-600">
+                                <FileText size={28} className="mb-1.5 text-slate-400" />
+                                <span className="max-w-full break-all font-medium text-slate-700">{filename}</span>
+                                <a
+                                    href={resolvedSrc}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-100"
+                                >
+                                    Open document
+                                </a>
+                            </div>
+                        ) : (
+                            <img
+                                src={resolvedSrc}
+                                alt={`${title} - ${filename}`}
+                                className="max-h-56 w-full rounded-lg object-contain"
+                            />
+                        )}
                         {onZoom && (
                             <button
                                 type="button"
@@ -162,7 +270,28 @@ function MediaPane({
                 ) : (
                     <div className="flex flex-col items-center px-4 py-6 text-center text-xs text-slate-500">
                         <ImageIcon size={24} className="mb-1.5 text-slate-400" />
-                        <span>{emptyLabel}</span>
+                        {isLoading ? (
+                            <span>Loading preview...</span>
+                        ) : videoCodecError ? (
+                            <div className="space-y-1.5">
+                                <p className="font-medium text-amber-700">
+                                    Video codec unsupported in browser player
+                                </p>
+                                {resolvedSrc && (
+                                    <a
+                                        href={resolvedSrc}
+                                        download={filename}
+                                        className="inline-block text-blue-600 hover:underline"
+                                    >
+                                        Download video file
+                                    </a>
+                                )}
+                            </div>
+                        ) : loadError ? (
+                            <span className="text-red-600">{loadError}</span>
+                        ) : (
+                            <span>{emptyLabel}</span>
+                        )}
                     </div>
                 )}
             </div>
@@ -215,6 +344,8 @@ function InspectionDetail({
     extractions: propExtractions,
     report: propReport,
     onBack,
+    onInspectionUpdated,
+    onOpenReport,
 }: Props) {
     const [remoteMedia, setRemoteMedia] = useState<InspectionEvidence[]>([])
     const [remoteDetections, setRemoteDetections] = useState<InspectionDetectionItem[]>([])
@@ -222,6 +353,15 @@ function InspectionDetail({
     const [remoteFindings, setRemoteFindings] = useState<InspectionFinding[]>([])
     const [remoteReport, setRemoteReport] = useState<InspectionReportData | null>(null)
     const [remotePassRate, setRemotePassRate] = useState<number | null>(null)
+    const [remoteStatus, setRemoteStatus] = useState<string | null>(null)
+    const [reloadCounter, setReloadCounter] = useState(0)
+    const [isRunningDetection, setIsRunningDetection] = useState(false)
+    const [isCompleting, setIsCompleting] = useState(false)
+    const [isSubmittingReview, setIsSubmittingReview] = useState(false)
+    const actorRole = (getStoredAuthUser()?.role || '').toLowerCase()
+    const isFieldActor = actorRole === 'field' || actorRole === 'employee'
+    const [isUploadingMedia, setIsUploadingMedia] = useState(false)
+    const [actionBanner, setActionBanner] = useState<{ kind: 'info' | 'error'; text: string } | null>(null)
     const [isGeneratingReport, setIsGeneratingReport] = useState(false)
     const [reportNotice, setReportNotice] = useState('')
     const [highlightedMediaId, setHighlightedMediaId] = useState<string | null>(null)
@@ -229,8 +369,12 @@ function InspectionDetail({
         images: LightboxImage[]
         index: number
     } | null>(null)
+    const [reportDetectionId, setReportDetectionId] = useState<string | null>(null)
 
     const mediaCardRefs = useRef<Record<string, HTMLDivElement | null>>({})
+    const fileInputRef = useRef<HTMLInputElement | null>(null)
+    const isBackendInspection = UUID_REGEX.test(inspection.id)
+    const hasLiveToken = Boolean(getStoredAccessToken())
 
     useEffect(() => {
         const token = getStoredAccessToken()
@@ -246,6 +390,18 @@ function InspectionDetail({
                 if (detail.inspection?.pass_rate != null) {
                     setRemotePassRate(Number(detail.inspection.pass_rate))
                 }
+                if (detail.inspection?.status) {
+                    const st = String(detail.inspection.status).toLowerCase()
+                    setRemoteStatus(
+                        st === 'completed'
+                            ? 'Completed'
+                            : st === 'under_review' || st === 'submitted' || st === 'review' || st === 'failed'
+                              ? 'Under Review'
+                              : st === 'processing' || st === 'in_progress'
+                                ? 'In Progress'
+                                : 'Scheduled',
+                    )
+                }
 
                 const mappedMedia: InspectionEvidence[] = (detail.media || []).map((m: any) => ({
                     id: String(m.id),
@@ -258,7 +414,14 @@ function InspectionDetail({
                               : 'Photo',
                     fileName: m.filename || m.path || `media-${String(m.id).slice(0, 8)}`,
                     fileSizeLabel: 'Stored media',
-                    mimeType: m.type === 'doc' ? 'application/pdf' : 'image/jpeg',
+                    mimeType:
+                        m.mime_type ||
+                        m.content_type ||
+                        (m.type === 'doc'
+                            ? 'application/pdf'
+                            : m.type === 'video'
+                              ? 'video/mp4'
+                              : 'image/jpeg'),
                     uploadedByUserId: String(detail.inspection?.user_id || inspection.assignedToUserId || ''),
                     uploadedAt: m.created_at || inspection.createdAt,
                     previewUrl: `${API_BASE_URL}/media/${m.id}/download`,
@@ -282,6 +445,10 @@ function InspectionDetail({
                     trackId: d.track_id ?? 0,
                     timestampSeconds: typeof d.timestamp_seconds === 'number' ? d.timestamp_seconds : 0,
                     createdAt: d.created_at ?? null,
+                    reviewStatus: d.review_status ?? null,
+                    reviewerName: d.reviewer_name ?? null,
+                    reviewerNotes: d.reviewer_notes ?? null,
+                    reviewedAt: d.reviewed_at ?? null,
                 }))
                 setRemoteDetections(mappedDets)
 
@@ -302,9 +469,18 @@ function InspectionDetail({
                     ruleId: f.rule_id ? String(f.rule_id) : undefined,
                     ruleName: f.rule_name || 'Compliance Rule',
                     ruleStatus: f.status || 'fail',
-                    evidenceIds: Array.isArray(f.evidence_ids)
-                        ? f.evidence_ids.map((id: any) => String(id))
-                        : [],
+                    evidenceIds: Array.from(
+                        new Set(
+                            [
+                                ...(Array.isArray(f.evidence_ids)
+                                    ? f.evidence_ids.map((id: any) => String(id))
+                                    : []),
+                                // Fallback for findings carrying a single evidencing media reference
+                                ...(f.media_id ? [String(f.media_id)] : []),
+                                ...(f.evidence_id ? [String(f.evidence_id)] : []),
+                            ].filter(Boolean),
+                        ),
+                    ),
                     title: f.rule_name || 'Compliance Rule Evaluation',
                     description: f.reasoning || 'Automated compliance evaluation result.',
                     location: inspection.zone || inspection.siteName || 'Inspection Site',
@@ -350,7 +526,7 @@ function InspectionDetail({
         return () => {
             cancelled = true
         }
-    }, [inspection.id, inspection.title, inspection.zone, inspection.siteName, inspection.assignedToUserId, inspection.createdAt])
+    }, [inspection.id, inspection.title, inspection.zone, inspection.siteName, inspection.assignedToUserId, inspection.createdAt, reloadCounter])
 
     const template = INSPECTION_TEMPLATES.find(
         item => item.id === inspection.templateId,
@@ -493,14 +669,16 @@ function InspectionDetail({
         answer => answer.result === 'Not Applicable',
     ).length
 
+    const displayStatus = remoteStatus ?? inspection.status
+
     const statusClass =
-        inspection.status === 'Completed'
+        displayStatus === 'Completed'
             ? 'bg-green-100 text-green-700'
-            : inspection.status === 'In Progress'
+            : displayStatus === 'In Progress'
                 ? 'bg-blue-100 text-blue-700'
-                : inspection.status === 'Under Review'
+                : displayStatus === 'Under Review'
                     ? 'bg-orange-100 text-orange-700'
-                    : inspection.status === 'Submitted'
+                    : displayStatus === 'Submitted'
                         ? 'bg-amber-100 text-amber-700'
                         : 'bg-slate-100 text-slate-700'
 
@@ -515,6 +693,129 @@ function InspectionDetail({
         const el = mediaCardRefs.current[mediaId]
         if (el && typeof el.scrollIntoView === 'function') {
             el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        }
+        // One click opens the evidencing media itself (annotated preferred),
+        // not just a scroll to its card.
+        const item = evidenceById.get(mediaId)
+        const url = item?.annotatedPreviewUrl || item?.previewUrl
+        if (item && url) {
+            const kind = getEvidenceMediaKind(item)
+            setLightboxState({
+                images: [
+                    {
+                        url,
+                        name: item.fileName,
+                        subtitle: item.annotatedPreviewUrl ? 'Annotated evidencing media' : 'Evidencing media',
+                        mediaType:
+                            kind === 'video'
+                                ? 'video'
+                                : kind === 'document'
+                                  ? item.fileName.toLowerCase().endsWith('.pdf')
+                                      ? 'pdf'
+                                      : 'doc'
+                                  : 'image',
+                    },
+                ],
+                index: 0,
+            })
+        }
+    }
+
+    async function handleRunDetection() {
+        if (!isBackendInspection || isRunningDetection) return
+        setIsRunningDetection(true)
+        setActionBanner(null)
+        try {
+            const res = await runInspectionDetectionApi(inspection.id)
+            const mediaDone = res?.media_processed ?? 0
+            window.dispatchEvent(new CustomEvent('sitesense-notifications-refresh'))
+            setActionBanner({
+                kind: 'info',
+                text: `AI detection finished across ${mediaDone} media item(s). Any low-confidence items were routed to the site reviewer queue.`,
+            })
+            setReloadCounter(c => c + 1)
+            onInspectionUpdated?.()
+        } catch (err: any) {
+            setActionBanner({
+                kind: 'error',
+                text: err?.message || 'Failed to run AI detection on this inspection.',
+            })
+        } finally {
+            setIsRunningDetection(false)
+        }
+    }
+
+    async function handleCompleteInspection() {
+        if (!isBackendInspection || isCompleting) return
+        setIsCompleting(true)
+        setActionBanner(null)
+        try {
+            await completeInspectionApi(inspection.id)
+            setRemoteStatus('Completed')
+            window.dispatchEvent(new CustomEvent('sitesense-notifications-refresh'))
+            setActionBanner({
+                kind: 'info',
+                text: 'Inspection marked as Completed and stakeholders notified.',
+            })
+            setReloadCounter(c => c + 1)
+            onInspectionUpdated?.()
+        } catch (err: any) {
+            setActionBanner({
+                kind: 'error',
+                text: err?.message || 'Could not complete this inspection.',
+            })
+        } finally {
+            setIsCompleting(false)
+        }
+    }
+
+    async function handleSubmitForReview() {
+        if (!isBackendInspection || isSubmittingReview) return
+        setIsSubmittingReview(true)
+        setActionBanner(null)
+        try {
+            await submitInspectionTaskApi(inspection.id)
+            setRemoteStatus('Under Review')
+            window.dispatchEvent(new CustomEvent('sitesense-notifications-refresh'))
+            setActionBanner({
+                kind: 'info',
+                text: 'Task submitted for review. Your assigner has been notified.',
+            })
+            setReloadCounter(c => c + 1)
+            onInspectionUpdated?.()
+        } catch (err: any) {
+            setActionBanner({
+                kind: 'error',
+                text: err?.message || 'Could not submit this task for review.',
+            })
+        } finally {
+            setIsSubmittingReview(false)
+        }
+    }
+
+    async function handleUploadAdditionalFiles(fileList: FileList | null) {
+        if (!isBackendInspection || !fileList || fileList.length === 0) return
+        const files = Array.from(fileList)
+        setIsUploadingMedia(true)
+        setActionBanner(null)
+        try {
+            const res = await batchUploadMediaApi(inspection.id, files)
+            const uploadedCount = res?.total_uploaded ?? files.length
+            window.dispatchEvent(new CustomEvent('sitesense-notifications-refresh'))
+            setActionBanner({
+                kind: 'info',
+                text: `Uploaded ${uploadedCount} file(s) to this inspection.`,
+            })
+            setReloadCounter(c => c + 1)
+            onInspectionUpdated?.()
+        } catch (err: any) {
+            setActionBanner({
+                kind: 'error',
+                text: err?.message || 'Failed to upload evidence files.',
+            })
+        } finally {
+            setIsUploadingMedia(false)
+            if (fileInputRef.current) fileInputRef.current.value = ''
         }
     }
 
@@ -596,6 +897,18 @@ function InspectionDetail({
 
     const highlightedMedia = highlightedMediaId ? evidenceById.get(highlightedMediaId) : undefined
 
+    // Per-detection report (6.12): opened from the detections table below,
+    // with a way back to this inspection view.
+    if (reportDetectionId) {
+        return (
+            <DetectionReportPage
+                initialInspectionId={inspection.id}
+                initialDetectionId={reportDetectionId}
+                onBack={() => setReportDetectionId(null)}
+            />
+        )
+    }
+
     return (
         <div className="space-y-6">
             <div>
@@ -621,7 +934,7 @@ function InspectionDetail({
                         </p>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                         {remotePassRate != null && (
                             <span className="rounded-full bg-blue-50 px-3 py-1.5 text-sm font-semibold text-blue-700">
                                 Pass rate: {remotePassRate}%
@@ -630,10 +943,89 @@ function InspectionDetail({
                         <span
                             className={`w-fit rounded-full px-3 py-1.5 text-sm font-semibold ${statusClass}`}
                         >
-                            {inspection.status}
+                            {displayStatus}
                         </span>
+                        {isBackendInspection && hasLiveToken && (
+                            <>
+                                {inspectionEvidence.length > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={() => void handleRunDetection()}
+                                        disabled={isRunningDetection}
+                                        className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
+                                    >
+                                        {isRunningDetection ? (
+                                            <LoaderCircle size={13} className="animate-spin" />
+                                        ) : (
+                                            <ScanSearch size={13} />
+                                        )}
+                                        {isRunningDetection ? 'Running AI...' : 'Run AI Detection'}
+                                    </button>
+                                )}
+                                {isFieldActor && displayStatus !== 'Completed' && displayStatus !== 'Under Review' && (
+                                    <button
+                                        type="button"
+                                        onClick={() => void handleSubmitForReview()}
+                                        disabled={isSubmittingReview}
+                                        className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-blue-700 disabled:opacity-50"
+                                    >
+                                        {isSubmittingReview ? (
+                                            <LoaderCircle size={13} className="animate-spin" />
+                                        ) : (
+                                            <CheckCircle2 size={13} />
+                                        )}
+                                        {isSubmittingReview ? 'Submitting...' : 'Submit for Review'}
+                                    </button>
+                                )}
+                                {!isFieldActor && displayStatus !== 'Completed' && (
+                                    <button
+                                        type="button"
+                                        onClick={() => void handleCompleteInspection()}
+                                        disabled={isCompleting}
+                                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                                    >
+                                        {isCompleting ? (
+                                            <LoaderCircle size={13} className="animate-spin" />
+                                        ) : (
+                                            <CheckCircle2 size={13} />
+                                        )}
+                                        {isCompleting ? 'Completing...' : 'Complete Inspection'}
+                                    </button>
+                                )}
+                            </>
+                        )}
+                        {onOpenReport && (
+                            <button
+                                type="button"
+                                onClick={() => onOpenReport(inspection.id)}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+                            >
+                                <FileText size={13} />
+                                Open in Report Viewer
+                            </button>
+                        )}
                     </div>
                 </div>
+
+                {actionBanner && (
+                    <div
+                        role="status"
+                        className={`mt-4 flex items-center justify-between gap-3 rounded-lg border px-4 py-2.5 text-xs font-medium ${
+                            actionBanner.kind === 'error'
+                                ? 'border-red-200 bg-red-50 text-red-700'
+                                : 'border-blue-200 bg-blue-50 text-blue-800'
+                        }`}
+                    >
+                        <span>{actionBanner.text}</span>
+                        <button
+                            type="button"
+                            onClick={() => setActionBanner(null)}
+                            className="shrink-0 font-semibold underline"
+                        >
+                            Dismiss
+                        </button>
+                    </div>
+                )}
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -756,6 +1148,33 @@ function InspectionDetail({
             <Section
                 title="Media Comparison (Original vs Annotated)"
                 description={`${inspectionEvidence.length} media item(s) linked to this inspection`}
+                actions={
+                    isBackendInspection && hasLiveToken ? (
+                        <div>
+                            <input
+                                ref={fileInputRef}
+                                type="file"
+                                multiple
+                                accept="image/*,video/*,.pdf,.doc,.docx"
+                                className="hidden"
+                                onChange={e => void handleUploadAdditionalFiles(e.target.files)}
+                            />
+                            <button
+                                type="button"
+                                onClick={() => fileInputRef.current?.click()}
+                                disabled={isUploadingMedia}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-100 disabled:opacity-50"
+                            >
+                                {isUploadingMedia ? (
+                                    <LoaderCircle size={13} className="animate-spin" />
+                                ) : (
+                                    <Upload size={13} />
+                                )}
+                                {isUploadingMedia ? 'Uploading...' : 'Upload Evidence'}
+                            </button>
+                        </div>
+                    ) : undefined
+                }
             >
                 {highlightedMedia && (
                     <div
@@ -855,7 +1274,7 @@ function InspectionDetail({
                                                 href={resolveApiMediaUrl(item.previewUrl)}
                                                 target="_blank"
                                                 rel="noreferrer"
-                                                className="text-xs font-medium text-blue-600 hover:underline"
+                                                className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-100"
                                             >
                                                 Open preview
                                             </a>
@@ -873,6 +1292,7 @@ function InspectionDetail({
                                             rawUrl={item.previewUrl}
                                             filename={item.fileName}
                                             emptyLabel="Original preview unavailable"
+                                            mediaKind={getEvidenceMediaKind(item)}
                                             onZoom={url =>
                                                 setLightboxState({
                                                     images: [
@@ -880,7 +1300,14 @@ function InspectionDetail({
                                                             url,
                                                             name: `${item.fileName} (Original)`,
                                                             subtitle: 'Original uploaded media',
-                                                            mediaType: 'image',
+                                                            mediaType:
+                                                                getEvidenceMediaKind(item) === 'video'
+                                                                    ? 'video'
+                                                                    : getEvidenceMediaKind(item) === 'document'
+                                                                      ? item.fileName.toLowerCase().endsWith('.pdf')
+                                                                          ? 'pdf'
+                                                                          : 'doc'
+                                                                      : 'image',
                                                         },
                                                     ],
                                                     index: 0,
@@ -893,6 +1320,7 @@ function InspectionDetail({
                                             rawUrl={annotatedSrc}
                                             filename={item.fileName}
                                             emptyLabel="No annotated output generated yet"
+                                            mediaKind={getEvidenceMediaKind(item)}
                                             onZoom={url =>
                                                 setLightboxState({
                                                     images: [
@@ -900,7 +1328,14 @@ function InspectionDetail({
                                                             url,
                                                             name: `${item.fileName} (Annotated)`,
                                                             subtitle: 'YOLO detections & zone overlays',
-                                                            mediaType: 'image',
+                                                            mediaType:
+                                                                getEvidenceMediaKind(item) === 'video'
+                                                                    ? 'video'
+                                                                    : getEvidenceMediaKind(item) === 'document'
+                                                                      ? item.fileName.toLowerCase().endsWith('.pdf')
+                                                                          ? 'pdf'
+                                                                          : 'doc'
+                                                                      : 'image',
                                                         },
                                                     ],
                                                     index: 0,
@@ -928,7 +1363,9 @@ function InspectionDetail({
                                 <tr className="border-b border-slate-200 text-xs uppercase text-slate-400">
                                     <th className="py-2 pr-4">Class</th>
                                     <th className="py-2 pr-4">Confidence</th>
+                                    <th className="py-2 pr-4">Review Status</th>
                                     <th className="py-2 pr-4">Zone</th>
+                                    <th className="py-2 pr-4">Frame</th>
                                     <th className="py-2 pr-4">Bounding Box [x1,y1,x2,y2]</th>
                                     <th className="py-2">Evidence</th>
                                 </tr>
@@ -936,9 +1373,20 @@ function InspectionDetail({
                             <tbody className="divide-y divide-slate-100">
                                 {inspectionDetections.map(det => {
                                     const media = evidenceById.get(det.mediaId)
+                                    const revStatus = (det.reviewStatus || '').toLowerCase()
+                                    const revBadge =
+                                        revStatus === 'accepted'
+                                            ? { label: 'Approved', cls: 'bg-emerald-100 text-emerald-700' }
+                                            : revStatus === 'rejected'
+                                              ? { label: 'Rejected', cls: 'bg-rose-100 text-rose-700' }
+                                              : revStatus === 'corrected'
+                                                ? { label: 'Corrected', cls: 'bg-blue-100 text-blue-700' }
+                                                : det.confidence < 0.65
+                                                  ? { label: 'Needs Review', cls: 'bg-amber-100 text-amber-800' }
+                                                  : { label: 'Auto-Verified', cls: 'bg-slate-100 text-slate-600' }
                                     return (
-                                        <tr key={det.id}>
-                                            <td className="py-2.5 pr-4 font-semibold text-slate-900">
+                                        <tr key={det.id} className={revStatus === 'rejected' ? 'bg-rose-50/30 opacity-75' : ''}>
+                                            <td className={`py-2.5 pr-4 font-semibold text-slate-900 ${revStatus === 'rejected' ? 'line-through text-slate-500' : ''}`}>
                                                 <span className="inline-flex items-center gap-1.5">
                                                     <ScanSearch size={13} className="text-blue-600" />
                                                     {det.className}
@@ -947,21 +1395,47 @@ function InspectionDetail({
                                             <td className="py-2.5 pr-4 text-slate-700">
                                                 {(det.confidence * 100).toFixed(1)}%
                                             </td>
+                                            <td className="py-2.5 pr-4">
+                                                <div className="flex flex-col gap-0.5">
+                                                    <span className={`w-fit rounded-full px-2 py-0.5 text-xs font-semibold ${revBadge.cls}`}>
+                                                        {revBadge.label}
+                                                    </span>
+                                                    {det.reviewerName && (
+                                                        <span className="text-[11px] text-slate-500">
+                                                            by {det.reviewerName}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            </td>
                                             <td className="py-2.5 pr-4 text-slate-600">
                                                 {det.zone || 'Unassigned Zone'}
+                                            </td>
+                                            <td className="py-2.5 pr-4 font-mono text-xs text-slate-600">
+                                                {det.frameNo ?? '—'}
                                             </td>
                                             <td className="py-2.5 pr-4 font-mono text-xs text-slate-500">
                                                 [{det.bbox.map(v => Math.round(v)).join(', ')}]
                                             </td>
                                             <td className="py-2.5">
-                                                <button
-                                                    type="button"
-                                                    onClick={() => handleJumpToMedia(det.mediaId)}
-                                                    className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline"
-                                                >
-                                                    <ImageIcon size={12} />
-                                                    {media?.fileName || det.mediaId.slice(0, 8)}
-                                                </button>
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleJumpToMedia(det.mediaId)}
+                                                        className="inline-flex items-center gap-1 rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700 transition hover:bg-blue-100"
+                                                    >
+                                                        <ImageIcon size={12} />
+                                                        {media?.fileName || det.mediaId.slice(0, 8)}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setReportDetectionId(det.id)}
+                                                        aria-label={`View detection report for ${det.className}`}
+                                                        className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 transition hover:bg-indigo-100"
+                                                    >
+                                                        <FileText size={12} />
+                                                        Report
+                                                    </button>
+                                                </div>
                                             </td>
                                         </tr>
                                     )
@@ -996,9 +1470,11 @@ function InspectionDetail({
                                     const badgeCls =
                                         ext.status === 'approved'
                                             ? 'bg-emerald-100 text-emerald-700'
-                                            : ext.status === 'corrected'
-                                              ? 'bg-blue-100 text-blue-700'
-                                              : 'bg-amber-100 text-amber-800'
+                                            : ext.status === 'rejected'
+                                              ? 'bg-rose-100 text-rose-700'
+                                              : ext.status === 'corrected'
+                                                ? 'bg-blue-100 text-blue-700'
+                                                : 'bg-amber-100 text-amber-800'
                                     return (
                                         <tr key={ext.id}>
                                             <td className="py-2.5 pr-4 font-medium text-slate-800">
@@ -1024,7 +1500,7 @@ function InspectionDetail({
                                                 <button
                                                     type="button"
                                                     onClick={() => handleJumpToMedia(ext.mediaId)}
-                                                    className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline"
+                                                    className="inline-flex items-center gap-1 rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700 transition hover:bg-blue-100"
                                                 >
                                                     <FileText size={12} />
                                                     {media?.fileName || ext.mediaId.slice(0, 8)}

@@ -14,7 +14,7 @@ from app.core.security import create_access_token, hash_password
 from app.db.session import SessionLocal
 from app.models.knowledge_compliance import Finding, Rule
 from app.models.inspections_media import Inspection
-from app.models.users_sites import Site, User
+from app.models.users_sites import Company, Site, User
 
 
 def _build_fake_psycopg2_ticket_db(
@@ -198,7 +198,12 @@ def test_ticket_api_approval_gate_rbac_and_audit(client):
     """API enforces agent proposed-only creation, manager RBAC approval, and audit recording."""
     db = SessionLocal()
     try:
-        site = Site(name="Gate Test Plant", type="warehouse", location="Bay 9")
+        company = Company(
+            name=f"Gate Co {uuid.uuid4().hex[:6]}", code=f"GT{uuid.uuid4().hex[:4].upper()}", is_active=True
+        )
+        db.add(company)
+        db.flush()
+        site = Site(name="Gate Test Plant", type="warehouse", location="Bay 9", company_id=company.id)
         db.add(site)
         db.flush()
 
@@ -207,12 +212,16 @@ def test_ticket_api_approval_gate_rbac_and_audit(client):
             hashed_password=hash_password("SiteSense@2026"),
             full_name="Asha Manager",
             role="manager",
+            company_id=company.id,
+            company_name=company.name,
         )
         fld = User(
             email=f"fld_gate_{uuid.uuid4().hex[:6]}@sitesense.io",
             hashed_password=hash_password("SiteSense@2026"),
             full_name="Vikram Operator",
             role="field",
+            company_id=company.id,
+            company_name=company.name,
         )
         db.add_all([mgr, fld])
         db.flush()

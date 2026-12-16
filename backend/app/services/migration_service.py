@@ -496,53 +496,63 @@ class MultiSiteMigrationService:
                 count_reviews += max(0, res_f.rowcount or 0)
 
             if "detections" in existing_tables:
-                sql_det = (
-                    """
-                    UPDATE reviews r
-                    SET site_id = d.site_id
-                    FROM detections d
-                    WHERE r.item_type = 'detection'
-                      AND r.item_id = d.detection_id
-                      AND r.site_id IS NULL
-                      AND d.site_id IS NOT NULL
-                    """
-                    if is_pg
-                    else """
-                    UPDATE reviews
-                    SET site_id = (
-                        SELECT d.site_id FROM detections d WHERE d.detection_id = reviews.item_id
-                    )
-                    WHERE item_type = 'detection' AND site_id IS NULL
-                    """
+                det_cols = {c["name"] for c in sa_inspect(conn).get_columns("detections")}
+                det_pk_col = (
+                    "id"
+                    if "id" in det_cols
+                    else ("detection_id" if "detection_id" in det_cols else ("detections_id" if "detections_id" in det_cols else None))
                 )
-                res_d = conn.execute(text(sql_det))
-                count_reviews += max(0, res_d.rowcount or 0)
+                if det_pk_col:
+                    sql_det = (
+                        f"""
+                        UPDATE reviews r
+                        SET site_id = d.site_id
+                        FROM detections d
+                        WHERE r.item_type = 'detection'
+                          AND r.item_id = d.{det_pk_col}
+                          AND r.site_id IS NULL
+                          AND d.site_id IS NOT NULL
+                        """
+                        if is_pg
+                        else f"""
+                        UPDATE reviews
+                        SET site_id = (
+                            SELECT d.site_id FROM detections d WHERE d.{det_pk_col} = reviews.item_id
+                        )
+                        WHERE item_type = 'detection' AND site_id IS NULL
+                        """
+                    )
+                    res_d = conn.execute(text(sql_det))
+                    count_reviews += max(0, res_d.rowcount or 0)
 
             if {"extractions", "media"}.issubset(existing_tables):
-                sql_ext = (
-                    """
-                    UPDATE reviews r
-                    SET site_id = m.site_id
-                    FROM extractions e
-                    JOIN media m ON m.media_id = e.media_id
-                    WHERE r.item_type = 'extraction'
-                      AND r.item_id = e.id
-                      AND r.site_id IS NULL
-                      AND m.site_id IS NOT NULL
-                    """
-                    if is_pg
-                    else """
-                    UPDATE reviews
-                    SET site_id = (
-                        SELECT m.site_id FROM extractions e
+                ext_cols = {c["name"] for c in sa_inspect(conn).get_columns("extractions")}
+                ext_pk_col = "id" if "id" in ext_cols else ("extractions_id" if "extractions_id" in ext_cols else None)
+                if ext_pk_col:
+                    sql_ext = (
+                        f"""
+                        UPDATE reviews r
+                        SET site_id = m.site_id
+                        FROM extractions e
                         JOIN media m ON m.media_id = e.media_id
-                        WHERE e.id = reviews.item_id
+                        WHERE r.item_type = 'extraction'
+                          AND r.item_id = e.{ext_pk_col}
+                          AND r.site_id IS NULL
+                          AND m.site_id IS NOT NULL
+                        """
+                        if is_pg
+                        else f"""
+                        UPDATE reviews
+                        SET site_id = (
+                            SELECT m.site_id FROM extractions e
+                            JOIN media m ON m.media_id = e.media_id
+                            WHERE e.{ext_pk_col} = reviews.item_id
+                        )
+                        WHERE item_type = 'extraction' AND site_id IS NULL
+                        """
                     )
-                    WHERE item_type = 'extraction' AND site_id IS NULL
-                    """
-                )
-                res_e = conn.execute(text(sql_ext))
-                count_reviews += max(0, res_e.rowcount or 0)
+                    res_e = conn.execute(text(sql_ext))
+                    count_reviews += max(0, res_e.rowcount or 0)
 
             backfilled["reviews"] = count_reviews
 

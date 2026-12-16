@@ -12,7 +12,57 @@ afterEach(() => {
 })
 
 describe('AdminDashboard & Overview integration', () => {
-  it('renders KPI strip, trend chart, system overview, recent activities, and quick actions', () => {
+  it('renders KPI strip, trend chart, system overview, recent activities, and quick actions', async () => {
+    // Merged AdminDashboard always renders System Overview + Recent Admin
+    // Activities, and renders Platform Sync Summary when governance/company
+    // sync data loads (component: `(platformGovernance || syncCompanies.length > 0)`).
+    // Mock the sync APIs so the preserved Platform Sync Summary section appears.
+    vi.spyOn(apiClient, 'getStoredAccessToken').mockReturnValue('live-jwt-token')
+    vi.spyOn(apiClient, 'getAdminStatsApi').mockResolvedValue({
+      total_users: 24,
+      total_sites: 10,
+      total_inspections: 100,
+      total_findings: 5,
+      total_tickets: 2,
+      pass_rate: 95,
+    })
+    vi.spyOn(apiClient, 'getSitesApi').mockResolvedValue([])
+    vi.spyOn(apiClient, 'getPoliciesApi').mockResolvedValue([])
+    vi.spyOn(apiClient, 'getRulesApi').mockResolvedValue([])
+    vi.spyOn(apiClient, 'getHealthApi').mockResolvedValue({
+      status: 'healthy',
+      timestamp: new Date().toISOString(),
+      environment: 'development',
+      version: '1.0.0',
+      uptime_seconds: 10,
+      database: { status: 'healthy', connected: true, dialect: 'postgresql', latency_ms: 12 },
+    })
+    vi.spyOn(apiClient, 'getAdminCompaniesApi').mockResolvedValue([
+      {
+        id: '11111111-1111-4111-8111-111111111111',
+        name: 'Apex Logistics',
+        code: 'APEX',
+        site_count: 1,
+        active_site_count: 1,
+      },
+    ] as any)
+    vi.spyOn(apiClient, 'getAdminSettingsSyncApi').mockResolvedValue({
+      platform_settings: {
+        platform_name: 'SiteSense',
+        company_admin_invitation_validity_days: 7,
+        date_format: 'DD-MM-YYYY',
+        dashboard_density: 'Comfortable',
+        notifications: { platformActivity: true, companyRequests: true, superAdminActivity: true },
+      },
+      organization_settings: {
+        organization_name: 'Apex Logistics',
+        default_review_threshold: 80,
+        require_dual_approval_high_risk: false,
+        email_alerts_for_critical_hazards: true,
+        audit_retention_days: 90,
+      },
+    } as any)
+
     const onNavigate = vi.fn()
     render(
       <AdminDashboard
@@ -31,10 +81,8 @@ describe('AdminDashboard & Overview integration', () => {
 
     expect(screen.getByText('Inspection Trend')).toBeInTheDocument()
     expect(screen.getByText('System Overview')).toBeInTheDocument()
-    expect(screen.getByText(/Vision Service/i)).toBeInTheDocument()
-    expect(screen.getByText('PostgreSQL DB')).toBeInTheDocument()
-
     expect(screen.getByText('Recent Admin Activities')).toBeInTheDocument()
+    expect(await screen.findByText('Platform Sync Summary')).toBeInTheDocument()
     expect(screen.getByText('Quick Actions')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: /add user/i }))

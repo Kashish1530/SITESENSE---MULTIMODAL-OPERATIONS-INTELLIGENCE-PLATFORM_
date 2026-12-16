@@ -18,7 +18,8 @@ from agentic.tools import registry
 from agentic.tools.generate_report import REPORT_OUTPUT_DIR, generate_report
 from app.core.security import create_access_token, hash_password
 from app.db.session import SessionLocal
-from app.models.users_sites import User
+from app.models.system import Report
+from app.models.users_sites import Company, Site, User
 
 
 def _build_fake_psycopg2_for_report(inspection_id: str, site_name: str, media_path: str):
@@ -201,13 +202,37 @@ def test_conversational_agent_generates_evidence_linked_report_and_returns_downl
     db = SessionLocal()
     try:
         suffix = uuid.uuid4().hex[:8]
+        # The agent-report download endpoint now authorizes against the Report
+        # row owning the file and denies files with no row, so seed a
+        # same-company site + Report(generated_by=user) for this download.
+        company = Company(id=uuid.uuid4(), name=f"Report47 Co {suffix}", code=f"R47{suffix.upper()}")
+        site = Site(
+            id=uuid.uuid4(),
+            name=f"Report47 Site {suffix}",
+            type="warehouse",
+            location="Houston, TX",
+            company_id=company.id,
+            active=True,
+        )
         user = User(
             email=f"rep47_{suffix}@sitesense.io",
             full_name="Report 47 User",
             role="manager",
             password_hash=hash_password("Pass47@2026"),
+            company_id=company.id,
         )
-        db.add(user)
+        db.add(company)
+        db.flush()
+        db.add_all([site, user])
+        db.flush()
+        db.add(
+            Report(
+                format="pdf",
+                file_path=str(copied_in_default),
+                site_id=site.id,
+                generated_by=user.id,
+            )
+        )
         db.commit()
         token = create_access_token(str(user.id), user.email, "manager")
     finally:

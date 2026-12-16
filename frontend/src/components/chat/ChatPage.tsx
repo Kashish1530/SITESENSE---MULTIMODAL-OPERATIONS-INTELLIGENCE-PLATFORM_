@@ -13,6 +13,7 @@ import {
     LoaderCircle,
     Maximize2,
     MessageSquare,
+    PanelLeftOpen,
     Paperclip,
     Plus,
     RefreshCw,
@@ -35,23 +36,19 @@ import {
     sendChatMessageApi,
     sendChatMessageStreamApi,
     uploadChatAttachmentApi,
-    listAgentRunsApi,
-    getAgentRunDetailApi,
     getStoredAccessToken,
     getPoliciesApi,
     approveTicketApi,
     rejectTicketApi,
-    type AgentRunAuditRecord,
     type ChatMessageDto,
     type ChatSessionSummary,
 } from '../../api/client'
-import AgentAuditTrailDrawer from './AgentAuditTrailDrawer'
-import AgentTracePanel from './AgentTracePanel'
 import type {
     AttachmentType,
     ChatAttachment,
     ChatCitation,
     ChatMessage,
+    ChatTicketMeta,
 } from '../../chat/types'
 import type { DemoUser } from '../../data/users'
 import { formatStandardDateTime } from '../../data/platformSettings'
@@ -750,21 +747,18 @@ function HistoryAttachmentMedia({
     )
 }
 
-function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
+function ChatPage({
+    currentUser,
+    onOpenAgentTrace,
+}: {
+    currentUser?: DemoUser
+    onOpenAgentTrace?: () => void
+}) {
     const canOpenCitedPdf = ['admin', 'super_admin', 'supervisor'].includes(
         (currentUser?.role || '').toLowerCase()
     )
-    const [messages, setMessages] = useState<ChatMessage[]>([
-        {
-            id: createId(),
-            role: 'assistant',
-            content:
-                'Hello! I am your SiteSense Operations Agent. You can ask compliance questions, query warehouse policies, or attach photos, videos, PDFs, and Excel spreadsheets for automated multimodal auditing.',
-            createdAt: new Date().toISOString(),
-        },
-    ])
+    const [messages, setMessages] = useState<ChatMessage[]>([])
 
-    const [isLiveConnected, setIsLiveConnected] = useState(true)
     const [input, setInput] = useState('')
     const [attachments, setAttachments] = useState<ChatAttachment[]>([])
     const [selectedCitation, setSelectedCitation] =
@@ -776,12 +770,6 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
     const [citationPdfError, setCitationPdfError] = useState('')
     const [citationAccessNotice, setCitationAccessNotice] = useState('')
     const [citationFallbackText, setCitationFallbackText] = useState<string>('')
-    const [showAuditTrail, setShowAuditTrail] = useState(false)
-    const [auditRuns, setAuditRuns] = useState<AgentRunAuditRecord[]>([])
-    const [selectedAuditRun, setSelectedAuditRun] = useState<AgentRunAuditRecord | null>(null)
-    const [auditLoading, setAuditLoading] = useState(false)
-    const [auditDetailLoading, setAuditDetailLoading] = useState(false)
-    const [auditError, setAuditError] = useState('')
     const [lightboxState, setLightboxState] = useState<{
         images: LightboxImage[]
         index: number
@@ -805,6 +793,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
         return []
     })
     const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
+    const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false)
     const [isLoadingHistory, setIsLoadingHistory] = useState(false)
     const [historyOffline, setHistoryOffline] = useState(false)
     const [isLoadingSessionMessages, setIsLoadingSessionMessages] = useState(false)
@@ -821,42 +810,114 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                 loading: boolean
                 approver?: string
                 time?: string
+                dispatchedTo?: string
+                dispatchedToRole?: string
                 error?: string
             }
         >
     >({})
 
-    const canApproveTickets = ['admin', 'manager', 'supervisor'].includes(
-        (currentUser?.role || '').toLowerCase(),
+    const normalizedUserRole = (currentUser?.role || '').toLowerCase()
+    const canApproveTickets = ['admin', 'super_admin', 'manager', 'supervisor'].includes(
+        normalizedUserRole,
     )
+    const canApproveHumanReviewTickets = [
+        'admin',
+        'super_admin',
+        'manager',
+        'supervisor',
+        'field',
+        'employee',
+    ].includes(normalizedUserRole)
 
-    async function handleApproveTicket(ticketId: string) {
-        if (!canApproveTickets) {
+    function extractTicketMeta(rawMeta: any): ChatTicketMeta | undefined {
+        if (!Array.isArray(rawMeta)) return undefined
+        const entry = rawMeta.find((item: any) => item && item.kind === 'ticket' && item.ticket_id)
+        if (!entry) return undefined
+        const rawStatus = String(entry.status || 'proposed').toLowerCase()
+        const status: ChatTicketMeta['status'] =
+            rawStatus === 'approved' || rawStatus === 'rejected' || rawStatus === 'resolved'
+                ? rawStatus
+                : 'proposed'
+        return {
+            ticketId: String(entry.ticket_id),
+            code: String(entry.code || `TCK-${String(entry.ticket_id).slice(0, 8).toUpperCase()}`),
+            title: entry.title ? String(entry.title) : undefined,
+            status,
+            priority: entry.priority ? String(entry.priority) : undefined,
+            ticketType: entry.ticket_type === 'human_review' ? 'human_review' : 'remediation',
+            approverName: entry.approver_name ? String(entry.approver_name) : undefined,
+            approvedAt: entry.approved_at ? String(entry.approved_at) : undefined,
+            dispatchedTo: entry.dispatched_to ? String(entry.dispatched_to) : undefined,
+            dispatchedToRole: entry.dispatched_to_role ? String(entry.dispatched_to_role) : undefined,
+            lowConfidenceCount:
+                typeof entry.low_confidence_count === 'number' ? entry.low_confidence_count : undefined,
+            minConfidence:
+                typeof entry.min_confidence === 'number' ? entry.min_confidence : undefined,
+            detectionSummary: entry.detection_summary ? String(entry.detection_summary) : undefined,
+        }
+    }
+
+    async function handleApproveTicket(
+        ticketId: string,
+        ticketType: 'human_review' | 'remediation' = 'remediation',
+    ) {
+        const existing = ticketState[ticketId]
+        if (existing?.loading || existing?.status === 'approved' || existing?.status === 'rejected') {
+            return
+        }
+        const canAct = ticketType === 'human_review' ? canApproveHumanReviewTickets : canApproveTickets
+        if (!canAct) {
             setTicketState(prev => ({
                 ...prev,
                 [ticketId]: {
                     status: 'proposed',
                     loading: false,
-                    error: 'Manager or Admin role is required to approve proposed tickets.',
+                    error:
+                        ticketType === 'human_review'
+                            ? 'You are not authorized to approve this human review ticket.'
+                            : 'Manager or Admin role is required to approve proposed tickets.',
                 },
             }))
             return
         }
         setTicketState(prev => ({ ...prev, [ticketId]: { status: 'proposed', loading: true } }))
         try {
-            const res = await approveTicketApi(ticketId)
+            const notes =
+                ticketType === 'human_review'
+                    ? 'Approved in Intelligence Chat for Reviewer Queue human verification'
+                    : 'Approved via In-Chat Approval Gate'
+            const res = await approveTicketApi(ticketId, notes)
             const timeLabel = formatStandardDateTime(res?.approved_at || new Date())
+            const defaultDispatched =
+                ticketType === 'human_review'
+                    ? 'Reviewer & Manager (Review Queue)'
+                    : 'Site Safety Manager'
             setTicketState(prev => ({
                 ...prev,
                 [ticketId]: {
                     status: res?.status === 'rejected' ? 'rejected' : 'approved',
                     loading: false,
-                    approver: res?.approver_name || currentUser?.name || 'Authorized Manager',
+                    approver: res?.approver_name || currentUser?.name || 'Authorized User',
                     time: timeLabel,
+                    dispatchedTo: res?.dispatched_to || defaultDispatched,
+                    dispatchedToRole: res?.dispatched_to_role || undefined,
                 },
             }))
         } catch (err: any) {
             console.error('Approve failed:', err)
+            const msg = String(err?.message || '')
+            if (err?.status === 409 || /already\s+'?(approved|rejected|resolved)'?/i.test(msg)) {
+                const lockedStatus = /rejected/i.test(msg) ? 'rejected' : 'approved'
+                setTicketState(prev => ({
+                    ...prev,
+                    [ticketId]: {
+                        status: lockedStatus,
+                        loading: false,
+                    },
+                }))
+                return
+            }
             setTicketState(prev => ({
                 ...prev,
                 [ticketId]: {
@@ -868,33 +929,60 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
         }
     }
 
-    async function handleRejectTicket(ticketId: string) {
-        if (!canApproveTickets) {
+    async function handleRejectTicket(
+        ticketId: string,
+        ticketType: 'human_review' | 'remediation' = 'remediation',
+    ) {
+        const existing = ticketState[ticketId]
+        if (existing?.loading || existing?.status === 'approved' || existing?.status === 'rejected') {
+            return
+        }
+        const canAct = ticketType === 'human_review' ? canApproveHumanReviewTickets : canApproveTickets
+        if (!canAct) {
             setTicketState(prev => ({
                 ...prev,
                 [ticketId]: {
                     status: 'proposed',
                     loading: false,
-                    error: 'Manager or Admin role is required to reject proposed tickets.',
+                    error:
+                        ticketType === 'human_review'
+                            ? 'You are not authorized to reject this human review ticket.'
+                            : 'Manager or Admin role is required to reject proposed tickets.',
                 },
             }))
             return
         }
         setTicketState(prev => ({ ...prev, [ticketId]: { status: 'proposed', loading: true } }))
         try {
-            const res = await rejectTicketApi(ticketId)
+            const notes =
+                ticketType === 'human_review'
+                    ? 'Rejected in Intelligence Chat — not sent to Reviewer Queue'
+                    : 'Rejected via In-Chat Approval Gate'
+            const res = await rejectTicketApi(ticketId, notes)
             const timeLabel = formatStandardDateTime(res?.approved_at || new Date())
             setTicketState(prev => ({
                 ...prev,
                 [ticketId]: {
                     status: 'rejected',
                     loading: false,
-                    approver: res?.approver_name || currentUser?.name || 'Authorized Manager',
+                    approver: res?.approver_name || currentUser?.name || 'Authorized User',
                     time: timeLabel,
                 },
             }))
         } catch (err: any) {
             console.error('Reject failed:', err)
+            const msg = String(err?.message || '')
+            if (err?.status === 409 || /already\s+'?(approved|rejected|resolved)'?/i.test(msg)) {
+                const lockedStatus = /approved/i.test(msg) ? 'approved' : 'rejected'
+                setTicketState(prev => ({
+                    ...prev,
+                    [ticketId]: {
+                        status: lockedStatus,
+                        loading: false,
+                    },
+                }))
+                return
+            }
             setTicketState(prev => ({
                 ...prev,
                 [ticketId]: {
@@ -914,6 +1002,66 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
 
     useEffect(() => {
         bottomRef.current?.scrollIntoView?.({ behavior: 'smooth' })
+    }, [messages])
+
+    // Hydrate terminal ticket states (approved/rejected/resolved) from loaded messages so
+    // already-decided tickets remain locked and non-clickable across reloads and session switches.
+    useEffect(() => {
+        const updates: Record<
+            string,
+            {
+                status: 'proposed' | 'approved' | 'rejected'
+                loading: boolean
+                approver?: string
+                time?: string
+                dispatchedTo?: string
+                dispatchedToRole?: string
+            }
+        > = {}
+        for (const msg of messages) {
+            const tm = msg.ticketMeta
+            if (tm && (tm.status === 'approved' || tm.status === 'rejected' || tm.status === 'resolved')) {
+                updates[tm.ticketId] = {
+                    status: tm.status === 'rejected' ? 'rejected' : 'approved',
+                    loading: false,
+                    approver: tm.approverName,
+                    time: tm.approvedAt ? formatStandardDateTime(tm.approvedAt) : undefined,
+                    dispatchedTo: tm.dispatchedTo,
+                    dispatchedToRole: tm.dispatchedToRole,
+                }
+            }
+            for (const tc of msg.toolsCalled || []) {
+                if ((tc?.tool === 'raise_ticket' || tc?.name === 'raise_ticket') && tc?.result?.ticket_id) {
+                    const tid = String(tc.result.ticket_id)
+                    const st = String(tc.result.status || '').toLowerCase()
+                    if (st === 'approved' || st === 'rejected' || st === 'resolved') {
+                        updates[tid] = {
+                            status: st === 'rejected' ? 'rejected' : 'approved',
+                            loading: false,
+                            approver: tc.result.approver_name ? String(tc.result.approver_name) : undefined,
+                            time: tc.result.approved_at ? formatStandardDateTime(tc.result.approved_at) : undefined,
+                            dispatchedTo: tc.result.dispatched_to ? String(tc.result.dispatched_to) : undefined,
+                            dispatchedToRole: tc.result.dispatched_to_role ? String(tc.result.dispatched_to_role) : undefined,
+                        }
+                    }
+                }
+            }
+        }
+        const updateKeys = Object.keys(updates)
+        if (updateKeys.length === 0) return
+        setTicketState(prev => {
+            let changed = false
+            const next = { ...prev }
+            for (const tid of updateKeys) {
+                const cur = prev[tid]
+                const incoming = updates[tid]
+                if (!cur || cur.status === 'proposed') {
+                    next[tid] = incoming
+                    changed = true
+                }
+            }
+            return changed ? next : prev
+        })
     }, [messages])
 
     useEffect(() => {
@@ -1153,6 +1301,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
             attachments: userAttachments.length > 0 ? userAttachments : undefined,
             citations: mappedCitations.length > 0 ? mappedCitations : undefined,
             violationSnapshots: isAssistant ? mapViolationSnapshots(rawMeta) : undefined,
+            ticketMeta: isAssistant ? extractTicketMeta(rawMeta) : undefined,
             auditRunId: dto.audit_run_id ?? undefined,
             route: dto.route ?? undefined,
             totalTokens: dto.total_tokens ?? undefined,
@@ -1193,7 +1342,6 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                 setMessages(loadedMessages)
             }
 
-            setIsLiveConnected(true)
         } catch (err) {
             console.warn('Failed to load chat session messages:', err)
         } finally {
@@ -1520,6 +1668,9 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                         const violationSnapshots = mapViolationSnapshots(
                             result.assistant_message.attachment_metadata,
                         )
+                        const ticketMeta = extractTicketMeta(
+                            result.assistant_message.attachment_metadata,
+                        )
 
                         setMessages(previous =>
                             previous.map(message =>
@@ -1529,6 +1680,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                         content: result.assistant_message.content,
                                         citations: mappedCitations,
                                         violationSnapshots,
+                                        ticketMeta,
                                         auditRunId: result.audit_run_id,
                                         route: result.route,
                                         totalTokens: result.total_tokens,
@@ -1542,7 +1694,6 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                     : message,
                             ),
                         )
-                        setIsLiveConnected(true)
                         handledByLiveBackend = true
                         void refreshChatSessions()
                     }
@@ -1621,44 +1772,9 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
         setAttachmentError('')
     }
 
-    async function refreshAuditRuns() {
-        setAuditLoading(true)
-        setAuditError('')
-        try {
-            const res = await listAgentRunsApi({ limit: 30 })
-            setAuditRuns(res.items || [])
-        } catch (err: any) {
-            setAuditError(err?.message || 'Could not load agent audit runs.')
-        } finally {
-            setAuditLoading(false)
-        }
-    }
-
-    async function openAuditRun(runId?: string) {
-        setSelectedCitation(null)
-        setShowAuditTrail(true)
-        if (!auditRuns.length) {
-            void refreshAuditRuns()
-        }
-        if (!runId) {
-            setSelectedAuditRun(null)
-            return
-        }
-        setAuditDetailLoading(true)
-        setAuditError('')
-        try {
-            const detail = await getAgentRunDetailApi(runId)
-            setSelectedAuditRun(detail)
-        } catch (err: any) {
-            setAuditError(err?.message || 'Could not reconstruct selected audit run.')
-        } finally {
-            setAuditDetailLoading(false)
-        }
-    }
-
     const firstName = (currentUser?.name || 'there').split(' ')[0]
     const showGeminiHero = messages.length <= 1 && activeSessionId === null
-    const hasRightDrawer = Boolean((selectedCitation && canOpenCitedPdf) || showAuditTrail)
+    const hasRightDrawer = Boolean(selectedCitation && canOpenCitedPdf)
     const { mode: uiStateMode, resetMode } = useUiState()
 
     if (uiStateMode !== 'normal') {
@@ -1713,11 +1829,38 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                         : 'xl:grid-cols-[270px_minmax(0,1fr)]'
                 }`}
             >
-                {/* Gemini-style Left Navigation & Chat History Rail */}
-                <aside className="flex min-h-0 flex-col rounded-3xl bg-[#F0F4F9] p-3.5 text-slate-800">
+                {/* Mobile backdrop for the second (history) sidebar */}
+                {mobileHistoryOpen && (
+                    <div
+                        aria-hidden="true"
+                        onClick={() => setMobileHistoryOpen(false)}
+                        className="fixed inset-0 z-30 bg-black/40 xl:hidden"
+                    />
+                )}
+
+                {/* Gemini-style Left Navigation & Chat History Rail — a slide-in
+                    second sidebar below xl, a fixed 270px column from xl up */}
+                <aside
+                    className={`flex min-h-0 flex-col rounded-3xl bg-[#F0F4F9] p-3.5 text-slate-800 max-xl:fixed max-xl:inset-y-0 max-xl:left-0 max-xl:z-40 max-xl:w-[280px] max-xl:rounded-none max-xl:shadow-2xl max-xl:transition-transform max-xl:duration-300 ${
+                        mobileHistoryOpen ? 'max-xl:translate-x-0' : 'max-xl:-translate-x-full'
+                    }`}
+                >
+                    <div className="mb-2 flex items-center justify-end xl:hidden">
+                        <button
+                            type="button"
+                            aria-label="Close chat history"
+                            onClick={() => setMobileHistoryOpen(false)}
+                            className="rounded-full p-1.5 text-slate-500 transition hover:bg-white/80 hover:text-slate-800"
+                        >
+                            <X size={16} />
+                        </button>
+                    </div>
                     <button
                         type="button"
-                        onClick={startNewChat}
+                        onClick={() => {
+                            setMobileHistoryOpen(false)
+                            startNewChat()
+                        }}
                         disabled={isStreaming}
                         className="inline-flex w-fit items-center gap-2.5 rounded-full bg-[#D3E3FD] px-4 py-2.5 text-sm font-medium text-[#041E49] shadow-2xs transition hover:bg-[#C2D8FC] disabled:opacity-50"
                     >
@@ -1790,7 +1933,10 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                         >
                                             <button
                                                 type="button"
-                                                onClick={() => void selectChatSession(session)}
+                                                onClick={() => {
+                                                    setMobileHistoryOpen(false)
+                                                    void selectChatSession(session)
+                                                }}
                                                 disabled={isStreaming || isLoadingSessionMessages}
                                                 className="flex min-w-0 flex-1 items-center gap-2.5 text-left disabled:opacity-60"
                                                 title={displayTitle}
@@ -1835,47 +1981,42 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                 <section className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-3xl border border-slate-200/70 bg-white">
                     <div className="flex items-center justify-between px-6 py-3.5">
                         <div className="flex items-center gap-2.5">
+                            <button
+                                type="button"
+                                aria-label="Open chat history"
+                                aria-expanded={mobileHistoryOpen}
+                                onClick={() => setMobileHistoryOpen(open => !open)}
+                                className="rounded-full p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 xl:hidden"
+                            >
+                                <PanelLeftOpen size={17} />
+                            </button>
                             <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-blue-600 via-indigo-500 to-teal-500 text-white shadow-xs">
                                 <Sparkles size={16} />
                             </div>
-                            <div className="flex items-baseline gap-2">
-                                <h2 className="text-base font-medium text-slate-800">
-                                    SiteSense Assistant
-                                </h2>
-                                <span className="text-xs text-slate-400">
-                                    {isLiveConnected ? 'Operations AI' : 'Demo'}
-                                </span>
-                            </div>
+                            <h2 className="text-base font-medium text-slate-800">
+                                SiteSense Assistant
+                            </h2>
                         </div>
 
-                        <div className="flex items-center gap-2">
+                        {/* Single Agent Trace entry point (6.5): opens the trace
+                            viewer. Icon-only on small phones so the header
+                            stays clean; labelled pill on larger screens. */}
+                        <div className="flex shrink-0 items-center gap-2">
                             <button
                                 type="button"
-                                onClick={() => {
-                                    if (showAuditTrail) {
-                                        setShowAuditTrail(false)
-                                    } else {
-                                        setSelectedCitation(null)
-                                        setSelectedAuditRun(null)
-                                        setShowAuditTrail(true)
-                                        void refreshAuditRuns()
-                                    }
-                                }}
-                                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition ${
-                                    showAuditTrail
-                                        ? 'border-blue-500 bg-blue-50 text-blue-700'
-                                        : 'border-slate-200 bg-white text-slate-600 hover:bg-[#F0F4F9]'
-                                }`}
+                                aria-label="Agent Trace"
+                                title="Agent Trace"
+                                onClick={() => onOpenAgentTrace?.()}
+                                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-[#F0F4F9] max-sm:px-2"
                             >
                                 <Activity size={13} />
-                                Audit Trail
+                                <span className="max-sm:hidden">Agent Trace</span>
                             </button>
-
                         </div>
                     </div>
 
-                    <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-8">
-                        <div className="mx-auto flex w-full max-w-3xl flex-col space-y-6">
+                    <div className="flex-1 overflow-y-auto px-6 py-4">
+                        <div className="flex w-full flex-col space-y-6">
                             {isLoadingSessionMessages && (
                                 <div className="flex items-center gap-2 rounded-2xl bg-[#F0F4F9] px-4 py-2.5 text-xs font-medium text-slate-700">
                                     <LoaderCircle size={15} className="animate-spin text-blue-600" />
@@ -1884,49 +2025,13 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                             )}
 
                             {showGeminiHero && (
-                                <div className="py-6 sm:py-10">
+                                <div className="py-2 sm:py-4">
                                     <h1 className="bg-gradient-to-r from-[#1A73E8] via-[#6C47FF] to-[#0D9488] bg-clip-text text-3xl font-semibold tracking-tight text-transparent sm:text-4xl">
                                         Hello, {firstName}
                                     </h1>
                                     <p className="mt-2 text-lg font-normal text-slate-500 sm:text-xl">
                                         How can I help with safety & compliance today?
                                     </p>
-
-                                    <div className="mt-6 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                                        {[
-                                            {
-                                                title: 'Inspect PPE & helmet compliance',
-                                                prompt: 'Compare our PPE safety helmet policy with recent site detections.',
-                                            },
-                                            {
-                                                title: 'Summarize recent inspections',
-                                                prompt: 'How many sites and inspections are recorded right now?',
-                                            },
-                                            {
-                                                title: 'Search safety policies',
-                                                prompt: 'What are the mandatory walkway clearance and fire safety rules?',
-                                            },
-                                            {
-                                                title: 'Review latest site detections',
-                                                prompt: 'What was detected in the most recent visual inspection?',
-                                            },
-                                        ].map(chip => (
-                                            <button
-                                                key={chip.title}
-                                                type="button"
-                                                disabled={isStreaming}
-                                                onClick={() => void sendMessage(chip.prompt)}
-                                                className="group flex flex-col justify-between rounded-2xl bg-[#F0F4F9] p-4 text-left transition hover:bg-[#E3EBF6] disabled:opacity-50"
-                                            >
-                                                <span className="text-sm font-medium text-slate-800 group-hover:text-[#041E49]">
-                                                    {chip.title}
-                                                </span>
-                                                <span className="mt-1.5 line-clamp-1 text-xs text-slate-500">
-                                                    {chip.prompt}
-                                                </span>
-                                            </button>
-                                        ))}
-                                    </div>
                                 </div>
                             )}
 
@@ -2167,31 +2272,6 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                         </div>
                                     )}
 
-                                    {message.role === 'assistant' &&
-                                        !message.isStreamingMessage &&
-                                        Boolean(message.content) && (
-                                            <AgentTracePanel
-                                                message={message}
-                                                onOpenAuditDrawer={runId => void openAuditRun(runId)}
-                                            />
-                                        )}
-
-                                    {message.role === 'assistant' && message.auditRunId && (
-                                        <div className="mt-2 flex flex-wrap items-center gap-2">
-                                            <button
-                                                type="button"
-                                                onClick={() => void openAuditRun(message.auditRunId)}
-                                                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
-                                            >
-                                                <Activity size={12} />
-                                                Audit Trace
-                                                {message.route ? ` · ${message.route}` : ''}
-                                                {message.totalTokens ? ` · ${message.totalTokens} tok` : ''}
-                                                {message.latencyMs ? ` · ${Math.round(message.latencyMs)}ms` : ''}
-                                            </button>
-                                        </div>
-                                    )}
-
                                     {/* Human-in-the-Loop Ticket Approval Gate (Excel Feature 4.8) */}
                                     {message.role === 'assistant' && (() => {
                                         const raiseToolCall = (message.toolsCalled || []).find(
@@ -2200,20 +2280,59 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                                 tc?.result?.success &&
                                                 tc?.result?.ticket_id,
                                         )
-                                        const match = message.content?.match(/Proposed Remediation Ticket:\s*`([^`]+)`\s*\(Ticket ID:\s*`([a-f0-9\-]{36})`\)/i)
+                                        const ticketMeta = message.ticketMeta
+                                        const match = message.content?.match(/Proposed (?:Human Review|Remediation) Ticket:\s*`([^`]+)`\s*\(Ticket ID:\s*`([a-f0-9\-]{36})`\)/i)
                                             || message.content?.match(/`?(TCK-[A-Z0-9]+)`?.*?(?:Ticket ID:\s*`?([a-f0-9\-]{36})`?)/i)
                                             || message.content?.match(/`?(TCK-[A-Z0-9]+)`?/i)
 
-                                        if (!raiseToolCall && !match) return null
+                                        if (!ticketMeta && !raiseToolCall && !match) return null
 
                                         const toolRes = raiseToolCall?.result || {}
-                                        const ticketId = String(toolRes.ticket_id || match?.[2] || match?.[1] || '')
+                                        const ticketId = String(ticketMeta?.ticketId || toolRes.ticket_id || match?.[2] || match?.[1] || '')
                                         const ticketCode = String(
-                                            toolRes.ticket_code || match?.[1] || (ticketId ? `TCK-${ticketId.slice(0, 8).toUpperCase()}` : 'TCK-PROPOSED'),
+                                            ticketMeta?.code || toolRes.ticket_code || match?.[1] || (ticketId ? `TCK-${ticketId.slice(0, 8).toUpperCase()}` : 'TCK-PROPOSED'),
                                         )
                                         if (!ticketId) return null
-                                        const ticketPriority = String(toolRes.priority || 'high').toUpperCase()
+                                        const isHumanReviewTicket =
+                                            ticketMeta?.ticketType === 'human_review'
+                                            || toolRes.ticket_type === 'human_review'
+                                            || /Proposed Human Review Ticket/i.test(message.content || '')
+                                        const ticketType: 'human_review' | 'remediation' = isHumanReviewTicket
+                                            ? 'human_review'
+                                            : 'remediation'
+                                        const canActOnThisTicket = isHumanReviewTicket
+                                            ? canApproveHumanReviewTickets
+                                            : canApproveTickets
+                                        const ticketPriority = String(ticketMeta?.priority || toolRes.priority || 'high').toUpperCase()
                                         const currentTicket = ticketState[ticketId]
+                                        const persistedStatus =
+                                            ticketMeta?.status === 'approved' || ticketMeta?.status === 'resolved'
+                                                ? 'approved'
+                                                : ticketMeta?.status === 'rejected'
+                                                ? 'rejected'
+                                                : toolRes.status === 'approved' || toolRes.status === 'resolved'
+                                                ? 'approved'
+                                                : toolRes.status === 'rejected'
+                                                ? 'rejected'
+                                                : undefined
+                                        const effectiveStatus = currentTicket?.status && currentTicket.status !== 'proposed'
+                                            ? currentTicket.status
+                                            : (persistedStatus || currentTicket?.status || 'proposed')
+                                        const isDecided = effectiveStatus === 'approved' || effectiveStatus === 'rejected'
+                                        const approverLabel = currentTicket?.approver || ticketMeta?.approverName || toolRes.approver_name
+                                        const approvedTimeLabel =
+                                            currentTicket?.time
+                                            || (ticketMeta?.approvedAt ? formatStandardDateTime(ticketMeta.approvedAt) : undefined)
+                                            || (toolRes.approved_at ? formatStandardDateTime(toolRes.approved_at) : undefined)
+                                        const dispatchedToLabel =
+                                            currentTicket?.dispatchedTo
+                                            || ticketMeta?.dispatchedTo
+                                            || toolRes.dispatched_to
+                                            || (effectiveStatus === 'approved'
+                                                ? (isHumanReviewTicket
+                                                    ? 'Reviewer & Manager (Review Queue)'
+                                                    : 'Site Safety Manager')
+                                                : undefined)
 
                                         return (
                                             <div
@@ -2227,23 +2346,27 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                                         </span>
                                                         <div>
                                                             <h4 className="text-xs font-bold uppercase tracking-wider text-amber-950">
-                                                                Human Approval Gate (Excel Feature 4.8)
+                                                                {isHumanReviewTicket
+                                                                    ? 'Human Approval Gate (Excel Feature 4.8) — Low-Confidence Human Review'
+                                                                    : 'Human Approval Gate (Excel Feature 4.8)'}
                                                             </h4>
                                                             <p className="text-xs text-amber-800">
-                                                                AI Agent proposed a safety remediation ticket. Manager review and explicit approval required.
+                                                                {isHumanReviewTicket
+                                                                    ? 'Low-confidence detection flagged. Approve to dispatch with evidence image to Reviewer & Manager Review Queue, or Reject to dismiss.'
+                                                                    : 'AI Agent proposed a safety remediation ticket. Manager review and explicit approval required.'}
                                                             </p>
                                                         </div>
                                                     </div>
                                                     <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold tracking-wide uppercase ${
-                                                        currentTicket?.status === 'approved'
+                                                        effectiveStatus === 'approved'
                                                             ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                                                            : currentTicket?.status === 'rejected'
+                                                            : effectiveStatus === 'rejected'
                                                             ? 'bg-red-100 text-red-800 border border-red-300'
                                                             : 'bg-amber-200/90 text-amber-900 border border-amber-300'
                                                     }`}>
-                                                        {currentTicket?.status === 'approved'
+                                                        {effectiveStatus === 'approved'
                                                             ? 'APPROVED'
-                                                            : currentTicket?.status === 'rejected'
+                                                            : effectiveStatus === 'rejected'
                                                             ? 'REJECTED'
                                                             : 'PROPOSED'}
                                                     </span>
@@ -2258,53 +2381,82 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                                         <span className="ml-2.5 font-semibold text-red-600">
                                                             • Priority: {ticketPriority}
                                                         </span>
-                                                        {currentTicket?.status === 'approved' && currentTicket.approver && (
-                                                            <div className="mt-1 text-[11px] font-medium text-emerald-700">
-                                                                ✓ Approved by {currentTicket.approver} at {currentTicket.time}
+                                                        {effectiveStatus === 'approved' && (approverLabel || dispatchedToLabel) && (
+                                                            <div className="mt-1 space-y-0.5 text-[11px] font-medium text-emerald-700">
+                                                                {approverLabel && (
+                                                                    <div>
+                                                                        ✓ Approved by {approverLabel}{approvedTimeLabel ? ` at ${approvedTimeLabel}` : ''}
+                                                                    </div>
+                                                                )}
+                                                                {dispatchedToLabel && (
+                                                                    <div
+                                                                        data-testid={`ticket-dispatched-to-${ticketId}`}
+                                                                        className="text-emerald-800"
+                                                                    >
+                                                                        Passed / Dispatched to:{' '}
+                                                                        <span className="font-semibold">{dispatchedToLabel}</span>
+                                                                    </div>
+                                                                )}
                                                             </div>
                                                         )}
-                                                        {currentTicket?.status === 'rejected' && currentTicket.approver && (
+                                                        {effectiveStatus === 'rejected' && approverLabel && (
                                                             <div className="mt-1 text-[11px] font-medium text-red-700">
-                                                                Rejected by {currentTicket.approver} at {currentTicket.time}
+                                                                Rejected by {approverLabel}{approvedTimeLabel ? ` at ${approvedTimeLabel}` : ''}
                                                             </div>
                                                         )}
-                                                        {currentTicket?.error && (
+                                                        {currentTicket?.error && !isDecided && (
                                                             <div role="alert" className="mt-1 text-[11px] font-medium text-red-700">
                                                                 {currentTicket.error}
                                                             </div>
                                                         )}
-                                                        {!canApproveTickets && !currentTicket?.error && currentTicket?.status !== 'approved' && currentTicket?.status !== 'rejected' && (
+                                                        {!canActOnThisTicket && !currentTicket?.error && !isDecided && (
                                                             <div className="mt-1 text-[11px] text-amber-800">
-                                                                Manager or Admin role required for final ticket approval.
+                                                                {isHumanReviewTicket
+                                                                    ? 'Field User, Manager, or Admin role required to act on this human review ticket.'
+                                                                    : 'Manager or Admin role required for final ticket approval.'}
                                                             </div>
                                                         )}
                                                     </div>
 
                                                     <div className="flex items-center gap-2">
-                                                        {currentTicket?.status === 'approved' ? (
-                                                            <span className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs">
+                                                        {effectiveStatus === 'approved' ? (
+                                                            <span
+                                                                aria-disabled="true"
+                                                                className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs select-none"
+                                                            >
                                                                 <CheckCircle2 size={13} />
-                                                                Ticket Activated & Dispatched
+                                                                {isHumanReviewTicket
+                                                                    ? 'Sent to Review Queue for Verification'
+                                                                    : 'Ticket Activated & Dispatched'}
                                                             </span>
-                                                        ) : currentTicket?.status === 'rejected' ? (
-                                                            <span className="rounded-lg bg-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600">
-                                                                Dismissed by Manager
+                                                        ) : effectiveStatus === 'rejected' ? (
+                                                            <span
+                                                                aria-disabled="true"
+                                                                className="rounded-lg bg-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600 select-none"
+                                                            >
+                                                                {isHumanReviewTicket
+                                                                    ? 'Rejected — Not Sent to Review Queue'
+                                                                    : 'Dismissed by Manager'}
                                                             </span>
                                                         ) : (
                                                             <>
                                                                 <button
                                                                     type="button"
-                                                                    onClick={() => handleApproveTicket(ticketId)}
-                                                                    disabled={currentTicket?.loading || !canApproveTickets}
+                                                                    onClick={() => handleApproveTicket(ticketId, ticketType)}
+                                                                    disabled={currentTicket?.loading || !canActOnThisTicket || isDecided}
                                                                     className="flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed px-3.5 py-1.5 text-xs font-bold text-white shadow-xs transition cursor-pointer"
                                                                 >
                                                                     <Check size={13} />
-                                                                    {currentTicket?.loading ? 'Approving...' : 'Approve Ticket'}
+                                                                    {currentTicket?.loading
+                                                                        ? 'Approving...'
+                                                                        : isHumanReviewTicket
+                                                                        ? 'Approve for Review'
+                                                                        : 'Approve Ticket'}
                                                                 </button>
                                                                 <button
                                                                     type="button"
-                                                                    onClick={() => handleRejectTicket(ticketId)}
-                                                                    disabled={currentTicket?.loading || !canApproveTickets}
+                                                                    onClick={() => handleRejectTicket(ticketId, ticketType)}
+                                                                    disabled={currentTicket?.loading || !canActOnThisTicket || isDecided}
                                                                     className="rounded-lg border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed px-3 py-1.5 text-xs font-medium text-slate-700 transition cursor-pointer"
                                                                 >
                                                                     Reject
@@ -2336,8 +2488,8 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                     </div>
 
                     {/* Gemini-style Centered Pill Composer */}
-                    <div className="px-4 pb-4 pt-2 sm:px-8">
-                        <div className="mx-auto w-full max-w-3xl">
+                    <div className="px-6 pb-4 pt-2">
+                        <div className="w-full">
                             <div className="rounded-[28px] border border-slate-200/90 bg-[#F0F4F9]/85 p-3.5 transition-all focus-within:border-blue-400 focus-within:bg-white focus-within:shadow-md">
                                 {attachments.length > 0 && (
                                     <div className="mb-3 flex flex-wrap gap-2.5">
@@ -2473,25 +2625,30 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                                             }}
                                         />
 
+                                        {/* Icon-only on mobile (label hidden below sm);
+                                            aria-label keeps the accessible name. */}
                                         <button
                                             type="button"
                                             onClick={() => fileInputRef.current?.click()}
                                             disabled={isStreaming || attachments.length >= 4}
-                                            className="inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:bg-white disabled:opacity-50"
+                                            className="inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:bg-white disabled:opacity-50 max-sm:px-2.5"
                                             title="Attach photos, videos, PDFs, or Excel spreadsheets at a time"
+                                            aria-label="Add Media / File (Photo, Video, PDF, Excel)"
                                         >
-                                            <Paperclip size={15} className="text-blue-600" />
-                                            Add Media / File (Photo, Video, PDF, Excel)
+                                            <Paperclip size={15} className="shrink-0 text-blue-600" />
+                                            <span className="max-sm:hidden">Add Media / File (Photo, Video, PDF, Excel)</span>
                                         </button>
 
                                         <button
                                             type="button"
                                             onClick={() => cameraInputRef.current?.click()}
                                             disabled={isStreaming || attachments.length >= 4}
-                                            className="inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:bg-white disabled:opacity-50"
+                                            className="inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:bg-white disabled:opacity-50 max-sm:px-2.5"
+                                            title="Capture a photo with the camera"
+                                            aria-label="Camera"
                                         >
-                                            <Camera size={15} className="text-slate-600" />
-                                            Camera
+                                            <Camera size={15} className="shrink-0 text-slate-600" />
+                                            <span className="max-sm:hidden">Camera</span>
                                         </button>
                                     </div>
 
@@ -2518,19 +2675,7 @@ function ChatPage({ currentUser }: { currentUser?: DemoUser }) {
                 </section>
 
                 {/* Right-side Retrieved Document & PDF Reader (only rendered when Supervisor/Admin clicks a citation PDF) */}
-                {showAuditTrail ? (
-                    <AgentAuditTrailDrawer
-                        runs={auditRuns}
-                        selectedRun={selectedAuditRun}
-                        loading={auditLoading}
-                        detailLoading={auditDetailLoading}
-                        error={auditError}
-                        onRefresh={() => void refreshAuditRuns()}
-                        onSelectRun={runId => void openAuditRun(runId)}
-                        onBackToList={() => setSelectedAuditRun(null)}
-                        onClose={() => setShowAuditTrail(false)}
-                    />
-                ) : selectedCitation && canOpenCitedPdf && (
+                {selectedCitation && canOpenCitedPdf && (
                     <aside
                         aria-label="Citation details"
                         className="flex min-h-[520px] xl:min-h-0 flex-col overflow-hidden rounded-3xl border border-slate-200/80 bg-white shadow-xs"

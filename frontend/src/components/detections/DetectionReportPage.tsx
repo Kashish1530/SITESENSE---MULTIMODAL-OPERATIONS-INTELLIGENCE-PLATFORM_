@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from 'react'
 
 import {
   ApiException,
+  generateDetectionAgentReportApi,
+  generateInspectionDetectionReportsApi,
   getDetectionReportApi,
   getInspectionDetailApi,
   getInspectionsApi,
@@ -145,11 +147,17 @@ function ReportPanel({
   loading,
   error,
   onRetry,
+  onOpenReviewQueue,
+  generating,
+  onGenerateAgentReport,
 }: {
   report: DetectionReport | null
   loading: boolean
   error: string
   onRetry: () => void
+  onOpenReviewQueue?: (detectionId: string) => void
+  generating?: boolean
+  onGenerateAgentReport?: () => void
 }) {
   if (loading) {
     return (
@@ -206,19 +214,40 @@ function ReportPanel({
               {formatDate(report.generated_at)}
             </p>
           </div>
-          <span
-            className={`rounded-full px-3 py-1 text-xs font-semibold ${
-              STATUS_TONES[status.tone]
-            }`}
-          >
-            {status.label}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {onGenerateAgentReport && (
+              <button
+                type="button"
+                onClick={onGenerateAgentReport}
+                disabled={Boolean(generating)}
+                className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                {generating ? 'Running agent…' : report.report_id ? 'Regenerate agent report' : 'Generate agent report'}
+              </button>
+            )}
+            <span
+              className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                STATUS_TONES[status.tone]
+              }`}
+            >
+              {status.label}
+            </span>
+          </div>
         </div>
         <p className="mt-3 text-sm text-slate-600">{status.description}</p>
         {report.message && (
           <p className="mt-2 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700">
             {report.message}
           </p>
+        )}
+        {onOpenReviewQueue && (
+          <button
+            type="button"
+            onClick={() => onOpenReviewQueue(report.detection_id)}
+            className="mt-3 inline-flex items-center rounded-full bg-amber-500 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-amber-600"
+          >
+            Review this detection
+          </button>
         )}
       </div>
 
@@ -299,6 +328,7 @@ function ReportPanel({
             annotatedAvailable={evidence.annotated_available}
             bbox={evidence.bbox}
             frameNo={evidence.frame_no}
+            timestampSec={evidence.timestamp_sec}
             filename={evidence.filename}
           />
         ) : (
@@ -332,16 +362,70 @@ function ReportPanel({
           </div>
         </dl>
       </Section>
+      {(report.report_id || report.agent_run_id || (report.tools_used && report.tools_used.length > 0)) && (
+        <Section title="Agent Report Record & Trace">
+          <dl className="grid gap-2 text-xs text-slate-600 sm:grid-cols-2">
+            {report.report_id && (
+              <div>
+                <dt className="font-semibold text-slate-700">Stored Report ID</dt>
+                <dd className="font-mono">{report.report_id}</dd>
+              </div>
+            )}
+            {report.site_id && (
+              <div>
+                <dt className="font-semibold text-slate-700">Site ID</dt>
+                <dd className="font-mono">{report.site_id}</dd>
+              </div>
+            )}
+            {report.policy_reference && (
+              <div>
+                <dt className="font-semibold text-slate-700">Policy Reference</dt>
+                <dd>{report.policy_reference}</dd>
+              </div>
+            )}
+            {report.agent_run_id && (
+              <div>
+                <dt className="font-semibold text-slate-700">Agent Run ID</dt>
+                <dd className="font-mono">{report.agent_run_id}</dd>
+              </div>
+            )}
+          </dl>
+          {report.tools_used && report.tools_used.length > 0 && (
+            <p className="mt-2 text-xs text-slate-600">
+              <span className="font-semibold text-slate-700">Tools Used:</span>{' '}
+              {report.tools_used.join(', ')}
+            </p>
+          )}
+          {report.sources_used && report.sources_used.length > 0 && (
+            <p className="mt-1 text-xs text-slate-600">
+              <span className="font-semibold text-slate-700">Sources Used:</span>{' '}
+              {report.sources_used.join(' · ')}
+            </p>
+          )}
+        </Section>
+      )}
     </div>
   )
 }
 
-export default function DetectionReportPage() {
+export default function DetectionReportPage({
+  initialInspectionId,
+  initialDetectionId,
+  onBack,
+  onOpenReviewQueue,
+}: {
+  initialInspectionId?: string
+  initialDetectionId?: string
+  onBack?: () => void
+  onOpenReviewQueue?: (detectionId: string) => void
+} = {}) {
   const [inspections, setInspections] = useState<BackendInspectionItem[]>([])
   const [inspectionsLoading, setInspectionsLoading] = useState(true)
   const [inspectionsError, setInspectionsError] = useState('')
   const [inspectionRetry, setInspectionRetry] = useState(0)
-  const [selectedInspectionId, setSelectedInspectionId] = useState('')
+  const [selectedInspectionId, setSelectedInspectionId] = useState(
+    initialInspectionId ?? '',
+  )
 
   const [detail, setDetail] = useState<BackendInspectionDetail | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
@@ -355,6 +439,8 @@ export default function DetectionReportPage() {
   const [reportLoading, setReportLoading] = useState(false)
   const [reportError, setReportError] = useState('')
   const [reportRetry, setReportRetry] = useState(0)
+  const [agentGenerating, setAgentGenerating] = useState(false)
+  const [batchStatus, setBatchStatus] = useState('')
 
   useEffect(() => {
     let active = true
@@ -446,6 +532,15 @@ export default function DetectionReportPage() {
     }
   }, [selectedInspectionId, selectedDetectionId, reportRetry])
 
+  // Preselect the detection the user opened this report from (e.g. the
+  // InspectionDetail detections table), once its inspection detail loads.
+  useEffect(() => {
+    if (!initialDetectionId || !detail) return
+    if (detail.detections.some(detection => detection.id === initialDetectionId)) {
+      setSelectedDetectionId(initialDetectionId)
+    }
+  }, [detail, initialDetectionId])
+
   const mediaNames = useMemo(() => {
     const map = new Map<string, string>()
     detail?.media?.forEach(item => {
@@ -458,6 +553,15 @@ export default function DetectionReportPage() {
 
   return (
     <div className="space-y-5">
+      {onBack && (
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex items-center gap-2 text-sm font-medium text-blue-600 hover:text-blue-800"
+        >
+          <span aria-hidden="true">←</span> Back to inspection
+        </button>
+      )}
       <header>
         <h1 className="text-2xl font-semibold text-slate-900">
           Detection Reports
@@ -470,31 +574,60 @@ export default function DetectionReportPage() {
       </header>
 
       <div className="rounded-xl border border-slate-200 bg-white p-4">
-        <label
-          className="block text-xs font-semibold uppercase tracking-wide text-slate-500"
-          htmlFor="detection-report-inspection"
-        >
-          Inspection
-        </label>
-        <select
-          id="detection-report-inspection"
-          value={selectedInspectionId}
-          onChange={event => setSelectedInspectionId(event.target.value)}
-          disabled={inspectionsLoading || inspections.length === 0}
-          className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 disabled:bg-slate-100"
-        >
-          {inspections.length === 0 && (
-            <option value="">
-              {inspectionsLoading ? 'Loading inspections…' : 'No inspections'}
-            </option>
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <label
+              className="block text-xs font-semibold uppercase tracking-wide text-slate-500"
+              htmlFor="detection-report-inspection"
+            >
+              Inspection
+            </label>
+            <select
+              id="detection-report-inspection"
+              value={selectedInspectionId}
+              onChange={event => setSelectedInspectionId(event.target.value)}
+              disabled={inspectionsLoading || inspections.length === 0}
+              className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 disabled:bg-slate-100"
+            >
+              {inspections.length === 0 && (
+                <option value="">
+                  {inspectionsLoading ? 'Loading inspections…' : 'No inspections'}
+                </option>
+              )}
+              {inspections.map(item => (
+                <option key={item.id} value={item.id}>
+                  {item.site_name || 'Site'} · {item.id.slice(0, 8)} ·{' '}
+                  {item.status}
+                </option>
+              ))}
+            </select>
+          </div>
+          {selectedInspectionId && detections.length > 0 && (
+            <button
+              type="button"
+              disabled={agentGenerating}
+              onClick={() => {
+                setAgentGenerating(true)
+                setBatchStatus('')
+                generateInspectionDetectionReportsApi(selectedInspectionId)
+                  .then(res => {
+                    setBatchStatus(
+                      `Generated ${res.generated_count}/${res.eligible_count} eligible detection report(s).`,
+                    )
+                    if (selectedDetectionId) setReportRetry(v => v + 1)
+                  })
+                  .catch(err => setBatchStatus(describeError(err, 'Batch generation failed.')))
+                  .finally(() => setAgentGenerating(false))
+              }}
+              className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              {agentGenerating ? 'Generating…' : 'Generate all eligible reports'}
+            </button>
           )}
-          {inspections.map(item => (
-            <option key={item.id} value={item.id}>
-              {item.site_name || 'Site'} · {item.id.slice(0, 8)} ·{' '}
-              {item.status}
-            </option>
-          ))}
-        </select>
+        </div>
+        {batchStatus && (
+          <p className="mt-2 text-xs text-slate-600">{batchStatus}</p>
+        )}
       </div>
 
       {inspectionsError && (
@@ -571,6 +704,19 @@ export default function DetectionReportPage() {
             loading={reportLoading}
             error={reportError}
             onRetry={() => setReportRetry(value => value + 1)}
+            onOpenReviewQueue={onOpenReviewQueue}
+            generating={agentGenerating}
+            onGenerateAgentReport={() => {
+              if (!selectedInspectionId || !selectedDetectionId) return
+              setAgentGenerating(true)
+              generateDetectionAgentReportApi(selectedInspectionId, selectedDetectionId)
+                .then(res => {
+                  if (res.report) setReport(res.report)
+                  else setReportRetry(v => v + 1)
+                })
+                .catch(err => setReportError(describeError(err, 'Agent report generation failed.')))
+                .finally(() => setAgentGenerating(false))
+            }}
           />
         </div>
       </div>

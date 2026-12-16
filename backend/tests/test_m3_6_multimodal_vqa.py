@@ -77,6 +77,70 @@ def test_multimodal_vqa_passes_image_and_question_to_vision_model_with_policy():
     assert len(res["policy_citations"]) == 1
 
 
+class _FakeStreamResponse:
+    """Minimal urllib response stand-in yielding scripted byte lines."""
+
+    def __init__(self, lines):
+        self._lines = lines
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def __iter__(self):
+        return iter(self._lines)
+
+
+def test_stream_openai_vision_emits_tokens_live(monkeypatch):
+    """OpenAI SSE deltas are forwarded to the token callback as they arrive."""
+    import genai.qa.multimodal_vqa as vqa_module
+
+    sse_lines = [
+        b'data: {"choices": [{"delta": {"content": "The pallet "}}]}\n',
+        b'data: {"choices": [{"delta": {"content": "blocks the walkway."}}]}\n',
+        b"data: [DONE]\n",
+    ]
+    monkeypatch.setattr(
+        vqa_module.urllib.request, "urlopen",
+        lambda req, timeout=None: _FakeStreamResponse(sse_lines),
+    )
+
+    tokens = []
+    text = MultimodalVQA._stream_openai_vision(
+        api_key="test-key", model="gpt-4o", prompt="Describe", image_b64="QUJD",
+        mime_type="image/jpeg", temperature=0.2, max_tokens=256, timeout=5,
+        token_callback=tokens.append,
+    )
+
+    assert tokens == ["The pallet ", "blocks the walkway."]
+    assert text == "The pallet blocks the walkway."
+
+
+def test_stream_ollama_vision_emits_tokens_live(monkeypatch):
+    """Ollama NDJSON fragments are forwarded to the token callback as they arrive."""
+    import genai.qa.multimodal_vqa as vqa_module
+
+    ndjson_lines = [
+        b'{"response": "A worker ", "done": false}\n',
+        b'{"response": "is missing a helmet.", "done": true}\n',
+    ]
+    monkeypatch.setattr(
+        vqa_module.urllib.request, "urlopen",
+        lambda req, timeout=None: _FakeStreamResponse(ndjson_lines),
+    )
+
+    tokens = []
+    text = MultimodalVQA._stream_ollama_vision(
+        base_url="http://localhost:11434", model="llava", prompt="Describe",
+        image_b64="QUJD", timeout=5, token_callback=tokens.append,
+    )
+
+    assert tokens == ["A worker ", "is missing a helmet."]
+    assert text == "A worker is missing a helmet."
+
+
 def test_multimodal_vqa_optional_image_only_mode_skips_policy():
     """Verify VQA can answer purely about what is in the picture when include_policy=False."""
     photo_bytes = _make_sample_warehouse_photo_bytes()

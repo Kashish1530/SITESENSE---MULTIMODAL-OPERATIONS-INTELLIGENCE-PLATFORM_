@@ -413,3 +413,302 @@ def test_backend_services_isolate_sites_sessions_and_agent_runs():
             AgentRunService.get_run(db, msg_b.id, admin_a)
         svc_runs_super, svc_total_super = AgentRunService.list_runs(db, super_user)
         assert svc_total_super == 2
+
+
+def test_manager_isolation_across_same_and_different_companies():
+    from app.models.inspections_media import Inspection
+    from app.models.knowledge_compliance import Finding, Rule
+    from app.models.system import Report
+    from app.services.admin_service import AdminService
+    from app.services.finding_service import FindingService
+    from app.services.inspection_service import InspectionService
+    from app.services.report_service import ReportService
+    from app.services.site_service import SiteService
+
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    Base.metadata.create_all(bind=engine)
+
+    with SessionLocal() as db:
+        comp_a = Company(name="KS Global", code="KSG")
+        comp_b = Company(name="HSM Ops", code="HSM")
+        db.add_all([comp_a, comp_b])
+        db.flush()
+
+        site_a1 = Site(name="KS Infratech", type="warehouse", company_id=comp_a.id, active=True)
+        site_a2 = Site(name="KS Buildtech", type="warehouse", company_id=comp_a.id, active=True)
+        site_b1 = Site(name="Urban Rise", type="warehouse", company_id=comp_b.id, active=True)
+        db.add_all([site_a1, site_a2, site_b1])
+        db.flush()
+
+        admin_a = User(
+            first_name="Kashish", last_name="Admin", email="admin@ks.io",
+            password_hash=hash_password("Pass123!"), role="admin", company_id=comp_a.id,
+        )
+        mgr_a1 = User(
+            first_name="Jheel", last_name="Mehta", email="jheel@ks.io",
+            password_hash=hash_password("Pass123!"), role="manager",
+            company_id=comp_a.id, site_id=site_a1.id,
+        )
+        mgr_a2 = User(
+            first_name="Kriti", last_name="Shah", email="kriti@ks.io",
+            password_hash=hash_password("Pass123!"), role="manager",
+            company_id=comp_a.id, site_id=site_a2.id,
+        )
+        fld_a2 = User(
+            first_name="Shravani", last_name="Field", email="shravani@ks.io",
+            password_hash=hash_password("Pass123!"), role="field",
+            company_id=comp_a.id, site_id=site_a2.id, supervision="Kriti Shah",
+        )
+        mgr_b1 = User(
+            first_name="Aarav", last_name="Sharma", email="aarav@hsm.io",
+            password_hash=hash_password("Pass123!"), role="manager",
+            company_id=comp_b.id, site_id=site_b1.id,
+        )
+        db.add_all([admin_a, mgr_a1, mgr_a2, fld_a2, mgr_b1])
+        db.flush()
+
+        rule = Rule(
+            name="Helmet Rule", description="Helmet required", rule_type="required_object",
+            parameters={}, policy_ref="PPE-1", severity="high",
+        )
+        db.add(rule)
+        db.flush()
+
+        # Admin created an inspection on Manager A1's site; Manager A2 / Field A2 on Site A2; Manager B1 on Site B1
+        insp_a1 = Inspection(site_id=site_a1.id, user_id=admin_a.id, status="completed", summary="KS Infratech audit")
+        insp_a2 = Inspection(site_id=site_a2.id, user_id=fld_a2.id, status="completed", summary="KS Buildtech audit")
+        insp_b1 = Inspection(site_id=site_b1.id, user_id=mgr_b1.id, status="completed", summary="Urban Rise audit")
+        db.add_all([insp_a1, insp_a2, insp_b1])
+        db.flush()
+
+        find_a1 = Finding(inspection_id=insp_a1.id, site_id=site_a1.id, rule_id=rule.id, status="fail", severity="high", evidence_reference=[])
+        find_a2 = Finding(inspection_id=insp_a2.id, site_id=site_a2.id, rule_id=rule.id, status="fail", severity="high", evidence_reference=[])
+        find_b1 = Finding(inspection_id=insp_b1.id, site_id=site_b1.id, rule_id=rule.id, status="fail", severity="high", evidence_reference=[])
+        rep_a1 = Report(inspection_id=insp_a1.id, site_id=site_a1.id, generated_by=mgr_a1.id, file_path="reports/a1.pdf", summary="A1")
+        rep_a2 = Report(inspection_id=insp_a2.id, site_id=site_a2.id, generated_by=mgr_a2.id, file_path="reports/a2.pdf", summary="A2")
+        rep_b1 = Report(inspection_id=insp_b1.id, site_id=site_b1.id, generated_by=mgr_b1.id, file_path="reports/b1.pdf", summary="B1")
+        db.add_all([find_a1, find_a2, find_b1, rep_a1, rep_a2, rep_b1])
+        db.commit()
+
+        # Site isolation
+        sites_a1, _ = SiteService.list_sites(db, mgr_a1)
+        assert [s.id for s in sites_a1] == [site_a1.id]
+        sites_a2, _ = SiteService.list_sites(db, mgr_a2)
+        assert [s.id for s in sites_a2] == [site_a2.id]
+        sites_b1, _ = SiteService.list_sites(db, mgr_b1)
+        assert [s.id for s in sites_b1] == [site_b1.id]
+
+        # Inspection isolation (same company & cross company)
+        insps_a1, _ = InspectionService.list_inspections(db, mgr_a1)
+        assert [i.id for i in insps_a1] == [insp_a1.id]
+        insps_a2, _ = InspectionService.list_inspections(db, mgr_a2)
+        assert [i.id for i in insps_a2] == [insp_a2.id]
+        insps_b1, _ = InspectionService.list_inspections(db, mgr_b1)
+        assert [i.id for i in insps_b1] == [insp_b1.id]
+
+        with pytest.raises(ForbiddenError):
+            InspectionService.get_inspection_detail(db, insp_a2.id, mgr_a1)
+        with pytest.raises(ForbiddenError):
+            InspectionService.get_inspection_detail(db, insp_b1.id, mgr_a1)
+
+        # Findings isolation
+        finds_a1, _ = FindingService.list_findings(db, current_user=mgr_a1)
+        assert [f.id for f in finds_a1] == [find_a1.id]
+
+        # Reports isolation
+        reps_a1, _ = ReportService.list_reports(db, current_user=mgr_a1)
+        assert [r.id for r in reps_a1] == [rep_a1.id]
+
+        # Users & Roles isolation
+        team_a1, _ = AdminService.list_users(db, current_user=mgr_a1)
+        assert team_a1 == []
+        team_a2, _ = AdminService.list_users(db, current_user=mgr_a2)
+        assert [u.id for u in team_a2] == [fld_a2.id]
+
+        # Overview management dashboard isolation
+        dash_a1 = AdminService.get_management_dashboard(db, current_user=mgr_a1)
+        assert dash_a1.total == 1
+        assert [sr.site_id for sr in dash_a1.site_risks] == [str(site_a1.id)]
+
+
+def test_assigned_inspection_task_workflow_isolation_and_notifications(client):
+    """End-to-end assigned task lifecycle: assign -> only assignee sees + gets notified -> submit under_review + notify assigner -> review approves."""
+    from app.core.security import create_access_token
+    from app.db.session import SessionLocal
+
+    db = SessionLocal()
+    suffix = uuid.uuid4().hex[:6]
+    pw = hash_password("Pass123!")
+    try:
+        comp = Company(name=f"TaskCo {suffix}", code=f"TC{suffix.upper()}")
+        db.add(comp)
+        db.flush()
+
+        site = Site(name=f"TaskSite {suffix}", type="warehouse", company_id=comp.id, active=True)
+        db.add(site)
+        db.flush()
+
+        mgr = User(
+            first_name="Task", last_name="Manager", email=f"tmgr_{suffix}@task.io",
+            password_hash=pw, role="manager", company_id=comp.id, site_id=site.id,
+        )
+        fld_a = User(
+            first_name="Assigned", last_name="Inspector", email=f"tfld_a_{suffix}@task.io",
+            password_hash=pw, role="field", company_id=comp.id, site_id=site.id, supervision="Task Manager",
+        )
+        fld_b = User(
+            first_name="Other", last_name="Inspector", email=f"tfld_b_{suffix}@task.io",
+            password_hash=pw, role="field", company_id=comp.id, site_id=site.id, supervision="Task Manager",
+        )
+        db.add_all([mgr, fld_a, fld_b])
+        db.commit()
+
+        mgr_h = {"Authorization": f"Bearer {create_access_token(str(mgr.id), mgr.email, mgr.role)}"}
+        fld_a_h = {"Authorization": f"Bearer {create_access_token(str(fld_a.id), fld_a.email, fld_a.role)}"}
+        fld_b_h = {"Authorization": f"Bearer {create_access_token(str(fld_b.id), fld_b.email, fld_b.role)}"}
+        fld_a_id = str(fld_a.id)
+        site_id = str(site.id)
+    finally:
+        db.close()
+
+    # 1. Manager assigns inspection task to Assigned Inspector (fld_a)
+    create_res = client.post(
+        "/api/v1/inspections",
+        json={"site_id": site_id, "summary": "PPE Audit (Bay 1): Check helmets", "assigned_to_user_id": fld_a_id},
+        headers=mgr_h,
+    )
+    assert create_res.status_code == 201
+    created = create_res.json()
+    insp_id = created["id"]
+    assert created["assigned_to_user_id"] == fld_a_id
+    assert created["status"] == "pending"
+
+    # 2. Only fld_a gets the assignment notification and sees the task
+    notif_a = client.get("/api/v1/notifications", headers=fld_a_h).json()
+    assert any(n["notification_type"] == "task_assigned" for n in notif_a["items"])
+    notif_b = client.get("/api/v1/notifications", headers=fld_b_h).json()
+    assert notif_b["items"] == []
+
+    list_a = client.get("/api/v1/inspections", headers=fld_a_h).json()
+    assert [i["id"] for i in list_a["items"]] == [insp_id]
+
+    list_b = client.get("/api/v1/inspections", headers=fld_b_h).json()
+    assert list_b["items"] == []
+    assert client.get(f"/api/v1/inspections/{insp_id}", headers=fld_b_h).status_code == 403
+
+    # 3. Assigned inspector submits task for review -> status under_review + manager notified
+    sub_res = client.post(
+        f"/api/v1/inspections/{insp_id}/submit",
+        json={"notes": "All photos uploaded and verified."},
+        headers=fld_a_h,
+    )
+    assert sub_res.status_code == 200
+    assert sub_res.json()["status"] == "under_review"
+
+    notif_mgr = client.get("/api/v1/notifications", headers=mgr_h).json()
+    assert any(n["notification_type"] == "task_submitted_review" for n in notif_mgr["items"])
+
+    # 4. Manager approves submitted task -> status transitions from under_review to completed
+    rev_res = client.post(
+        "/api/v1/reviews",
+        json={"item_type": "finding", "item_id": insp_id, "action": "accepted", "reviewer_notes": "Looks good"},
+        headers=mgr_h,
+    )
+    assert rev_res.status_code == 201
+
+    detail_res = client.get(f"/api/v1/inspections/{insp_id}", headers=mgr_h)
+    assert detail_res.status_code == 200
+    assert detail_res.json()["inspection"]["status"] == "completed"
+
+
+def test_manager_only_can_edit_inspection(client):
+    """PATCH /api/v1/inspections/{id} is restricted to the owning manager and updates task fields + assignee alerts."""
+    from app.core.security import create_access_token
+    from app.db.session import SessionLocal
+
+    db = SessionLocal()
+    suffix = uuid.uuid4().hex[:6]
+    pw = hash_password("Pass123!")
+    try:
+        comp = Company(name=f"EditCo {suffix}", code=f"EC{suffix.upper()}")
+        db.add(comp)
+        db.flush()
+
+        site = Site(name=f"EditSite {suffix}", type="warehouse", company_id=comp.id, active=True)
+        other_site = Site(name=f"OtherEditSite {suffix}", type="warehouse", company_id=comp.id, active=True)
+        db.add_all([site, other_site])
+        db.flush()
+
+        adm = User(
+            first_name="Co", last_name="Admin", email=f"eadm_{suffix}@edit.io",
+            password_hash=pw, role="admin", company_id=comp.id,
+        )
+        mgr = User(
+            first_name="Owner", last_name="Manager", email=f"emgr_{suffix}@edit.io",
+            password_hash=pw, role="manager", company_id=comp.id, site_id=site.id,
+        )
+        other_mgr = User(
+            first_name="Other", last_name="Manager", email=f"eomgr_{suffix}@edit.io",
+            password_hash=pw, role="manager", company_id=comp.id, site_id=other_site.id,
+        )
+        fld_1 = User(
+            first_name="Edit", last_name="One", email=f"ef1_{suffix}@edit.io",
+            password_hash=pw, role="field", company_id=comp.id, site_id=site.id, supervision="Owner Manager",
+        )
+        fld_2 = User(
+            first_name="Edit", last_name="Two", email=f"ef2_{suffix}@edit.io",
+            password_hash=pw, role="field", company_id=comp.id, site_id=site.id, supervision="Owner Manager",
+        )
+        db.add_all([adm, mgr, other_mgr, fld_1, fld_2])
+        db.commit()
+
+        adm_h = {"Authorization": f"Bearer {create_access_token(str(adm.id), adm.email, adm.role)}"}
+        mgr_h = {"Authorization": f"Bearer {create_access_token(str(mgr.id), mgr.email, mgr.role)}"}
+        other_mgr_h = {"Authorization": f"Bearer {create_access_token(str(other_mgr.id), other_mgr.email, other_mgr.role)}"}
+        fld_1_h = {"Authorization": f"Bearer {create_access_token(str(fld_1.id), fld_1.email, fld_1.role)}"}
+        fld_2_h = {"Authorization": f"Bearer {create_access_token(str(fld_2.id), fld_2.email, fld_2.role)}"}
+        site_id = str(site.id)
+        fld_1_id = str(fld_1.id)
+        fld_2_id = str(fld_2.id)
+    finally:
+        db.close()
+
+    create_res = client.post(
+        "/api/v1/inspections",
+        json={"site_id": site_id, "summary": "Initial Inspection", "assigned_to_user_id": fld_1_id},
+        headers=mgr_h,
+    )
+    assert create_res.status_code == 201
+    insp_id = create_res.json()["id"]
+
+    # Admin, field inspector, and other managers are forbidden from editing
+    assert client.patch(f"/api/v1/inspections/{insp_id}", json={"summary": "Admin Edit"}, headers=adm_h).status_code == 403
+    assert client.patch(f"/api/v1/inspections/{insp_id}", json={"summary": "Field Edit"}, headers=fld_1_h).status_code == 403
+    assert client.patch(f"/api/v1/inspections/{insp_id}", json={"summary": "Other Mgr Edit"}, headers=other_mgr_h).status_code == 403
+
+    # Owning manager can edit summary, status, and reassign to fld_2
+    patch_res = client.patch(
+        f"/api/v1/inspections/{insp_id}",
+        json={
+            "summary": "Updated Forklift Sweep (Bay 2): Revised scope",
+            "assigned_to_user_id": fld_2_id,
+            "status": "in_progress",
+            "comments": "Prioritize loading bay.",
+        },
+        headers=mgr_h,
+    )
+    assert patch_res.status_code == 200, patch_res.text
+    updated = patch_res.json()
+    assert updated["summary"] == "Updated Forklift Sweep (Bay 2): Revised scope"
+    assert updated["assigned_to_user_id"] == fld_2_id
+    assert updated["status"] == "in_progress"
+    assert updated["comments"] == "Prioritize loading bay."
+
+    # Newly assigned inspector receives a dashboard task notification
+    notif_2 = client.get("/api/v1/notifications", headers=fld_2_h).json()
+    assert any(n["notification_type"] == "task_assigned" for n in notif_2["items"])

@@ -10,11 +10,23 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from agentic.core import SiteSenseAgent
+from agentic.security import ToolContext, reset_tool_context, set_tool_context
 from agentic.tools.query_database import (
     query_database,
     question_to_read_only_sql,
     validate_read_only_sql,
 )
+
+
+def _set_admin_context():
+    """Merged query_database is fail-closed without an authenticated caller.
+
+    A super_admin context mirrors the privileged internal caller the agent
+    builds via ToolContext.create in production (all-sites, no company wrap).
+    """
+    return set_tool_context(
+        ToolContext.create(user_id="admin-1", role="super_admin", all_sites=True)
+    )
 
 
 class _FakeCursor:
@@ -115,12 +127,16 @@ def test_validate_read_only_sql_blocks_destructive_and_multistatement_sql():
         "COPY sites TO '/tmp/out.csv';",
         "DO $$ BEGIN DELETE FROM sites; END $$;",
     ]
-    for payload in destructive_payloads:
-        assert validate_read_only_sql(payload) is False, f"Expected blocked SQL: {payload}"
-        res = query_database(sql=payload)
-        assert res["success"] is False
-        assert "prohibited" in res["error"].lower()
-        assert res["sql"] == payload
+    token = _set_admin_context()
+    try:
+        for payload in destructive_payloads:
+            assert validate_read_only_sql(payload) is False, f"Expected blocked SQL: {payload}"
+            res = query_database(sql=payload)
+            assert res["success"] is False
+            assert "prohibited" in res["error"].lower()
+            assert res["sql"] == payload
+    finally:
+        reset_tool_context(token)
 
 
 def test_query_database_uses_readonly_connection_and_returns_rows_plus_sql(monkeypatch):
@@ -134,7 +150,11 @@ def test_query_database_uses_readonly_connection_and_returns_rows_plus_sql(monke
         "SELECT s.name AS site, AVG(r.pass_rate) AS avg_pass_rate "
         "FROM recent r JOIN sites s ON r.site_id = s.site_id GROUP BY s.name;"
     )
-    res = query_database(sql=sql)
+    token = _set_admin_context()
+    try:
+        res = query_database(sql=sql)
+    finally:
+        reset_tool_context(token)
 
     assert res["success"] is True
     assert fake_conn.readonly_set is True
@@ -160,7 +180,11 @@ def test_question_to_read_only_sql_covers_inspections_findings_and_detections(mo
         assert validate_read_only_sql(generated) is True
         assert expected_table in generated.lower()
 
-    res = query_database(question="How many YOLO detections were logged per site?")
+    token = _set_admin_context()
+    try:
+        res = query_database(question="How many YOLO detections were logged per site?")
+    finally:
+        reset_tool_context(token)
     assert res["success"] is True
     assert "detections" in res["sql"].lower()
     assert res["executed_sql"] == res["sql"]
@@ -177,6 +201,7 @@ def test_agent_executes_query_database_and_returns_sql_verification(monkeypatch)
     agent = SiteSenseAgent(llm_client=_FakeLLMClient())
     result = agent.run(
         question="What is the average compliance pass rate across all inspections?",
+        user_id="admin-1",
         user_role="admin",
         log_run=False,
     )

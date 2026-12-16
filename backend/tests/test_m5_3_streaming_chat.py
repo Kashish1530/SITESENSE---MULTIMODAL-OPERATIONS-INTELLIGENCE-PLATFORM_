@@ -17,7 +17,7 @@ for p in (str(_ROOT), str(_BACKEND)):
 from app.core.security import hash_password
 from app.db.session import SessionLocal
 from app.main import app
-from app.models.agent_review import AgentRun
+from app.models.agent_review import ChatMessage
 from app.models.users_sites import User
 from app.schemas.chat import ChatSessionCreate
 from app.services.chat_service import ChatService
@@ -157,15 +157,16 @@ def test_streaming_chat_endpoint_emits_sse_tools_tokens_and_persists_audit_run(c
     assert done_evt["assistant_message"]["content"] == streamed_text
     assert done_evt["audit_run_id"] is not None
 
-    # Verify persisted AgentRun exists for audit reconstruction
+    # Verify the persisted chat turn exists for audit reconstruction
+    # (legacy agent_runs rows were consolidated into chat_messages).
     verify_db = SessionLocal()
     try:
         persisted = (
-            verify_db.query(AgentRun)
-            .filter(AgentRun.id == uuid.UUID(done_evt["audit_run_id"]))
+            verify_db.query(ChatMessage)
+            .filter(ChatMessage.id == uuid.UUID(done_evt["audit_run_id"]))
             .first()
         )
         assert persisted is not None
-        assert persisted.output == streamed_text
+        assert persisted.assistant_response == streamed_text
     finally:
         verify_db.close()

@@ -356,6 +356,56 @@ describe('DetectionReportPage', () => {
     expect(screen.getByText(/Frame 42/)).toBeInTheDocument()
   })
 
+  it('preselects the given inspection and detection and calls onBack', async () => {
+    const onBack = vi.fn()
+    render(
+      <DetectionReportPage
+        initialInspectionId="insp-1"
+        initialDetectionId="det-1"
+        onBack={onBack}
+      />,
+    )
+
+    expect(
+      await screen.findByText(/Detected person at 87\.0% confidence/),
+    ).toBeInTheDocument()
+    expect(apiMocks.getDetectionReportApi).toHaveBeenCalledWith('insp-1', 'det-1')
+
+    fireEvent.click(screen.getByRole('button', { name: /Back to inspection/i }))
+    expect(onBack).toHaveBeenCalledTimes(1)
+  })
+
+  it('seeks video evidence to the detection timestamp on loadedmetadata', async () => {
+    apiMocks.getDetectionReportApi.mockResolvedValue({
+      ...report,
+      frame_no: 315,
+      evidence: {
+        ...report.evidence!,
+        media_type: 'video',
+        frame_no: 315,
+        timestamp_sec: 12.5,
+        annotated_available: false,
+      },
+    })
+    apiMocks.fetchMediaBlobApi.mockResolvedValue(blob('video/mp4'))
+
+    render(<DetectionReportPage />)
+    await selectDetection()
+
+    const video = (await screen.findByLabelText(
+      'Detection video evidence',
+    )) as HTMLVideoElement
+    Object.defineProperty(video, 'duration', {
+      configurable: true,
+      value: 60,
+    })
+    fireEvent.loadedMetadata(video)
+
+    expect(video.currentTime).toBe(12.5)
+    expect(screen.getByText(/Frame 315/)).toBeInTheDocument()
+    expect(screen.getByText(/12\.50s/)).toBeInTheDocument()
+  })
+
   it('overlays the bounding box once natural image dimensions are known', async () => {
     render(<DetectionReportPage />)
     await selectDetection()

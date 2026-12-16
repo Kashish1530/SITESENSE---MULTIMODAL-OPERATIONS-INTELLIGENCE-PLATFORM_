@@ -14,7 +14,7 @@ SiteSense is an end-to-end multimodal operations and safety intelligence platfor
 - **Policy Knowledge & GenAI (`genai/`)**:
   - PDF policy ingestion, chunking, embeddings, hybrid retrieval, and grounded Q&A with source citations.
 - **Agentic Intelligence Chat & Reporting (`agentic/`)**:
-  - ReAct agent loop (`SiteSenseAgent`) with query routing, guardrails, database querying, media analysis, ticket raising, and PDF inspection report generation (`/reports/{filename}`).
+  - ReAct agent loop (`SiteSenseAgent`) with query routing, guardrails, database querying, media analysis, ticket raising, and PDF inspection report generation (`/reports/`).
 - **FastAPI Backend & RBAC (`backend/`)**:
   - Versioned `/api/v1` REST API with JWT access/refresh token rotation, role-based access control (`admin`, `manager`, `field`, `reviewer`), SQLAlchemy 2.0 + Alembic migrations, and MinIO / local media storage.
 - **React + Vite Web Dashboard (`frontend/`)**:

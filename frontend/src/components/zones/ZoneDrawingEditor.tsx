@@ -12,6 +12,7 @@ import {
     getNormalizedPoint,
     isValidPolygon,
 } from '../../zones/zoneGeometry'
+import { useAuthenticatedImageSrc } from './BackgroundAssetEditor'
 
 type ZoneDrawingEditorProps = {
     background: BackgroundAsset
@@ -52,6 +53,8 @@ export default function ZoneDrawingEditor({
     const [draggingPointIndex, setDraggingPointIndex] =
         useState<number | null>(null)
     const [error, setError] = useState('')
+
+    const backgroundSrc = useAuthenticatedImageSrc(background?.url)
 
     const draggingPointIndexRef = useRef<number | null>(null)
     const suppressNextClickRef = useRef(false)
@@ -399,12 +402,18 @@ export default function ZoneDrawingEditor({
 
             <div className="flex justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-50 p-2">
                 <div className="relative inline-block max-h-72 max-w-full">
-                    <img
-                        src={background.url}
-                        alt={background.name}
-                        draggable={false}
-                        className="block max-h-72 max-w-full object-contain"
-                    />
+                    {backgroundSrc ? (
+                        <img
+                            src={backgroundSrc}
+                            alt={background.name}
+                            draggable={false}
+                            className="block max-h-72 max-w-full object-contain"
+                        />
+                    ) : (
+                        <p className="px-4 py-10 text-center text-xs text-slate-500">
+                            Loading saved background…
+                        </p>
+                    )}
 
                     <svg
                         viewBox="0 0 100 100"

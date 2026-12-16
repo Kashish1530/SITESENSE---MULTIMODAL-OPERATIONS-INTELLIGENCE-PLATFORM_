@@ -16,7 +16,7 @@ from app.config import settings as settings_mod
 from app.core.security import create_access_token, hash_password
 from app.db.session import SessionLocal
 from app.models.inspections_media import Inspection
-from app.models.users_sites import Site, User
+from app.models.users_sites import Company, Site, User
 from app.services.rate_limit_service import RateLimitService
 
 
@@ -36,18 +36,24 @@ def test_agent_endpoint_per_user_and_per_endpoint_rate_limit(client: TestClient,
 
     db = SessionLocal()
     try:
-        site = Site(name="Rate Limit Agent Site", type="warehouse", location="Bay 1")
+        _suffix = uuid.uuid4().hex[:6]
+        company = Company(name=f"Rate Limit Co {_suffix}", code=f"RLC{_suffix.upper()}")
+        db.add(company)
+        db.flush()
+        site = Site(name=f"Rate Limit Agent Site {_suffix}", type="warehouse", location="Bay 1", company_id=company.id)
         user_a = User(
-            email=f"rla_{uuid.uuid4().hex[:6]}@sitesense.io",
+            email=f"rla_{_suffix}@sitesense.io",
             hashed_password=hash_password("SiteSense@2026"),
             full_name="Rate User A",
             role="manager",
+            company_id=company.id,
         )
         user_b = User(
-            email=f"rlb_{uuid.uuid4().hex[:6]}@sitesense.io",
+            email=f"rlb_{_suffix}@sitesense.io",
             hashed_password=hash_password("SiteSense@2026"),
             full_name="Rate User B",
             role="manager",
+            company_id=company.id,
         )
         db.add_all([site, user_a, user_b])
         db.commit()

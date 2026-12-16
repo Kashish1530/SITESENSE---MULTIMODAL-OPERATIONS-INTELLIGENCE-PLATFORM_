@@ -79,8 +79,8 @@ def create_finding(
 def update_finding(
     finding_id: uuid.UUID,
     payload: FindingUpdate,
-    _manager: User = Depends(require_manager),
+    current_user: User = Depends(require_manager),
     db: Session = Depends(get_db),
 ) -> FindingResponse:
     """Update finding properties."""
-    return FindingService.update_finding(db, finding_id, payload)
+    return FindingService.update_finding(db, finding_id, payload, current_user=current_user)

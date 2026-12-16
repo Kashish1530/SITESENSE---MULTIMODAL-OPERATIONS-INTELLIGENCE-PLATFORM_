@@ -116,6 +116,14 @@ describe('AgentTraceViewer', () => {
     expect(await screen.findByText('Runs (30d)')).toBeInTheDocument()
   })
 
+  it('opens the preselected run from initialRunId on mount', async () => {
+    render(<AgentTraceViewer currentUser={admin} initialRunId="run-0001" />)
+
+    expect(await screen.findByText('High-visibility vests and helmets.')).toBeInTheDocument()
+    expect(vi.mocked(getAgentRunApi)).toHaveBeenCalledWith('run-0001')
+    expect(vi.mocked(getAgentRunToolCallsApi)).toHaveBeenCalledWith('run-0001')
+  })
+
   it('shows an empty state when no runs exist', async () => {
     mockPage({ items: [], total: 0 })
     render(<AgentTraceViewer currentUser={admin} />)

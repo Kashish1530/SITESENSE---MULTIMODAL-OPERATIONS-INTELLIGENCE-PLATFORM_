@@ -139,6 +139,8 @@ def test_agent_core_loop_runs_three_sequential_tools_with_full_trace(monkeypatch
         )
         res = agent.run(
             question="Check the walkway policy, inspect Site 7 pallet detections, and raise a remediation ticket.",
+            user_id="admin-1",
+            user_role="admin",
             use_cache=False,
             log_run=False,
         )

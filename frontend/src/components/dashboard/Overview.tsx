@@ -19,11 +19,6 @@ import {
 } from '../../api/client'
 import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
 import { useUiState } from '../../contexts/UiStateContext'
-import { getReviewStatus } from '../../inspections/reviewUtils'
-import {
-    calculateManagementDashboard,
-    filterManagementInspections,
-} from '../../analytics/managementDashboard'
 import AdminDashboard from '../admin/AdminDashboard'
 
 type OverviewProps = {
@@ -161,16 +156,6 @@ export default function Overview({
         }))
     }, [loadedSites, inspections])
 
-    const filters = useMemo(
-        () => ({ siteId, startDate, endDate }),
-        [siteId, startDate, endDate],
-    )
-
-    const filteredInspections = useMemo(
-        () => filterManagementInspections(inspections, filters),
-        [inspections, filters],
-    )
-
     const metrics = useMemo(() => {
         if (liveDashboard) {
             return {
@@ -202,12 +187,22 @@ export default function Overview({
                 })),
             }
         }
-        return calculateManagementDashboard(
-            inspections,
-            filters,
-            new Date(),
-        )
-    }, [liveDashboard, inspections, filters])
+        // No live DB figures: show honest empty metrics instead of a locally
+        // computed approximation that would diverge from DB query results.
+        return {
+            total: 0,
+            completed: 0,
+            passed: 0,
+            failed: 0,
+            passRate: 0,
+            failureRate: 0,
+            pendingReviews: 0,
+            overdue: 0,
+            trend: [],
+            failedRules: [],
+            siteRisks: [],
+        }
+    }, [liveDashboard])
 
     const pendingReviews = useMemo(() => {
         if (liveDashboard) {
@@ -229,29 +224,8 @@ export default function Overview({
                           : 'Pending Review',
             }))
         }
-        return filteredInspections
-            .filter(inspection => {
-                const status = getReviewStatus(inspection)
-                return status === 'Pending' || status === 'Under Review'
-            })
-            .sort((a, b) => {
-                const aDate = a.submittedAt ?? a.createdAt
-                const bDate = b.submittedAt ?? b.createdAt
-                return new Date(aDate).getTime() - new Date(bDate).getTime()
-            })
-            .map(inspection => ({
-                id: inspection.id,
-                title: inspection.title,
-                siteId: inspection.siteId,
-                siteName: undefined as string | undefined,
-                submittedAt: inspection.submittedAt,
-                createdAt: inspection.createdAt,
-                itemType: 'inspection',
-                confidenceScore: undefined as number | null | undefined,
-                flaggedReason: undefined as string | undefined,
-                statusBadge: getReviewStatus(inspection),
-            }))
-    }, [liveDashboard, filteredInspections])
+        return []
+    }, [liveDashboard])
 
     const maxTrend = Math.max(
         1,

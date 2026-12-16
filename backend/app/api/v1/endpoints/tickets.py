@@ -2,7 +2,7 @@ from typing import Optional
 import uuid
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
-from app.api.deps import get_db, require_manager
+from app.api.deps import get_current_user, get_db, require_manager
 from app.models.users_sites import User
 from app.schemas.common import PaginatedResponse
 from app.schemas.tickets import TicketApproveRequest, TicketCreate, TicketResponse
@@ -23,7 +23,7 @@ def list_tickets(
     status: Optional[str] = Query(None, description="Filter by status (proposed, approved, rejected, resolved)"),
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
-    _user: User = Depends(require_manager),
+    current_user: User = Depends(require_manager),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[TicketResponse]:
     """List tickets with pagination."""
@@ -34,6 +34,7 @@ def list_tickets(
         status=status,
         limit=limit,
         offset=offset,
+        current_user=current_user,
     )
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
 
@@ -57,13 +58,17 @@ def create_ticket(
 @router.post(
     "/{ticket_id}/approve",
     response_model=TicketResponse,
-    summary="Approve or Reject AI-Proposed Ticket (Manager Only)",
-    description="Human-in-the-loop approval gate: Approves or rejects an AI agent proposed ticket.",
+    summary="Approve or Reject AI-Proposed Ticket",
+    description=(
+        "Human-in-the-loop approval gate: Approves or rejects an AI agent proposed ticket. "
+        "Remediation tickets require Manager/Admin role; low-confidence human-review tickets "
+        "may be approved or rejected by Field Users, Managers, or Admins and route to the Reviewer Queue on approval."
+    ),
 )
 def approve_ticket(
     ticket_id: uuid.UUID,
     payload: TicketApproveRequest,
-    current_user: User = Depends(require_manager),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> TicketResponse:
     """Approve or reject ticket proposal."""

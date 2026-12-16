@@ -28,8 +28,11 @@ import type { InspectionRecord } from '../../inspections/types'
 import {
     batchUploadMediaApi,
     createInspectionApi,
+    getNotificationsApi,
     getSitesApi,
     getStoredAccessToken,
+    markNotificationReadApi,
+    type BackendNotification,
 } from '../../api/client'
 import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
 import { useUiState } from '../../contexts/UiStateContext'
@@ -175,6 +178,7 @@ export default function EmployeeDashboard({
         useState<InspectionRecord | null>(null)
     const [chatOpenSignal, setChatOpenSignal] = useState(0)
     const [chatInitialPrompt, setChatInitialPrompt] = useState('')
+    const [notifications, setNotifications] = useState<BackendNotification[]>([])
     const [sitesError, setSitesError] = useState<ClassifiedApiError | null>(null)
     const { mode: uiStateMode, resetMode } = useUiState()
 
@@ -245,19 +249,37 @@ export default function EmployeeDashboard({
         )
     }, [availableSites, currentUser.siteId])
 
+    useEffect(() => {
+        if (!getStoredAccessToken()) return
+        let cancelled = false
+        const fetchNotifs = () => {
+            getNotificationsApi(10)
+                .then(data => {
+                    if (!cancelled && Array.isArray(data?.items)) {
+                        setNotifications(data.items)
+                    }
+                })
+                .catch(() => {})
+        }
+        fetchNotifs()
+        window.addEventListener('sitesense-notifications-refresh', fetchNotifs)
+        return () => {
+            cancelled = true
+            window.removeEventListener('sitesense-notifications-refresh', fetchNotifs)
+        }
+    }, [currentUser.id])
+
     const myInspections = useMemo(() => {
         if (inspections.length === 0) return []
         const mine = inspections.filter(
-            item =>
-                item.assignedToUserId === currentUser.id ||
-                permittedSiteIds.includes(item.siteId),
+            item => item.assignedToUserId === currentUser.id,
         )
         return [...mine].sort(
             (a, b) =>
                 new Date(b.submittedAt || b.createdAt).getTime() -
                 new Date(a.submittedAt || a.createdAt).getTime(),
         )
-    }, [inspections, currentUser.id, permittedSiteIds])
+    }, [inspections, currentUser.id])
 
     const counts = useMemo(() => {
         let processing = 0
@@ -527,6 +549,12 @@ export default function EmployeeDashboard({
         )
     }
 
+    // Recent Inspections: table on desktop; the same rows restyle into
+    // stacked cards below lg (mobile: no horizontal dragging, all fields
+    // visible in the card, labelled via data-label).
+    const mobileLabel =
+        'max-lg:before:block max-lg:before:text-[11px] max-lg:before:font-semibold max-lg:before:uppercase max-lg:before:tracking-wide max-lg:before:text-slate-400 max-lg:before:content-[attr(data-label)]'
+
     return (
         <div className="space-y-5 pb-16">
             {sitesError && (
@@ -542,6 +570,59 @@ export default function EmployeeDashboard({
                     actionLabel={sitesError.kind === 'service_unavailable' ? 'Retry' : undefined}
                     onAction={sitesError.kind === 'service_unavailable' ? fetchSites : undefined}
                 />
+            )}
+            {(notifications.some(n => !n.is_read) || counts.actionRequired > 0) && (
+                <section
+                    aria-label="Assigned Inspection Notifications"
+                    className="rounded-2xl border border-blue-200 bg-blue-50/80 px-5 py-4 shadow-xs"
+                >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="space-y-1">
+                            <p className="text-xs font-bold uppercase tracking-wider text-blue-700">
+                                Assigned Inspection Alerts
+                            </p>
+                            {notifications.filter(n => !n.is_read).slice(0, 2).map(n => (
+                                <div key={n.id} className="flex flex-wrap items-center gap-2 text-xs text-slate-800">
+                                    <span className="font-semibold">{n.title}:</span>
+                                    <span>{n.message}</span>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setNotifications(prev =>
+                                                prev.map(it => (it.id === n.id ? { ...it, is_read: true, status: 'read' } : it)),
+                                            )
+                                            void markNotificationReadApi(n.id).catch(() => {})
+                                        }}
+                                        className="font-semibold text-blue-700 underline"
+                                    >
+                                        Dismiss
+                                    </button>
+                                </div>
+                            ))}
+                            {notifications.every(n => n.is_read) && counts.actionRequired > 0 && (
+                                <p className="text-xs font-medium text-slate-700">
+                                    You have {counts.actionRequired} active assigned inspection task(s) awaiting your submission.
+                                </p>
+                            )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={() => onNavigate('My Tasks')}
+                                className="rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-blue-700"
+                            >
+                                Perform Task
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => onNavigate('Inspections')}
+                                className="rounded-lg border border-blue-200 bg-white px-3.5 py-2 text-xs font-semibold text-blue-700 transition hover:bg-blue-50"
+                            >
+                                My Inspections
+                            </button>
+                        </div>
+                    </div>
+                </section>
             )}
             {/* 1. 4-Card KPI Matrix */}
             <section
@@ -897,9 +978,9 @@ export default function EmployeeDashboard({
                         </button>
                     </div>
 
-                    <div className="overflow-x-auto">
-                        <table className="w-full min-w-[560px] text-left text-sm">
-                            <thead className="border-b border-slate-100 bg-slate-50/70 text-xs font-semibold text-slate-500">
+                    <div className="overflow-x-auto max-lg:overflow-x-visible">
+                        <table className="w-full min-w-[560px] text-left text-sm max-lg:block max-lg:min-w-0">
+                            <thead className="border-b border-slate-100 bg-slate-50/70 text-xs font-semibold text-slate-500 max-lg:hidden">
                                 <tr>
                                     <th className="px-6 py-3">Inspection ID</th>
                                     <th className="px-4 py-3">Site</th>
@@ -908,10 +989,10 @@ export default function EmployeeDashboard({
                                     <th className="px-6 py-3 text-right">Actions</th>
                                 </tr>
                             </thead>
-                            <tbody className="divide-y divide-slate-100">
+                            <tbody className="divide-y divide-slate-100 max-lg:block max-lg:space-y-3 max-lg:p-4 max-lg:divide-y-0">
                                 {filteredInspections.length === 0 ? (
-                                    <tr>
-                                        <td colSpan={5} className="p-4">
+                                    <tr className="max-lg:block">
+                                        <td colSpan={5} className="p-4 max-lg:p-0">
                                             <ScreenState
                                                 kind={myInspections.length === 0 ? 'empty' : 'no_results'}
                                                 compact
@@ -938,35 +1019,47 @@ export default function EmployeeDashboard({
                                         return (
                                             <tr
                                                 key={item.id}
-                                                className="transition hover:bg-slate-50/70"
+                                                className="transition hover:bg-slate-50/70 max-lg:block max-lg:rounded-xl max-lg:border max-lg:border-slate-200 max-lg:bg-slate-50/60 max-lg:p-4 max-lg:shadow-xs"
                                             >
-                                                <td className="px-6 py-3.5 font-semibold text-slate-900">
+                                                <td
+                                                    data-label="Inspection ID"
+                                                    className={`px-6 py-3.5 font-semibold text-slate-900 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}
+                                                >
                                                     {code}
                                                 </td>
-                                                <td className="px-4 py-3.5 text-slate-700">
+                                                <td
+                                                    data-label="Site"
+                                                    className={`px-4 py-3.5 text-slate-700 max-lg:block max-lg:px-0 max-lg:py-1 max-lg:break-words ${mobileLabel}`}
+                                                >
                                                     {resolveSiteLabel(item)}
                                                 </td>
-                                                <td className="px-4 py-3.5 text-slate-500">
+                                                <td
+                                                    data-label="Uploaded On"
+                                                    className={`px-4 py-3.5 text-slate-500 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}
+                                                >
                                                     {formatShortDateTime(
                                                         item.submittedAt ||
                                                         item.scheduledAt ||
                                                         item.createdAt,
                                                     )}
                                                 </td>
-                                                <td className="px-4 py-3.5">
+                                                <td
+                                                    data-label="Status"
+                                                    className={`px-4 py-3.5 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}
+                                                >
                                                     <span
                                                         className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold ${st.badgeClass}`}
                                                     >
                                                         {st.label}
                                                     </span>
                                                 </td>
-                                                <td className="px-6 py-3.5 text-right">
+                                                <td className="px-6 py-3.5 text-right max-lg:block max-lg:px-0 max-lg:pt-2 max-lg:text-left">
                                                     <button
                                                         type="button"
                                                         onClick={() =>
                                                             setSelectedInspection(item)
                                                         }
-                                                        className="text-xs font-semibold text-indigo-600 hover:text-indigo-800"
+                                                        className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 max-lg:inline-flex max-lg:items-center max-lg:rounded-lg max-lg:border max-lg:border-indigo-200 max-lg:bg-white max-lg:px-3.5 max-lg:py-2 max-lg:shadow-xs"
                                                     >
                                                         View
                                                     </button>

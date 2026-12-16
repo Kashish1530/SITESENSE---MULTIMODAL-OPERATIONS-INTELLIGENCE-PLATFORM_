@@ -280,6 +280,12 @@ export default function PlatformSuperAdmins({
     )
   }
 
+  // Administrators table on desktop; the same rows restyle into stacked
+  // cards below lg (mobile: no horizontal scrolling, all fields visible in
+  // the card, labelled via data-label).
+  const mobileLabel =
+    'max-lg:before:block max-lg:before:text-[11px] max-lg:before:font-semibold max-lg:before:uppercase max-lg:before:tracking-wide max-lg:before:text-slate-400 max-lg:before:content-[attr(data-label)]'
+
   return (
     <div className="space-y-6">
       <section className="flex flex-wrap items-end justify-between gap-4">
@@ -320,9 +326,9 @@ export default function PlatformSuperAdmins({
             <p className="mt-1 text-sm text-slate-500">Try another search or filter.</p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[760px] text-left text-sm">
-              <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+          <div className="overflow-x-auto max-lg:overflow-x-visible">
+            <table className="w-full min-w-[760px] text-left text-sm max-lg:block max-lg:min-w-0">
+              <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500 max-lg:hidden">
                 <tr>
                   <th scope="col" className="px-4 py-3">Administrator</th>
                   <th scope="col" className="px-4 py-3">ID</th>
@@ -331,16 +337,16 @@ export default function PlatformSuperAdmins({
                   <th scope="col" className="px-4 py-3">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-100 max-lg:block max-lg:space-y-3 max-lg:p-4 max-lg:divide-y-0">
                 {visibleAdministrators.map(targetAdmin => (
-                  <tr key={targetAdmin.id}>
-                    <td className="px-4 py-4">
+                  <tr key={targetAdmin.id} className="max-lg:block max-lg:rounded-xl max-lg:border max-lg:border-slate-200 max-lg:bg-slate-50/60 max-lg:p-4 max-lg:shadow-xs">
+                    <td data-label="Administrator" className={`px-4 py-4 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                       <div className="flex items-center gap-2 font-semibold text-slate-900">{targetAdmin.name}{targetAdmin.isOwner && <span className="inline-flex items-center gap-1 rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-violet-700"><ShieldCheck size={12} /> Owner</span>}</div>
                     </td>
-                    <td className="px-4 py-4 font-mono text-xs text-slate-600">{targetAdmin.id}</td>
-                    <td className="px-4 py-4 text-slate-600">{targetAdmin.email}</td>
-                    <td className="px-4 py-4"><StatusBadge active={targetAdmin.isActive} /></td>
-                    <td className="px-4 py-4">
+                    <td data-label="ID" className={`px-4 py-4 font-mono text-xs text-slate-600 max-lg:block max-lg:px-0 max-lg:py-1 max-lg:break-all ${mobileLabel}`}>{targetAdmin.id}</td>
+                    <td data-label="Email" className={`px-4 py-4 text-slate-600 max-lg:block max-lg:px-0 max-lg:py-1 max-lg:break-all ${mobileLabel}`}>{targetAdmin.email}</td>
+                    <td data-label="Status" className={`px-4 py-4 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}><StatusBadge active={targetAdmin.isActive} /></td>
+                    <td className="px-4 py-4 max-lg:block max-lg:px-0 max-lg:pt-2">
                       <div className="flex flex-wrap gap-1">
                         <button type="button" aria-label={`Edit ${targetAdmin.name}`} onClick={() => startEdit(targetAdmin)} className="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-blue-700"><Pencil size={16} /></button>
                         {targetAdmin.isOwner ? (

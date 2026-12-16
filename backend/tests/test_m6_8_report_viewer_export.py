@@ -18,7 +18,7 @@ from app.core.security import create_access_token, hash_password
 from app.db.session import SessionLocal
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Extraction, Finding, Rule
-from app.models.users_sites import Site, User
+from app.models.users_sites import Company, Site, User
 
 
 def test_exported_pdf_embeds_valid_evidence_images_and_opens_intact(client: TestClient):
@@ -31,13 +31,17 @@ def test_exported_pdf_embeds_valid_evidence_images_and_opens_intact(client: Test
     suffix = uuid.uuid4().hex[:8]
     created_files: list[Path] = []
     try:
-        site = Site(name=f"Export Plant {suffix}", type="warehouse", city="Austin")
+        company = Company(id=uuid.uuid4(), name=f"Export Co {suffix}", code=f"EXP{suffix.upper()}")
+        site = Site(name=f"Export Plant {suffix}", type="warehouse", city="Austin", company_id=company.id)
         mgr = User(
             email=f"exp_mgr_{suffix}@sitesense.io",
             full_name="Export Manager",
             role="manager",
             password_hash=hash_password("SiteSense@2026"),
+            company_id=company.id,
         )
+        db.add(company)
+        db.flush()
         db.add_all([site, mgr])
         db.flush()
 

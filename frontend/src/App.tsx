@@ -1,6 +1,6 @@
 import ReportViewer from './components/reports/ReportViewer'
 import PolicyManagementPage from './components/policies/PolicyManagementPage'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import AppLayout from './components/layout/AppLayout'
 import Overview from './components/dashboard/Overview'
 import SupervisorDashboard from './components/dashboard/SupervisorDashboard'
@@ -23,6 +23,8 @@ import { UiStateProvider } from './contexts/UiStateContext'
 import PlatformLogin from './components/auth/PlatformLogin'
 import PlatformLayout from './components/platform/PlatformLayout'
 import AdminSettings from './components/admin/AdminSettings'
+import AgentTraceViewer from './components/agents/AgentTraceViewer'
+import { SubscriptionRequiredScreen } from './components/admin/AdminSubscription'
 import {
   authenticatePlatformAdmin,
   clearPlatformSession,
@@ -43,10 +45,12 @@ import {
 } from './data/platformCompanies'
 import {
   INITIAL_PLATFORM_COMPANY_REQUESTS,
+  mapSubscriptionRequestToCompanyRequest,
   type PlatformCompanyRequest,
   type PlatformCompanyRequestStatus,
   type ReminderMilestoneDays,
 } from './data/platformCompanyRequests'
+import type { SubscriptionApprovalInput, SubscriptionPlanOption } from './components/platform/PlatformCompanyRequests'
 import {
   arePlatformSettingsEqual,
   getDefaultPlatformSettings,
@@ -84,6 +88,7 @@ import {
   loginApi,
   logoutApi,
   getCurrentUserApi,
+  getFindingsApi,
   getInspectionsApi,
   listChatSessionsApi,
   reportUiEventApi,
@@ -100,6 +105,7 @@ import {
   createCompanyAdminInvitationApi,
   getStoredAccessToken,
   getStoredAuthUser,
+  submitInspectionTaskApi,
   clearStoredSession,
   getPublicPlatformConfigApi,
   platformLoginApi,
@@ -110,6 +116,15 @@ import {
   deletePlatformCompanyApi,
   transitionPlatformCompanyRequestApi,
   recordPlatformCompanyRequestReminderApi,
+  listPlatformSubscriptionRequestsApi,
+  listPlatformSubscriptionPlansApi,
+  getCurrentSubscriptionApi,
+  approvePlatformSubscriptionRequestApi,
+  rejectPlatformSubscriptionRequestApi,
+  updatePlatformSubscriptionDatesApi,
+  revokePlatformSubscriptionApi,
+  createPlatformSubscriptionPlanApi,
+  updatePlatformSubscriptionPlanApi,
   createPlatformSuperAdminApi,
   updatePlatformSuperAdminApi,
   updatePlatformSuperAdminStatusApi,
@@ -159,6 +174,21 @@ function getDefaultPage(user: DemoUser): string {
   if (user.role === 'employee') return 'My Dashboard'
   if (user.role === 'reviewer') return 'Review Queue'
   return 'Overview'
+}
+
+/** URL hash for a page, e.g. #/Review%20Queue — deep-linkable without a router dependency. */
+function hashForPage(page: string): string {
+  return `#/${encodeURIComponent(page)}`
+}
+
+function pageFromHash(): string | null {
+  try {
+    const hash = window.location.hash.replace(/^#\/?/, '')
+    if (!hash) return null
+    return decodeURIComponent(hash)
+  } catch {
+    return null
+  }
 }
 
 function getNextNumber(
@@ -211,10 +241,17 @@ function AppContent() {
       history: [...request.history],
     })),
   )
+  const [platformSubscriptionPlans, setPlatformSubscriptionPlans] = useState<SubscriptionPlanOption[]>([])
+  // Company users may only use the app with an active subscription.
+  // 'unknown' (demo/no-token/preview/backend unreachable) never blocks.
+  const [subscriptionAccess, setSubscriptionAccess] = useState<'unknown' | 'active' | 'blocked'>('unknown')
   const [platformSettings, setPlatformSettings] = useState<PlatformSettings>(getDefaultPlatformSettings)
   const [platformCompanyInvitations, setPlatformCompanyInvitations] = useState<PlatformCompanyAdminInvitation[]>([])
   const [backendAuthTick, setBackendAuthTick] = useState(0)
   const { users, setUsers } = useOrganizationUsers()
+  // Mount-time users list, restored on logout so a subsequent login in the
+  // same tab never sees the previous user's synced directory.
+  const initialUsersRef = useRef(users)
 
   const [inspections, setInspections] =
     useState<InspectionRecord[]>(INSPECTIONS)
@@ -251,8 +288,15 @@ function AppContent() {
   const [needsOnboarding, setNeedsOnboarding] = useState<boolean>(() => isOnboardingPending())
   const [previewUserId, setPreviewUserId] = useState<string | null>(null)
   const [loginError, setLoginError] = useState('')
-  const [selectedPage, setSelectedPage] = useState('Overview')
+  // Deep-link support: on a fresh page load the URL hash selects the initial
+  // page (role guard below still applies). Login handlers override this with
+  // the role default, so a previous user's hash never leaks into a new login.
+  const [selectedPage, setSelectedPage] = useState<string>(() => pageFromHash() ?? 'Overview')
   const [openTeamAddUserForm, setOpenTeamAddUserForm] = useState(false)
+  // Cross-screen workflow targets (6.13): inspection opened from the chart
+  // list, and inspection whose detection reports were opened from a report.
+  const [reportInspectionId, setReportInspectionId] = useState<string | null>(null)
+  const [reviewTargetDetectionId, setReviewTargetDetectionId] = useState<string | null>(null)
   const [chatMounted, setChatMounted] = useState(false)
   const [uploadMounted, setUploadMounted] = useState(false)
 
@@ -279,6 +323,71 @@ function AppContent() {
         ? getDefaultPage(effectiveUser)
         : 'Overview'
 
+  // URL ↔ page sync with a role guard: the hash may only select a page the
+  // signed-in (real backend) user's role is allowed to see; otherwise
+  // activePage above already falls back to the role default and the effect
+  // below rewrites the hash to that safe page.
+  // Sync FROM the URL only on mount and on external hash changes (deep link /
+  // back-forward). It must not depend on selectedPage: re-running it after a
+  // sidebar click would read the stale pre-click hash and revert the page,
+  // fighting the hash-writing effect below in a render loop (flicker).
+  useEffect(() => {
+    if (!effectiveUser) return
+    const syncFromHash = () => {
+      const page = pageFromHash()
+      if (page) setSelectedPage(prev => (page !== prev ? page : prev))
+    }
+    // hashchange covers desktop back/forward; popstate additionally covers
+    // mobile browsers/webviews where Back may fire only popstate.
+    window.addEventListener('hashchange', syncFromHash)
+    window.addEventListener('popstate', syncFromHash)
+    return () => {
+      window.removeEventListener('hashchange', syncFromHash)
+      window.removeEventListener('popstate', syncFromHash)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveUser?.id, effectiveUser?.role, previewUserId])
+
+  useEffect(() => {
+    if (!effectiveUser) return
+    const hash = hashForPage(activePage)
+    if (window.location.hash !== hash) {
+      window.history.replaceState(null, '', hash)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveUser?.id, effectiveUser?.role, activePage, selectedPage])
+
+  const refreshSubscriptionAccess = useCallback(async () => {
+    if (!apiUser || previewUserId || !getStoredAccessToken()) {
+      setSubscriptionAccess('unknown')
+      return
+    }
+    try {
+      const current = await getCurrentSubscriptionApi()
+      setSubscriptionAccess(current.status === 'active' ? 'active' : 'blocked')
+    } catch (err: any) {
+      // No company association (403) means the account cannot use the app.
+      // Other failures (offline demo backend) fail open rather than lock everyone out.
+      setSubscriptionAccess(err?.status === 403 ? 'blocked' : 'unknown')
+    }
+  }, [apiUser?.id, previewUserId])
+
+  useEffect(() => {
+    void refreshSubscriptionAccess()
+  }, [refreshSubscriptionAccess])
+
+  useEffect(() => {
+    if (subscriptionAccess !== 'blocked') return
+    const timer = setInterval(() => { void refreshSubscriptionAccess() }, 20000)
+    return () => clearInterval(timer)
+  }, [subscriptionAccess, refreshSubscriptionAccess])
+
+  useEffect(() => {
+    const onFocus = () => { void refreshSubscriptionAccess() }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [refreshSubscriptionAccess])
+
   async function loadPlatformBootstrap() {
     if (!isPlatformSynced || !getStoredAccessToken()) return
     const data = await getPlatformBootstrapApi()
@@ -297,6 +406,20 @@ function AppContent() {
     }
     if (Array.isArray(data?.requests)) {
       setPlatformRequests(data.requests)
+    }
+    try {
+      const [subscriptionRequests, subscriptionPlans] = await Promise.all([
+        listPlatformSubscriptionRequestsApi(),
+        listPlatformSubscriptionPlansApi(),
+      ])
+      setPlatformSubscriptionPlans(subscriptionPlans)
+      const mapped = subscriptionRequests.map(mapSubscriptionRequestToCompanyRequest)
+      setPlatformRequests(current => {
+        const registration = current.filter(r => (r.requestType ?? 'company_registration') === 'company_registration')
+        return [...mapped, ...registration]
+      })
+    } catch {
+      // Subscription data is auxiliary; keep the registration requests loaded above.
     }
     if (Array.isArray(data?.invitations)) {
       setPlatformCompanyInvitations(data.invitations)
@@ -384,6 +507,66 @@ function AppContent() {
     days: ReminderMilestoneDays,
   ): Promise<PlatformCompanyRequest> {
     const updated = await recordPlatformCompanyRequestReminderApi(request.id, days)
+    return updated
+  }
+
+  async function handleApprovePlatformSubscriptionRequest(
+    request: PlatformCompanyRequest,
+    payload: SubscriptionApprovalInput,
+  ): Promise<PlatformCompanyRequest> {
+    const updated = await approvePlatformSubscriptionRequestApi(request.id, payload)
+    return mapSubscriptionRequestToCompanyRequest(updated)
+  }
+
+  async function handleRejectPlatformSubscriptionRequest(
+    request: PlatformCompanyRequest,
+    rejectionReason: string,
+    internalReviewNote?: string,
+  ): Promise<PlatformCompanyRequest> {
+    const updated = await rejectPlatformSubscriptionRequestApi(request.id, {
+      rejectionReason,
+      internalReviewNote,
+    })
+    return mapSubscriptionRequestToCompanyRequest(updated)
+  }
+
+  async function handleUpdatePlatformSubscriptionDates(
+    request: PlatformCompanyRequest,
+    payload: { startDate: string; endDate: string; reason?: string },
+  ): Promise<PlatformCompanyRequest> {
+    if (!request.subscriptionId) throw new Error('This request has no subscription to update.')
+    const updated = await updatePlatformSubscriptionDatesApi(request.subscriptionId, payload)
+    return mapSubscriptionRequestToCompanyRequest(updated)
+  }
+
+  async function handleRevokePlatformSubscription(
+    request: PlatformCompanyRequest,
+    reason?: string,
+  ): Promise<PlatformCompanyRequest> {
+    if (!request.subscriptionId) throw new Error('This request has no subscription to revoke.')
+    const updated = await revokePlatformSubscriptionApi(request.subscriptionId, reason)
+    return mapSubscriptionRequestToCompanyRequest(updated)
+  }
+
+  async function handleCreatePlatformSubscriptionPlan(input: {
+    name: string
+    description: string
+    price: number
+    billingCycle: string
+    maxUsers: number | null
+    maxSites: number | null
+    features: string[]
+    durationMonths: number
+    isActive: boolean
+  }) {
+    const created = await createPlatformSubscriptionPlanApi(input)
+    setPlatformSubscriptionPlans(current => [...current, created])
+    return created
+  }
+
+  async function handleUpdatePlatformSubscriptionPlan(planId: string, input: { isActive: boolean }) {
+    const updated = await updatePlatformSubscriptionPlanApi(planId, input)
+    setPlatformSubscriptionPlans(current => current.map(plan => (plan.id === planId ? updated : plan)))
     return updated
   }
 
@@ -525,50 +708,177 @@ function AppContent() {
     }
   }, [platformAdmin, platformLoginMode])
 
-  // Sync inspections from backend when logged in
+  // Sync inspections, media evidence, and findings from backend when logged in
   function syncInspectionsFromBackend() {
-    if (platformAdmin || platformLoginMode || !effectiveUser || !getStoredAccessToken()) return
+    // Preview keeps the admin's JWT: syncing here would fetch the admin's
+    // inspections and misattribute them to the previewed user below.
+    if (platformAdmin || platformLoginMode || previewUserId || !effectiveUser || !getStoredAccessToken()) return
     getInspectionsApi()
       .then(remoteItems => {
         if (!Array.isArray(remoteItems)) return
-        const mapped: InspectionRecord[] = remoteItems.map(item => ({
-          id: item.id,
-          serialNo: (item as any).serial_no ?? null,
-          title: (item as any).serial_no ? `INS-${(item as any).serial_no}` : `Inspection ${item.id.slice(0, 8)}`,
-          description: (item as any).summary || 'Synchronized from backend database',
-          type: 'Safety',
-          templateId: 'TMPL-001',
-          siteId: item.site_id,
-          siteName: item.site_name,
-          zone: 'Zone A',
-          status: (item.status === 'completed'
-            ? 'Completed'
-            : item.status === 'in_progress'
-              ? 'In Progress'
-              : 'Scheduled') as any,
-          passRate: item.pass_rate ?? null,
-          assignedToUserId: item.user_id || effectiveUser.id,
-          assignedByUserId: effectiveUser.id,
-          createdAt: item.created_at || new Date().toISOString(),
-          scheduledAt: item.created_at || new Date().toISOString(),
-          dueDate: item.created_at ? item.created_at.slice(0, 10) : new Date().toISOString().slice(0, 10),
-          answers: [],
-          observations: [],
-          findingIds: [],
-          evidenceIds: [],
-          reviewStatus: (item.status === 'completed' ? 'Approved' : 'Pending') as any,
-        }))
+        const collectedEvidence: InspectionEvidence[] = []
+        const mapped: InspectionRecord[] = remoteItems.map(item => {
+          const rawSummary = (item.summary || '').trim()
+          const summaryHead = rawSummary.split(':')[0].trim()
+          const zoneMatch = summaryHead.match(/\(([^)]+)\)\s*$/)
+          const parsedZone = zoneMatch ? zoneMatch[1].trim() : 'General Site Area'
+          const parsedTitle =
+            (zoneMatch ? summaryHead.replace(zoneMatch[0], '').trim() : summaryHead) ||
+            (item.serial_no ? `INS-${item.serial_no}` : `Inspection ${item.id.slice(0, 8)}`)
+
+          const statusLow = (item.status || '').toLowerCase()
+          const mappedStatus =
+            statusLow === 'completed'
+              ? 'Completed'
+              : statusLow === 'under_review' || statusLow === 'submitted' || statusLow === 'review'
+                ? 'Under Review'
+                : statusLow === 'processing' || statusLow === 'in_progress'
+                  ? 'In Progress'
+                  : statusLow === 'failed'
+                    ? 'Under Review'
+                    : 'Scheduled'
+
+          const mediaList = Array.isArray(item.media) ? item.media : []
+          const mediaIds: string[] = []
+          for (const m of mediaList) {
+            const mId = String(m.id)
+            mediaIds.push(mId)
+            const mType =
+              m.type === 'video' ? 'Video' : m.type === 'doc' ? 'Document' : 'Photo'
+            collectedEvidence.push({
+              id: mId,
+              inspectionId: item.id,
+              type: mType,
+              fileName: m.filename || m.path || `media-${mId.slice(0, 8)}`,
+              fileSizeLabel: 'Stored media',
+              mimeType:
+                m.type === 'video'
+                  ? 'video/mp4'
+                  : m.type === 'doc'
+                    ? 'application/pdf'
+                    : 'image/jpeg',
+              uploadedByUserId: item.user_id || effectiveUser.id,
+              uploadedAt: m.created_at || item.created_at || new Date().toISOString(),
+              isAnnotated: Boolean(m.is_annotated || m.annotated_path),
+            })
+          }
+
+          return {
+            id: item.id,
+            serialNo: item.serial_no ?? null,
+            title: parsedTitle,
+            description: rawSummary || 'Synchronized from backend database',
+            type: 'Safety',
+            templateId: 'TMPL-001',
+            siteId: item.site_id,
+            siteName: item.site_name,
+            zone: parsedZone,
+            status: mappedStatus as any,
+            passRate: item.pass_rate ?? null,
+            assignedToUserId: item.assigned_to_user_id || item.user_id || effectiveUser.id,
+            assignedByUserId: item.assigned_by_user_id || item.user_id || effectiveUser.id,
+            createdAt: item.created_at || new Date().toISOString(),
+            scheduledAt: item.created_at || new Date().toISOString(),
+            submittedAt:
+              mappedStatus === 'Under Review'
+                ? item.updated_at || item.created_at || new Date().toISOString()
+                : undefined,
+            completedAt:
+              mappedStatus === 'Completed'
+                ? item.updated_at || item.created_at || new Date().toISOString()
+                : undefined,
+            dueDate: item.due_date
+              ? String(item.due_date).slice(0, 10)
+              : item.created_at
+                ? item.created_at.slice(0, 10)
+                : new Date().toISOString().slice(0, 10),
+            answers: [],
+            observations: [],
+            findingIds: [],
+            evidenceIds: mediaIds,
+            reviewNotes: item.comments || undefined,
+            reviewStatus: (
+              mappedStatus === 'Completed'
+                ? 'Approved'
+                : mappedStatus === 'Under Review'
+                  ? 'Pending'
+                  : undefined
+            ) as any,
+          }
+        })
 
         setInspections(mapped)
+        if (collectedEvidence.length > 0) {
+          setEvidence(prev => {
+            const byId = new Map(prev.map(e => [e.id, e]))
+            for (const ev of collectedEvidence) {
+              byId.set(ev.id, { ...(byId.get(ev.id) || {}), ...ev })
+            }
+            return Array.from(byId.values())
+          })
+        }
       })
       .catch(err => {
         console.warn('Could not fetch remote inspections:', err)
       })
+
+    getFindingsApi()
+      .then(remoteFindings => {
+        if (!Array.isArray(remoteFindings)) return
+        const mappedFindings: InspectionFinding[] = remoteFindings.map((f: any) => {
+          const sevLow = String(f.severity || 'medium').toLowerCase()
+          const severity =
+            sevLow === 'critical'
+              ? 'Critical'
+              : sevLow === 'high'
+                ? 'High'
+                : sevLow === 'low'
+                  ? 'Low'
+                  : 'Medium'
+          const statusLow = String(f.status || 'fail').toLowerCase()
+          return {
+            id: String(f.id),
+            inspectionId: String(f.inspection_id),
+            ruleId: f.rule_id ? String(f.rule_id) : undefined,
+            ruleName: f.rule_name || 'Compliance Rule',
+            ruleStatus: statusLow,
+            evidenceIds: Array.isArray(f.evidence_ids)
+              ? f.evidence_ids.map((eid: any) => String(eid))
+              : [],
+            title: f.rule_name || `Compliance Finding (${severity})`,
+            description: f.reasoning || 'Automated compliance evaluation result.',
+            location: 'Inspection Site',
+            severity,
+            status: statusLow === 'pass' ? 'Verified' : 'Open',
+            recommendedAction:
+              statusLow === 'fail'
+                ? 'Review evidencing media and remediate non-compliance.'
+                : 'No remediation required.',
+            requiresCorrectiveAction: statusLow === 'fail',
+            reportedByUserId: effectiveUser.id,
+            createdAt: f.created_at || new Date().toISOString(),
+          }
+        })
+        setFindings(mappedFindings)
+      })
+      .catch(() => {})
   }
 
   useEffect(() => {
     syncInspectionsFromBackend()
-  }, [effectiveUser?.id, platformAdmin, platformLoginMode, backendAuthTick])
+  }, [effectiveUser?.id, platformAdmin, platformLoginMode, backendAuthTick, previewUserId])
+
+  useEffect(() => {
+    const handleLiveRefresh = () => {
+      if (effectiveUser && getStoredAccessToken() && !platformAdmin && !platformLoginMode) {
+        syncInspectionsFromBackend()
+      }
+    }
+    window.addEventListener('sitesense-notifications-refresh', handleLiveRefresh)
+    return () => {
+      window.removeEventListener('sitesense-notifications-refresh', handleLiveRefresh)
+    }
+  }, [effectiveUser?.id, platformAdmin, platformLoginMode])
 
   // Prefetch recent chat sessions in background so Chat History opens instantly
   useEffect(() => {
@@ -576,7 +886,12 @@ function AppContent() {
       Boolean((import.meta as any).env?.VITEST) ||
       (import.meta as any).env?.MODE === 'test' ||
       Boolean((globalThis as any).process?.env?.VITEST)
-    if (isTestRuntime || platformAdmin || platformLoginMode || !effectiveUser || !getStoredAccessToken()) return
+    // Preview runs on the admin's JWT: prefetching would cache the admin's
+    // chat sessions under the previewed identity. ChatPage reads the fixed
+    // 'sitesense_chat_sessions_cache' key, so the cache is also cleared on
+    // preview enter/exit (handlePreviewUser/handleExitPreview) rather than
+    // re-keyed per user.
+    if (isTestRuntime || platformAdmin || platformLoginMode || previewUserId || !effectiveUser || !getStoredAccessToken()) return
     listChatSessionsApi(25, 0)
       .then(res => {
         const nonEmpty = (res.items || []).filter(
@@ -588,14 +903,17 @@ function AppContent() {
         } catch {}
       })
       .catch(() => {})
-  }, [effectiveUser?.id, platformAdmin, platformLoginMode])
+  }, [effectiveUser?.id, platformAdmin, platformLoginMode, previewUserId])
 
   async function syncUsersFromBackend(): Promise<DemoUser[]> {
-    if (platformAdmin || platformLoginMode || !effectiveUser || !getStoredAccessToken()) {
+    // Skip in preview: the directory would be fetched with the admin's JWT
+    // while the UI presents the previewed role as the caller.
+    if (platformAdmin || platformLoginMode || previewUserId || !effectiveUser || !getStoredAccessToken()) {
       return []
     }
+    const actorRole = currentUser?.role ?? effectiveUser.role
     const fetchUsers =
-      effectiveUser.role === 'admin' || effectiveUser.role === 'manager'
+      actorRole === 'admin' || actorRole === 'manager'
         ? getAdminUsersApi
         : getUsersDirectoryApi
     const remoteUsers: BackendUserRecord[] = await fetchUsers()
@@ -609,40 +927,42 @@ function AppContent() {
     const byEmail = new Map(mappedBase.map(u => [u.email.toLowerCase(), u]))
 
     const mappedUsers: DemoUser[] = mappedBase.map(u => {
+      const sameCompany = (cand: DemoUser) =>
+        !u.companyId || !cand.companyId || cand.companyId === u.companyId
       const supRaw = (u.supervision || '').trim()
       const supLower = supRaw.toLowerCase()
       const supMatch = supRaw
         ? byId.get(supRaw) ??
           byEmail.get(supLower) ??
-          mappedBase.find(cand => cand.siteId === u.siteId && cand.name.toLowerCase() === supLower) ??
-          mappedBase.find(cand => cand.name.toLowerCase() === supLower)
+          mappedBase.find(cand => sameCompany(cand) && cand.siteId === u.siteId && cand.name.toLowerCase() === supLower) ??
+          mappedBase.find(cand => sameCompany(cand) && cand.name.toLowerCase() === supLower)
         : undefined
 
       let resolvedManagerId: string | null = u.managerId
       let resolvedSupervisorId: string | null = u.supervisorId
 
       if (u.role === 'employee') {
-        if (supMatch?.role === 'manager') {
+        if (supMatch?.role === 'manager' && sameCompany(supMatch)) {
           resolvedManagerId = supMatch.id
         } else {
           resolvedManagerId =
-            mappedBase.find(cand => cand.role === 'manager' && cand.siteId === u.siteId && cand.isActive)?.id ??
-            mappedBase.find(cand => cand.role === 'manager' && cand.isActive)?.id ??
+            mappedBase.find(cand => cand.role === 'manager' && sameCompany(cand) && cand.siteId === u.siteId && cand.isActive)?.id ??
+            mappedBase.find(cand => cand.role === 'manager' && sameCompany(cand) && cand.isActive)?.id ??
             null
         }
-        if (supMatch && (supMatch.role === 'reviewer' || supMatch.role === 'supervisor')) {
+        if (supMatch && sameCompany(supMatch) && (supMatch.role === 'reviewer' || supMatch.role === 'supervisor')) {
           resolvedSupervisorId = supMatch.id
         } else {
           resolvedSupervisorId =
-            mappedBase.find(cand => (cand.role === 'reviewer' || cand.role === 'supervisor') && cand.siteId === u.siteId)?.id ??
-            mappedBase.find(cand => cand.role === 'reviewer' || cand.role === 'supervisor')?.id ??
+            mappedBase.find(cand => (cand.role === 'reviewer' || cand.role === 'supervisor') && sameCompany(cand) && cand.siteId === u.siteId)?.id ??
+            mappedBase.find(cand => (cand.role === 'reviewer' || cand.role === 'supervisor') && sameCompany(cand))?.id ??
             null
         }
       } else if (u.role === 'manager') {
         resolvedSupervisorId =
-          supMatch?.id ??
-          mappedBase.find(cand => (cand.role === 'reviewer' || cand.role === 'supervisor') && cand.siteId === u.siteId)?.id ??
-          mappedBase.find(cand => cand.role === 'reviewer' || cand.role === 'supervisor')?.id ??
+          (supMatch && sameCompany(supMatch) ? supMatch.id : undefined) ??
+          mappedBase.find(cand => (cand.role === 'reviewer' || cand.role === 'supervisor') && sameCompany(cand) && cand.siteId === u.siteId)?.id ??
+          mappedBase.find(cand => (cand.role === 'reviewer' || cand.role === 'supervisor') && sameCompany(cand))?.id ??
           null
       }
 
@@ -659,11 +979,11 @@ function AppContent() {
 
   // Sync users from backend database
   useEffect(() => {
-    if (platformAdmin || platformLoginMode || !effectiveUser || !getStoredAccessToken()) return
+    if (platformAdmin || platformLoginMode || previewUserId || !effectiveUser || !getStoredAccessToken()) return
     syncUsersFromBackend().catch((err: any) => {
       console.warn('Could not sync users from backend database:', err)
     })
-  }, [effectiveUser?.id, effectiveUser?.role, platformAdmin, platformLoginMode, backendAuthTick])
+  }, [effectiveUser?.id, effectiveUser?.role, platformAdmin, platformLoginMode, backendAuthTick, previewUserId])
 
   useEffect(() => {
     const previewUrls = evidencePreviewUrls.current
@@ -690,8 +1010,23 @@ function AppContent() {
       return
     }
 
+    // Drop stale cross-screen targets when navigating elsewhere via menu;
+    // the workflow handlers below set the target then navigate, preserving it.
+    if (page !== 'Report Viewer') setReportInspectionId(null)
+    if (page !== 'Review Queue') {
+      setReviewTargetDetectionId(null)
+    }
+
     reportUiEventApi(page, 'standard')
     setSelectedPage(page)
+    // Push (not replace) a history entry so the mobile/browser Back button
+    // returns to the previous in-app screen instead of exiting the app.
+    // pushState does not fire hashchange, so the hash-sync effects above do
+    // not loop; on Back, hashchange/popstate syncs selectedPage back.
+    const hash = hashForPage(page)
+    if (window.location.hash !== hash) {
+      window.history.pushState(null, '', hash)
+    }
   }
 
   function handleLogin(identifier: string, password: string) {
@@ -781,6 +1116,14 @@ function AppContent() {
     setApiUser(null)
     setCurrentUserId(null)
     setPreviewUserId(null)
+    // Reset in-memory datasets to their mount-time values so a later login in
+    // this tab never shows data synced (or retained after a failed sync)
+    // under the previous user.
+    setInspections(INSPECTIONS)
+    setFindings(INSPECTION_FINDINGS)
+    setEvidence(INSPECTION_EVIDENCE)
+    setCorrectiveActions(CORRECTIVE_ACTIONS)
+    setUsers(initialUsersRef.current)
     setLoginError('')
     setChatMounted(false)
     setUploadMounted(false)
@@ -788,22 +1131,58 @@ function AppContent() {
   }
 
   function handlePreviewUser(user: DemoUser) {
+    const resolvedUser = users.find(u => u.id === user.id) ?? user
+    const actorRole = currentUser?.role
+    const canActorPreview = actorRole === 'admin' || actorRole === 'manager'
     if (
-      currentUser?.role !== 'admin' ||
-      !user.isActive ||
-      user.role === 'admin'
+      !canActorPreview ||
+      !resolvedUser.isActive ||
+      resolvedUser.role === 'admin' ||
+      (actorRole === 'manager' && (resolvedUser.role === 'manager' || resolvedUser.id === currentUser?.id))
     ) {
       return
     }
+    if (
+      currentUser?.companyId &&
+      resolvedUser.companyId &&
+      resolvedUser.companyId !== currentUser.companyId
+    ) {
+      return
+    }
+    if (actorRole === 'manager') {
+      const managerNames = new Set(
+        [
+          currentUser?.name,
+          `${currentUser?.firstName || ''} ${currentUser?.lastName || ''}`.trim(),
+        ]
+          .filter(Boolean)
+          .map(v => String(v).trim().toLowerCase()),
+      )
+      const inManagerScope =
+        resolvedUser.managerId === currentUser?.id ||
+        managerNames.has((resolvedUser.supervision || '').trim().toLowerCase()) ||
+        (Boolean(currentUser?.siteId) && resolvedUser.siteId === currentUser?.siteId)
+      if (!inManagerScope) {
+        return
+      }
+    }
 
-    setPreviewUserId(user.id)
+    setPreviewUserId(resolvedUser.id)
+    // ChatPage reads a fixed cache key: drop the real user's cached sessions
+    // so they cannot surface under the previewed identity.
+    try {
+      sessionStorage.removeItem('sitesense_chat_sessions_cache')
+    } catch {}
     setChatMounted(false)
     setUploadMounted(false)
-    setSelectedPage(getDefaultPage(user))
+    setSelectedPage(getDefaultPage(resolvedUser))
   }
 
   function handleExitPreview() {
     setPreviewUserId(null)
+    try {
+      sessionStorage.removeItem('sitesense_chat_sessions_cache')
+    } catch {}
     setChatMounted(false)
     setUploadMounted(false)
 
@@ -850,9 +1229,12 @@ function AppContent() {
       if (isUuid && getStoredAccessToken()) {
         try {
           await batchUploadMediaApi(task.id, files, onProgress)
+          await submitInspectionTaskApi(task.id)
+          window.dispatchEvent(new CustomEvent('sitesense-notifications-refresh'))
           uploadSuccessful = true
         } catch (uploadErr) {
-          console.warn('Backend media upload error, using local adapter:', uploadErr)
+          console.warn('Backend task submission error:', uploadErr)
+          return false
         }
       }
 
@@ -896,10 +1278,9 @@ function AppContent() {
           inspection.id === task.id
             ? {
               ...inspection,
-              status: 'Completed' as const,
+              status: 'Under Review' as const,
               reviewStatus: 'Pending' as const,
               submittedAt: uploadedAt,
-              completedAt: uploadedAt,
               evidenceIds: [
                 ...inspection.evidenceIds,
                 ...newEvidence.map(item => item.id),
@@ -911,6 +1292,9 @@ function AppContent() {
       inspectionsRef.current = updatedInspections
       setInspections(updatedInspections)
       setEvidence(previous => [...previous, ...newEvidence])
+      if (isUuid && getStoredAccessToken()) {
+        syncInspectionsFromBackend()
+      }
 
       return true
     } catch {
@@ -1153,27 +1537,18 @@ function AppContent() {
           setEvidence={setEvidence}
           correctiveActions={correctiveActions}
           setCorrectiveActions={setCorrectiveActions}
+          onRefresh={syncInspectionsFromBackend}
+          onOpenReport={inspectionId => {
+            setReportInspectionId(inspectionId)
+            handleNavigate('Report Viewer')
+          }}
         />
       )
     }
 
-    if (
-      activePage === 'Review Queue' ||
-      activePage === 'Detections Review' ||
-      activePage === 'Document Review' ||
-      activePage === 'My Reviews' ||
-      activePage === 'Review History'
-    ) {
-      const initialTab =
-        activePage === 'My Reviews' || activePage === 'Review History'
-          ? 'history'
-          : 'ai_queue'
-      const initialFilter =
-        activePage === 'Detections Review'
-          ? 'detection'
-          : activePage === 'Document Review'
-            ? 'extraction'
-            : 'all'
+    // Single review surface: type filtering (all/detections/documents) and
+    // the history tab live inside ReviewQueue itself.
+    if (activePage === 'Review Queue') {
       return (
         <ReviewQueue
           currentUser={user}
@@ -1183,9 +1558,7 @@ function AppContent() {
           evidence={evidence}
           findings={findings}
           correctiveActions={correctiveActions}
-          initialTab={initialTab}
-          initialFilter={initialFilter}
-          filterMyReviews={activePage === 'My Reviews'}
+          initialSelectedItemId={reviewTargetDetectionId ?? undefined}
         />
       )
     }
@@ -1210,8 +1583,16 @@ function AppContent() {
           findings={findings}
           evidence={evidence}
           correctiveActions={correctiveActions}
+          initialInspectionId={reportInspectionId}
+          onOpenReviewQueue={detectionId => {
+            setReviewTargetDetectionId(detectionId)
+            handleNavigate('Review Queue')
+          }}
         />
       )
+    }
+    if (activePage === 'Agent Trace') {
+      return <AgentTraceViewer currentUser={user} />
     }
     if (
       activePage === 'Settings' &&
@@ -1353,6 +1734,13 @@ function AppContent() {
         onRefreshInvitations={isPlatformSynced ? handleRefreshPlatformInvitations : undefined}
         onTransitionRequest={isPlatformSynced ? handleTransitionPlatformRequest : undefined}
         onRecordReminderRequest={isPlatformSynced ? handleRecordPlatformRequestReminder : undefined}
+        onApproveSubscriptionRequest={isPlatformSynced ? handleApprovePlatformSubscriptionRequest : undefined}
+        onRejectSubscriptionRequest={isPlatformSynced ? handleRejectPlatformSubscriptionRequest : undefined}
+        onUpdateSubscriptionDates={isPlatformSynced ? handleUpdatePlatformSubscriptionDates : undefined}
+        onRevokeSubscription={isPlatformSynced ? handleRevokePlatformSubscription : undefined}
+        subscriptionPlans={platformSubscriptionPlans}
+        onCreateSubscriptionPlan={isPlatformSynced ? handleCreatePlatformSubscriptionPlan : undefined}
+        onUpdateSubscriptionPlan={isPlatformSynced ? handleUpdatePlatformSubscriptionPlan : undefined}
         onCreateAdministrator={isPlatformSynced ? handleCreatePlatformAdministrator : undefined}
         onUpdateAdministrator={isPlatformSynced ? handleUpdatePlatformAdministrator : undefined}
         onChangeAdministratorStatus={isPlatformSynced ? handleChangePlatformAdministratorStatus : undefined}
@@ -1423,6 +1811,10 @@ function AppContent() {
   const canUseUpload = allowedPages.includes('Upload')
   const showUploadPage = canUseUpload && activePage === 'Upload'
 
+  if (subscriptionAccess === 'blocked') {
+    return <SubscriptionRequiredScreen onRefreshAccess={() => { void refreshSubscriptionAccess() }} />
+  }
+
   return (
     <AppLayout
       activePage={activePage}
@@ -1452,7 +1844,10 @@ function AppContent() {
       )}
       {(chatMounted || showChatPage) && canUseChat && (
         <div className={showChatPage ? 'block' : 'hidden'}>
-          <ChatPage currentUser={effectiveUser} />
+          <ChatPage
+            currentUser={effectiveUser}
+            onOpenAgentTrace={() => handleNavigate('Agent Trace')}
+          />
         </div>
       )}
     </AppLayout>

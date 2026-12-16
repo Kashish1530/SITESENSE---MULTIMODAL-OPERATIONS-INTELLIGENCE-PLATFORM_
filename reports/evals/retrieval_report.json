@@ -1,0 +1,260 @@
+{
+  "name": "retrieval",
+  "generated_at": "2026-12-15T11:31:56.210141+00:00",
+  "duration_seconds": 46.640947,
+  "threshold": 60.0,
+  "threshold_metric": "recall_at_k",
+  "threshold_passed": false,
+  "accuracy": 0.0,
+  "accuracy_denominator": 14,
+  "passed": 0,
+  "failed": 14,
+  "skipped": 1,
+  "invalid": 0,
+  "evaluated": 14,
+  "total": 15,
+  "metrics": {
+    "recall_at_k": 0.0,
+    "top1_accuracy": 0.0,
+    "mrr": 0.0,
+    "policy_match_rate": 0.0,
+    "k": 5,
+    "evaluated_cases": 14,
+    "invalid_cases": 0
+  },
+  "notes": [],
+  "outcomes": [
+    {
+      "case_id": "Q01",
+      "status": "failed",
+      "expected": "w6.1",
+      "actual": [
+        "warehouse machinery and vehicle operators safety policy.pdf|8. personal protective equipment (ppe)|3",
+        "warehouse machinery and vehicle operators safety policy.pdf|11. emergency and incident reporting|4",
+        "warehouse machinery and vehicle operators safety policy.pdf|1. purpose|1",
+        "warehouse machinery and vehicle operators safety policy.pdf|5. safe driving rules|2",
+        "warehouse machinery and vehicle operators safety policy.pdf|11. emergency and incident reporting|4"
+      ],
+      "reason": "expected clause not found in top-k",
+      "detail": {
+        "question": "What is our company policy on safety helmets in warehouse operational zones?"
+      }
+    },
+    {
+      "case_id": "Q02",
+      "status": "failed",
+      "expected": "w2.1",
+      "actual": [
+        "ssr-hse-pol-001_hse_policy_manual.pdf|appendix a \u2013 severity classification|10",
+        "ssr-sop-03_housekeeping_and_storage_sop.pdf|1. purpose and scope|2",
+        "ssr-hse-pol-001_hse_policy_manual.pdf|5.9 hot work (welding, gas cutting, grinding) requires a hot-work permit, a fire watch during the work and for|6",
+        "warehouse machinery and vehicle operators safety policy.pdf|8. personal protective equipment (ppe)|3",
+        "sitesense physical site.pdf|1. a 2.0-meter clear zone must be maintained in front of all emergency egress gates. no obstacles,|4"
+      ],
+      "reason": "expected clause not found in top-k",
+      "detail": {
+        "question": "What is the mandatory clear width required for primary pedestrian walkways?"
+      }
+    },
+    {
+      "case_id": "Q03",
+      "status": "failed",
+      "expected": "w1.1",
+      "actual": [
+        "sitesense physical site.pdf|sitesense physical site & field operations safety policy|1",
+        "ssr-hse-pol-001_hse_policy_manual.pdf|7.8 work on or under a mezzanine or elevated platform must observe the posted safe working load. the load|7",
+        "ssr-sop-05_forklift_and_pedestrian_safety_sop.pdf|1. purpose and scope|2",
+        "mcf-sop-05_forklift_and_pedestrian_safety_sop.pdf|1. purpose and scope|2",
+        "sitesense physical site.pdf|sitesense physical site & field operations safety policy|1"
+      ],
+      "reason": "expected clause not found in top-k",
+      "detail": {
+        "question": "What distance must forklifts maintain from pedestrians in the warehouse?"
+      }
+    },
+    {
+      "case_id": "Q04",
+      "status": "failed",
+      "expected": "w3.1",
+      "actual": [
+        "ssr-hse-pol-001_hse_policy_manual.pdf|7.8 work on or under a mezzanine or elevated platform must observe the posted safe working load. the load|7",
+        "ssr-hse-pol-001_hse_policy_manual.pdf|4. personal protective equipment (ppe)|5",
+        "ssr-hse-pol-001_hse_policy_manual.pdf|5.9 hot work (welding, gas cutting, grinding) requires a hot-work permit, a fire watch during the work and for|6",
+        "warehouse machinery and vehicle operators safety policy.pdf|11. emergency and incident reporting|4",
+        "ssr-sop-05_forklift_and_pedestrian_safety_sop.pdf|2 observe the speed limit (5 km/h indoors, 8 km/h outdoors)|2"
+      ],
+      "reason": "expected clause not found in top-k",
+      "detail": {
+        "question": "What is the policy when an empty shelf is observed in retail bays?"
+      }
+    },
+    {
+      "case_id": "Q05",
+      "status": "failed",
+      "expected": "w2.2",
+      "actual": [
+        "ssr-sop-03_housekeeping_and_storage_sop.pdf|1. purpose and scope|2",
+        "ssr-hse-pol-001_hse_policy_manual.pdf|appendix a \u2013 severity classification|10",
+        "ssr-hse-pol-001_hse_policy_manual.pdf|5.9 hot work (welding, gas cutting, grinding) requires a hot-work permit, a fire watch during the work and for|6",
+        "ssr-sop-03_housekeeping_and_storage_sop.pdf|1. purpose and scope|2",
+        "ssr-hse-pol-001_hse_policy_manual.pdf|5.9 hot work (welding, gas cutting, grinding) requires a hot-work permit, a fire watch during the work and for|6"
+      ],
+      "reason": "expected clause not found in top-k",
+      "detail": {
+        "question": "What is the maximum allowable height for freestanding pallet stacks?"
+      }
+    },
+    {
+      "case_id": "Q06",
+      "status": "failed",
+      "expected": "w5.1",
+      "actual": [
+        "sitesense physical site.pdf|clause s5.4 \u2014 field spill management & caution cones|5",
+        "ssr-sop-06_spill_response_sop.pdf|1. purpose and scope|2",
+        "ssr-hse-pol-001_hse_policy_manual.pdf|7.8 work on or under a mezzanine or elevated platform must observe the posted safe working load. the load|7",
+        "ssr-sop-06_spill_response_sop.pdf|2 report to the supervisor or control room within 5 minutes and cordon off the area|2",
+        "ssr-sop-06_spill_response_sop.pdf|1. purpose and scope|2"
+      ],
+      "reason": "expected clause not found in top-k",
+      "detail": {
+        "question": "How quickly must a liquid spill be cordoned off with safety cones?"
+      }
+    },
+    {
+      "case_id": "Q07",
+      "status": "failed",
+      "expected": "w4.1",
+      "actual": [
+        "sitesense physical site.pdf|1. a 2.0-meter clear zone must be maintained in front of all emergency egress gates. no obstacles,|4",
+        "ssr-sop-02_fire_safety_and_evacuation_sop.pdf|1. purpose and scope|2",
+        "ssr-hse-pol-001_hse_policy_manual.pdf|4. personal protective equipment (ppe)|5",
+        "ssr-sop-02_fire_safety_and_evacuation_sop.pdf|1. purpose and scope|2",
+        "ssr-hse-pol-001_hse_policy_manual.pdf|4. personal protective equipment (ppe)|5"
+      ],
+      "reason": "expected clause not found in top-k",
+      "detail": {
+        "question": "What clearance must be maintained around fire extinguishers?"
+      }
+    },
+    {
+      "case_id": "Q08",
+      "status": "failed",
+      "expected": "s2.1",
+      "actual": [
+        "sitesense physical site.pdf|section 2: industrial machinery & operating perimeters|2",
+        "warehouse machinery and vehicle operators safety policy.pdf|5. safe driving rules|2",
+        "warehouse machinery and vehicle operators safety policy.pdf|8. personal protective equipment (ppe)|3",
+        "ssr-hse-pol-001_hse_policy_manual.pdf|10. permit-to-work (ptw) system|8",
+        "warehouse machinery and vehicle operators safety policy.pdf|4. pre-operation safety inspection|2"
+      ],
+      "reason": "expected clause not found in top-k",
+      "detail": {
+        "question": "What are the rules regarding machinery safety perimeters and who needs a permit?"
+      }
+    },
+    {
+      "case_id": "Q09",
+      "status": "failed",
+      "expected": "s1.1",
+      "actual": [
+        "sitesense physical site.pdf|sitesense physical site & field operations safety policy|1",
+        "sitesense physical site.pdf|sitesense physical site & field operations safety policy|1",
+        "ssr-hse-pol-001_hse_policy_manual.pdf|7.8 work on or under a mezzanine or elevated platform must observe the posted safe working load. the load|7",
+        "ssr-sop-05_forklift_and_pedestrian_safety_sop.pdf|1. purpose and scope|2",
+        "mcf-sop-05_forklift_and_pedestrian_safety_sop.pdf|1. purpose and scope|2"
+      ],
+      "reason": "expected clause not found in top-k",
+      "detail": {
+        "question": "What is the yard speed limit for heavy transport trucks?"
+      }
+    },
+    {
+      "case_id": "Q10",
+      "status": "failed",
+      "expected": "w4.2",
+      "actual": [
+        "sitesense physical site.pdf|2. monthly inspections and valid annual certification tags are mandatory|4",
+        "sitesense physical site.pdf|1. a 2.0-meter clear zone must be maintained in front of all emergency egress gates. no obstacles,|4",
+        "ssr-sop-02_fire_safety_and_evacuation_sop.pdf|1. purpose and scope|2",
+        "ssr-hse-pol-001_hse_policy_manual.pdf|4. personal protective equipment (ppe)|5",
+        "ssr-hse-pol-001_hse_policy_manual.pdf|4. personal protective equipment (ppe)|5"
+      ],
+      "reason": "expected clause not found in top-k",
+      "detail": {
+        "question": "What clearance must be maintained in front of fire hose reel stations?"
+      }
+    },
+    {
+      "case_id": "Q11",
+      "status": "failed",
+      "expected": "section 4",
+      "actual": [
+        "warehouse machinery and vehicle operators safety policy.pdf|10. never leave running machinery unattended|2",
+        "warehouse machinery and vehicle operators safety policy.pdf|8. personal protective equipment (ppe)|3",
+        "mcf-sop-05_forklift_and_pedestrian_safety_sop.pdf|1. purpose and scope|2",
+        "mcf-sop-05_forklift_and_pedestrian_safety_sop.pdf|1. purpose and scope|2",
+        "ssr-sop-05_forklift_and_pedestrian_safety_sop.pdf|1. purpose and scope|2"
+      ],
+      "reason": "expected clause not found in top-k",
+      "detail": {
+        "question": "What procedures are required before leaving a forklift unattended?"
+      }
+    },
+    {
+      "case_id": "Q12",
+      "status": "failed",
+      "expected": "section 5",
+      "actual": [
+        "ssr-hse-pol-001_hse_policy_manual.pdf|10. permit-to-work (ptw) system|8",
+        "sitesense physical site.pdf|section 2: industrial machinery & operating perimeters|2",
+        "ssr-sop-02_fire_safety_and_evacuation_sop.pdf|1. purpose and scope|2",
+        "ssr-hse-pol-001_hse_policy_manual.pdf|5.6 emergency exits and escape routes must remain 100% unobstructed and must be at least 1|5",
+        "ssr-hse-pol-001_hse_policy_manual.pdf|5.9 hot work (welding, gas cutting, grinding) requires a hot-work permit, a fire watch during the work and for|6"
+      ],
+      "reason": "expected clause not found in top-k",
+      "detail": {
+        "question": "What prove-dead and lockout verification steps apply to electrical isolation?"
+      }
+    },
+    {
+      "case_id": "Q13",
+      "status": "failed",
+      "expected": "section 1",
+      "actual": [
+        "sitesense physical site.pdf|sitesense physical site & field operations safety policy|1",
+        "ssr-s01-ssp-01_site_safety_plan.pdf|1. site profile|3",
+        "ssr-s01-ssp-01_site_safety_plan.pdf|1. site profile|3",
+        "warehouse machinery and vehicle operators safety policy.pdf|1. purpose|1",
+        "warehouse machinery and vehicle operators safety policy.pdf|8. personal protective equipment (ppe)|3"
+      ],
+      "reason": "expected clause not found in top-k",
+      "detail": {
+        "question": "What controls govern loading bay dock leveller and trailer wheel chocking?"
+      }
+    },
+    {
+      "case_id": "Q14",
+      "status": "failed",
+      "expected": "section 2",
+      "actual": [
+        "ssr-hse-pol-001_hse_policy_manual.pdf|7.8 work on or under a mezzanine or elevated platform must observe the posted safe working load. the load|7",
+        "ssr-sop-06_spill_response_sop.pdf|1. purpose and scope|2",
+        "ssr-hse-pol-001_hse_policy_manual.pdf|7.8 work on or under a mezzanine or elevated platform must observe the posted safe working load. the load|7",
+        "ssr-sop-06_spill_response_sop.pdf|1. purpose and scope|2",
+        "ssr-hse-pol-001_hse_policy_manual.pdf|7.8 work on or under a mezzanine or elevated platform must observe the posted safe working load. the load|7"
+      ],
+      "reason": "expected clause not found in top-k",
+      "detail": {
+        "question": "How must hazardous substances and safety data sheets be labelled and stored?"
+      }
+    },
+    {
+      "case_id": "Q15",
+      "status": "skipped",
+      "expected": null,
+      "actual": null,
+      "reason": "refusal case (should_refuse); not evaluable by retrieval top-k harness",
+      "detail": {}
+    }
+  ]
+}

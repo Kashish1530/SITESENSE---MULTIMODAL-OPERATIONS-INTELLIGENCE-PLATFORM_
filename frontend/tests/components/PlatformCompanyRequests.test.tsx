@@ -63,6 +63,27 @@ describe('PlatformCompanyRequests', () => {
     expect(screen.queryByText(/Synced with PostgreSQL/)).not.toBeInTheDocument()
   })
 
+  it('renders the requests list as stacked cards on mobile only (table preserved on desktop)', () => {
+    const { container } = renderRequests()
+
+    const table = container.querySelector('table')!
+    expect(table.className).toContain('min-w-[780px]')
+    expect(table.className).toContain('max-lg:block')
+    expect(table.className).toContain('max-lg:min-w-0')
+    expect(table.querySelector('thead')!.className).toContain('max-lg:hidden')
+    expect(table.querySelector('tbody')!.className).toContain('max-lg:space-y-3')
+
+    const row = table.querySelector('tbody tr')!
+    expect(row.className).toContain('max-lg:rounded-xl')
+    expect(row.className).toContain('max-lg:border')
+    const labels = Array.from(row.querySelectorAll('td[data-label]')).map(td => td.getAttribute('data-label'))
+    expect(labels).toEqual(['Company', 'Type', 'Requester', 'Contact Email', 'Submitted', 'Status'])
+    row.querySelectorAll('td[data-label]').forEach(td => {
+      expect(td.className).toContain('max-lg:block')
+      expect(td.className).toContain('max-lg:before:content-[attr(data-label)]')
+    })
+  })
+
   it.each([
     ['company name', 'Atlas Freight'],
     ['requester', 'Samira Khan'],

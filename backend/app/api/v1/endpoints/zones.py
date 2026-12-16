@@ -45,7 +45,8 @@ def save_zone(
     db: Session = Depends(get_db),
 ) -> ZoneConfigResponse:
     """Save zone or line geometry."""
-    return ZoneService.save_zone(db, payload, actor_user_id=current_user.id)
+    verify_site_access(payload.site_id, current_user, db)
+    return ZoneService.save_zone(db, payload, actor_user_id=current_user.id, actor_user=current_user)
 
 
 @router.put(
@@ -61,7 +62,7 @@ def update_zone(
     db: Session = Depends(get_db),
 ) -> ZoneConfigResponse:
     """Update zone or line configuration."""
-    return ZoneService.update_zone(db, zone_id, payload, actor_user_id=current_user.id)
+    return ZoneService.update_zone(db, zone_id, payload, actor_user_id=current_user.id, actor_user=current_user)
 
 
 @router.delete(
@@ -76,4 +77,4 @@ def delete_zone(
     db: Session = Depends(get_db),
 ) -> ZoneConfigDeleteResponse:
     """Delete zone or line configuration."""
-    return ZoneService.delete_zone(db, zone_id, actor_user_id=current_user.id)
+    return ZoneService.delete_zone(db, zone_id, actor_user_id=current_user.id, actor_user=current_user)

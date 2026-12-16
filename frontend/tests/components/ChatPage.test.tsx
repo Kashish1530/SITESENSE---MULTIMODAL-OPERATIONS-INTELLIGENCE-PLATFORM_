@@ -493,7 +493,7 @@ describe('ChatPage Chat History sidebar', () => {
         expect(deleteAttempts).toBe(2)
     })
 
-    it('opens Agent Audit Trail drawer and reconstructs past run details from /chat/agent-runs', async () => {
+    it('renders a single header Agent Trace button (icon-only on mobile) that opens the trace viewer', async () => {
         sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
 
         const runSummary = {
@@ -550,21 +550,51 @@ describe('ChatPage Chat History sidebar', () => {
             return new Response(JSON.stringify({}), { status: 404 })
         })
 
+        const onOpenAgentTrace = vi.fn()
+        render(<ChatPage currentUser={admin} onOpenAgentTrace={onOpenAgentTrace} />)
+
+        // Exactly one Agent Trace button (header); label hidden on mobile
+        // (icon-only) so the header stays clean, aria-label keeps the name.
+        const headerButton = screen.getByRole('button', { name: 'Agent Trace' })
+        expect(headerButton.querySelector('span')?.className).toContain('max-sm:hidden')
+        expect(screen.queryByRole('region', { name: 'Agent trace details' })).not.toBeInTheDocument()
+
+        fireEvent.click(headerButton)
+        expect(onOpenAgentTrace).toHaveBeenCalledTimes(1)
+    })
+
+    it('shows icon-only Add Media and Camera buttons on mobile (labels hidden below sm)', async () => {
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+            const url = String(input)
+            if (url.includes('/chat/sessions')) {
+                return new Response(JSON.stringify({ items: [], total: 0, limit: 25, offset: 0 }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+            return new Response(JSON.stringify({}), { status: 404 })
+        })
+
         render(<ChatPage currentUser={admin} />)
 
-        fireEvent.click(screen.getByRole('button', { name: /audit trail/i }))
-        expect(
-            await screen.findByRole('complementary', { name: 'Agent audit trail' }),
-        ).toBeInTheDocument()
+        const addMediaButton = await screen.findByRole('button', {
+            name: 'Add Media / File (Photo, Video, PDF, Excel)',
+        })
+        const cameraButton = screen.getByRole('button', { name: 'Camera' })
 
-        const runItemBtn = await screen.findByText(/Did Site 7 pass the walkway clearance rule\?/i)
-        fireEvent.click(runItemBtn)
+        // Labels are present in the DOM/accessible name but visually hidden
+        // on mobile sizes, leaving only the icons in the composer.
+        expect(addMediaButton.querySelector('span')?.className).toContain('max-sm:hidden')
+        expect(cameraButton.querySelector('span')?.className).toContain('max-sm:hidden')
 
-        expect(await screen.findByText(/Run ID: run-411-abc/i)).toBeInTheDocument()
-        expect(screen.getByText('420')).toBeInTheDocument()
-        expect(screen.getByText(/1\. search_policies/i)).toBeInTheDocument()
-        expect(screen.getByText(/2\. analyse_media/i)).toBeInTheDocument()
-        expect(screen.getByText(/Site 7 failed walkway clearance/i)).toBeInTheDocument()
+        // Suggestion cards and the seeded Operations Agent greeting were
+        // removed to save screen space in chat.
+        expect(screen.queryByText(/SiteSense Operations Agent/i)).not.toBeInTheDocument()
+        expect(screen.queryByText('Operations AI')).not.toBeInTheDocument()
+        expect(screen.queryByText('Inspect PPE & helmet compliance')).not.toBeInTheDocument()
+        expect(screen.queryByText('Summarize recent inspections')).not.toBeInTheDocument()
+        expect(screen.queryByText('Search safety policies')).not.toBeInTheDocument()
+        expect(screen.queryByText('Review latest site detections')).not.toBeInTheDocument()
     })
 
     it('streams intermediate tool steps and tokens progressively over SSE in ChatPage', async () => {
@@ -674,7 +704,9 @@ describe('ChatPage Chat History sidebar', () => {
         controllerRef!.close()
 
         expect(await screen.findByText(/Safety helmets are mandatory\./i)).toBeInTheDocument()
-        expect(await screen.findByRole('button', { name: /audit trace/i })).toBeInTheDocument()
+        // Single header Agent Trace button remains the only trace entry point;
+        // no per-answer trace toggles clutter the completed answer.
+        expect(screen.getAllByRole('button', { name: /Agent Trace/i })).toHaveLength(1)
     })
 
     it('submits a question with an attached image, streams an answer citing policy and visual content, shows inline thumbnails, and opens clickable citation', async () => {
@@ -850,7 +882,7 @@ describe('ChatPage Chat History sidebar', () => {
         )
     })
 
-    it('expands any historical or live assistant answer inline to show route, tool arguments, tool results, cost, and latency', async () => {
+    it('shows historical assistant answers with only the single header Agent Trace button (no per-answer clutter)', async () => {
         sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
 
         const sessionsPayload = {
@@ -932,23 +964,12 @@ describe('ChatPage Chat History sidebar', () => {
         fireEvent.click(await screen.findByRole('button', { name: /^site 7 walkway check/i }))
         expect(await screen.findByText('Site 7 had one pallet obstruction in Zone B.')).toBeInTheDocument()
 
-        const traceToggle = screen.getByRole('button', { name: /agent trace/i })
-        expect(traceToggle).toHaveAttribute('aria-expanded', 'false')
-
-        fireEvent.click(traceToggle)
-        expect(traceToggle).toHaveAttribute('aria-expanded', 'true')
-
-        const tracePanel = await screen.findByRole('region', { name: 'Agent trace details' })
-        expect(tracePanel).toHaveTextContent('hybrid')
-        expect(tracePanel).toHaveTextContent('$0.0018')
-        expect(tracePanel).toHaveTextContent('1.34s (1340 ms)')
-        expect(tracePanel).toHaveTextContent('512')
-        expect(tracePanel).toHaveTextContent('Step 1: search_policies')
-        expect(tracePanel).toHaveTextContent('walkway clearance')
-        expect(tracePanel).toHaveTextContent('Clause 4.2')
-        expect(tracePanel).toHaveTextContent('Step 2: analyse_media')
-        expect(tracePanel).toHaveTextContent('Site 7')
-        expect(tracePanel).toHaveTextContent('Zone B')
+        // Exactly one Agent Trace button in the whole chat (the header one);
+        // answers themselves carry no trace toggle/chip clutter.
+        expect(screen.getAllByRole('button', { name: /Agent Trace/i })).toHaveLength(1)
+        expect(
+            screen.queryByRole('region', { name: 'Agent trace details' }),
+        ).not.toBeInTheDocument()
     })
 })
 
@@ -1020,6 +1041,7 @@ describe('ChatPage Human Approval Gate (Feature 4.8)', () => {
                         approved_by: 'mgr-uuid-1',
                         approver_name: 'Priya Manager',
                         approved_at: '2026-12-07T19:10:00Z',
+                        dispatched_to: 'Alex Morgan (Manager)',
                     }),
                     { status: 200, headers: { 'Content-Type': 'application/json' } },
                 )
@@ -1046,6 +1068,7 @@ describe('ChatPage Human Approval Gate (Feature 4.8)', () => {
             expect(approveCalls).toBe(1)
             expect(gate).toHaveTextContent('APPROVED')
             expect(gate).toHaveTextContent(/Approved by Priya Manager/i)
+            expect(gate).toHaveTextContent(/Passed \/ Dispatched to: Alex Morgan \(Manager\)/i)
             expect(gate).toHaveTextContent(/Ticket Activated & Dispatched/i)
         })
     })
@@ -1127,5 +1150,193 @@ describe('ChatPage Human Approval Gate (Feature 4.8)', () => {
             expect(adminGate).not.toHaveTextContent('APPROVED')
             expect(screen.getByRole('alert')).toHaveTextContent(/403|forbidden/i)
         })
+    })
+
+    it('allows Field User to approve low-confidence human-review ticket and permanently removes clickable buttons', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+        const ticketUuid = '22222222-3333-4444-5555-666666666666'
+
+        const sessionsPayload = {
+            items: [
+                {
+                    id: 'sess-hr-1',
+                    title: 'Low Conf Detection',
+                    created_at: new Date().toISOString(),
+                    updated_at: new Date().toISOString(),
+                },
+            ],
+            total: 1,
+            limit: 50,
+            offset: 0,
+        }
+
+        const messagesPayload = {
+            items: [
+                {
+                    id: 'msg-hr-asst-1',
+                    session_id: 'sess-hr-1',
+                    role: 'assistant',
+                    content: `- **Proposed Human Review Ticket:** \`TCK-22222222\` (Ticket ID: \`${ticketUuid}\`) — **Status: PROPOSED (Awaiting Approval for Human Review Queue)**.`,
+                    attachment_metadata: [
+                        {
+                            kind: 'ticket',
+                            ticket_id: ticketUuid,
+                            code: 'TCK-22222222',
+                            status: 'proposed',
+                            priority: 'medium',
+                            ticket_type: 'human_review',
+                        },
+                    ],
+                    created_at: new Date().toISOString(),
+                },
+            ],
+            total: 1,
+            limit: 100,
+            offset: 0,
+        }
+
+        let approveCalls = 0
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+            const url = String(input)
+            const method = (init?.method || 'GET').toUpperCase()
+            if (url.includes('/chat/sessions/sess-hr-1/messages')) {
+                return new Response(JSON.stringify(messagesPayload), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+            if (url.includes(`/tickets/${ticketUuid}/approve`) && method === 'POST') {
+                approveCalls += 1
+                return new Response(
+                    JSON.stringify({
+                        id: ticketUuid,
+                        status: 'approved',
+                        ticket_type: 'human_review',
+                        routed_to_review_queue: true,
+                        approved_by: fieldUser.id,
+                        approver_name: fieldUser.name,
+                        approved_at: '2026-12-14T10:00:00Z',
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } },
+                )
+            }
+            if (url.includes('/chat/sessions')) {
+                return new Response(JSON.stringify(sessionsPayload), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+            return new Response(JSON.stringify({}), { status: 404 })
+        })
+
+        render(<ChatPage currentUser={fieldUser} />)
+        fireEvent.click(await screen.findByRole('button', { name: /^low conf detection/i }))
+
+        const gate = await screen.findByTestId(`ticket-approval-gate-${ticketUuid}`)
+        expect(gate).toHaveTextContent('PROPOSED')
+
+        const approveBtn = screen.getByRole('button', { name: /approve for review/i })
+        expect(approveBtn).not.toBeDisabled()
+        fireEvent.click(approveBtn)
+
+        await waitFor(() => {
+            expect(approveCalls).toBe(1)
+            expect(gate).toHaveTextContent('APPROVED')
+            expect(gate).toHaveTextContent(/Sent to Review Queue for Verification/i)
+            expect(screen.queryByRole('button', { name: /approve for review/i })).not.toBeInTheDocument()
+            expect(screen.queryByRole('button', { name: /^reject$/i })).not.toBeInTheDocument()
+        })
+    })
+
+    it('renders already-decided tickets from chat history as permanently locked with no clickable buttons', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+        const ticketUuid = '33333333-4444-5555-6666-777777777777'
+
+        const sessionsPayload = {
+            items: [
+                {
+                    id: 'sess-hr-locked',
+                    title: 'Locked Ticket Session',
+                    created_at: new Date().toISOString(),
+                    updated_at: new Date().toISOString(),
+                },
+            ],
+            total: 1,
+            limit: 50,
+            offset: 0,
+        }
+
+        const messagesPayload = {
+            items: [
+                {
+                    id: 'msg-locked-1',
+                    session_id: 'sess-hr-locked',
+                    role: 'assistant',
+                    content: `- **Proposed Human Review Ticket:** \`TCK-33333333\` (Ticket ID: \`${ticketUuid}\`) — **Status: PROPOSED**.`,
+                    attachment_metadata: [
+                        {
+                            kind: 'ticket',
+                            ticket_id: ticketUuid,
+                            code: 'TCK-33333333',
+                            status: 'rejected',
+                            priority: 'medium',
+                            ticket_type: 'human_review',
+                            approver_name: 'Operations Manager',
+                            approved_at: '2026-12-14T10:05:00Z',
+                        },
+                    ],
+                    created_at: new Date().toISOString(),
+                },
+            ],
+            total: 1,
+            limit: 100,
+            offset: 0,
+        }
+
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+            const url = String(input)
+            if (url.includes('/chat/sessions/sess-hr-locked/messages')) {
+                return new Response(JSON.stringify(messagesPayload), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+            if (url.includes('/chat/sessions')) {
+                return new Response(JSON.stringify(sessionsPayload), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+            return new Response(JSON.stringify({}), { status: 404 })
+        })
+
+        render(<ChatPage currentUser={admin} />)
+        fireEvent.click(await screen.findByRole('button', { name: /^locked ticket session/i }))
+
+        const gate = await screen.findByTestId(`ticket-approval-gate-${ticketUuid}`)
+        expect(gate).toHaveTextContent('REJECTED')
+        expect(gate).toHaveTextContent(/Rejected by Operations Manager/i)
+        expect(screen.queryByRole('button', { name: /approve/i })).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /^reject$/i })).not.toBeInTheDocument()
+    })
+})
+
+describe('ChatPage mobile history second sidebar', () => {
+    it('toggles the chat history drawer from the header button', async () => {
+        const { container } = render(<ChatPage currentUser={admin} />)
+
+        const rail = container.querySelector('aside')
+        expect(rail?.className).toContain('max-xl:-translate-x-full')
+
+        const toggle = screen.getByRole('button', { name: 'Open chat history' })
+        expect(toggle).toHaveAttribute('aria-expanded', 'false')
+        fireEvent.click(toggle)
+
+        expect(rail?.className).toContain('max-xl:translate-x-0')
+        expect(rail?.className).not.toContain('max-xl:-translate-x-full')
+        expect(toggle).toHaveAttribute('aria-expanded', 'true')
+
+        fireEvent.click(screen.getByRole('button', { name: 'Close chat history' }))
+        expect(rail?.className).toContain('max-xl:-translate-x-full')
     })
 })

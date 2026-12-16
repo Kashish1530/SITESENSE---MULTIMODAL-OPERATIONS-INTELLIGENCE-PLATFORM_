@@ -90,6 +90,35 @@ def _derive_primary_site_id(user: User, ordered_ids: List[uuid.UUID]) -> Optiona
     return ordered_ids[0] if ordered_ids else None
 
 
+def _is_super_admin_user(user: Optional[User]) -> bool:
+    return user is not None and (user.role or "").strip().lower() == "super_admin"
+
+
+def _resolve_actor_company_id(db: Session, actor: Optional[User]) -> Optional[uuid.UUID]:
+    if actor is None or _is_super_admin_user(actor):
+        return None
+    if getattr(actor, "company_id", None) is not None:
+        return actor.company_id
+    comp_name = (getattr(actor, "company_name", None) or "").strip()
+    if comp_name:
+        row = (
+            db.query(Company.id)
+            .filter(func.lower(Company.name) == comp_name.lower())
+            .first()
+        )
+        if row:
+            return row[0]
+    try:
+        from app.api.deps import _resolve_user_company_id as _deps_resolve
+
+        resolved = _deps_resolve(db, actor)
+    except Exception:
+        resolved = None
+    return resolved
+
+
+def _resolve_any_company_id(db: Session, user: Optional[User]) -> Optional[uuid.UUID]:
+    return _resolve_actor_company_id(db, user)
 def _sync_user_site_assignment(
     db: Session,
     user: User,
@@ -98,6 +127,7 @@ def _sync_user_site_assignment(
     site_ids: Optional[List[uuid.UUID]] = None,
     site_id_provided: bool = False,
     site_ids_provided: bool = False,
+    actor_user: Optional[User] = None,
 ) -> None:
     role_low = (user.role or "").strip().lower()
 
@@ -137,6 +167,21 @@ def _sync_user_site_assignment(
         if not site_obj:
             raise NotFoundError(message=f"Site '{sid}' not found.")
         site_rows.append(site_obj)
+
+    # Site assignment must belong to the caller's company (super_admin bypass).
+    if actor_user is not None and not _is_super_admin_user(actor_user):
+        actor_company_id = _resolve_actor_company_id(db, actor_user)
+        for site_obj in site_rows:
+            if actor_company_id is None or site_obj.company_id != actor_company_id:
+                raise ForbiddenError(
+                    message="Cannot assign a site belonging to another company."
+                )
+    elif actor_user is None and user.company_id is not None and not _is_super_admin_user(user):
+        for site_obj in site_rows:
+            if site_obj.company_id is not None and site_obj.company_id != user.company_id:
+                raise ForbiddenError(
+                    message="Cannot assign a site belonging to another company."
+                )
 
     if user.company_id is None:
         for site_obj in site_rows:
@@ -302,7 +347,11 @@ class AdminService:
         ).filter(User.is_active.is_(True))
         if role:
             normalized_role = _ROLE_ALIASES.get(role.strip().lower(), role.strip().lower())
-            query = query.filter(User.role == normalized_role)
+            if normalized_role == "super_admin" and not _is_super_admin_user(current_user):
+                # Keep excluding super_admins for non-super_admin callers.
+                query = query.filter(User.role != "super_admin", User.role == normalized_role)
+            else:
+                query = query.filter(User.role == normalized_role)
         else:
             query = query.filter(User.role != "super_admin")
 
@@ -378,7 +427,7 @@ class AdminService:
 
         normalized_role = _normalize_managed_role(payload.role)
         actor_role = (admin_user.role or "").strip().lower()
-        if enforce_manager_roles and actor_role == "manager" and normalized_role not in ("reviewer", "field"):
+        if actor_role == "manager" and normalized_role not in ("reviewer", "field"):
             raise ForbiddenError(
                 message="Managers can only add Reviewer or Field Inspector accounts."
             )
@@ -413,7 +462,19 @@ class AdminService:
             )
 
         actor_company_id = cls._resolve_user_company_id(db, admin_user)
-        resolved_company_id = actor_company_id if actor_company_id is not None else payload.company_id
+        if actor_company_id is None and not _is_super_admin_user(admin_user):
+            actor_company_id = _resolve_actor_company_id(db, admin_user)
+        if _is_super_admin_user(admin_user):
+            resolved_company_id = payload.company_id
+        elif actor_company_id is not None:
+            if payload.company_id is not None and payload.company_id != actor_company_id:
+                raise ForbiddenError(
+                    message="Cannot create a user in another company."
+                )
+            resolved_company_id = actor_company_id
+        else:
+            # Fail closed: payload company honored only by super_admin.
+            resolved_company_id = None
         resolved_company_name: Optional[str] = None
         if resolved_company_id is not None:
             comp_obj = db.query(Company).filter(Company.id == resolved_company_id).first()
@@ -453,6 +514,7 @@ class AdminService:
             site_ids=payload.site_ids,
             site_id_provided=payload.site_id is not None,
             site_ids_provided=payload.site_ids is not None,
+            actor_user=admin_user,
         )
 
         db.commit()
@@ -504,16 +566,50 @@ class AdminService:
         if not user:
             raise NotFoundError(message=f"User '{user_id}' not found.")
 
+        actor_is_super = _is_super_admin_user(admin_user)
         actor_company_id = cls._resolve_user_company_id(db, admin_user)
-        if actor_company_id is not None and (user.role or "").lower() != "super_admin":
-            target_company_id = cls._resolve_user_company_id(db, user)
-            if target_company_id is not None and target_company_id != actor_company_id:
+        if actor_company_id is None and not actor_is_super:
+            actor_company_id = _resolve_actor_company_id(db, admin_user)
+
+        # Super-admin targets are protected (mirror delete_user guard).
+        if (user.role or "").strip().lower() == "super_admin" and not actor_is_super:
+            raise ForbiddenError(message="Super Admin accounts cannot be modified from this portal.")
+
+        if not actor_is_super:
+            target_company_id = _resolve_any_company_id(db, user)
+            # Fail closed: unresolved target company -> deny.
+            if target_company_id is None:
+                raise ForbiddenError(message="Cannot modify a user whose company cannot be resolved.")
+            if actor_company_id is None or target_company_id != actor_company_id:
                 raise ForbiddenError(message="Cannot modify a user belonging to another company.")
+        else:
+            target_company_id = _resolve_any_company_id(db, user)
+
         if (admin_user.role or "").strip().lower() == "manager":
-            if (user.role or "").lower() not in ("reviewer", "field"):
+            _target_role_norm = _ROLE_ALIASES.get(
+                (user.role or "").strip().lower(), (user.role or "").strip().lower()
+            )
+            if _target_role_norm not in ("reviewer", "field"):
                 raise ForbiddenError(message="Managers can only update Reviewer or Field Inspector accounts.")
             if (user.supervision or "").strip().lower() != (admin_user.name or "").strip().lower():
-                raise ForbiddenError(message="Managers can only update users they added.")
+                # Also accept full-name formatting used elsewhere.
+                _mgr_full = _format_user_full_name(admin_user).strip().lower()
+                if (user.supervision or "").strip().lower() != _mgr_full:
+                    raise ForbiddenError(message="Managers can only update users they added.")
+            if payload.role is not None:
+                _new_role_norm = _normalize_managed_role(payload.role)
+                if _new_role_norm not in ("reviewer", "field"):
+                    raise ForbiddenError(
+                        message="Managers cannot assign Admin or Manager roles."
+                    )
+            if "company_id" in payload.model_fields_set and payload.company_id != target_company_id:
+                raise ForbiddenError(message="Managers cannot change a user's company.")
+
+        if not actor_is_super and "company_id" in payload.model_fields_set:
+            # Only super_admin may change company; admin/manager may only set
+            # the caller's own company (a no-op change).
+            if payload.company_id != actor_company_id:
+                raise ForbiddenError(message="Only a super admin may change a user's company.")
 
         fields_set = payload.model_fields_set
         changes: Dict[str, Any] = {}
@@ -629,6 +725,7 @@ class AdminService:
                 site_ids=payload.site_ids,
                 site_id_provided="site_id" in fields_set,
                 site_ids_provided="site_ids" in fields_set,
+                actor_user=admin_user,
             )
             new_ids_uuid = _ordered_site_ids(db, user)
             new_primary_id = _derive_primary_site_id(user, new_ids_uuid)
@@ -770,9 +867,20 @@ class AdminService:
                 .all()
             ]
             total_sites = len(site_ids)
-        else:
+        elif current_user is None or _is_super_admin_user(current_user):
             site_ids = None
             total_sites = db.query(Site).filter(Site.active.is_(True)).count()
+        else:
+            # Fail closed: unresolved company (non-super) -> accessible sites only.
+            try:
+                from app.api.deps import get_accessible_site_ids
+
+                accessible = get_accessible_site_ids(db, current_user)
+            except Exception:
+                accessible = []
+            # get_accessible_site_ids returns None only for super_admin; guard anyway.
+            site_ids = list(accessible) if accessible is not None else []
+            total_sites = len(site_ids)
 
         if site_ids is not None:
             if site_ids:
@@ -855,13 +963,47 @@ class AdminService:
         start_dt = cls._parse_date_filter(from_date, is_end=False)
         end_dt = cls._parse_date_filter(to_date, is_end=True)
         company_id = cls._resolve_user_company_id(db, current_user)
+        # Fail closed: unresolved-company non-super caller -> accessible sites only.
+        restrict_site_ids: Optional[List[uuid.UUID]] = None
+        if (
+            current_user is not None
+            and not _is_super_admin_user(current_user)
+            and company_id is None
+        ):
+            try:
+                from app.api.deps import get_accessible_site_ids
+
+                _acc = get_accessible_site_ids(db, current_user)
+            except Exception:
+                _acc = []
+            restrict_site_ids = list(_acc) if _acc is not None else []
+
+        from app.api.deps import (
+            get_accessible_site_ids,
+            get_manager_team_user_ids,
+            get_other_company_manager_ids,
+        )
 
         # 1. Filtered inspections from DB
         insp_q = db.query(Inspection, Site.name.label("site_name")).join(
             Site, Site.id == Inspection.site_id
-        )
+        ).filter(Inspection.is_active.is_(True))
         if company_id is not None:
             insp_q = insp_q.filter(Site.company_id == company_id)
+        if restrict_site_ids is not None:
+            insp_q = insp_q.filter(Inspection.site_id.in_(restrict_site_ids))
+        manager_site_ids: Optional[List[uuid.UUID]] = None
+        if current_user is not None and (current_user.role or "").strip().lower() == "manager":
+            manager_site_ids = get_accessible_site_ids(db, current_user) or []
+            team_ids = get_manager_team_user_ids(db, current_user)
+            other_mgr_ids = get_other_company_manager_ids(db, current_user)
+            insp_q = insp_q.filter(
+                or_(
+                    Inspection.user_id.in_(team_ids) if team_ids else False,
+                    Inspection.site_id.in_(manager_site_ids) if manager_site_ids else False,
+                ),
+                Inspection.user_id.notin_(other_mgr_ids) if other_mgr_ids else True,
+            )
         if site_id:
             insp_q = insp_q.filter(Inspection.site_id == site_id)
         if start_dt:
@@ -876,16 +1018,23 @@ class AdminService:
 
         # Ensure filtered site(s) also have names resolved even if zero inspections
         if site_id and site_id not in site_names:
-            s_q = db.query(Site).filter(Site.id == site_id)
-            if company_id is not None:
-                s_q = s_q.filter(Site.company_id == company_id)
-            s_obj = s_q.first()
-            if s_obj:
-                site_names[s_obj.id] = s_obj.name
+            if manager_site_ids is None or site_id in manager_site_ids:
+                s_q = db.query(Site).filter(Site.id == site_id)
+                if company_id is not None:
+                    s_q = s_q.filter(Site.company_id == company_id)
+                if restrict_site_ids is not None:
+                    s_q = s_q.filter(Site.id.in_(restrict_site_ids))
+                s_obj = s_q.first()
+                if s_obj:
+                    site_names[s_obj.id] = s_obj.name
         elif not site_id:
             s_q = db.query(Site).filter(Site.active.is_(True))
             if company_id is not None:
                 s_q = s_q.filter(Site.company_id == company_id)
+            if restrict_site_ids is not None:
+                s_q = s_q.filter(Site.id.in_(restrict_site_ids))
+            if manager_site_ids is not None:
+                s_q = s_q.filter(Site.id.in_(manager_site_ids) if manager_site_ids else False)
             for s_obj in s_q.all():
                 site_names.setdefault(s_obj.id, s_obj.name)
 
@@ -1030,7 +1179,7 @@ class AdminService:
 
         # 6. Sites ranked by risk (failed inspections, failed findings, pending review, overdue)
         candidate_site_ids = set(insp.site_id for insp in inspections_list)
-        if site_id:
+        if site_id and site_id in site_names:
             candidate_site_ids.add(site_id)
         for sid_str in pending_by_site.keys():
             try:

@@ -9,7 +9,7 @@ from app.config.settings import get_settings
 from app.core.security import hash_password
 from app.db.session import SessionLocal
 from app.models.inspections_media import Inspection, Media
-from app.models.users_sites import Site, User
+from app.models.users_sites import Company, Site, User
 from app.services.storage_service import storage_service
 
 settings = get_settings()
@@ -30,11 +30,18 @@ def media_test_setup():
     session: Session = SessionLocal()
     default_pw = hash_password("SiteSense@2026")
 
+    # Privileged users with no resolvable company fail closed (deps semantics),
+    # so bind the manager and sites to one shared company.
+    company = Company(name=f"Media Co {uuid.uuid4().hex[:6]}", code=f"MC{uuid.uuid4().hex[:6].upper()}")
+    session.add(company)
+    session.flush()
+
     # 1. Users
     manager = User(
         name="Media Manager",
         email=f"media_mgr_{uuid.uuid4().hex[:6]}@sitesense.io",
         role="manager",
+        company_id=company.id,
         password_hash=default_pw,
     )
     field_user = User(
@@ -57,6 +64,7 @@ def media_test_setup():
         name="Media Test Site",
         type="warehouse",
         location="Depot 12, West Zone",
+        company_id=company.id,
         active=True,
     )
     session.add(site)
@@ -80,6 +88,7 @@ def media_test_setup():
         name="Restricted Site B",
         type="construction",
         location="Restricted Tower C",
+        company_id=company.id,
         active=True,
     )
     session.add(restricted_site)
@@ -266,7 +275,8 @@ def test_rbac_and_site_boundary_enforcement(client: TestClient, media_test_setup
     assert res.json()["error"]["code"] == "FORBIDDEN"
 
 
-def test_delete_media_removes_db_and_disk_file(client: TestClient, media_test_setup):
+def test_delete_media_soft_deletes_and_preserves_file(client: TestClient, media_test_setup):
+    """Merged delete is a soft delete: row + stored file are preserved."""
     token = get_token(client, media_test_setup["manager_email"])
     img_bytes = create_test_image_bytes(250, 250, "JPEG")
 
@@ -298,5 +308,19 @@ def test_delete_media_removes_db_and_disk_file(client: TestClient, media_test_se
     )
     assert get_res.status_code == 404
 
-    # 5. Verify deleted from disk
-    assert storage_service.file_exists(rel_path) is False
+    # 5. Merged behavior: soft-delete preserves the DB row and stored file
+    assert storage_service.file_exists(rel_path) is True
+    from app.models.inspections_media import Media as _Media
+
+    verify = SessionLocal()
+    try:
+        row = (
+            verify.query(_Media)
+            .execution_options(include_inactive=True)
+            .filter(_Media.id == uuid.UUID(media_id))
+            .first()
+        )
+        assert row is not None
+        assert row.is_active is False
+    finally:
+        verify.close()

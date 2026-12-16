@@ -148,6 +148,27 @@ describe('PlatformCompanies', () => {
     expect(screen.getByText('Total Sites').parentElement).toHaveTextContent('28')
   })
 
+  it('renders the companies list as stacked cards on mobile only (table preserved on desktop)', () => {
+    const { container } = renderCompanies()
+
+    const table = container.querySelector('table')!
+    expect(table.className).toContain('min-w-[1120px]')
+    expect(table.className).toContain('max-lg:block')
+    expect(table.className).toContain('max-lg:min-w-0')
+    expect(table.querySelector('thead')!.className).toContain('max-lg:hidden')
+    expect(table.querySelector('tbody')!.className).toContain('max-lg:space-y-3')
+
+    const row = table.querySelector('tbody tr')!
+    expect(row.className).toContain('max-lg:rounded-xl')
+    expect(row.className).toContain('max-lg:border')
+    const labels = Array.from(row.querySelectorAll('td[data-label]')).map(td => td.getAttribute('data-label'))
+    expect(labels).toEqual(['Serial No', 'Company', 'Code', 'Assigned Admin', 'Contact Email', 'Country', 'State', 'City', 'Pincode', 'Sites'])
+    row.querySelectorAll('td[data-label]').forEach(td => {
+      expect(td.className).toContain('max-lg:block')
+      expect(td.className).toContain('max-lg:before:content-[attr(data-label)]')
+    })
+  })
+
   it.each([
     ['company name', 'Northstar Logistics'],
     ['company code', 'cedarline'],

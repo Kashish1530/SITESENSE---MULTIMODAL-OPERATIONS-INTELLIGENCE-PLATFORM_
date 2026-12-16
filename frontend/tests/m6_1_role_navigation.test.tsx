@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import App from '../src/App'
 import Sidebar from '../src/components/layout/Sidebar'
 import { getRoleConfig } from '../src/data/roles'
@@ -24,6 +24,7 @@ function signInAs(user: DemoUser) {
 beforeEach(() => {
   sessionStorage.clear()
   localStorage.clear()
+  window.location.hash = ''
 })
 
 afterEach(() => {
@@ -120,10 +121,33 @@ describe('M6.1 Login and Role-Aware Navigation across all four roles', () => {
     sessionStorage.clear()
     render(<App />)
     signInAs(adminUser)
-    expect(screen.getByRole('heading', { name: 'Overview' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Admin Dashboard' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Sites & Zones' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Team' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Settings' })).toBeInTheDocument()
+  })
+
+  it('has no duplicate entries in supervisor navigation', () => {
+    const supervisorNav = getRoleConfig('supervisor').navigation
+    expect(new Set(supervisorNav).size).toBe(supervisorNav.length)
+  })
+
+  it('guards URL hash routing: a role cannot deep-link to a page it cannot access', () => {
+    render(<App />)
+    signInAs(fieldUser)
+    expect(screen.getByRole('heading', { name: 'Field Supervisor Dashboard' })).toBeInTheDocument()
+
+    // Field user deep-links to admin-only Settings via the URL hash.
+    act(() => {
+      window.location.hash = '#/Settings'
+      window.dispatchEvent(new HashChangeEvent('hashchange'))
+    })
+
+    // Guard redirects to the field user's default page and rewrites the hash.
+    expect(screen.getByRole('heading', { name: 'Field Supervisor Dashboard' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Settings' })).not.toBeInTheDocument()
+    expect(window.location.hash).toBe('#/My%20Dashboard')
+    window.location.hash = ''
   })
 
   it('renders Reviewer role badge and nav list in Sidebar without Settings or Team', () => {

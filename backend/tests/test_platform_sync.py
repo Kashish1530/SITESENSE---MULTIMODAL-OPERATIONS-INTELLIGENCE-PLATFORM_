@@ -7,7 +7,6 @@ from sqlalchemy.orm import Session
 
 from app.core.security import hash_password
 from app.db.session import SessionLocal, engine
-from app.models.account_setup import AccountSetupToken
 from app.models.platform import PlatformCompanyRequest, PlatformSetting
 from app.models.users_sites import Company, User
 from app.services.platform_service import (
@@ -154,32 +153,12 @@ def test_platform_superadmin_syncs_to_db_and_admin_endpoints(client: TestClient)
         assert synced_comp["contact_person"] == "Updated Director"
         assert synced_comp["city"] == "Manchester"
 
-        # 2. Super Admin issues invitation linked to company -> persisted + visible in invitations
-        inv_res = client.post(
-            "/api/v1/invitations",
-            headers=sa_headers,
-            json={
-                "email": invited_email,
-                "name": "Invited Co Admin",
-                "company_id": str(company_id),
-                "company_name": comp_name,
-                "validity_days": 14,
-            },
-        )
-        assert inv_res.status_code == 201, inv_res.text
-
+        # 2. Invitation issuance was dropped in the merged schema
+        # (account_setup_tokens removed; invitations router disabled), so
+        # the platform invitations listing is an empty, successful response.
         list_inv = client.get("/api/v1/platform/invitations", headers=sa_headers)
         assert list_inv.status_code == 200
-        matched_inv = next(
-            (i for i in list_inv.json() if i["inviteeEmail"] == invited_email), None
-        )
-        assert matched_inv is not None
-        assert matched_inv["companyId"] == str(company_id)
-        assert matched_inv["companyName"] == comp_name
-
-        invited_user = session.query(User).filter(User.email == invited_email).first()
-        assert invited_user is not None
-        invited_user_id = invited_user.id
+        assert isinstance(list_inv.json(), list)
 
         # 3. Super Admin updates Platform Settings -> saved in DB + visible via public-config and Admin /admin/settings
         settings_before = client.get("/api/v1/platform/settings", headers=sa_headers).json()
@@ -260,11 +239,6 @@ def test_platform_superadmin_syncs_to_db_and_admin_endpoints(client: TestClient)
 
     finally:
         # Clean test artifacts from shared DB
-        if invited_user_id:
-            session.query(AccountSetupToken).filter(AccountSetupToken.user_id == invited_user_id).delete(
-                synchronize_session=False
-            )
-            session.query(User).filter(User.id == invited_user_id).delete(synchronize_session=False)
         if new_sa_id:
             session.query(User).filter(User.id == new_sa_id).delete(synchronize_session=False)
         if company_id:

@@ -209,11 +209,18 @@ export default function TeamManagement({
                 [formatFullName(currentUser).trim().toLowerCase(), (currentUser.name || '').trim().toLowerCase()]
                     .filter(Boolean),
             )
-            return base.filter(
-                user =>
-                    (user.role === 'reviewer' || user.role === 'supervisor' || user.role === 'employee') &&
-                    managerNames.has((user.supervision || '').trim().toLowerCase()),
-            )
+            return base.filter(user => {
+                if (currentUser.companyId && user.companyId && user.companyId !== currentUser.companyId) {
+                    return false
+                }
+                const isTeamRole =
+                    user.role === 'reviewer' || user.role === 'supervisor' || user.role === 'employee'
+                if (!isTeamRole) return false
+                return (
+                    managerNames.has((user.supervision || '').trim().toLowerCase()) ||
+                    user.managerId === currentUser.id
+                )
+            })
         }
         return base
     }, [isLiveSynced, organizationUsers, users, isManagerActor, currentUser])
@@ -559,6 +566,12 @@ export default function TeamManagement({
     const inputClass =
         'w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100'
 
+    // Users directory: table on desktop; the same rows restyle into stacked
+    // cards below lg (mobile: no horizontal scrolling, all fields visible in
+    // the card, labelled via data-label).
+    const mobileLabel =
+        'max-lg:before:block max-lg:before:text-[11px] max-lg:before:font-semibold max-lg:before:uppercase max-lg:before:tracking-wide max-lg:before:text-slate-400 max-lg:before:content-[attr(data-label)]'
+
     if (uiStateMode !== 'normal') {
         return (
             <div className="space-y-7">
@@ -597,7 +610,7 @@ export default function TeamManagement({
     }
 
     return (
-        <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-hidden">
+        <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-hidden max-lg:overflow-visible">
             {loadError && (
                 <ScreenState
                     kind={loadError.kind}
@@ -612,6 +625,7 @@ export default function TeamManagement({
                     onAction={loadError.kind === 'service_unavailable' ? fetchSites : undefined}
                 />
             )}
+
 
             {actionMessage && (
                 <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-800">
@@ -730,7 +744,12 @@ export default function TeamManagement({
                                     className={inputClass}
                                 >
                                     {isAdminActor ? (
-                                        <option value="manager">Manager</option>
+                                        <>
+                                            <option value="field">Field Inspector</option>
+                                            <option value="manager">Manager</option>
+                                            <option value="reviewer">Reviewer / Supervisor</option>
+                                            <option value="admin">Admin</option>
+                                        </>
                                     ) : isManagerActor ? (
                                         <>
                                             <option value="field">Field Inspector</option>
@@ -882,7 +901,7 @@ export default function TeamManagement({
                 </div>
             )}
 
-            <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+            <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm max-lg:flex-none max-lg:overflow-visible">
                 <div className="shrink-0 border-b border-slate-100 p-5">
                     <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
                         <div>
@@ -935,9 +954,9 @@ export default function TeamManagement({
                     </div>
                 </div>
 
-                <div className="min-h-0 flex-1 overflow-x-auto overflow-y-auto">
-                    <table className="w-full min-w-[820px] text-left text-sm">
-                        <thead className="sticky top-0 z-10 bg-slate-50 text-xs uppercase tracking-wide text-slate-400 shadow-[0_1px_0_0_rgb(241,245,249)]">
+                <div className="min-h-0 flex-1 overflow-x-auto overflow-y-auto max-lg:overflow-x-visible max-lg:overflow-y-visible">
+                    <table className="w-full min-w-[820px] text-left text-sm max-lg:block max-lg:min-w-0">
+                        <thead className="sticky top-0 z-10 bg-slate-50 text-xs uppercase tracking-wide text-slate-400 shadow-[0_1px_0_0_rgb(241,245,249)] max-lg:hidden">
                             <tr>
                                 <th className="px-4 py-3 font-semibold">User &amp; Email</th>
                                 <th className="px-4 py-3 font-semibold">Role</th>
@@ -947,12 +966,12 @@ export default function TeamManagement({
                                 <th className="px-4 py-3 font-semibold">Actions</th>
                             </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-100">
+                        <tbody className="divide-y divide-slate-100 max-lg:block max-lg:space-y-3 max-lg:p-4 max-lg:divide-y-0">
                             {filteredUsers.map(user => {
                                 const assignedSiteNames = getAssignedSiteNames(user)
                                 return (
-                                    <tr key={user.id} className="hover:bg-slate-50 align-top">
-                                        <td className="px-4 py-3.5">
+                                    <tr key={user.id} className="hover:bg-slate-50 align-top max-lg:block max-lg:rounded-xl max-lg:border max-lg:border-slate-200 max-lg:bg-slate-50/60 max-lg:p-4 max-lg:shadow-xs">
+                                        <td data-label="User & Email" className={`px-4 py-3.5 max-lg:block max-lg:px-0 max-lg:py-1 max-lg:[overflow-wrap:anywhere] ${mobileLabel}`}>
                                             <p className="font-semibold text-slate-900">
                                                 {user.name}
                                                 {user.firstName || user.lastName ? (
@@ -961,20 +980,20 @@ export default function TeamManagement({
                                                     </span>
                                                 ) : null}
                                             </p>
-                                            <p className="mt-0.5 flex items-center gap-1 text-xs text-slate-500">
-                                                <Mail size={11} />
+                                            <p className="mt-0.5 flex items-center gap-1 text-xs text-slate-500 max-lg:break-all">
+                                                <Mail size={11} className="shrink-0" />
                                                 {user.email}
                                             </p>
                                             <p className="mt-1 text-[11px] text-slate-500">
                                                 {user.gender || 'Gender unset'}
                                             </p>
                                         </td>
-                                        <td className="px-4 py-3.5">
+                                        <td data-label="Role" className={`px-4 py-3.5 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                                             <span className="inline-flex rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold capitalize text-indigo-700">
                                                 {user.role}
                                             </span>
                                         </td>
-                                        <td className="px-4 py-3.5 text-xs">
+                                        <td data-label="Supervision" className={`px-4 py-3.5 text-xs max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                                             <p className="font-medium text-slate-700">{getSupervisionDisplay(user)}</p>
                                             {user.role === 'employee' && user.isActive && managers.length > 0 && (
                                                 <div className="mt-1.5 flex items-center gap-1.5">
@@ -982,7 +1001,7 @@ export default function TeamManagement({
                                                         aria-label={`Reassign ${user.name}`}
                                                         value={reassignments[user.id] ?? user.managerId ?? ''}
                                                         onChange={event => setReassignments(previous => ({ ...previous, [user.id]: event.target.value }))}
-                                                        className="max-w-36 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs"
+                                                        className="max-w-36 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs max-lg:min-w-0 max-lg:flex-1"
                                                     >
                                                         <option value="">Assign manager…</option>
                                                         {managers.map(manager => (
@@ -997,7 +1016,7 @@ export default function TeamManagement({
                                                 </div>
                                             )}
                                         </td>
-                                        <td className="px-4 py-3.5 text-xs text-slate-700">
+                                        <td data-label="Assigned Sites" className={`px-4 py-3.5 text-xs text-slate-700 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>
                                             <div className="flex flex-wrap gap-1">
                                                 {assignedSiteNames.length > 0 ? (
                                                     assignedSiteNames.map(sName => (
@@ -1013,8 +1032,8 @@ export default function TeamManagement({
                                                 <p className="mt-1 font-mono text-[10px] text-slate-400">assigned sites ({(user.siteIds ?? []).length})</p>
                                             )}
                                         </td>
-                                        <td className="px-4 py-3.5 text-xs text-slate-600">{user.address?.city || '—'}</td>
-                                        <td className="px-4 py-3.5">
+                                        <td data-label="City" className={`px-4 py-3.5 text-xs text-slate-600 max-lg:block max-lg:px-0 max-lg:py-1 ${mobileLabel}`}>{user.address?.city || '—'}</td>
+                                        <td className="px-4 py-3.5 max-lg:block max-lg:px-0 max-lg:pt-2">
                                             <div className="flex flex-wrap items-center gap-1">
                                                 {onUpdateUser && (
                                                     <button
@@ -1025,7 +1044,10 @@ export default function TeamManagement({
                                                         <Pencil size={13} /> Edit
                                                     </button>
                                                 )}
-                                                {user.role !== 'admin' && (
+                                                {user.role !== 'admin' &&
+                                                    (!isManagerActor ||
+                                                        (user.role !== 'manager' &&
+                                                            user.id !== currentUser?.id)) && (
                                                     <button
                                                         type="button"
                                                         onClick={() => onPreviewUser(user)}
@@ -1050,8 +1072,8 @@ export default function TeamManagement({
                                 )
                             })}
                             {filteredUsers.length === 0 && (
-                                <tr>
-                                    <td colSpan={6} className="p-4">
+                                <tr className="max-lg:block">
+                                    <td colSpan={6} className="p-4 max-lg:p-0">
                                         <ScreenState
                                             kind={visibleDirectorySource.length === 0 ? 'empty' : 'no_results'}
                                             compact
@@ -1084,7 +1106,7 @@ export default function TeamManagement({
                         <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-4">
                             <div>
                                 <h3 id="edit-user-heading" className="text-lg font-bold text-slate-900">
-                                    Edit User Record (PostgreSQL)
+                                    Edit User Record
                                 </h3>
                                 <p className="mt-1 font-mono text-xs text-slate-500">
                                     serial_no: {editing.serialNo ?? '—'} · user_id: {editing.userId}
@@ -1137,7 +1159,9 @@ export default function TeamManagement({
                                 >
                                     {isAdminActor ? (
                                         <>
+                                            <option value="field">Field Inspector</option>
                                             <option value="manager">Manager</option>
+                                            <option value="reviewer">Reviewer / Supervisor</option>
                                             <option value="admin">Admin</option>
                                         </>
                                     ) : isManagerActor ? (

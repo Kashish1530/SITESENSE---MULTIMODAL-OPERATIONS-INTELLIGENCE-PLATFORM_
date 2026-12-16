@@ -443,12 +443,13 @@ class ChatSummaryService:
         user_summary: str,
         baseline_facts: Dict[str, Any],
         baseline_unresolved: List[str],
+        use_llm: bool = True,
     ) -> Tuple[Dict[str, Any], List[str]]:
-        """Optionally enrich user_facts and unresolved_topics strictly from session conversations via Groq JSON."""
+        """Optionally enrich user_facts and unresolved_topics strictly from session conversations via LLM JSON."""
         settings = get_settings()
         api_key = settings.GROQ_API_KEY
         chosen_model = settings.AGENT_MODEL or settings.GROQ_MODEL
-        if not api_key or os.getenv("PYTEST_CURRENT_TEST") or is_groq_rate_limited():
+        if not use_llm or os.getenv("PYTEST_CURRENT_TEST"):
             return cls._normalize_user_facts(baseline_facts, baseline_facts), baseline_unresolved
 
         compact_sessions = [
@@ -468,11 +469,19 @@ class ChatSummaryService:
             "sessions": compact_sessions,
         }
         try:
-            from groq import Groq
+            from genai.llm_client import build_llm_targets, call_chat_completion
 
-            client = Groq(api_key=api_key, timeout=45, max_retries=0)
-            response = client.chat.completions.create(
-                model=chosen_model,
+            targets = build_llm_targets(
+                groq_api_key=api_key or "",
+                groq_models=[chosen_model, settings.GROQ_MODEL],
+                include_groq=bool(api_key) and not is_groq_rate_limited(),
+                timeout=45.0,
+            )
+            if not targets:
+                return cls._normalize_user_facts(baseline_facts, baseline_facts), baseline_unresolved
+
+            response, _target = call_chat_completion(
+                targets,
                 temperature=0.15,
                 max_tokens=1500,
                 messages=[
@@ -526,6 +535,8 @@ class ChatSummaryService:
         cls,
         batch_sessions: Sequence[Dict[str, Any]],
         user_summary: str,
+        *,
+        use_llm: bool = True,
     ) -> Dict[str, Any]:
         """Extract dedicated columns (hazard_classes, unresolved_topics, user_facts) purely from sessions."""
         combined_parts = [user_summary or ""]
@@ -608,6 +619,7 @@ class ChatSummaryService:
             user_summary=user_summary,
             baseline_facts=baseline_facts,
             baseline_unresolved=unresolved,
+            use_llm=use_llm,
         )
 
         return {
@@ -622,6 +634,7 @@ class ChatSummaryService:
         batch_sessions: Sequence[Dict[str, Any]],
         *,
         batch_index: int,
+        use_llm: bool = True,
     ) -> str:
         """Compile 5 session summaries into one plain-text long-term user_summary paragraph."""
         toon_block = encode_toon(
@@ -642,42 +655,48 @@ class ChatSummaryService:
         settings = get_settings()
         api_key = settings.GROQ_API_KEY
         chosen_model = settings.AGENT_MODEL or settings.GROQ_MODEL
-        if api_key and not os.getenv("PYTEST_CURRENT_TEST") and not is_groq_rate_limited():
+        if use_llm and not os.getenv("PYTEST_CURRENT_TEST"):
             try:
-                from groq import Groq
+                from genai.llm_client import build_llm_targets, call_chat_completion
 
-                client = Groq(api_key=api_key, timeout=45, max_retries=0)
-                response = client.chat.completions.create(
-                    model=chosen_model,
-                    temperature=0.25,
-                    max_tokens=1500,
-                    messages=[
-                        {
-                            "role": "system",
-                            "content": (
-                                "You are building a user's long-term conversational memory for SiteSense "
-                                "from 5 consecutive chat sessions encoded in TOON format. Write ONE cohesive "
-                                "warm plain-text paragraph of 3 to 5 natural sentences. STRICTLY DO NOT use "
-                                "Markdown tables, pipes, bold text, headings, bullet points, or numbered labels. "
-                                "Start immediately with the exact words 'In previous Session the user has discussed about ' "
-                                "and weave together recurring sites, frequent safety/compliance interests, key visual "
-                                "findings, unresolved follow-ups, and preferred conversational tone so future replies "
-                                "feel continuous, warm, and naturally personalized. Do not invent facts."
-                            ),
-                        },
-                        {
-                            "role": "user",
-                            "content": f"Create a single plain-text long-term user_summary paragraph from this 5-session batch:\n\n{toon_block}",
-                        },
-                    ],
+                targets = build_llm_targets(
+                    groq_api_key=api_key or "",
+                    groq_models=[chosen_model, settings.GROQ_MODEL],
+                    include_groq=bool(api_key) and not is_groq_rate_limited(),
+                    timeout=45.0,
                 )
-                text_out = (response.choices[0].message.content or "").strip()
-                if text_out:
-                    return ensure_long_term_summary_prefix(text_out)
+                if targets:
+                    response, _target = call_chat_completion(
+                        targets,
+                        temperature=0.25,
+                        max_tokens=1500,
+                        messages=[
+                            {
+                                "role": "system",
+                                "content": (
+                                    "You are building a user's long-term conversational memory for SiteSense "
+                                    "from 5 consecutive chat sessions encoded in TOON format. Write ONE cohesive "
+                                    "warm plain-text paragraph of 3 to 5 natural sentences. STRICTLY DO NOT use "
+                                    "Markdown tables, pipes, bold text, headings, bullet points, or numbered labels. "
+                                    "Start immediately with the exact words 'In previous Session the user has discussed about ' "
+                                    "and weave together recurring sites, frequent safety/compliance interests, key visual "
+                                    "findings, unresolved follow-ups, and preferred conversational tone so future replies "
+                                    "feel continuous, warm, and naturally personalized. Do not invent facts."
+                                ),
+                            },
+                            {
+                                "role": "user",
+                                "content": f"Create a single plain-text long-term user_summary paragraph from this 5-session batch:\n\n{toon_block}",
+                            },
+                        ],
+                    )
+                    text_out = (response.choices[0].message.content or "").strip()
+                    if text_out:
+                        return ensure_long_term_summary_prefix(text_out)
             except Exception as exc:
                 if is_rate_limit_error(exc):
                     mark_groq_rate_limited(exc)
-                logger.warning("Groq batch synthesis unavailable; falling back to structured TOON user summary")
+                logger.warning("LLM batch synthesis unavailable; falling back to structured TOON user summary")
 
         session_clauses: List[str] = []
         for item in batch_sessions:
@@ -705,6 +724,8 @@ class ChatSummaryService:
         cls,
         db_or_conn: Union[Session, Connection],
         user_id: Optional[uuid.UUID],
+        *,
+        use_llm: bool = True,
     ) -> int:
         """Ensure 1 chat_analysis row exists for every complete batch of 5 user sessions."""
         if user_id is None:
@@ -804,7 +825,7 @@ class ChatSummaryService:
                 session_summary = (cs.summary or "").strip()
                 if not session_summary and msgs:
                     turns = cls.build_turn_dicts_with_detections(sess, msgs)
-                    toon_res = summarize_session_with_toon(turns, session_title=cs.title)
+                    toon_res = summarize_session_with_toon(turns, session_title=cs.title, use_llm=use_llm)
                     session_summary = str(toon_res.get("summary") or "").strip()
                     if session_summary:
                         cs.summary = session_summary
@@ -842,7 +863,7 @@ class ChatSummaryService:
                 else "Continue standard operational monitoring."
             )
             user_summary = cls._synthesize_user_batch_summary(
-                chunk_payload, batch_index=batch_idx
+                chunk_payload, batch_index=batch_idx, use_llm=use_llm
             )
 
             if batch_media_ids:
@@ -892,6 +913,7 @@ class ChatSummaryService:
             extracted = cls._extract_structured_batch_context(
                 chunk_payload,
                 user_summary,
+                use_llm=use_llm,
             )
 
             sess.add(

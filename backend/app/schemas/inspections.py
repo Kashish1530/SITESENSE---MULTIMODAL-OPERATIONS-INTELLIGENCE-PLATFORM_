@@ -19,6 +19,10 @@ class DetectionItem(BaseModel):
     message_id: Optional[uuid.UUID] = None
     user_id: Optional[uuid.UUID] = None
     summary: Optional[str] = None
+    review_status: Optional[str] = None
+    reviewer_name: Optional[str] = None
+    reviewer_notes: Optional[str] = None
+    reviewed_at: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -68,6 +72,31 @@ class FindingItem(BaseModel):
 class InspectionCreate(BaseModel):
     site_id: uuid.UUID = Field(..., description="Target site ID")
     summary: Optional[str] = Field(default=None, description="Optional field note or summary")
+    assigned_to_user_id: Optional[uuid.UUID] = Field(
+        default=None, description="Assigned field inspector user UUID"
+    )
+    due_date: Optional[datetime] = Field(
+        default=None, description="Optional task due date in ISO-8601 format"
+    )
+
+
+class InspectionUpdate(BaseModel):
+    site_id: Optional[uuid.UUID] = Field(default=None, description="Target site ID")
+    summary: Optional[str] = Field(default=None, description="Updated inspection title/summary")
+    assigned_to_user_id: Optional[uuid.UUID] = Field(
+        default=None, description="Assigned field inspector user UUID"
+    )
+    due_date: Optional[datetime] = Field(
+        default=None, description="Updated task due date in ISO-8601 format"
+    )
+    status: Optional[str] = Field(
+        default=None, description="Updated status: pending | in_progress | under_review | completed"
+    )
+    comments: Optional[str] = Field(default=None, description="Optional manager notes")
+
+
+class InspectionSubmitRequest(BaseModel):
+    notes: Optional[str] = Field(default=None, description="Optional completion notes from the field inspector")
 
 
 class InspectionListItem(BaseModel):
@@ -77,6 +106,9 @@ class InspectionListItem(BaseModel):
     site_id: uuid.UUID
     site_name: Optional[str] = None
     user_id: Optional[uuid.UUID] = None
+    assigned_to_user_id: Optional[uuid.UUID] = None
+    assigned_by_user_id: Optional[uuid.UUID] = None
+    due_date: Optional[datetime] = None
     status: str
     job_id: Optional[str] = None
     pass_rate: Optional[float] = None

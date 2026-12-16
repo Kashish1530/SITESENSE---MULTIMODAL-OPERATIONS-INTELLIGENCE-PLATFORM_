@@ -26,11 +26,15 @@ class TicketResponse(BaseModel):
     description: Optional[str] = None
     priority: Optional[str] = "medium"
     status: str
+    ticket_type: Optional[str] = "remediation"
+    routed_to_review_queue: Optional[bool] = False
     proposed_by_agent: Optional[bool] = False
     created_by: Optional[uuid.UUID] = None
     approved_by: Optional[uuid.UUID] = None
     approver_name: Optional[str] = None
     approved_at: Optional[datetime] = None
+    dispatched_to: Optional[str] = None
+    dispatched_to_role: Optional[str] = None
     resolution_notes: Optional[str] = None
     created_at: Optional[datetime] = None
 

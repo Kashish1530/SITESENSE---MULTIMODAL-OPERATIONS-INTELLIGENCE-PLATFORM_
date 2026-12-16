@@ -90,7 +90,9 @@ def update_site(
     db: Session = Depends(get_db),
 ) -> SiteResponse:
     """Update site attributes."""
-    return SiteService.update_site(db, site_id, payload, actor_user_id=current_user.id)
+    return SiteService.update_site(
+        db, site_id, payload, actor_user_id=current_user.id, actor_user=current_user
+    )
 
 
 @router.delete(

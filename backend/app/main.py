@@ -116,6 +116,94 @@ def _ensure_classification_table() -> None:
         logger.warning(f"Classification table check skipped: {exc}")
 
 
+def _ensure_report_detection_columns() -> None:
+    """Idempotently ensure per-detection report columns exist on `reports` (Feature 4.12)."""
+    try:
+        from sqlalchemy import inspect, text
+
+        inspector = inspect(engine)
+        if not inspector.has_table("reports"):
+            return
+        cols = {c["name"] for c in inspector.get_columns("reports")}
+        is_pg = engine.dialect.name == "postgresql"
+        with engine.begin() as conn:
+            if "detection_id" not in cols:
+                conn.execute(text(
+                    "ALTER TABLE reports ADD COLUMN IF NOT EXISTS detection_id UUID REFERENCES detections(detection_id) ON DELETE CASCADE"
+                    if is_pg
+                    else "ALTER TABLE reports ADD COLUMN detection_id CHAR(36)"
+                ))
+                if is_pg:
+                    conn.execute(text(
+                        "CREATE INDEX IF NOT EXISTS ix_reports_detection_id ON reports (detection_id)"
+                    ))
+            if "policy_reference" not in cols:
+                conn.execute(text(
+                    "ALTER TABLE reports ADD COLUMN IF NOT EXISTS policy_reference TEXT"
+                    if is_pg
+                    else "ALTER TABLE reports ADD COLUMN policy_reference TEXT"
+                ))
+            if "evidence" not in cols:
+                conn.execute(text(
+                    "ALTER TABLE reports ADD COLUMN IF NOT EXISTS evidence JSONB"
+                    if is_pg
+                    else "ALTER TABLE reports ADD COLUMN evidence JSON"
+                ))
+            if "agent_run_trace" not in cols:
+                conn.execute(text(
+                    "ALTER TABLE reports ADD COLUMN IF NOT EXISTS agent_run_trace JSONB"
+                    if is_pg
+                    else "ALTER TABLE reports ADD COLUMN agent_run_trace JSON"
+                ))
+    except Exception as exc:
+        logger.warning(f"Reports detection columns check skipped: {exc}")
+
+
+def _ensure_policy_admin_name_column() -> None:
+    """Idempotently ensure `policies.admin_name` exists and replace legacy `uploaded_by`."""
+    try:
+        from sqlalchemy import inspect, text
+
+        inspector = inspect(engine)
+        if not inspector.has_table("policies"):
+            return
+        cols = {c["name"] for c in inspector.get_columns("policies")}
+        is_pg = engine.dialect.name == "postgresql"
+        with engine.begin() as conn:
+            if "site_id" not in cols:
+                conn.execute(text(
+                    "ALTER TABLE policies ADD COLUMN IF NOT EXISTS site_id UUID REFERENCES sites(site_id) ON DELETE SET NULL"
+                    if is_pg
+                    else "ALTER TABLE policies ADD COLUMN site_id CHAR(36)"
+                ))
+                logger.info("Added `policies.site_id` column.")
+            if "admin_name" not in cols:
+                conn.execute(text(
+                    "ALTER TABLE policies ADD COLUMN IF NOT EXISTS admin_name VARCHAR(255)"
+                    if is_pg
+                    else "ALTER TABLE policies ADD COLUMN admin_name VARCHAR(255)"
+                ))
+                if is_pg:
+                    conn.execute(text(
+                        "CREATE INDEX IF NOT EXISTS ix_policies_admin_name ON policies (admin_name)"
+                    ))
+                logger.info("Added `policies.admin_name` column.")
+            if "uploaded_by" in cols:
+                if is_pg:
+                    conn.execute(text("""
+                        UPDATE policies p
+                        SET admin_name = NULLIF(TRIM(CONCAT(COALESCE(u.first_name, ''), ' ', COALESCE(u.last_name, ''))), '')
+                        FROM users u
+                        WHERE p.uploaded_by = u.user_id AND p.admin_name IS NULL
+                    """))
+                    conn.execute(text("ALTER TABLE policies DROP COLUMN IF EXISTS uploaded_by"))
+                else:
+                    conn.execute(text("ALTER TABLE policies DROP COLUMN uploaded_by"))
+                logger.info("Migrated `policies.uploaded_by` -> `policies.admin_name`.")
+    except Exception as exc:
+        logger.warning(f"Policy admin_name schema check skipped: {exc}")
+
+
 def _ensure_platform_sync_schema() -> None:
     """Idempotently ensure Super Admin platform tables, columns, and initial records exist."""
     try:
@@ -128,6 +216,80 @@ def _ensure_platform_sync_schema() -> None:
         PlatformService.ensure_schema_and_seed(engine)
     except Exception as exc:
         logger.warning(f"Platform sync schema check skipped: {exc}")
+
+
+def _ensure_inspections_assignment_schema() -> None:
+    """Ensure inspections table has task assignment columns on existing databases."""
+    try:
+        inspector = sa_inspect(engine)
+        if not inspector.has_table("inspections"):
+            return
+        cols = {c["name"] for c in inspector.get_columns("inspections")}
+        is_pg = "postgres" in engine.dialect.name.lower()
+        with engine.begin() as conn:
+            if "assigned_to_user_id" not in cols:
+                conn.execute(text(
+                    "ALTER TABLE inspections ADD COLUMN IF NOT EXISTS assigned_to_user_id UUID REFERENCES users(user_id) ON DELETE SET NULL"
+                    if is_pg
+                    else "ALTER TABLE inspections ADD COLUMN assigned_to_user_id CHAR(36)"
+                ))
+            if "assigned_by_user_id" not in cols:
+                conn.execute(text(
+                    "ALTER TABLE inspections ADD COLUMN IF NOT EXISTS assigned_by_user_id UUID REFERENCES users(user_id) ON DELETE SET NULL"
+                    if is_pg
+                    else "ALTER TABLE inspections ADD COLUMN assigned_by_user_id CHAR(36)"
+                ))
+            if "due_date" not in cols:
+                conn.execute(text(
+                    "ALTER TABLE inspections ADD COLUMN IF NOT EXISTS due_date TIMESTAMPTZ"
+                    if is_pg
+                    else "ALTER TABLE inspections ADD COLUMN due_date TIMESTAMP"
+                ))
+    except Exception as exc:
+        logger.warning(f"Inspection assignment schema check skipped: {exc}")
+
+
+def _ensure_cv_mirror_trigger() -> None:
+    """Ensure legacy Postgres trigger sync_cv_mirror_cols() does not reference dropped detections.id or detections.bbox."""
+    try:
+        if "postgres" not in engine.dialect.name.lower():
+            return
+        with engine.begin() as conn:
+            exists = conn.execute(
+                text("SELECT 1 FROM pg_proc WHERE proname = 'sync_cv_mirror_cols'")
+            ).first()
+            if not exists:
+                return
+            conn.execute(
+                text(
+                    """
+                    CREATE OR REPLACE FUNCTION public.sync_cv_mirror_cols()
+                     RETURNS trigger
+                     LANGUAGE plpgsql
+                    AS $function$
+                    BEGIN
+                        IF TG_TABLE_NAME = 'detections' THEN
+                            NEW.detection_id := COALESCE(NEW.detection_id, gen_random_uuid());
+                            NEW.frame_no := COALESCE(NEW.frame_no, 0);
+                            NEW.track_id := COALESCE(NEW.track_id, 0);
+                            NEW.timestamp_seconds := COALESCE(
+                                NEW.timestamp_seconds,
+                                ROUND((COALESCE(NEW.frame_no, 0)::numeric / 30.0), 2)::double precision
+                            );
+                        ELSIF TG_TABLE_NAME = 'tracking_results' THEN
+                            NEW.tracking_results_id := COALESCE(NEW.tracking_results_id, NEW.id);
+                        ELSIF TG_TABLE_NAME = 'zone_configs' THEN
+                            NEW.zone_configs_id := COALESCE(NEW.zone_configs_id, NEW.id);
+                            NEW.geometry := COALESCE(NEW.geometry, NEW.coordinates::jsonb);
+                        END IF;
+                        RETURN NEW;
+                    END;
+                    $function$;
+                    """
+                )
+            )
+    except Exception as exc:
+        logger.warning(f"CV mirror trigger check skipped: {exc}")
 
 
 @asynccontextmanager
@@ -143,9 +305,22 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.info(
             f"Database connected successfully: {db_status['dialect']} (latency: {db_status['latency_ms']}ms)"
         )
-        _ensure_media_columns()
-        _ensure_classification_table()
-        _ensure_platform_sync_schema()
+        # Idempotent legacy-schema checks/seeds can take tens of seconds against a
+        # cold remote Postgres (Neon). Run them in the background so the API starts
+        # accepting traffic immediately; each helper logs and swallows its own errors.
+        def _startup_schema_ensures() -> None:
+            _ensure_media_columns()
+            _ensure_classification_table()
+            _ensure_policy_admin_name_column()
+            _ensure_report_detection_columns()
+            _ensure_platform_sync_schema()
+            _ensure_inspections_assignment_schema()
+            _ensure_cv_mirror_trigger()
+            logger.info("Startup schema checks completed.")
+
+        threading.Thread(
+            target=_startup_schema_ensures, daemon=True, name="startup-schema-ensures"
+        ).start()
     else:
         logger.error(f"Database connection failed on startup: {db_status.get('error')}")
 
@@ -287,15 +462,18 @@ The backend serves as the **central integration and orchestration layer** connec
         ],
     )
 
+    _is_local_dev = settings.ENVIRONMENT.strip().lower() in {"development", "dev", "local"}
+    _using_default_local_redis = (
+        "REDIS_URL" not in settings.model_fields_set
+        or not settings.REDIS_URL
+        or settings.REDIS_URL.startswith(("redis://localhost", "redis://127.0.0.1"))
+    )
     app.state.login_rate_limiter = LoginRateLimiter(
         settings.REDIS_URL,
         max_ip_attempts=settings.LOGIN_RATE_LIMIT_IP_MAX_ATTEMPTS,
         max_account_attempts=settings.LOGIN_RATE_LIMIT_ACCOUNT_MAX_ATTEMPTS,
         window_seconds=settings.LOGIN_RATE_LIMIT_WINDOW_SECONDS,
-        allow_dev_fallback=(
-            settings.ENVIRONMENT.strip().lower() in {"development", "dev", "local"}
-            and "REDIS_URL" not in settings.model_fields_set
-        ),
+        allow_dev_fallback=_is_local_dev and _using_default_local_redis,
     )
 
     # Configure CORS

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Bell, CheckCircle2, Cpu, Globe, Lock, RefreshCw, Shield, Sliders } from 'lucide-react'
+import { Bell, CheckCircle2, Cpu, CreditCard, Globe, Lock, RefreshCw, Shield, Sliders } from 'lucide-react'
 import AdminModelManagement from './AdminModelManagement'
+import AdminSubscription from './AdminSubscription'
 import AdminSystemConfig from './AdminSystemConfig'
 import {
   getAdminSettingsSyncApi,
@@ -8,6 +9,8 @@ import {
   saveOrganizationSettingsApi,
   type BackendPlatformGovernanceSummary,
 } from '../../api/client'
+import { useUiState } from '../../contexts/UiStateContext'
+import ScreenState from '../common/ScreenState'
 
 type AdminSettingsState = {
   organizationName: string
@@ -27,7 +30,7 @@ const DEFAULT_SETTINGS: AdminSettingsState = {
 
 const STORAGE_KEY = 'sitesense_org_admin_settings'
 
-type SettingsTab = 'general' | 'models' | 'system'
+type SettingsTab = 'general' | 'subscription' | 'models' | 'system'
 
 type AdminSettingsProps = {
   onNavigate?: (page: string) => void
@@ -35,6 +38,7 @@ type AdminSettingsProps = {
 
 const SETTINGS_TABS: { id: SettingsTab; label: string; icon: typeof Shield }[] = [
   { id: 'general', label: 'General Settings', icon: Shield },
+  { id: 'subscription', label: 'Subscription', icon: CreditCard },
   { id: 'models', label: 'Model Management', icon: Cpu },
   { id: 'system', label: 'System Configuration', icon: Sliders },
 ]
@@ -126,6 +130,47 @@ export default function AdminSettings({ onNavigate }: AdminSettingsProps) {
     setSavedMessage('Organization settings saved successfully.')
   }
 
+  const { mode: uiStateMode, resetMode } = useUiState()
+
+  if (uiStateMode !== 'normal') {
+    return (
+      <div className="space-y-6 pb-8">
+        <ScreenState
+          kind={uiStateMode}
+          title={
+            uiStateMode === 'loading'
+              ? 'Loading settings...'
+              : uiStateMode === 'empty'
+                ? 'No settings configured yet'
+                : uiStateMode === 'no_results'
+                  ? 'No settings match your search'
+                  : uiStateMode === 'service_unavailable'
+                    ? 'Settings service unavailable'
+                    : 'Settings permission denied'
+          }
+          description={
+            uiStateMode === 'loading'
+              ? 'Synchronizing organization and platform settings.'
+              : uiStateMode === 'empty'
+                ? 'Organization settings will appear here once configured.'
+                : uiStateMode === 'no_results'
+                  ? 'No settings sections matched the active search.'
+                  : uiStateMode === 'service_unavailable'
+                    ? 'Unable to reach the settings service. Please retry.'
+                    : 'Only administrators can access system settings.'
+          }
+          actionLabel={
+            uiStateMode === 'service_unavailable' ? 'Retry' : 'Return to live view'
+          }
+          onAction={() => {
+            resetMode()
+            if (uiStateMode === 'service_unavailable') void syncFromBackend()
+          }}
+        />
+      </div>
+    )
+  }
+
   return (
     <div className="space-y-6 pb-8">
       <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3" role="tablist" aria-label="Settings sections">
@@ -152,7 +197,9 @@ export default function AdminSettings({ onNavigate }: AdminSettingsProps) {
         })}
       </div>
 
-      {activeTab === 'models' ? (
+      {activeTab === 'subscription' ? (
+        <AdminSubscription />
+      ) : activeTab === 'models' ? (
         <AdminModelManagement onNavigate={onNavigate} />
       ) : activeTab === 'system' ? (
         <AdminSystemConfig onNavigate={onNavigate} />

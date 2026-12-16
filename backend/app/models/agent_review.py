@@ -94,7 +94,8 @@ class ChatSession(Base):
 
 
 class ChatMessage(Base):
-    """Conversational turns aligned strictly with Neon chat_messages schema."""
+    """Conversational turns aligned with the actual chat_messages schema
+    (chat_message_id PK, started_at timestamp; see DB information_schema)."""
 
     __tablename__ = "chat_messages"
 

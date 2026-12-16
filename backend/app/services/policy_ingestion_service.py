@@ -4,6 +4,7 @@ from pathlib import Path
 from datetime import date
 from uuid import uuid4
 import re
+import uuid
 
 from sqlalchemy.orm import Session
 
@@ -173,8 +174,8 @@ class PolicyIngestionService:
             except Exception:
                 pass
 
-            uploader_name = (
-                (getattr(current_user, "name", None) or "").strip()
+            admin_name = (
+                (getattr(current_user, "full_name", None) or getattr(current_user, "name", None) or "").strip()
                 or f"{getattr(current_user, 'first_name', '') or ''} {getattr(current_user, 'last_name', '') or ''}".strip()
                 or getattr(current_user, "email", None)
             ) if current_user is not None else None
@@ -188,8 +189,8 @@ class PolicyIngestionService:
                 effective_date=effective_date,
                 file_path=relative_path,
                 description=description,
+                admin_name=admin_name,
                 status="active",
-                admin_name=uploader_name,
             )
 
             db.add(policy)

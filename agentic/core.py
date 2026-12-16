@@ -32,6 +32,7 @@ from agentic.tools import registry
 from agentic.tools.search_policies import has_indexed_knowledge_pdfs
 from agentic.router import route_query
 from agentic.tools.query_database import get_db_url
+from genai.llm_client import LLMTarget, build_llm_targets, is_recoverable_llm_error
 from agentic.guardrails import (
     check_input_guardrail,
     enforce_least_privilege_tool,
@@ -82,7 +83,7 @@ def resolve_token_cost_breakdown(
     completion_tokens: Optional[int] = None,
     total_tokens: Optional[int] = None,
     cost_usd: Optional[float] = None,
-    cost_per_1k_tokens: float = 0.003,
+    cost_per_1k_tokens: Optional[float] = None,
     provider_usage_seen: bool = False,
 ) -> Dict[str, Any]:
     """Compute non-null prompt/completion/total token counts, cost_usd, and provenance labels."""
@@ -127,18 +128,24 @@ def resolve_token_cost_breakdown(
 
     if cost_usd is not None:
         final_cost = round(float(cost_usd), 6)
-    elif tt > 0:
-        final_cost = round((tt / 1000.0) * float(cost_per_1k_tokens or 0.003), 6)
-    else:
+        cost_source = "estimated"
+    elif tt > 0 and cost_per_1k_tokens is not None:
+        final_cost = round((tt / 1000.0) * float(cost_per_1k_tokens), 6)
+        cost_source = "estimated"
+    elif tt == 0:
         final_cost = 0.0
-
-    cost_source = "estimated" if (tt > 0 or final_cost > 0) else "zero"
+        cost_source = "zero"
+    else:
+        # No provider cost and no explicitly configured rate: report cost as
+        # unavailable instead of inventing an estimate from a default rate.
+        final_cost = None
+        cost_source = "unavailable"
     return {
         "prompt_tokens": int(pt),
         "completion_tokens": int(ct),
         "total_tokens": int(tt),
         "token_source": token_source,
-        "cost_usd": float(final_cost),
+        "cost_usd": float(final_cost) if final_cost is not None else None,
         "cost_source": cost_source,
     }
 
@@ -342,10 +349,12 @@ class SiteSenseAgent:
             s.AGENT_TIMEOUT_SECONDS if timeout_seconds is None else float(timeout_seconds)
         )
         self.max_cost_usd = s.AGENT_MAX_COST_USD if max_cost_usd is None else float(max_cost_usd)
-        self.cost_per_1k_tokens = (
+        configured_rate = (
             s.AGENT_COST_PER_1K_TOKENS if cost_per_1k_tokens is None else float(cost_per_1k_tokens)
         )
+        self.cost_per_1k_tokens = float(configured_rate) if configured_rate is not None else None
         self.api_key = s.GROQ_API_KEY or os.getenv("GROQ_API_KEY")
+        self._had_api_key_at_init = bool(self.api_key)
         self.temperature = s.QA_TEMPERATURE
         self.llm_client = llm_client
 
@@ -687,28 +696,32 @@ class SiteSenseAgent:
                     cache_span.set_attribute("hit", bool(hit))
                     cache_span.set_attribute("match_type", match_type)
                 if hit and cached_data:
-                    cached_route = cached_data.get("route", "cached")
-                    if cached_route == "policy" and not pdfs_available:
+                    cached_stop = cached_data.get("stop_reason")
+                    cached_answer = cached_data.get("answer", "")
+                    if (cached_stop and cached_stop != "completed") or "agent stopped due to" in str(cached_answer).lower():
                         cached_data = None
-                    elif cached_route != "database" or role_clean in allowed_db_roles:
-                        cached_answer = cached_data.get("answer", "")
-                        _emit({"type": "route", "route": cached_route})
-                        _emit_text_tokens(cached_answer)
-                        return {
-                            "answer": cached_answer,
-                            "route": cached_route,
-                            "tools_called": cached_data.get("tools_called", []),
-                            "tokens": 0,
-                            "prompt_tokens": 0,
-                            "completion_tokens": 0,
-                            "token_source": "cache",
-                            "cost": 0.0,
-                            "cost_source": "cache",
-                            "latency": 0.002,
-                            "audit_run_id": cached_data.get("audit_run_id"),
-                            "cache_hit": True,
-                            "cache_match_type": match_type
-                        }
+                    else:
+                        cached_route = cached_data.get("route", "cached")
+                        if cached_route == "policy" and not pdfs_available:
+                            cached_data = None
+                        elif cached_route != "database" or role_clean in allowed_db_roles:
+                            _emit({"type": "route", "route": cached_route})
+                            _emit_text_tokens(cached_answer)
+                            return {
+                                "answer": cached_answer,
+                                "route": cached_route,
+                                "tools_called": cached_data.get("tools_called", []),
+                                "tokens": 0,
+                                "prompt_tokens": 0,
+                                "completion_tokens": 0,
+                                "token_source": "cache",
+                                "cost": 0.0,
+                                "cost_source": "cache",
+                                "latency": 0.002,
+                                "audit_run_id": cached_data.get("audit_run_id"),
+                                "cache_hit": True,
+                                "cache_match_type": match_type
+                            }
 
         # Route query (passing prior session turns so short follow-ups resolve topic/route)
         _emit({"type": "status", "stage": "routing", "label": "Classifying query route..."})
@@ -922,8 +935,19 @@ class SiteSenseAgent:
             except Exception as vqa_err:
                 print(f"[MultimodalVQA Warning] Falling back to ReAct loop: {vqa_err}")
 
-        # Offline fallback when GROQ_API_KEY is not configured and no custom llm_client supplied
-        if not self.api_key and self.llm_client is None:
+        # Resolve multi-provider free LLM targets (Groq -> Gemini -> local Ollama -> OpenAI)
+        llm_targets: List[LLMTarget] = []
+        explicit_offline = self.api_key is None and getattr(self, "_had_api_key_at_init", False)
+        if self.llm_client is None and not explicit_offline:
+            llm_targets = build_llm_targets(
+                groq_api_key=self.api_key or "",
+                groq_models=[self.model_name, "openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"],
+                include_groq=bool(self.api_key),
+                timeout=run_timeout,
+            )
+
+        # Offline fallback when no LLM provider is available and no custom llm_client supplied
+        if self.llm_client is None and not llm_targets:
             tools_called = []
             tool_res = None
             tool_fn = registry.get_tool("search_policies")
@@ -1017,7 +1041,19 @@ class SiteSenseAgent:
             }
 
         # Prepare context and least-privilege tool schemas
-        client = self.llm_client or Groq(api_key=self.api_key, timeout=run_timeout, max_retries=0)
+        if self.llm_client is not None:
+            custom_models = list(
+                dict.fromkeys([self.model_name, "openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"])
+            )
+            llm_targets = [
+                LLMTarget(
+                    provider="custom",
+                    model=m,
+                    span_name=f"model.groq.{m}",
+                    client=self.llm_client,
+                )
+                for m in custom_models
+            ]
         schemas = [
             s
             for s in registry.get_all_schemas()
@@ -1056,9 +1092,57 @@ class SiteSenseAgent:
         final_answer = ""
 
         # Main reasoning loop
-        active_model = self.model_name
-        available_models = ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"]
+        active_target = llm_targets[0]
         SYNTHESIS_SYSTEM_PROMPT = prompt_manager.get_prompt("agent_synthesis")
+
+        def _ordered_targets() -> List[LLMTarget]:
+            return [active_target] + [t for t in llm_targets if t != active_target]
+
+        def _serialize_tool_call(c: Any) -> Dict[str, Any]:
+            tc: Dict[str, Any] = {
+                "id": c.id,
+                "type": "function",
+                "function": {
+                    "name": c.function.name,
+                    "arguments": c.function.arguments,
+                },
+            }
+            extra = getattr(c, "extra_content", None)
+            if extra is None and hasattr(c, "model_extra") and isinstance(c.model_extra, dict):
+                extra = c.model_extra.get("extra_content")
+            if extra is not None:
+                tc["extra_content"] = extra
+            return tc
+
+        def _messages_for_provider(raw_msgs: List[Dict[str, Any]], provider: str) -> List[Dict[str, Any]]:
+            cleaned: List[Dict[str, Any]] = []
+            for m in raw_msgs:
+                if isinstance(m, dict) and m.get("tool_calls"):
+                    m_copy = dict(m)
+                    new_tcs: List[Dict[str, Any]] = []
+                    for tc in m["tool_calls"]:
+                        tc_copy = dict(tc)
+                        if provider == "gemini":
+                            extra = tc_copy.get("extra_content")
+                            has_sig = (
+                                isinstance(extra, dict)
+                                and isinstance(extra.get("google"), dict)
+                                and bool(extra["google"].get("thought_signature"))
+                            )
+                            if not has_sig:
+                                merged_extra = dict(extra) if isinstance(extra, dict) else {}
+                                merged_google = dict(merged_extra.get("google") or {}) if isinstance(merged_extra.get("google"), dict) else {}
+                                merged_google["thought_signature"] = "skip_thought_signature_validator"
+                                merged_extra["google"] = merged_google
+                                tc_copy["extra_content"] = merged_extra
+                        else:
+                            tc_copy.pop("extra_content", None)
+                        new_tcs.append(tc_copy)
+                    m_copy["tool_calls"] = new_tcs
+                    cleaned.append(m_copy)
+                else:
+                    cleaned.append(m)
+            return cleaned
 
         def _synthesize_from_observations(instruction: str) -> str:
             """Synthesizes a clean final answer from collected tool_trace without triggering tool-call prompts."""
@@ -1088,17 +1172,16 @@ class SiteSenseAgent:
                     ),
                 },
             ]
-            synth_order = [active_model] + [m for m in available_models if m != active_model]
-            for m in synth_order:
+            for t in _ordered_targets():
                 try:
                     if event_callback is not None and self.llm_client is None:
                         with trace_span(
                             "model",
-                            f"model.groq.{m}",
-                            {"model": m, "phase": "synthesize_stream"},
+                            t.span_name,
+                            {"model": t.model, "provider": t.provider, "phase": "synthesize_stream"},
                         ):
-                            stream_resp = client.chat.completions.create(
-                                model=m,
+                            stream_resp = t.client.chat.completions.create(
+                                model=t.model,
                                 messages=synth_messages,
                                 temperature=self.temperature,
                                 stream=True,
@@ -1148,11 +1231,11 @@ class SiteSenseAgent:
                     else:
                         with trace_span(
                             "model",
-                            f"model.groq.{m}",
-                            {"model": m, "phase": "synthesize"},
+                            t.span_name,
+                            {"model": t.model, "provider": t.provider, "phase": "synthesize"},
                         ) as model_span:
-                            synth_resp = client.chat.completions.create(
-                                model=m,
+                            synth_resp = t.client.chat.completions.create(
+                                model=t.model,
                                 messages=synth_messages,
                                 temperature=self.temperature,
                             )
@@ -1169,11 +1252,13 @@ class SiteSenseAgent:
                         if raw:
                             return raw
                 except Exception as synth_err:
-                    print(f"  [Groq Synthesis Warning] Model {m} failed ({type(synth_err).__name__}), trying next...", flush=True)
+                    print(f"  [LLM Synthesis Warning] {t.provider}/{t.model} failed ({type(synth_err).__name__}), trying next...", flush=True)
                     continue
             return ""
 
         def _current_cost() -> float:
+            if self.cost_per_1k_tokens is None:
+                return 0.0
             return round((total_tokens / 1000.0) * self.cost_per_1k_tokens, 6)
 
         while True:
@@ -1190,66 +1275,49 @@ class SiteSenseAgent:
             iteration += 1
 
             response = None
-            models_to_try = [active_model]
-            for fb in available_models:
-                if fb not in models_to_try:
-                    models_to_try.append(fb)
-
             last_err = None
-            for m in models_to_try:
+            for t in _ordered_targets():
                 try:
                     if (time.time() - start_time) >= run_timeout:
                         stop_reason = "timeout"
                         break
                     call_kwargs: Dict[str, Any] = {
-                        "model": m,
-                        "messages": messages,
+                        "model": t.model,
+                        "messages": _messages_for_provider(messages, t.provider),
                         "tools": schemas,
                         "tool_choice": "auto",
                         "temperature": self.temperature,
                     }
                     if self.llm_client is None:
-                        call_kwargs["timeout"] = max(1.0, run_timeout - (time.time() - start_time))
+                        rem = max(1.0, run_timeout - (time.time() - start_time))
+                        call_kwargs["timeout"] = min(rem, 18.0) if t.provider == "ollama" else rem
                     with trace_span(
                         "model",
-                        f"model.groq.{m}",
-                        {"model": m, "phase": "reason", "iteration": iteration},
+                        t.span_name,
+                        {"model": t.model, "provider": t.provider, "phase": "reason", "iteration": iteration},
                     ) as model_span:
-                        response = client.chat.completions.create(**call_kwargs)
+                        response = t.client.chat.completions.create(**call_kwargs)
                         if model_span is not None and hasattr(response, "usage") and response.usage:
                             model_span.set_attribute("tokens", response.usage.total_tokens)
-                    active_model = m
+                    active_target = t
                     break
                 except Exception as call_err:
                     last_err = call_err
-                    err_lower = str(call_err).lower()
-                    if any(
-                        tok in err_lower
-                        for tok in (
-                            "429",
-                            "rate_limit",
-                            "tool_use_failed",
-                            "tool call validation failed",
-                            "failed_generation",
-                            "model_not_found",
-                            "does not exist",
-                            "decommissioned",
-                        )
-                    ):
+                    if is_recoverable_llm_error(call_err):
                         log_flow_step(
                             "ISSUE",
-                            f"LLM fallback triggered on model={m}: {type(call_err).__name__}: {call_err}",
+                            f"LLM fallback triggered on {t.provider}/{t.model}: {type(call_err).__name__}: {call_err}",
                             level="warning",
                         )
                         continue
                     log_flow_step(
                         "ISSUE",
-                        f"LLM API failure on model={m}: {type(call_err).__name__}: {call_err}",
+                        f"LLM API failure on {t.provider}/{t.model}: {type(call_err).__name__}: {call_err}",
                         level="error",
                     )
                     raise call_err
 
-            if stop_reason == "timeout":
+            if stop_reason == "timeout" and response is None and not (pdfs_available and route in ("policy", "hybrid")):
                 break
 
             if response is None:
@@ -1274,6 +1342,7 @@ class SiteSenseAgent:
                             "step": iteration,
                             "tool": "search_policies",
                             "arguments": {"query": question},
+                            "status": "success" if pol_res.get("success", True) else "error",
                             "result": pol_res.get("result") or pol_res.get("error"),
                         })
                     except Exception as pol_err:
@@ -1295,25 +1364,28 @@ class SiteSenseAgent:
                         "content": "Answer the user's question directly and concisely based on your SiteSense capabilities and policy knowledge. Do NOT output any <tool_call> or <function= tags.",
                     })
 
-                for m in models_to_try:
-                    try:
-                        rec_resp = client.chat.completions.create(
-                            model=m,
-                            messages=recovery_messages,
-                            temperature=0.1,
-                        )
-                        if hasattr(rec_resp, "usage") and rec_resp.usage:
-                            _record_usage(rec_resp.usage)
-                        raw_rec = (rec_resp.choices[0].message.content or "").strip()
-                        raw_rec = re.sub(r'<tool_call>[\s\S]*?</tool_call>', '', raw_rec).strip()
-                        raw_rec = re.sub(r'<function=[\s\S]*?</function>', '', raw_rec).strip()
-                        if raw_rec:
-                            final_answer = raw_rec
-                            break
-                    except Exception:
-                        continue
+                if (time.time() - start_time) < (run_timeout - 2.0):
+                    for t in _ordered_targets():
+                        try:
+                            rec_resp = t.client.chat.completions.create(
+                                model=t.model,
+                                messages=_messages_for_provider(recovery_messages, t.provider),
+                                temperature=0.1,
+                            )
+                            if hasattr(rec_resp, "usage") and rec_resp.usage:
+                                _record_usage(rec_resp.usage)
+                            raw_rec = (rec_resp.choices[0].message.content or "").strip()
+                            raw_rec = re.sub(r'<tool_call>[\s\S]*?</tool_call>', '', raw_rec).strip()
+                            raw_rec = re.sub(r'<function=[\s\S]*?</function>', '', raw_rec).strip()
+                            if raw_rec:
+                                final_answer = raw_rec
+                                stop_reason = "completed"
+                                break
+                        except Exception:
+                            continue
 
                 if final_answer:
+                    stop_reason = "completed"
                     break
 
                 # Deterministic fallback directly from search_policies results or explicit refusal
@@ -1339,6 +1411,7 @@ class SiteSenseAgent:
                             break
 
                 if final_answer:
+                    stop_reason = "completed"
                     break
                 if last_err:
                     raise last_err
@@ -1376,17 +1449,7 @@ class SiteSenseAgent:
                 messages.append({
                     "role": "assistant",
                     "content": msg.content or "",
-                    "tool_calls": [
-                        {
-                            "id": c.id,
-                            "type": "function",
-                            "function": {
-                                "name": c.function.name,
-                                "arguments": c.function.arguments,
-                            },
-                        }
-                        for c in valid_calls
-                    ],
+                    "tool_calls": [_serialize_tool_call(c) for c in valid_calls],
                 })
 
                 for call in valid_calls:
@@ -1515,6 +1578,7 @@ class SiteSenseAgent:
                 if stop_reason in ("timeout", "cost_ceiling"):
                     break
                 if final_answer:
+                    stop_reason = "completed"
                     break
             else:
                 # Agent concluded reasoning
@@ -1671,12 +1735,14 @@ class SiteSenseAgent:
             "memory_type": memory_type,
         }
 
-        # Cache result in GenAI Semantic Cache (avoid caching contextual follow-ups, empty-KB, unscoped, or visual-attachment turns)
+        # Cache result in GenAI Semantic Cache (never cache failed, incomplete, or timeout runs)
         if (
             effective_use_cache
             and cache_manager
             and cache_scope
             and final_answer
+            and stop_reason == "completed"
+            and "agent stopped due to" not in final_answer.lower()
             and not has_image
             and image_path is None
             and image_bytes is None
@@ -1706,3 +1772,37 @@ class SiteSenseAgent:
                 pass
 
         return result_payload
+
+    def run_detection_report_workflow(
+        self,
+        detection_id: Any,
+        *,
+        user_id: Optional[str] = None,
+        user_role: Optional[str] = "admin",
+        site_ids: Optional[Iterable[Any]] = None,
+        company_id: Optional[str] = None,
+        tool_context: Optional[ToolContext] = None,
+        export_pdf: bool = True,
+        min_confidence: float = 0.0,
+        only_violations: bool = False,
+        force: bool = True,
+        log_run: bool = True,
+        db: Any = None,
+    ) -> Dict[str, Any]:
+        """Run the Feature 4.12 per-detection agent report workflow for one detection."""
+        from agentic.detection_report_workflow import run_detection_report_for_detection
+
+        return run_detection_report_for_detection(
+            detection_id,
+            user_id=user_id,
+            user_role=user_role,
+            site_ids=site_ids,
+            company_id=company_id,
+            tool_context=tool_context,
+            export_pdf=export_pdf,
+            min_confidence=min_confidence,
+            only_violations=only_violations,
+            force=force,
+            log_run=log_run,
+            db=db,
+        )

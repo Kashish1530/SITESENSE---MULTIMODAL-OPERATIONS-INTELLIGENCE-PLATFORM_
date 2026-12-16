@@ -38,28 +38,39 @@ def test_two_sites_store_and_isolate_all_site_owned_records(monkeypatch):
     try:
         suffix = uuid.uuid4().hex[:6]
         pw = hash_password("SiteSense@2026")
+        company = Company(
+            name=f"MultiSite Co {suffix}", code=f"MS{suffix.upper()}", is_active=True
+        )
+        session.add(company)
+        session.flush()
         admin = User(
             name="MultiSite Admin",
             email=f"ms_admin_{suffix}@sitesense.io",
             role="admin",
             password_hash=pw,
+            company_id=company.id,
+            company_name=company.name,
         )
         sup_a = User(
             name="Supervisor A",
             email=f"ms_supa_{suffix}@sitesense.io",
             role="field",
             password_hash=pw,
+            company_id=company.id,
+            company_name=company.name,
         )
         site_a = Site(
             name=f"Site Alpha {suffix}",
             type="warehouse",
             location="North Bay",
+            company_id=company.id,
             active=True,
         )
         site_b = Site(
             name=f"Site Beta {suffix}",
             type="construction",
             location="South Yard",
+            company_id=company.id,
             active=True,
         )
         session.add_all([admin, sup_a, site_a, site_b])
@@ -255,7 +266,8 @@ def test_in_place_migration_adds_and_backfills_site_ids_without_loss(tmp_path):
         conn.execute(text("CREATE TABLE users (user_id CHAR(36) PRIMARY KEY, email VARCHAR(255))"))
         conn.execute(text("CREATE TABLE inspections (inspection_id CHAR(36) PRIMARY KEY, site_id CHAR(36) NOT NULL)"))
         conn.execute(text("CREATE TABLE media (media_id CHAR(36) PRIMARY KEY, inspection_id CHAR(36) NOT NULL)"))
-        conn.execute(text("CREATE TABLE detections (id CHAR(36) PRIMARY KEY, media_id CHAR(36) NOT NULL)"))
+        # Merged Detection PK column is detection_id (not id).
+        conn.execute(text("CREATE TABLE detections (detection_id CHAR(36) PRIMARY KEY, media_id CHAR(36) NOT NULL)"))
         conn.execute(text("CREATE TABLE extractions (id CHAR(36) PRIMARY KEY, media_id CHAR(36) NOT NULL)"))
         conn.execute(text("CREATE TABLE findings (findings_id CHAR(36) PRIMARY KEY, inspection_id CHAR(36) NOT NULL)"))
         conn.execute(text("CREATE TABLE reports (reports_id CHAR(36) PRIMARY KEY, inspection_id CHAR(36) NOT NULL)"))
@@ -283,6 +295,7 @@ def test_in_place_migration_adds_and_backfills_site_ids_without_loss(tmp_path):
     res = MultiSiteMigrationService.ensure_multi_site_schema_and_backfill(eng)
     assert set(res["added_columns"]) == {
         "sites.company_id",
+        "users.is_active",
         "media.site_id",
         "detections.site_id",
         "findings.site_id",
@@ -296,8 +309,8 @@ def test_in_place_migration_adds_and_backfills_site_ids_without_loss(tmp_path):
     assert res["backfilled"]["reviews"] == 3
 
     with eng.connect() as conn:
-        assert conn.execute(text("SELECT site_id FROM detections WHERE id = :d"), {"d": det_1}).scalar() == site_1
-        assert conn.execute(text("SELECT site_id FROM detections WHERE id = :d"), {"d": det_2}).scalar() == site_2
+        assert conn.execute(text("SELECT site_id FROM detections WHERE detection_id = :d"), {"d": det_1}).scalar() == site_1
+        assert conn.execute(text("SELECT site_id FROM detections WHERE detection_id = :d"), {"d": det_2}).scalar() == site_2
         assert conn.execute(text("SELECT site_id FROM findings WHERE findings_id = :f"), {"f": find_1}).scalar() == site_1
         assert conn.execute(text("SELECT site_id FROM reports WHERE reports_id = :r"), {"r": rep_2}).scalar() == site_2
         assert conn.execute(text("SELECT site_id FROM reviews WHERE id = :r"), {"r": rev_1}).scalar() == site_1
@@ -449,12 +462,14 @@ def test_five_companies_three_sites_hierarchy_and_cross_site_reporting():
     """Verify 5 companies x 3 sites (15 sites), site-level isolation, and authorized cross-site analysis."""
     session: Session = SessionLocal()
     try:
-        admin = session.query(User).filter(User.role == "admin").first()
+        # Cross-company reporting requires a super_admin (a company admin is
+        # legitimately scoped to a single company under tenant isolation).
+        admin = session.query(User).filter(User.role == "super_admin").first()
         if not admin:
             admin = User(
                 name="Hierarchy Admin",
                 email=f"hier_admin_{uuid.uuid4().hex[:6]}@sitesense.io",
-                role="admin",
+                role="super_admin",
                 password_hash=hash_password("SiteSense@2026"),
             )
             session.add(admin)
@@ -466,7 +481,15 @@ def test_five_companies_three_sites_hierarchy_and_cross_site_reporting():
         assert seed_res["companies_total"] >= 5
         assert seed_res["sites_total"] >= 15
 
-        companies = session.query(Company).order_by(Company.code).all()
+        # Scope to the seeded topology: other tests share this DB and may
+        # legitimately have created their own companies.
+        seeded_codes = {"APEX", "SKYLINE", "VANGUARD", "METRO", "CFD"}
+        companies = (
+            session.query(Company)
+            .filter(Company.code.in_(seeded_codes))
+            .order_by(Company.code)
+            .all()
+        )
         assert len(companies) == 5
 
         all_seeded_sites = []

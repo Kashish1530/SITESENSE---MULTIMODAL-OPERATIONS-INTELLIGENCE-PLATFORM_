@@ -6,7 +6,7 @@ from app.core.security import create_access_token, hash_password
 from app.db.session import SessionLocal
 from app.models.inspections_media import Inspection, Job
 from app.models.knowledge_compliance import Finding, Rule
-from app.models.users_sites import Site, User
+from app.models.users_sites import Company, Site, User
 
 
 @pytest.fixture(scope="module")
@@ -16,16 +16,20 @@ def full_api_setup():
     default_pw = hash_password("SiteSense@2026")
 
     suffix = uuid.uuid4().hex[:6]
+    # Merged admin listing is company-scoped; bind all users/site to one company.
+    company = Company(name=f"Coverage Corp {suffix}", code=f"COV{suffix.upper()}")
+    session.add(company)
+    session.flush()
     # Users
-    admin = User(name="Admin Coverage", email=f"cov_admin_{suffix}@sitesense.io", role="admin", password_hash=default_pw)
-    manager = User(name="Manager Coverage", email=f"cov_mgr_{suffix}@sitesense.io", role="manager", password_hash=default_pw)
-    field_user = User(name="Field Coverage", email=f"cov_fld_{suffix}@sitesense.io", role="field", password_hash=default_pw)
-    reviewer = User(name="Reviewer Coverage", email=f"cov_rev_{suffix}@sitesense.io", role="reviewer", password_hash=default_pw)
+    admin = User(name="Admin Coverage", email=f"cov_admin_{suffix}@sitesense.io", role="admin", password_hash=default_pw, company_id=company.id)
+    manager = User(name="Manager Coverage", email=f"cov_mgr_{suffix}@sitesense.io", role="manager", password_hash=default_pw, company_id=company.id)
+    field_user = User(name="Field Coverage", email=f"cov_fld_{suffix}@sitesense.io", role="field", password_hash=default_pw, company_id=company.id)
+    reviewer = User(name="Reviewer Coverage", email=f"cov_rev_{suffix}@sitesense.io", role="reviewer", password_hash=default_pw, company_id=company.id)
     session.add_all([admin, manager, field_user, reviewer])
     session.flush()
 
     # Site
-    site = Site(name="Coverage Warehouse", type="warehouse", location="Depot 99")
+    site = Site(name="Coverage Warehouse", type="warehouse", location="Depot 99", company_id=company.id)
     session.add(site)
     session.flush()
 

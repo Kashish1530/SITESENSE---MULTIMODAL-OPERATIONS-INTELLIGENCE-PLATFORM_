@@ -15,12 +15,12 @@ from app.db.session import SessionLocal
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Extraction, Finding, Rule
 from app.models.system import Notification
-from app.models.users_sites import Site, User
+from app.models.users_sites import Company, Site, User
 from app.services.notification_service import NotificationService
 
 
 def test_completing_inspection_with_low_confidence_extraction_notifies_reviewer(client, monkeypatch):
-    """AC: Completing an inspection with a low-confidence extraction triggers email, webhook & DB notifications to a reviewer."""
+    """AC: Completing an inspection with a low-confidence extraction triggers webhook & DB notifications (no SMTP) to the site reviewer."""
     sent_emails = []
     sent_webhooks = []
 
@@ -65,7 +65,7 @@ def test_completing_inspection_with_low_confidence_extraction_notifies_reviewer(
         })
         return _FakeHTTPResp()
 
-    monkeypatch.setattr("app.services.notification_service.smtplib.SMTP", _FakeSMTP)
+    monkeypatch.setattr("smtplib.SMTP", _FakeSMTP)
     monkeypatch.setattr("app.services.notification_service.urllib.request.urlopen", _fake_urlopen)
 
     s = settings_mod.get_settings()
@@ -158,8 +158,9 @@ def test_completing_inspection_with_low_confidence_extraction_notifies_reviewer(
     assert read_res.status_code == 200
     assert read_res.json()["is_read"] is True
 
-    # 3. Verify Email & Webhook channels fired for BOTH inspection_complete and review_needed
-    assert any(e["to"] == reviewer_email and "Review Queue" in e["subject"] for e in sent_emails)
+    # 3. Verify Webhook & DB channels fired without sending SMTP email (SMTP is reserved for password flows)
+    assert sent_emails == []
+    assert reviewer_email
     webhook_events = [w["payload"]["event_type"] for w in sent_webhooks]
     assert "inspection_complete" in webhook_events
     assert "review_needed" in webhook_events
@@ -201,12 +202,19 @@ def test_agent_proposed_ticket_triggers_approval_required_notification(client, m
 
     db = SessionLocal()
     try:
-        site = Site(name="Ticket Notify Site", type="warehouse", location="Bay 5")
+        company = Company(
+            name=f"Ticket Notify Co {uuid.uuid4().hex[:8]}",
+            code=f"TNC{uuid.uuid4().hex[:6].upper()}",
+        )
+        db.add(company)
+        db.flush()
+        site = Site(name="Ticket Notify Site", type="warehouse", location="Bay 5", company_id=company.id)
         mgr = User(
             email=f"mgr_tck_n_{uuid.uuid4().hex[:6]}@sitesense.io",
             hashed_password=hash_password("SiteSense@2026"),
             full_name="Approval Manager",
             role="manager",
+            company_id=company.id,
         )
         rule = Rule(
             name="Blocked Exit",

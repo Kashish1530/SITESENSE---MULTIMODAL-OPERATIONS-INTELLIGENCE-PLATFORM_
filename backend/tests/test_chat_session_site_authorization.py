@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.security import create_access_token, hash_password
 from app.db.session import SessionLocal
 from app.models.agent_review import ChatSession
-from app.models.users_sites import Site, User
+from app.models.users_sites import Company, Site, User
 
 
 @pytest.fixture(scope="module")
@@ -18,11 +18,16 @@ def chat_site_setup():
     default_pw = hash_password("SiteSense@2026")
     suffix = uuid.uuid4().hex[:6]
 
+    company = Company(name=f"Chat Scope Co {suffix}", code=f"CSC{suffix.upper()}")
+    session.add(company)
+    session.flush()
+
     admin = User(
         name="Admin ChatScope",
         email=f"chatcov_admin_{suffix}@sitesense.io",
         role="admin",
         password_hash=default_pw,
+        company_id=company.id,
     )
     field_member = User(
         name="Field ChatScope",
@@ -40,7 +45,7 @@ def chat_site_setup():
     session.add_all([admin, field_member, outsider])
     session.flush()
 
-    site = Site(name="Chat Scope Warehouse", type="warehouse", location="Depot 42")
+    site = Site(name=f"Chat Scope Warehouse {suffix}", type="warehouse", location="Depot 42", company_id=company.id)
     session.add(site)
     session.flush()
 
@@ -73,6 +78,8 @@ def chat_site_setup():
         cleanup.query(User).filter(User.id.in_([admin.id, field_member.id, outsider.id])).delete(
             synchronize_session=False
         )
+        cleanup.query(Company).filter(Company.id == company.id).delete(synchronize_session=False)
+        cleanup.commit()
     finally:
         cleanup.close()
         session.close()

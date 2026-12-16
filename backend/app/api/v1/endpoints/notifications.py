@@ -31,12 +31,15 @@ def _serialize_notification(n: Notification) -> Dict[str, Any]:
 )
 def list_notifications(
     limit: int = Query(25, ge=1, le=100),
+    unread_only: bool = Query(False, description="When true, only return unread notifications."),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
+    query = db.query(Notification).filter(Notification.user_id == current_user.id)
+    if unread_only:
+        query = query.filter(Notification.status != "read")
     rows: List[Notification] = (
-        db.query(Notification)
-        .filter(Notification.user_id == current_user.id)
+        query
         .order_by(Notification.created_at.desc())
         .limit(limit)
         .all()

@@ -153,6 +153,32 @@ def send_email(
             smtp_enabled=True,
         )
 
+    except smtplib.SMTPResponseException as exc:
+        error_name = type(exc).__name__
+        smtp_code = getattr(exc, "smtp_code", None)
+        raw_err = getattr(exc, "smtp_error", b"")
+        err_text = (
+            raw_err.decode("utf-8", errors="replace")
+            if isinstance(raw_err, (bytes, bytearray))
+            else str(raw_err or "")
+        )
+        first_line = " ".join(err_text.split())
+        if smtp_code == 550 and "daily user sending limit exceeded" in first_line.lower():
+            readable_err = f"{error_name}: Gmail daily sending limit exceeded (550 5.4.5)"
+        elif smtp_code and first_line:
+            readable_err = f"{error_name} ({smtp_code}): {first_line[:160]}"
+        elif smtp_code:
+            readable_err = f"{error_name} ({smtp_code})"
+        else:
+            readable_err = error_name
+        logger.warning(f"SMTP delivery failed for recipient '{recipient}': {readable_err}")
+        return EmailDeliveryResult(
+            success=False,
+            error=readable_err,
+            recipient=recipient,
+            smtp_enabled=True,
+        )
+
     except Exception as exc:  # noqa: BLE001 - delivery failures must not crash callers
         error_name = type(exc).__name__
         logger.warning(f"SMTP delivery failed for recipient '{recipient}': {error_name}")

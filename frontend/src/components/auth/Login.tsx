@@ -7,7 +7,6 @@ import {
     CheckCircle2,
     Eye,
     EyeOff,
-    HardHat,
     LockKeyhole,
     Mail,
 } from 'lucide-react'
@@ -121,18 +120,23 @@ export default function Login({ onLogin, onForgotPassword, error, isLoading = fa
                 </section>
 
                 <section className="flex flex-col justify-center px-6 py-10 sm:px-12 lg:px-14">
-                    <div>
-                        <div className="mb-3 flex items-center gap-3">
-                            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-400/15 text-amber-500 ring-1 ring-amber-400/30">
-                                <HardHat size={21} />
-                            </div>
-                            <div>
-                                <p className="text-sm font-bold tracking-tight text-slate-900">SiteSense</p>
-                                <p className="text-[11px] font-semibold uppercase tracking-wider text-indigo-600">Company Administration</p>
-                            </div>
+                    {/* Mobile-only brand header: the desktop branding panel (left)
+                        is hidden below lg, so carry the logo + title to the top */}
+                    <div className="mb-8 flex items-center gap-3 lg:hidden">
+                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white">
+                            <Activity size={25} />
                         </div>
-                        <h2 className="mt-2 text-2xl font-bold text-slate-900">
-                            {forgotMode ? 'Reset your password' : 'Company Admin'}
+                        <div>
+                            <p className="text-xl font-bold tracking-tight text-slate-900">SiteSense</p>
+                            <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-500">
+                                Operations Intelligence
+                            </p>
+                        </div>
+                    </div>
+
+                    <div>
+                        <h2 className="text-2xl font-bold text-slate-900">
+                            {forgotMode ? 'Reset your password' : 'Company login'}
                         </h2>
                         <p className="mt-1.5 text-sm text-slate-600">
                             {forgotMode
@@ -245,7 +249,7 @@ export default function Login({ onLogin, onForgotPassword, error, isLoading = fa
                                     <button
                                         type="button"
                                         onClick={openForgotMode}
-                                        className="text-xs font-semibold text-blue-600 transition hover:text-blue-700 hover:underline"
+                                        className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 transition hover:bg-blue-100"
                                     >
                                         Forgot password?
                                     </button>

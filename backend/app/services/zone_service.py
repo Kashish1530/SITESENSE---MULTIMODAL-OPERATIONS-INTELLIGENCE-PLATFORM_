@@ -1,9 +1,18 @@
 from typing import Any, Dict, List, Optional
 import uuid
 from sqlalchemy.orm import Session
+from app.api.deps import verify_site_access
 from app.core.exceptions import NotFoundError
 from app.models.computer_vision import ZoneConfig
-from app.models.users_sites import Site
+from app.models.users_sites import Site, User
+
+
+def _resolve_actor(db: Session, actor_user, actor_user_id):
+    if actor_user is not None:
+        return actor_user
+    if actor_user_id is not None:
+        return db.query(User).filter(User.id == actor_user_id).first()
+    return None
 from app.schemas.zones import (
     SiteZonesSummary,
     ZoneConfigCreate,
@@ -175,11 +184,15 @@ class ZoneService:
         db: Session,
         payload: ZoneConfigCreate,
         actor_user_id: Optional[uuid.UUID] = None,
+        actor_user: Optional[User] = None,
     ) -> ZoneConfigResponse:
         """Save a new polygon zone or counting line (Admin only)."""
         site = db.query(Site).filter(Site.id == payload.site_id).first()
         if not site:
             raise NotFoundError(message=f"Site '{payload.site_id}' not found.")
+        actor = _resolve_actor(db, actor_user, actor_user_id)
+        if actor is not None:
+            verify_site_access(payload.site_id, actor, db)
 
         zone = ZoneConfig(
             site_id=payload.site_id,
@@ -204,11 +217,15 @@ class ZoneService:
         zone_id: uuid.UUID,
         payload: ZoneConfigUpdate,
         actor_user_id: Optional[uuid.UUID] = None,
+        actor_user: Optional[User] = None,
     ) -> ZoneConfigResponse:
         """Update an existing polygon zone or counting line (Admin only)."""
         zone = db.query(ZoneConfig).filter(ZoneConfig.id == zone_id, ZoneConfig.is_active.is_(True)).first()
         if not zone:
             raise NotFoundError(message=f"Zone '{zone_id}' not found.")
+        actor = _resolve_actor(db, actor_user, actor_user_id)
+        if actor is not None:
+            verify_site_access(zone.site_id, actor, db)
 
         updates = payload.model_dump(exclude_unset=True)
         for field_name, value in updates.items():
@@ -227,11 +244,15 @@ class ZoneService:
         db: Session,
         zone_id: uuid.UUID,
         actor_user_id: Optional[uuid.UUID] = None,
+        actor_user: Optional[User] = None,
     ) -> ZoneConfigDeleteResponse:
         """Delete an existing zone or counting line (Admin only)."""
         zone = db.query(ZoneConfig).filter(ZoneConfig.id == zone_id).first()
         if not zone:
             raise NotFoundError(message=f"Zone '{zone_id}' not found.")
+        actor = _resolve_actor(db, actor_user, actor_user_id)
+        if actor is not None:
+            verify_site_access(zone.site_id, actor, db)
 
         site_id = str(zone.site_id)
         zone_name = zone.name

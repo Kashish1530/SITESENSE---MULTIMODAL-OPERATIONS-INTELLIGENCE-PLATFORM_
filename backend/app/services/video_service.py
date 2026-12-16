@@ -1,6 +1,12 @@
+import ctypes
+import gc
 import logging
+import math
 import os
+import shutil
+import subprocess
 import sys
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -27,6 +33,10 @@ from app.services.storage_service import storage_service
 logger = logging.getLogger("app.video")
 settings = get_settings()
 
+_BROWSER_PLAYABLE_MP4_FOURCCS = {"avc1", "h264", "x264", "avc3", "hev1", "hvc1"}
+_TRANSCODE_LOCKS: Dict[str, threading.Lock] = {}
+_TRANSCODE_LOCKS_GUARD = threading.Lock()
+
 # Ensure <repo_root>/src is importable for ZoneEngine & VisualAnnotator
 _SERVICE_DIR = Path(__file__).resolve().parent
 _REPO_ROOT = _SERVICE_DIR.parent.parent.parent
@@ -35,32 +45,233 @@ if _SRC_DIR not in sys.path:
     sys.path.insert(0, _SRC_DIR)
 
 
+def _resolve_ffmpeg_exe() -> Optional[str]:
+    """Return path to an ffmpeg executable via imageio-ffmpeg or system PATH."""
+    try:
+        import imageio_ffmpeg  # type: ignore
+
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        if exe and os.path.exists(exe):
+            return exe
+    except Exception:
+        pass
+    return shutil.which("ffmpeg")
+
+
+class _FFmpegH264VideoWriter:
+    """Drop-in cv2.VideoWriter replacement that encodes browser-playable H.264 MP4 via ffmpeg."""
+
+    def __init__(self, output_path: str, fps: float, width: int, height: int, ffmpeg_exe: str) -> None:
+        self._output_path = str(output_path)
+        self._width = max(2, int(width))
+        self._height = max(2, int(height))
+        safe_fps = float(fps) if (math.isfinite(fps) and fps > 0.0) else 25.0
+        cmd = [
+            ffmpeg_exe,
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "rawvideo",
+            "-vcodec",
+            "rawvideo",
+            "-pix_fmt",
+            "bgr24",
+            "-s",
+            f"{self._width}x{self._height}",
+            "-r",
+            f"{safe_fps:.6f}",
+            "-i",
+            "-",
+            "-an",
+            "-vf",
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-preset",
+            "veryfast",
+            "-movflags",
+            "+faststart",
+            self._output_path,
+        ]
+        self._proc: Optional[subprocess.Popen] = None
+        self._closed = False
+        try:
+            self._proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+        except Exception as exc:
+            logger.warning(f"Failed to launch ffmpeg H.264 writer ({ffmpeg_exe}): {exc}")
+            self._proc = None
+
+    def isOpened(self) -> bool:
+        return (
+            not self._closed
+            and self._proc is not None
+            and self._proc.poll() is None
+            and self._proc.stdin is not None
+        )
+
+    def write(self, frame: np.ndarray) -> None:
+        if not self.isOpened() or frame is None:
+            return
+        arr = frame
+        if arr.shape[1] != self._width or arr.shape[0] != self._height:
+            arr = cv2.resize(arr, (self._width, self._height))
+        if arr.ndim == 2:
+            arr = cv2.cvtColor(arr, cv2.COLOR_GRAY2BGR)
+        if arr.dtype != np.uint8:
+            arr = np.clip(arr, 0, 255).astype(np.uint8)
+        arr = np.ascontiguousarray(arr)
+        try:
+            assert self._proc is not None and self._proc.stdin is not None
+            self._proc.stdin.write(arr.tobytes())
+        except (BrokenPipeError, OSError):
+            pass
+
+    def release(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
+        try:
+            if proc.stdin is not None:
+                proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            _, stderr_bytes = proc.communicate(timeout=60)
+            if proc.returncode not in (0, None):
+                err_msg = (stderr_bytes or b"").decode("utf-8", errors="replace").strip()
+                logger.warning(
+                    f"ffmpeg H.264 writer exited with code {proc.returncode} for {self._output_path}: {err_msg}"
+                )
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+        except Exception:
+            pass
+
+
+class VideoProcessingError(RuntimeError):
+    """Structured exception raised when video decoding, tracking, or timeout fails."""
+
+    def __init__(
+        self,
+        reason: str,
+        *,
+        stage: str = "video_processing",
+        frames_decoded: int = 0,
+        sampled_frames: int = 0,
+        dropped_frames: int = 0,
+        elapsed_seconds: float = 0.0,
+    ) -> None:
+        self.reason = reason
+        self.stage = stage
+        self.frames_decoded = frames_decoded
+        self.sampled_frames = sampled_frames
+        self.dropped_frames = dropped_frames
+        self.elapsed_seconds = round(float(elapsed_seconds), 3)
+        super().__init__(f"[{stage}] {reason}")
+
+
 class _SimpleIoUTracker:
-    """Lightweight persistent IoU tracker for merged best_3.pt + best_2.pt detections."""
+    """Lightweight persistent IoU + centroid-fallback tracker for long-video sampled frames."""
 
     def __init__(self, iou_threshold: float = 0.30, max_missed: int = 15):
         self.iou_threshold = iou_threshold
         self.max_missed = max_missed
         self.next_id = 1
         self.tracks: Dict[int, Dict[str, Any]] = {}
+        self.last_evicted_ids: List[int] = []
 
-    def update(self, detections: List[Dict[str, Any]], frame_idx: int) -> List[Dict[str, Any]]:
+    @staticmethod
+    def _is_valid_bbox(bbox: Any) -> bool:
+        if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+            return False
+        return all(isinstance(v, (int, float)) and math.isfinite(float(v)) for v in bbox)
+
+    @staticmethod
+    def _bbox_center_and_diag(bbox: List[float]) -> Tuple[float, float, float]:
+        w = max(0.0, float(bbox[2]) - float(bbox[0]))
+        h = max(0.0, float(bbox[3]) - float(bbox[1]))
+        cx = (float(bbox[0]) + float(bbox[2])) / 2.0
+        cy = (float(bbox[1]) + float(bbox[3])) / 2.0
+        diag = math.hypot(w, h)
+        return cx, cy, diag
+
+    def update(
+        self,
+        detections: List[Dict[str, Any]],
+        frame_idx: int,
+        timestamp: Optional[float] = None,
+    ) -> List[Dict[str, Any]]:
+        valid_dets = [d for d in detections if self._is_valid_bbox(d.get("bbox"))]
+        matched_det_indices = set()
         matched_track_ids = set()
-        results: List[Dict[str, Any]] = []
+        det_to_tid: Dict[int, int] = {}
 
-        for det in detections:
+        # Pass 1: Optimal-order 1-to-1 IoU matching (highest IoU first)
+        iou_candidates: List[Tuple[float, int, int]] = []
+        for det_idx, det in enumerate(valid_dets):
             bbox = det["bbox"]
             cls_name = det["class_name"]
-            best_tid = None
-            best_iou = self.iou_threshold
+            for tid, trk in self.tracks.items():
+                if trk["class_name"] != cls_name:
+                    continue
+                iou = DetectionService._calculate_iou(bbox, trk["bbox"])
+                if iou >= self.iou_threshold:
+                    iou_candidates.append((iou, det_idx, tid))
 
+        iou_candidates.sort(key=lambda item: item[0], reverse=True)
+        for _iou, det_idx, tid in iou_candidates:
+            if det_idx in matched_det_indices or tid in matched_track_ids:
+                continue
+            matched_det_indices.add(det_idx)
+            matched_track_ids.add(tid)
+            det_to_tid[det_idx] = tid
+
+        # Pass 2: Centroid-distance fallback for sparse/1fps sampling when objects move cleanly
+        dist_candidates: List[Tuple[float, int, int]] = []
+        for det_idx, det in enumerate(valid_dets):
+            if det_idx in matched_det_indices:
+                continue
+            bbox = det["bbox"]
+            cls_name = det["class_name"]
+            dcx, dcy, ddiag = self._bbox_center_and_diag(bbox)
             for tid, trk in self.tracks.items():
                 if tid in matched_track_ids or trk["class_name"] != cls_name:
                     continue
-                iou = DetectionService._calculate_iou(bbox, trk["bbox"])
-                if iou >= best_iou:
-                    best_iou = iou
-                    best_tid = tid
+                tcx, tcy, tdiag = self._bbox_center_and_diag(trk["bbox"])
+                max_dist = max(ddiag, tdiag) * 1.25
+                if max_dist <= 0.0:
+                    continue
+                dist = math.hypot(dcx - tcx, dcy - tcy)
+                if dist <= max_dist:
+                    dist_candidates.append((dist, det_idx, tid))
+
+        dist_candidates.sort(key=lambda item: item[0])
+        for _dist, det_idx, tid in dist_candidates:
+            if det_idx in matched_det_indices or tid in matched_track_ids:
+                continue
+            matched_det_indices.add(det_idx)
+            matched_track_ids.add(tid)
+            det_to_tid[det_idx] = tid
+
+        results: List[Dict[str, Any]] = []
+        ts_val = round(float(timestamp), 3) if timestamp is not None else None
+        for det_idx, det in enumerate(valid_dets):
+            bbox = det["bbox"]
+            cls_name = det["class_name"]
+            best_tid = det_to_tid.get(det_idx)
 
             if best_tid is None:
                 best_tid = self.next_id
@@ -72,6 +283,9 @@ class _SimpleIoUTracker:
                     "bbox": bbox,
                     "start_frame": frame_idx,
                     "end_frame": frame_idx,
+                    "start_timestamp_sec": ts_val,
+                    "end_timestamp_sec": ts_val,
+                    "hits": 0,
                     "missed": 0,
                     "trajectory": [],
                 }
@@ -79,6 +293,9 @@ class _SimpleIoUTracker:
             trk = self.tracks[best_tid]
             trk["bbox"] = bbox
             trk["end_frame"] = frame_idx
+            if ts_val is not None:
+                trk["end_timestamp_sec"] = ts_val
+            trk["hits"] = trk.get("hits", 0) + 1
             trk["missed"] = 0
             cx = round((bbox[0] + bbox[2]) / 2.0, 1)
             cy = round((bbox[1] + bbox[3]) / 2.0, 1)
@@ -86,7 +303,6 @@ class _SimpleIoUTracker:
             if len(trk["trajectory"]) > 120:
                 trk["trajectory"] = trk["trajectory"][-120:]
 
-            matched_track_ids.add(best_tid)
             results.append({
                 "track_id": best_tid,
                 "class_id": det["class_id"],
@@ -103,6 +319,7 @@ class _SimpleIoUTracker:
                     stale.append(tid)
         for tid in stale:
             del self.tracks[tid]
+        self.last_evicted_ids = stale
 
         return results
 
@@ -180,6 +397,202 @@ class VideoService:
             },
         }
 
+    @staticmethod
+    def _trim_process_memory() -> None:
+        """Run Python GC and ask glibc to return freed heap pages to the OS."""
+        gc.collect()
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _open_video_writer(output_path: str, fps: float, width: int, height: int) -> Any:
+        """Open an MP4/AVI VideoWriter preferring browser-playable H.264 codecs before legacy fallbacks."""
+        h264_candidates: List[Tuple[Optional[int], str]] = []
+        if os.name == "nt" and hasattr(cv2, "CAP_MSMF"):
+            # Windows Media Foundation writes standard Constrained Baseline H.264 (avc1) without OpenH264 DLL issues
+            h264_candidates.extend([(cv2.CAP_MSMF, "avc1"), (cv2.CAP_MSMF, "H264")])
+        for codec in ("avc1", "H264", "X264", "h264"):
+            h264_candidates.append((None, codec))
+
+        for api_preference, codec in h264_candidates:
+            fourcc = cv2.VideoWriter_fourcc(*codec)
+            writer = (
+                cv2.VideoWriter(output_path, api_preference, fourcc, fps, (width, height))
+                if api_preference is not None
+                else cv2.VideoWriter(output_path, fourcc, fps, (width, height))
+            )
+            if writer.isOpened():
+                return writer
+            writer.release()
+
+        # Cross-platform H.264 fallback via ffmpeg/libx264 (works on headless OpenCV, Windows, Linux, Docker)
+        ffmpeg_exe = _resolve_ffmpeg_exe()
+        if ffmpeg_exe:
+            ff_writer = _FFmpegH264VideoWriter(output_path, fps, width, height, ffmpeg_exe)
+            if ff_writer.isOpened():
+                return ff_writer
+            ff_writer.release()
+
+        for codec in ("mp4v", "XVID"):
+            fourcc = cv2.VideoWriter_fourcc(*codec)
+            writer = cv2.VideoWriter(output_path, fourcc, fps, (width, height))
+            if writer.isOpened():
+                return writer
+            writer.release()
+
+        raise VideoProcessingError(
+            f"Unable to initialize VideoWriter for {output_path} ({width}x{height} @ {fps:.2f}fps).",
+            stage="video_writer_init",
+        )
+
+    @staticmethod
+    def _decode_fourcc_str(raw_fourcc: float) -> str:
+        """Decode OpenCV CAP_PROP_FOURCC integer into a 4-character codec tag."""
+        val = int(raw_fourcc or 0)
+        if val <= 0:
+            return ""
+        return "".join(chr((val >> (8 * idx)) & 0xFF) for idx in range(4)).strip("\x00 ")
+
+    @classmethod
+    def _get_transcode_lock(cls, path_key: str) -> threading.Lock:
+        with _TRANSCODE_LOCKS_GUARD:
+            lock = _TRANSCODE_LOCKS.get(path_key)
+            if lock is None:
+                lock = threading.Lock()
+                _TRANSCODE_LOCKS[path_key] = lock
+            return lock
+
+    @classmethod
+    def ensure_browser_playable_mp4(
+        cls,
+        video_path: Path | str,
+        relative_path: Optional[str] = None,
+    ) -> bool:
+        """
+        Ensure an existing MP4 file uses a browser-decodable H.264 codec (avc1/h264).
+        Transcodes legacy MPEG-4 Part 2 (mp4v/FMP4) annotated videos once in place and
+        syncs the updated file back to MinIO when configured. Returns True if transcoded.
+        """
+        abs_path = Path(video_path).resolve()
+        if not abs_path.exists() or abs_path.suffix.lower() != ".mp4":
+            return False
+
+        with cls._get_transcode_lock(str(abs_path)):
+            cap = cv2.VideoCapture(str(abs_path))
+            if not cap.isOpened():
+                cap.release()
+                return False
+
+            try:
+                fourcc_tag = cls._decode_fourcc_str(cap.get(cv2.CAP_PROP_FOURCC))
+                if fourcc_tag.lower() in _BROWSER_PLAYABLE_MP4_FOURCCS:
+                    return False
+
+                fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+                if not math.isfinite(fps) or fps <= 0.0:
+                    fps = 24.0
+                width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+                height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+                if width <= 0 or height <= 0:
+                    ok_first, first_frame = cap.read()
+                    if not ok_first or first_frame is None:
+                        return False
+                    height, width = first_frame.shape[:2]
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+
+                tmp_path = abs_path.with_name(f".{abs_path.stem}.h264_tmp.mp4")
+                writer: Optional[cv2.VideoWriter] = None
+                frames_written = 0
+                try:
+                    writer = cls._open_video_writer(str(tmp_path), fps, width, height)
+                    while True:
+                        ok_frame, frame = cap.read()
+                        if not ok_frame or frame is None:
+                            break
+                        writer.write(frame)
+                        frames_written += 1
+                finally:
+                    if writer is not None:
+                        writer.release()
+                    cap.release()
+
+                if frames_written == 0 or not tmp_path.exists() or tmp_path.stat().st_size == 0:
+                    if tmp_path.exists():
+                        tmp_path.unlink()
+                    return False
+
+                verify_cap = cv2.VideoCapture(str(tmp_path))
+                out_fourcc = ""
+                if verify_cap.isOpened():
+                    out_fourcc = cls._decode_fourcc_str(verify_cap.get(cv2.CAP_PROP_FOURCC))
+                verify_cap.release()
+
+                if out_fourcc.lower() not in _BROWSER_PLAYABLE_MP4_FOURCCS:
+                    tmp_path.unlink(missing_ok=True)
+                    logger.warning(
+                        f"Skipping in-place transcode for {abs_path.name}: output codec '{out_fourcc}' is not H.264."
+                    )
+                    return False
+
+                os.replace(tmp_path, abs_path)
+                if relative_path:
+                    storage_service.upload_local_file(abs_path, relative_path, content_type="video/mp4")
+                logger.info(
+                    f"Transcoded legacy annotated video '{abs_path.name}' from '{fourcc_tag or 'unknown'}' "
+                    f"to '{out_fourcc}' ({frames_written} frames)."
+                )
+                return True
+            except Exception as exc:
+                logger.warning(f"Failed to transcode legacy annotated video '{abs_path}': {exc}")
+                return False
+            finally:
+                try:
+                    cap.release()
+                except Exception:
+                    pass
+                tmp_cleanup = abs_path.with_name(f".{abs_path.stem}.h264_tmp.mp4")
+                if tmp_cleanup.exists():
+                    try:
+                        tmp_cleanup.unlink()
+                    except Exception:
+                        pass
+
+    @staticmethod
+    def _persist_failure_state(
+        db: Session,
+        media: Media,
+        inspection: Inspection,
+        err: VideoProcessingError,
+    ) -> None:
+        """Safely persist failure metadata and reason on Media and Inspection without masking the exception."""
+        try:
+            db.rollback()
+            m = db.query(Media).filter(Media.id == media.id).first()
+            insp = db.query(Inspection).filter(Inspection.id == inspection.id).first()
+            if m is not None:
+                meta = dict(m.metadata_json) if isinstance(m.metadata_json, dict) else {}
+                meta["video_processing"] = {
+                    "status": "failed",
+                    "failure_stage": err.stage,
+                    "failure_reason": err.reason,
+                    "frames_processed": err.frames_decoded,
+                    "sampled_frames_count": err.sampled_frames,
+                    "dropped_frames_count": err.dropped_frames,
+                    "elapsed_seconds": err.elapsed_seconds,
+                }
+                m.metadata_json = meta
+            if insp is not None:
+                insp.status = "failed"
+            db.commit()
+        except Exception as persist_exc:
+            logger.warning(f"Failed to persist video failure state for media {media.id}: {persist_exc}")
+            try:
+                db.rollback()
+            except Exception:
+                pass
+
     @classmethod
     def process_video(
         cls,
@@ -191,18 +604,26 @@ class VideoService:
         sample_stride: Optional[int] = None,
         max_ocr_snapshots: int = 5,
         progress_callback=None,
+        timeout_seconds: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Run full video detection, tracking, zone analysis, evidence snapshots, and OCR."""
-        import torch
-        from annotator import VisualAnnotator
-        from zone_engine import ZoneEngine
         active_settings = get_settings()
         if conf_threshold is None:
             conf_threshold = active_settings.YOLO_CONFIDENCE_THRESHOLD
         if iou_threshold is None:
             iou_threshold = active_settings.YOLO_IOU_THRESHOLD
+        effective_timeout = float(
+            timeout_seconds
+            if timeout_seconds is not None
+            else getattr(active_settings, "VIDEO_PROCESSING_TIMEOUT_SECONDS", 600.0)
+        )
+        max_consec_errors = int(getattr(active_settings, "VIDEO_MAX_CONSECUTIVE_DECODE_ERRORS", 10))
+        max_decode_err_ratio = float(getattr(active_settings, "VIDEO_MAX_DECODE_ERROR_RATIO", 0.25))
+        cleanup_interval = int(getattr(active_settings, "VIDEO_MEMORY_CLEANUP_INTERVAL_FRAMES", 50))
+        progress_interval = int(getattr(active_settings, "VIDEO_PROGRESS_INTERVAL_FRAMES", 25))
 
         t0 = time.time()
+        loop_t0 = time.monotonic()
         media = db.query(Media).filter(Media.id == media_id).first()
         if not media:
             raise NotFoundError(message=f"Media {media_id} not found.")
@@ -242,6 +663,12 @@ class VideoService:
                 max_ocr_snapshots=max_ocr_snapshots,
                 progress_callback=progress_callback,
                 vid_job=vid_job,
+                loop_t0=loop_t0,
+                effective_timeout=effective_timeout,
+                max_consec_errors=max_consec_errors,
+                max_decode_err_ratio=max_decode_err_ratio,
+                cleanup_interval=cleanup_interval,
+                progress_interval=progress_interval,
             )
         except Exception as exc:
             if vid_job is not None:
@@ -271,10 +698,19 @@ class VideoService:
         max_ocr_snapshots: int,
         progress_callback=None,
         vid_job: Optional[Any] = None,
+        loop_t0: Optional[float] = None,
+        effective_timeout: float = 600.0,
+        max_consec_errors: int = 10,
+        max_decode_err_ratio: float = 0.25,
+        cleanup_interval: int = 50,
+        progress_interval: int = 25,
     ) -> Dict[str, Any]:
         import torch
         from annotator import VisualAnnotator
         from zone_engine import ZoneEngine
+
+        if loop_t0 is None:
+            loop_t0 = time.monotonic()
 
         abs_video_path = str(storage_service.get_absolute_path(media.path))
         storage_root = str(storage_service.base_dir)
@@ -282,25 +718,44 @@ class VideoService:
 
         cap = cv2.VideoCapture(abs_video_path)
         if not cap.isOpened():
-            raise RuntimeError(f"Cannot open video file: {abs_video_path}")
+            err = VideoProcessingError(
+                f"Cannot open video file: {abs_video_path}",
+                stage="video_open",
+            )
+            cls._persist_failure_state(db, media, inspection, err)
+            raise err
 
-        fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
-        if fps <= 0 or fps > 120:
-            fps = 25.0
-        total_frames_est = max(1, int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 1))
-        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 640)
-        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 480)
+        raw_fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+        fps = raw_fps if (math.isfinite(raw_fps) and 0.0 < raw_fps <= 120.0) else 25.0
+        raw_frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        total_frames_est = max(1, raw_frame_count)
+        width = max(1, int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 640))
+        height = max(1, int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 480))
 
         # Use centralized frame sampling rate (PREPROCESS_VIDEO_SAMPLE_FPS or explicit stride)
-        use_cuda = torch.cuda.is_available()
+        from app.core.torch_device import is_cuda_runtime_error, is_cuda_usable
+
+        use_cuda = is_cuda_usable()
+        if not use_cuda:
+            try:
+                torch.set_num_threads(min(2, os.cpu_count() or 2))
+            except Exception:
+                pass
+        infer_device = "cuda" if use_cuda else "cpu"
         infer_imgsz = 640 if use_cuda else 480
         sample_plan = PreprocessingService.compute_video_sample_indices(
             total_frames=total_frames_est,
             source_fps=fps,
-            sample_fps=settings.PREPROCESS_VIDEO_SAMPLE_FPS if sample_stride is None else None,
+            sample_fps=active_settings.PREPROCESS_VIDEO_SAMPLE_FPS if sample_stride is None else None,
             sample_stride=sample_stride,
         )
         sampled_indices = set(sample_plan["indices"])
+        effective_sample_fps = float(sample_plan["sample_fps"] or 1.0)
+        fallback_step_frames = (
+            int(sample_stride)
+            if (sample_stride is not None and int(sample_stride) >= 1)
+            else max(1, int(round(fps / effective_sample_fps)))
+        )
         snapshot_persist_step = max(1, len(sample_plan["indices"]) // 12)
         sampled_counter = 0
 
@@ -318,8 +773,12 @@ class VideoService:
                 f_out.write(buf.tobytes())
             return True
 
-        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-        writer = cv2.VideoWriter(annotated_video_abs, fourcc, fps, (width, height))
+        try:
+            writer = cls._open_video_writer(annotated_video_abs, fps, width, height)
+        except VideoProcessingError as writer_err:
+            cap.release()
+            cls._persist_failure_state(db, media, inspection, writer_err)
+            raise
 
         from app.services.zone_service import ZoneService
 
@@ -357,7 +816,17 @@ class VideoService:
         last_tracked: List[Dict[str, Any]] = []
         last_violations: List[Dict[str, Any]] = []
         fallback_frame_path: Optional[str] = None
+        sampled_timestamps: List[float] = []
+        sampled_frames_log: List[Dict[str, Any]] = []
         frame_idx = 0
+        frames_decoded = 0
+        dropped_frames_count = 0
+        consecutive_decode_errors = 0
+        resync_sample_pending = False
+        end_of_stream_reached = False
+
+        if progress_callback:
+            progress_callback(5, "video_decoding_started")
 
         _vid_cm = trace_span(
             "cv",
@@ -365,16 +834,89 @@ class VideoService:
             {"media_id": str(media.id), "sampled_frames": len(sampled_indices), "imgsz": infer_imgsz},
         )
         vid_span = _vid_cm.__enter__()
+        inference_pool = ThreadPoolExecutor(max_workers=2)
         try:
             while True:
+                elapsed_s = time.monotonic() - loop_t0
+                if effective_timeout > 0 and elapsed_s > effective_timeout:
+                    raise VideoProcessingError(
+                        f"Video processing timed out after {elapsed_s:.2f}s (limit {effective_timeout:.1f}s) at frame {frame_idx}.",
+                        stage="timeout",
+                        frames_decoded=frames_decoded,
+                        sampled_frames=sampled_counter,
+                        dropped_frames=dropped_frames_count,
+                        elapsed_seconds=elapsed_s,
+                    )
+
+                is_planned_sample = (
+                    (frame_idx in sampled_indices)
+                    if frame_idx < total_frames_est
+                    else (frame_idx % fallback_step_frames == 0)
+                )
+
                 ret, frame = cap.read()
-                if not ret:
-                    break
+                is_valid_frame = bool(
+                    ret
+                    and frame is not None
+                    and isinstance(frame, np.ndarray)
+                    and frame.size > 0
+                    and frame.ndim >= 2
+                    and frame.shape[0] > 0
+                    and frame.shape[1] > 0
+                )
+                if not is_valid_frame:
+                    dropped_frames_count += 1
+                    consecutive_decode_errors += 1
+                    if is_planned_sample:
+                        resync_sample_pending = True
 
+                    # Clean end-of-stream once we've reached/passed container frame count and confirmed >=2 consecutive EOF reads
+                    if raw_frame_count > 0 and frame_idx >= raw_frame_count and consecutive_decode_errors >= 2:
+                        dropped_frames_count = max(0, dropped_frames_count - consecutive_decode_errors)
+                        end_of_stream_reached = True
+                        break
+
+                    if consecutive_decode_errors > max_consec_errors:
+                        if frames_decoded == 0:
+                            raise VideoProcessingError(
+                                f"Failed to decode any frames after {consecutive_decode_errors} consecutive decode errors.",
+                                stage="decoding",
+                                frames_decoded=frames_decoded,
+                                sampled_frames=sampled_counter,
+                                dropped_frames=dropped_frames_count,
+                                elapsed_seconds=time.monotonic() - loop_t0,
+                            )
+                        if raw_frame_count > 0 and frame_idx < int(raw_frame_count * 0.9):
+                            raise VideoProcessingError(
+                                f"Video decode aborted prematurely at frame {frame_idx}/{raw_frame_count} after {consecutive_decode_errors} consecutive decode errors.",
+                                stage="decoding",
+                                frames_decoded=frames_decoded,
+                                sampled_frames=sampled_counter,
+                                dropped_frames=dropped_frames_count,
+                                elapsed_seconds=time.monotonic() - loop_t0,
+                            )
+                        end_of_stream_reached = True
+                        break
+
+                    frame_idx += 1
+                    continue
+
+                consecutive_decode_errors = 0
+                frames_decoded += 1
                 timestamp = frame_idx / fps
+                should_sample = is_planned_sample or resync_sample_pending
 
-                if frame_idx in sampled_indices and models:
+                if should_sample:
+                    resync_sample_pending = False
                     sampled_counter += 1
+                    ts_rounded = round(timestamp, 3)
+                    sampled_timestamps.append(ts_rounded)
+                    sampled_frames_log.append({
+                        "frame_no": frame_idx,
+                        "timestamp_sec": ts_rounded,
+                    })
+
+                if should_sample and models:
                     raw_all: List[Dict[str, Any]] = []
                     std_frame = PreprocessingService.standardize_video_frame(frame)
                     sh, sw = std_frame.shape[:2]
@@ -383,7 +925,7 @@ class VideoService:
                     active_name, active_model = next(iter(models.items()))
 
                     def _run_yolo_frame():
-                        nonlocal models, active_name, active_model
+                        nonlocal models, active_name, active_model, use_cuda, infer_device
                         try:
                             with torch.inference_mode():
                                 return active_model(
@@ -391,9 +933,23 @@ class VideoService:
                                     conf=conf_threshold,
                                     iou=iou_threshold,
                                     imgsz=infer_imgsz,
+                                    device=infer_device,
                                     verbose=False,
                                 )
                         except Exception as primary_exc:
+                            if infer_device != "cpu" and is_cuda_runtime_error(primary_exc):
+                                logger.warning(f"CUDA error on frame {frame_idx} ({primary_exc}); switching video inference to CPU.")
+                                use_cuda = False
+                                infer_device = "cpu"
+                                with torch.inference_mode():
+                                    return active_model(
+                                        std_frame,
+                                        conf=conf_threshold,
+                                        iou=iou_threshold,
+                                        imgsz=infer_imgsz,
+                                        device="cpu",
+                                        verbose=False,
+                                    )
                             logger.warning(f"Primary model '{active_name}' failed on frame {frame_idx} ({primary_exc}); switching to best_2.pt fallback.")
                             fb_models = DetectionService.get_fallback_models()
                             if fb_models:
@@ -405,15 +961,30 @@ class VideoService:
                                         conf=conf_threshold,
                                         iou=iou_threshold,
                                         imgsz=infer_imgsz,
+                                        device=infer_device,
                                         verbose=False,
                                     )
-                            return []
+                            raise RuntimeError(f"Primary and fallback detection models failed on frame {frame_idx}: {primary_exc}") from primary_exc
 
-                    with ThreadPoolExecutor(max_workers=2) as pool:
-                        yolo_future = pool.submit(_run_yolo_frame)
-                        cls_future = pool.submit(ClassificationService.classify_bgr_frame, std_frame)
-                        results = yolo_future.result()
-                        frame_cls = cls_future.result()
+                    try:
+                        if use_cuda:
+                            yolo_future = inference_pool.submit(_run_yolo_frame)
+                            cls_future = inference_pool.submit(ClassificationService.classify_bgr_frame, std_frame)
+                            results = yolo_future.result()
+                            frame_cls = cls_future.result()
+                        else:
+                            # Run sequentially on CPU to avoid doubling OpenMP/tensor memory arenas
+                            results = _run_yolo_frame()
+                            frame_cls = ClassificationService.classify_bgr_frame(std_frame)
+                    except Exception as infer_exc:
+                        raise VideoProcessingError(
+                            f"Inference failed at frame {frame_idx} ({timestamp:.2f}s): {infer_exc}",
+                            stage="inference",
+                            frames_decoded=frames_decoded,
+                            sampled_frames=sampled_counter,
+                            dropped_frames=dropped_frames_count,
+                            elapsed_seconds=time.monotonic() - loop_t0,
+                        ) from infer_exc
 
                     frame_classifications_log.append({
                         "frame_no": frame_idx,
@@ -441,8 +1012,19 @@ class VideoService:
                                 "source_model": active_name,
                             })
 
-                    tracked = tracker.update(raw_all, frame_idx)
-                    last_tracked = tracked
+                    try:
+                        tracked = tracker.update(raw_all, frame_idx, timestamp=timestamp)
+                        zone_engine.evict_tracks(tracker.last_evicted_ids)
+                        last_tracked = tracked
+                    except Exception as trk_exc:
+                        raise VideoProcessingError(
+                            f"Tracker state update failed at frame {frame_idx} ({timestamp:.2f}s): {trk_exc}",
+                            stage="tracking",
+                            frames_decoded=frames_decoded,
+                            sampled_frames=sampled_counter,
+                            dropped_frames=dropped_frames_count,
+                            elapsed_seconds=time.monotonic() - loop_t0,
+                        ) from trk_exc
 
                     for trk_obj in tracked:
                         tid = trk_obj["track_id"]
@@ -459,7 +1041,9 @@ class VideoService:
                         })
 
                         if tid in tracker.tracks:
-                            all_tracks_history[tid] = dict(tracker.tracks[tid])
+                            trk_snap = dict(tracker.tracks[tid])
+                            trk_snap["trajectory"] = list(tracker.tracks[tid]["trajectory"])
+                            all_tracks_history[tid] = trk_snap
 
                         # Persist sampled detection row with matched ZoneEngine zone name
                         if sampled_counter % snapshot_persist_step == 0 and float(trk_obj.get("confidence") or 0.0) >= float(conf_threshold):
@@ -499,6 +1083,9 @@ class VideoService:
                             )
                             db.add(det_rec)
                             persisted_video_detections.append(det_rec)
+
+                    del results
+                    del std_frame
 
                     violations, crossings = zone_engine.evaluate_tracks(tracked, timestamp)
                     prox_alerts, _ = zone_engine.evaluate_dynamic_machinery_danger_zones(tracked, timestamp)
@@ -588,7 +1175,7 @@ class VideoService:
                     line_crossings_count += len(crossings)
 
                 active_viol_zones = {v["zone_id"] for v in last_violations if v.get("zone_id")}
-                annotated_frame = frame.copy()
+                annotated_frame = frame if frame.shape[:2] == (height, width) else cv2.resize(frame, (width, height))
                 annotated_frame = VisualAnnotator.draw_zones(annotated_frame, zone_engine.zones, active_viol_zones)
                 annotated_frame = VisualAnnotator.draw_counting_lines(annotated_frame, zone_engine.counting_lines)
                 annotated_frame = VisualAnnotator.draw_tracked_objects(annotated_frame, last_tracked, last_violations)
@@ -624,18 +1211,96 @@ class VideoService:
                                 })
 
                 writer.write(annotated_frame)
+                del annotated_frame
+                del frame
                 frame_idx += 1
-                if progress_callback and frame_idx % 25 == 0:
-                    pct = min(75, 10 + int((frame_idx / total_frames_est) * 65))
-                    progress_callback(pct, f"video_tracking_frame_{frame_idx}_of_{total_frames_est}")
+                if frames_decoded % cleanup_interval == 0:
+                    db.flush()
+                    cls._trim_process_memory()
+                    if use_cuda:
+                        torch.cuda.empty_cache()
+                if progress_callback and frame_idx % progress_interval == 0:
+                    effective_total = max(total_frames_est, frame_idx)
+                    pct = min(75, 10 + int((frame_idx / effective_total) * 65))
+                    progress_callback(pct, f"video_tracking_frame_{frame_idx}_of_{effective_total}")
+        except VideoProcessingError as v_err:
+            cls._persist_failure_state(db, media, inspection, v_err)
+            raise
+        except Exception as exc:
+            v_err = VideoProcessingError(
+                f"Unexpected video processing error at frame {frame_idx}: {exc}",
+                stage="video_processing",
+                frames_decoded=frames_decoded,
+                sampled_frames=sampled_counter,
+                dropped_frames=dropped_frames_count,
+                elapsed_seconds=time.monotonic() - loop_t0,
+            )
+            cls._persist_failure_state(db, media, inspection, v_err)
+            raise v_err from exc
         finally:
+            inference_pool.shutdown(wait=True)
             cap.release()
             writer.release()
             if vid_span is not None:
-                vid_span.set_attribute("frames_processed", frame_idx)
+                vid_span.set_attribute("frames_processed", frames_decoded)
+                vid_span.set_attribute("dropped_frames", dropped_frames_count)
+                vid_span.set_attribute("sampled_frames", sampled_counter)
                 vid_span.set_attribute("total_detections", total_detections_count)
                 vid_span.set_attribute("violations_detected", len(violations_list))
             _vid_cm.__exit__(*sys.exc_info())
+
+        if frames_decoded == 0:
+            v_err = VideoProcessingError(
+                "No decodable frames found in video stream (0 frames decoded).",
+                stage="decoding",
+                frames_decoded=0,
+                sampled_frames=sampled_counter,
+                dropped_frames=dropped_frames_count,
+                elapsed_seconds=time.monotonic() - loop_t0,
+            )
+            cls._persist_failure_state(db, media, inspection, v_err)
+            raise v_err
+
+        total_attempts = frames_decoded + dropped_frames_count
+        if total_attempts > 0 and (dropped_frames_count / float(total_attempts)) > max_decode_err_ratio:
+            ratio = dropped_frames_count / float(total_attempts)
+            v_err = VideoProcessingError(
+                f"Excessive decode failures: {dropped_frames_count} dropped frames out of {total_attempts} ({ratio:.1%}).",
+                stage="decoding",
+                frames_decoded=frames_decoded,
+                sampled_frames=sampled_counter,
+                dropped_frames=dropped_frames_count,
+                elapsed_seconds=time.monotonic() - loop_t0,
+            )
+            cls._persist_failure_state(db, media, inspection, v_err)
+            raise v_err
+
+        end_of_stream_reached = True
+        # Release PyTorch YOLO/ResNet models on CPU before PaddleOCR loads so both never share RAM at once
+        models = None
+        if not use_cuda:
+            try:
+                DetectionService._models.clear()
+                ClassificationService._model = None
+                ClassificationService._transform = None
+            except Exception:
+                pass
+        cls._trim_process_memory()
+        if progress_callback:
+            progress_callback(75, "video_decoding_completed")
+
+        elapsed_before_ocr = time.monotonic() - loop_t0
+        if effective_timeout > 0 and elapsed_before_ocr > effective_timeout:
+            v_err = VideoProcessingError(
+                f"Video processing timed out before OCR after {elapsed_before_ocr:.2f}s (limit {effective_timeout:.1f}s).",
+                stage="timeout",
+                frames_decoded=frames_decoded,
+                sampled_frames=sampled_counter,
+                dropped_frames=dropped_frames_count,
+                elapsed_seconds=elapsed_before_ocr,
+            )
+            cls._persist_failure_state(db, media, inspection, v_err)
+            raise v_err
 
         # If no violation snapshots were triggered, use fallback annotated frame so OCR still inspects keyframe
         if not evidence_snapshots and fallback_frame_path and os.path.exists(fallback_frame_path):
@@ -722,9 +1387,16 @@ class VideoService:
                 "media_id": str(media.id),
                 "inspection_id": str(inspection.id),
                 "site_id": str(media.site_id or inspection.site_id),
-                "model_version": "yolo_best3_best2_ensemble",
-                "frames_processed": frame_idx,
-                "sampled_frames_count": len(sampled_indices),
+                "model_version": "yolo_sitesense_best2",
+                "frames_processed": frames_decoded,
+                "dropped_frames_count": dropped_frames_count,
+                "end_of_stream_reached": end_of_stream_reached,
+                "duration_seconds": round(frame_idx / fps, 3),
+                "source_fps": round(fps, 4),
+                "sampled_frames_count": sampled_counter,
+                "planned_sampled_frames_count": len(sampled_indices),
+                "sampled_timestamps": sampled_timestamps,
+                "sampled_frames": sampled_frames_log,
                 "total_detections": total_detections_count,
                 "class_counts": class_counts,
                 "detections": sampled_detections_log,
@@ -784,15 +1456,28 @@ class VideoService:
                 commit=False,
             )
 
+        video_processing_summary = {
+            "status": "completed",
+            "frames_processed": frames_decoded,
+            "dropped_frames_count": dropped_frames_count,
+            "end_of_stream_reached": end_of_stream_reached,
+            "duration_seconds": round(frame_idx / fps, 3),
+            "source_fps": round(fps, 4),
+            "sampled_frames_count": sampled_counter,
+            "planned_sampled_frames_count": len(sampled_indices),
+            "sampled_timestamps": sampled_timestamps,
+            "unique_tracks": len(all_tracks_history),
+            "processing_time_ms": round((time.time() - t0) * 1000.0, 2),
+        }
+
         video_single_summary = DetectionService.build_detection_summary(
             persisted_video_detections,
             obstacle_classification=video_cls_summary,
             violations_count=len(violations_list),
             is_video=True,
-            frames_processed=frame_idx,
+            frames_processed=frames_decoded,
             tracks_count=len(all_tracks_history),
         )
-
         meta = dict(media.metadata_json) if isinstance(media.metadata_json, dict) else {}
         meta["evidence_snapshots"] = [s["relative_path"] for s in evidence_snapshots]
         meta["ocr_report_ids"] = [r["report_id"] for r in ocr_reports if r.get("report_id")]
@@ -800,6 +1485,7 @@ class VideoService:
         meta["detection_json_path"] = detection_json_path
         meta["classification_json_path"] = classification_json_path
         meta["obstacle_classification"] = video_cls_summary
+        meta["video_processing"] = video_processing_summary
         media.metadata_json = meta
 
         for det_rec in persisted_video_detections:
@@ -815,7 +1501,14 @@ class VideoService:
         from app.services.job_service import JobService
 
         InspectionService.recompute_pass_rate(db, inspection, default_clean_rate=100.0)
-        inspection.status = "completed"
+        is_assigned_task_in_progress = (
+            getattr(inspection, "assigned_to_user_id", None) is not None
+            and (inspection.status or "").strip().lower() in ("pending", "scheduled", "in_progress")
+        )
+        if is_assigned_task_in_progress:
+            inspection.status = "in_progress"
+        else:
+            inspection.status = "completed"
         JobService.complete_job(
             db,
             vid_job,
@@ -832,13 +1525,18 @@ class VideoService:
         )
         db.commit()
         db.refresh(media)
+        if progress_callback:
+            progress_callback(100, "video_processing_completed")
 
         try:
             from app.services.notification_service import NotificationService
 
-            NotificationService.notify_inspection_completed(
-                db, inspection, actor=current_user
-            )
+            if is_assigned_task_in_progress:
+                NotificationService.notify_if_pending_review(db, inspection)
+            else:
+                NotificationService.notify_inspection_completed(
+                    db, inspection, actor=current_user
+                )
         except Exception:
             pass
 
@@ -871,8 +1569,14 @@ class VideoService:
             "media_type": "video",
             "annotated_path": media.annotated_path,
             "annotated_media_url": f"{settings.API_V1_PREFIX}/media/{media.id}/annotated",
-            "frames_processed": frame_idx,
-            "sampled_frames_count": len(sampled_indices),
+            "frames_processed": frames_decoded,
+            "dropped_frames_count": dropped_frames_count,
+            "end_of_stream_reached": end_of_stream_reached,
+            "duration_seconds": round(frame_idx / fps, 3),
+            "source_fps": round(fps, 4),
+            "sampled_frames_count": sampled_counter,
+            "planned_sampled_frames_count": len(sampled_indices),
+            "sampled_timestamps": sampled_timestamps,
             "configured_sample_fps": sample_plan["sample_fps"],
             "unique_tracks": len(all_tracks_history),
             "total_detections": total_detections_count,

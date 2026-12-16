@@ -621,13 +621,21 @@ export async function updateSiteApi(
 
 export interface BackendInspectionItem {
   id: string
+  inspection_id?: string
+  serial_no?: number | null
   site_id: string
   site_name?: string
   user_id?: string
+  assigned_to_user_id?: string | null
+  assigned_by_user_id?: string | null
+  due_date?: string | null
   status: string
   job_id?: string
-  pass_rate?: number
+  pass_rate?: number | null
+  summary?: string | null
+  comments?: string | null
   created_at: string
+  updated_at?: string | null
   media?: BackendMediaItem[]
 }
 
@@ -714,13 +722,16 @@ export interface DetectionReportEvidence {
   annotated_available: boolean
   original_available: boolean
   frame_no?: number | null
+  timestamp_sec?: number | null
   bbox: number[]
 }
 
 export interface DetectionReport {
   detection_id: string
   inspection_id: string
+  site_id?: string | null
   media_id: string
+  report_id?: string | null
   class_name: string
   confidence: number
   zone?: string | null
@@ -735,7 +746,43 @@ export interface DetectionReport {
   report_status: string
   message?: string | null
   evidence?: DetectionReportEvidence | null
+  policy_reference?: string | null
+  agent_run_id?: string | null
+  trace_id?: string | null
+  tools_used?: string[]
+  sources_used?: string[]
+  download_url?: string | null
+  stored_summary?: string | null
   generated_at: string
+}
+
+export interface DetectionAgentReportItem {
+  detection_id: string
+  inspection_id: string
+  site_id?: string | null
+  eligible: boolean
+  reason?: string | null
+  status: string
+  report_id?: string | null
+  policy_reference?: string | null
+  download_url?: string | null
+  summary?: string | null
+  agent_run_id?: string | null
+  trace_id?: string | null
+  tools_used: string[]
+  sources_used: string[]
+  report?: DetectionReport | null
+}
+
+export interface InspectionDetectionAgentReportBatchResponse {
+  inspection_id: string
+  site_id?: string | null
+  total_detections: number
+  eligible_count: number
+  generated_count: number
+  skipped_count: number
+  failed_count: number
+  items: DetectionAgentReportItem[]
 }
 
 export async function getDetectionReportApi(
@@ -747,14 +794,125 @@ export async function getDetectionReportApi(
   )
 }
 
+export async function generateDetectionAgentReportApi(
+  inspectionId: string,
+  detectionId: string,
+  options: { export_pdf?: boolean; force?: boolean } = {},
+): Promise<DetectionAgentReportItem> {
+  return await apiFetch<DetectionAgentReportItem>(
+    `/inspections/${encodeURIComponent(inspectionId)}/detections/${encodeURIComponent(detectionId)}/report`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ export_pdf: options.export_pdf ?? true, force: options.force ?? true }),
+    },
+  )
+}
+
+export async function generateInspectionDetectionReportsApi(
+  inspectionId: string,
+  options: { export_pdf?: boolean; force?: boolean; only_violations?: boolean } = {},
+): Promise<InspectionDetectionAgentReportBatchResponse> {
+  return await apiFetch<InspectionDetectionAgentReportBatchResponse>(
+    `/inspections/${encodeURIComponent(inspectionId)}/detections/reports/generate`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        export_pdf: options.export_pdf ?? true,
+        force: options.force ?? true,
+        only_violations: options.only_violations ?? false,
+      }),
+    },
+  )
+}
+
 export async function createInspectionApi(
   siteId: string,
   summary?: string,
+  options?: {
+    assignedToUserId?: string
+    dueDate?: string
+  },
 ): Promise<BackendInspectionItem> {
+  const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+  const bodyPayload: Record<string, unknown> = {
+    site_id: siteId,
+    summary,
+  }
+  if (options?.assignedToUserId && uuidRe.test(options.assignedToUserId)) {
+    bodyPayload.assigned_to_user_id = options.assignedToUserId
+  }
+  if (options?.dueDate) {
+    bodyPayload.due_date = options.dueDate
+  }
   return await apiFetch<BackendInspectionItem>('/inspections', {
     method: 'POST',
-    body: JSON.stringify({ site_id: siteId, summary }),
+    body: JSON.stringify(bodyPayload),
   })
+}
+
+export async function updateInspectionApi(
+  inspectionId: string,
+  payload: {
+    siteId?: string
+    summary?: string
+    assignedToUserId?: string | null
+    dueDate?: string | null
+    status?: string
+    comments?: string
+  },
+): Promise<BackendInspectionItem> {
+  const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+  const bodyPayload: Record<string, unknown> = {}
+  if (payload.siteId && uuidRe.test(payload.siteId)) {
+    bodyPayload.site_id = payload.siteId
+  }
+  if (payload.summary !== undefined) {
+    bodyPayload.summary = payload.summary
+  }
+  if (payload.assignedToUserId !== undefined) {
+    bodyPayload.assigned_to_user_id =
+      payload.assignedToUserId && uuidRe.test(payload.assignedToUserId)
+        ? payload.assignedToUserId
+        : null
+  }
+  if (payload.dueDate !== undefined) {
+    bodyPayload.due_date = payload.dueDate || null
+  }
+  if (payload.status !== undefined) {
+    bodyPayload.status = payload.status
+  }
+  if (payload.comments !== undefined) {
+    bodyPayload.comments = payload.comments
+  }
+  return await apiFetch<BackendInspectionItem>(
+    `/inspections/${encodeURIComponent(inspectionId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(bodyPayload),
+    },
+  )
+}
+
+export async function submitInspectionTaskApi(
+  inspectionId: string,
+  notes?: string,
+): Promise<BackendInspectionItem> {
+  return await apiFetch<BackendInspectionItem>(
+    `/inspections/${encodeURIComponent(inspectionId)}/submit`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ notes }),
+    },
+  )
+}
+
+export async function completeInspectionApi(
+  inspectionId: string,
+): Promise<BackendInspectionItem> {
+  return await apiFetch<BackendInspectionItem>(
+    `/inspections/${encodeURIComponent(inspectionId)}/complete`,
+    { method: 'POST' },
+  )
 }
 
 export async function deleteInspectionApi(inspectionId: string): Promise<any> {
@@ -767,6 +925,63 @@ export async function deleteInspectionApi(inspectionId: string): Promise<any> {
 // MEDIA & UPLOAD API
 // ==========================================
 
+function canUseXhrUpload(): boolean {
+  return (
+    !isVitestEnv &&
+    typeof XMLHttpRequest !== 'undefined' &&
+    typeof window !== 'undefined' &&
+    typeof fetch !== 'undefined'
+  )
+}
+
+/** POST FormData via XMLHttpRequest so onProgress reports real byte progress
+ *  for the files in this single request (0–95 while sending, 100 on success). */
+function xhrUploadForm(
+  urlPath: string,
+  formData: FormData,
+  onProgress?: (progress: number) => void,
+): Promise<any> {
+  const token = getStoredAccessToken()
+  return new Promise<any>((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', `${API_BASE_URL}${urlPath}`, true)
+    if (token) {
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`)
+    }
+    xhr.upload.onprogress = evt => {
+      if (evt.lengthComputable && evt.total > 0 && onProgress) {
+        onProgress(Math.min(95, Math.round((evt.loaded / evt.total) * 100)))
+      }
+    }
+    xhr.onload = () => {
+      let payload: any = {}
+      try {
+        payload = xhr.responseText ? JSON.parse(xhr.responseText) : {}
+      } catch {
+        payload = {}
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        if (onProgress) onProgress(100)
+        resolve(payload)
+      } else {
+        const errObj = payload?.error
+        reject(
+          new ApiException(
+            xhr.status,
+            errObj?.message || payload?.detail || `HTTP ${xhr.status} upload error`,
+            errObj?.code || 'UPLOAD_ERROR',
+            errObj?.detail,
+          ),
+        )
+      }
+    }
+    xhr.onerror = () => {
+      reject(new ApiException(0, 'Network connection interrupted during upload. Retry failed files.', 'NETWORK_ERROR'))
+    }
+    xhr.send(formData)
+  })
+}
+
 export async function uploadMediaFileApi(
   inspectionId: string,
   file: File,
@@ -776,7 +991,9 @@ export async function uploadMediaFileApi(
   formData.append('inspection_id', inspectionId)
   formData.append('file', file, file.name)
 
-  if (onProgress) onProgress(20)
+  if (canUseXhrUpload()) {
+    return xhrUploadForm('/media/upload', formData, onProgress)
+  }
   const result = await apiFetch<any>('/media/upload', {
     method: 'POST',
     body: formData,
@@ -810,63 +1027,13 @@ export async function batchUploadMediaApi(
   }
   files.forEach(f => formData.append('files', f, f.name))
 
-  if (onProgress) onProgress(10)
-
-  // Use XMLHttpRequest in real browsers for live upload byte progress over slow mobile links
-  const canUseXhr =
-    !isVitestEnv &&
-    typeof XMLHttpRequest !== 'undefined' &&
-    typeof window !== 'undefined' &&
-    typeof fetch !== 'undefined'
-
-  if (canUseXhr) {
-    try {
-      const token = getStoredAccessToken()
-      return await new Promise<any>((resolve, reject) => {
-        const xhr = new XMLHttpRequest()
-        xhr.open('POST', `${API_BASE_URL}/media/batch-upload`, true)
-        if (token) {
-          xhr.setRequestHeader('Authorization', `Bearer ${token}`)
-        }
-        xhr.upload.onprogress = evt => {
-          if (evt.lengthComputable && evt.total > 0 && onProgress) {
-            const pct = Math.min(95, Math.max(10, Math.round((evt.loaded / evt.total) * 95)))
-            onProgress(pct)
-          }
-        }
-        xhr.onload = () => {
-          let payload: any = {}
-          try {
-            payload = xhr.responseText ? JSON.parse(xhr.responseText) : {}
-          } catch {
-            payload = {}
-          }
-          if (xhr.status >= 200 && xhr.status < 300) {
-            if (onProgress) onProgress(100)
-            resolve(payload)
-          } else {
-            const errObj = payload?.error
-            reject(
-              new ApiException(
-                xhr.status,
-                errObj?.message || payload?.detail || `HTTP ${xhr.status} upload error`,
-                errObj?.code || 'UPLOAD_ERROR',
-                errObj?.detail,
-              ),
-            )
-          }
-        }
-        xhr.onerror = () => {
-          reject(new ApiException(0, 'Network connection interrupted during upload. Retry failed files.', 'NETWORK_ERROR'))
-        }
-        xhr.send(formData)
-      })
-    } catch (xhrErr) {
-      throw xhrErr
-    }
+  // XMLHttpRequest in real browsers for live per-request byte progress over
+  // slow mobile links. Callers uploading one file per request (UploadPage)
+  // therefore get true per-file progress.
+  if (canUseXhrUpload()) {
+    return xhrUploadForm('/media/batch-upload', formData, onProgress)
   }
 
-  if (onProgress) onProgress(30)
   const result = await apiFetch<any>('/media/batch-upload', {
     method: 'POST',
     body: formData,
@@ -948,10 +1115,14 @@ export interface BackendReviewRecord {
 export async function getReviewQueueApi(
   siteId?: string,
   itemType?: string,
+  limit?: number,
+  offset?: number,
 ): Promise<BackendReviewQueueItem[]> {
   const params = new URLSearchParams()
   if (siteId) params.set('site_id', siteId)
   if (itemType) params.set('item_type', itemType)
+  if (limit !== undefined) params.set('limit', String(limit))
+  if (offset !== undefined) params.set('offset', String(offset))
   const query = params.toString() ? `?${params.toString()}` : ''
   const data = await apiFetch<any>(`/reviews/queue${query}`)
   return Array.isArray(data) ? data : (data?.items || [])
@@ -1640,7 +1811,9 @@ export async function uploadPolicyApi(payload: {
   })
   if (!res.ok) {
     const err = await res.json().catch(() => ({}))
-    throw new Error(err.detail || 'Policy document ingestion failed.')
+    throw new Error(
+      err.detail || err.error?.message || err.message || 'Policy document ingestion failed.'
+    )
   }
   return await res.json()
 }
@@ -1679,7 +1852,9 @@ export async function uploadPoliciesBatchApi(payload: {
   })
   if (!res.ok) {
     const err = await res.json().catch(() => ({}))
-    throw new Error(err.detail || 'Policy documents ingestion failed.')
+    throw new Error(
+      err.detail || err.error?.message || err.message || 'Policy documents ingestion failed.'
+    )
   }
   const data = await res.json()
   if (Array.isArray(data?.uploaded)) {
@@ -1925,8 +2100,10 @@ export type BackendNotification = {
 
 export async function getNotificationsApi(
   limit: number = 25,
+  unreadOnly: boolean = false,
 ): Promise<{ items: BackendNotification[]; total: number; unread_count: number }> {
-  const data = await apiFetch<any>(`/notifications?limit=${limit}`)
+  const query = unreadOnly ? `?limit=${limit}&unread_only=true` : `?limit=${limit}`
+  const data = await apiFetch<any>(`/notifications${query}`)
   return {
     items: Array.isArray(data?.items) ? data.items : [],
     total: Number(data?.total ?? 0),
@@ -2324,6 +2501,190 @@ export async function recordPlatformCompanyRequestReminderApi(
     method: 'POST',
     body: JSON.stringify({ milestoneDays }),
   })
+}
+
+// ---------------------------------------------------------------------------
+// Subscriptions (company-side + platform-admin)
+// ---------------------------------------------------------------------------
+
+export interface BackendSubscriptionPlan {
+  id: string
+  name: string
+  description: string
+  price: number
+  billingCycle: string
+  maxUsers: number | null
+  maxSites: number | null
+  features: string[]
+  durationMonths: number
+  isActive: boolean
+}
+
+export interface BackendCompanySubscription {
+  id: string
+  companyId: string
+  planId: string
+  planName: string | null
+  requestId: string | null
+  status: string
+  billingCycle: string
+  startDate: string
+  endDate: string
+  approvedBy: { id: string | null; name: string; email: string } | null
+  revokedAt: string | null
+  revokedBy: { id: string | null; name: string; email: string } | null
+  revocationReason: string | null
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+export interface BackendSubscriptionRequest {
+  id: string
+  companyId: string
+  companyName: string
+  companyCode: string | null
+  requestedPlanId: string
+  planName: string
+  plan: BackendSubscriptionPlan | null
+  billingCycle: string
+  requestedDurationMonths: number | null
+  comments: string | null
+  status: string
+  requestedBy: { id: string | null; name: string; email: string }
+  reviewedBy: { id: string | null; name: string; email: string } | null
+  reviewedAt: string | null
+  rejectionReason: string | null
+  internalReviewNote: string | null
+  history: any[]
+  previousSubscription: BackendCompanySubscription | null
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+export interface BackendSubscriptionCurrent {
+  status: 'free' | 'pending' | 'active' | 'rejected' | 'expired' | 'revoked'
+  companyId: string
+  companyName: string
+  subscription: BackendCompanySubscription | null
+  pendingRequest: BackendSubscriptionRequest | null
+  latestRequest: BackendSubscriptionRequest | null
+}
+
+export async function listSubscriptionPlansApi(): Promise<BackendSubscriptionPlan[]> {
+  const data = await apiFetch<BackendSubscriptionPlan[]>('/subscriptions/plans')
+  return Array.isArray(data) ? data : []
+}
+
+export async function getCurrentSubscriptionApi(): Promise<BackendSubscriptionCurrent> {
+  return await apiFetch<BackendSubscriptionCurrent>('/subscriptions/current')
+}
+
+export async function listMySubscriptionRequestsApi(): Promise<BackendSubscriptionRequest[]> {
+  const data = await apiFetch<BackendSubscriptionRequest[]>('/subscriptions/requests')
+  return Array.isArray(data) ? data : []
+}
+
+export async function createSubscriptionRequestApi(payload: {
+  planId: string
+  billingCycle?: string
+  requestedDurationMonths?: number
+  comments?: string
+}): Promise<BackendSubscriptionRequest> {
+  return await apiFetch<BackendSubscriptionRequest>('/subscriptions/requests', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function listPlatformSubscriptionRequestsApi(): Promise<BackendSubscriptionRequest[]> {
+  const data = await apiFetch<BackendSubscriptionRequest[]>('/platform/subscription-requests')
+  return Array.isArray(data) ? data : []
+}
+
+export async function getPlatformSubscriptionRequestApi(
+  requestId: string,
+): Promise<BackendSubscriptionRequest> {
+  return await apiFetch<BackendSubscriptionRequest>(
+    `/platform/subscription-requests/${encodeURIComponent(requestId)}`,
+  )
+}
+
+export async function approvePlatformSubscriptionRequestApi(
+  requestId: string,
+  payload: {
+    planId?: string
+    billingCycle?: string
+    startDate: string
+    endDate?: string
+    internalReviewNote?: string
+  },
+): Promise<BackendSubscriptionRequest> {
+  return await apiFetch<BackendSubscriptionRequest>(
+    `/platform/subscription-requests/${encodeURIComponent(requestId)}/approve`,
+    { method: 'POST', body: JSON.stringify(payload) },
+  )
+}
+
+export async function rejectPlatformSubscriptionRequestApi(
+  requestId: string,
+  payload: { rejectionReason: string; internalReviewNote?: string },
+): Promise<BackendSubscriptionRequest> {
+  return await apiFetch<BackendSubscriptionRequest>(
+    `/platform/subscription-requests/${encodeURIComponent(requestId)}/reject`,
+    { method: 'POST', body: JSON.stringify(payload) },
+  )
+}
+
+export async function updatePlatformSubscriptionDatesApi(
+  subscriptionId: string,
+  payload: { startDate: string; endDate: string; reason?: string },
+): Promise<BackendSubscriptionRequest> {
+  return await apiFetch<BackendSubscriptionRequest>(
+    `/platform/company-subscriptions/${encodeURIComponent(subscriptionId)}`,
+    { method: 'PATCH', body: JSON.stringify(payload) },
+  )
+}
+
+export async function revokePlatformSubscriptionApi(
+  subscriptionId: string,
+  reason?: string,
+): Promise<BackendSubscriptionRequest> {
+  return await apiFetch<BackendSubscriptionRequest>(
+    `/platform/company-subscriptions/${encodeURIComponent(subscriptionId)}/revoke`,
+    { method: 'POST', body: JSON.stringify({ reason }) },
+  )
+}
+
+export async function listPlatformSubscriptionPlansApi(): Promise<BackendSubscriptionPlan[]> {
+  const data = await apiFetch<BackendSubscriptionPlan[]>('/platform/subscription-plans')
+  return Array.isArray(data) ? data : []
+}
+
+export async function createPlatformSubscriptionPlanApi(payload: {
+  name: string
+  description?: string
+  price?: number
+  billingCycle?: string
+  maxUsers?: number | null
+  maxSites?: number | null
+  features?: string[]
+  durationMonths?: number
+  isActive?: boolean
+}): Promise<BackendSubscriptionPlan> {
+  return await apiFetch<BackendSubscriptionPlan>('/platform/subscription-plans', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function updatePlatformSubscriptionPlanApi(
+  planId: string,
+  payload: Partial<BackendSubscriptionPlan>,
+): Promise<BackendSubscriptionPlan> {
+  return await apiFetch<BackendSubscriptionPlan>(
+    `/platform/subscription-plans/${encodeURIComponent(planId)}`,
+    { method: 'PATCH', body: JSON.stringify(payload) },
+  )
 }
 
 export async function createPlatformSuperAdminApi(payload: {

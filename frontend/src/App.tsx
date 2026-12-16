@@ -868,6 +868,18 @@ function AppContent() {
     syncInspectionsFromBackend()
   }, [effectiveUser?.id, platformAdmin, platformLoginMode, backendAuthTick, previewUserId])
 
+  useEffect(() => {
+    const handleLiveRefresh = () => {
+      if (effectiveUser && getStoredAccessToken() && !platformAdmin && !platformLoginMode) {
+        syncInspectionsFromBackend()
+      }
+    }
+    window.addEventListener('sitesense-notifications-refresh', handleLiveRefresh)
+    return () => {
+      window.removeEventListener('sitesense-notifications-refresh', handleLiveRefresh)
+    }
+  }, [effectiveUser?.id, platformAdmin, platformLoginMode])
+
   // Prefetch recent chat sessions in background so Chat History opens instantly
   useEffect(() => {
     const isTestRuntime =

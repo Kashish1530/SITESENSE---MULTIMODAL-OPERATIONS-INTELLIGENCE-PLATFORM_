@@ -11,7 +11,7 @@ from app.api.deps import (
     verify_inspection_access,
     verify_site_access,
 )
-from app.core.exceptions import ForbiddenError, NotFoundError
+from app.core.exceptions import ForbiddenError, NotFoundError, BadRequestError
 from app.models.computer_vision import Detection
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Extraction, Finding, Rule
@@ -23,6 +23,7 @@ from app.schemas.inspections import (
     InspectionCreate,
     InspectionDetailResponse,
     InspectionListItem,
+    InspectionUpdate,
     MediaItem,
 )
 
@@ -256,27 +257,33 @@ class InspectionService:
                 .order_by(Detection.serial_no.asc(), Detection.created_at.asc())
                 .all()
             )
-            detections = [
-                DetectionItem(
-                    id=d.id,
-                    media_id=d.media_id,
-                    site_id=d.site_id,
-                    message_id=d.message_id,
-                    user_id=d.user_id,
-                    class_name=d.class_name,
-                    bbox=d.bounding_box if (isinstance(d.bounding_box, list) and len(d.bounding_box) == 4) else None,
-                    confidence=d.confidence,
-                    zone=d.zone,
-                    frame_no=int(d.frame_no) if d.frame_no is not None else 0,
-                    track_id=int(d.track_id) if d.track_id is not None else 0,
-                    timestamp_seconds=round(float(d.timestamp_seconds), 2) if d.timestamp_seconds is not None else 0.0,
-                    created_at=d.created_at,
-                    summary=d.summary,
+            detections = []
+            for d in det_records:
+                d_meta = d.metadata_json if isinstance(d.metadata_json, dict) else {}
+                detections.append(
+                    DetectionItem(
+                        id=d.id,
+                        media_id=d.media_id,
+                        site_id=d.site_id,
+                        message_id=d.message_id,
+                        user_id=d.user_id,
+                        class_name=d.class_name,
+                        bbox=d.bounding_box if (isinstance(d.bounding_box, list) and len(d.bounding_box) == 4) else None,
+                        confidence=d.confidence,
+                        zone=d.zone,
+                        frame_no=int(d.frame_no) if d.frame_no is not None else 0,
+                        track_id=int(d.track_id) if d.track_id is not None else 0,
+                        timestamp_seconds=round(float(d.timestamp_seconds), 2) if d.timestamp_seconds is not None else 0.0,
+                        created_at=d.created_at,
+                        summary=d.summary,
+                        review_status=d_meta.get("review_status"),
+                        reviewer_name=d_meta.get("reviewer_name"),
+                        reviewer_notes=d_meta.get("reviewer_notes"),
+                        reviewed_at=d_meta.get("reviewed_at"),
+                    )
                 )
-                for d in det_records
-            ]
 
-        # 3. Fetch Extractions
+        # 3. Fetch Extractions (KV extractions + SiteTextEntity OCR entities)
         extractions: List[ExtractionItem] = []
         if media_ids:
             ext_records = db.query(Extraction).filter(Extraction.media_id.in_(media_ids)).all()
@@ -292,6 +299,45 @@ class InspectionService:
                 )
                 for e in ext_records
             ]
+        try:
+            from app.models.site_text_intelligence import SiteTextEntity, SiteTextReport
+
+            media_by_name = {
+                (m.filename or "").strip().lower(): m.id
+                for m in media_records
+                if getattr(m, "filename", None)
+            }
+            fallback_media_id = media_records[0].id if media_records else insp.id
+            ocr_rows = (
+                db.query(SiteTextEntity, SiteTextReport)
+                .join(SiteTextReport, SiteTextEntity.report_id == SiteTextReport.report_id)
+                .filter(SiteTextReport.inspection_id == str(inspection_id))
+                .order_by(SiteTextReport.timestamp.desc(), SiteTextEntity.confidence.asc())
+                .all()
+            )
+            ocr_status_map = {
+                "auto_approved": "approved",
+                "rejected": "rejected",
+                "needs_review": "pending_review",
+            }
+            for ent, rep in ocr_rows:
+                matched_mid = (
+                    media_by_name.get((rep.media_name or "").strip().lower())
+                    or fallback_media_id
+                )
+                extractions.append(
+                    ExtractionItem(
+                        id=ent.entity_id,
+                        media_id=matched_mid,
+                        field_name=ent.entity_type,
+                        value=ent.normalized_value or ent.raw_text,
+                        confidence=float(ent.confidence or 0.0),
+                        status=ocr_status_map.get(ent.verification_status or "", ent.verification_status or "pending_review"),
+                        reviewed_by=None,
+                    )
+                )
+        except Exception:
+            pass
 
         # 4. Fetch Findings with rule names
         finding_records = (
@@ -385,6 +431,112 @@ class InspectionService:
         return cls._serialize_list_item(inspection, site_name=site.name)
 
     @classmethod
+    def update_inspection(
+        cls,
+        db: Session,
+        inspection_id: uuid.UUID,
+        current_user: User,
+        payload: InspectionUpdate,
+    ) -> InspectionListItem:
+        """Update an inspection session within the manager's isolated scope."""
+        insp_row = (
+            db.query(Inspection, Site.name.label("site_name"))
+            .join(Site, Site.id == Inspection.site_id)
+            .filter(Inspection.id == inspection_id, Inspection.is_active.is_(True))
+            .first()
+        )
+        if not insp_row:
+            raise NotFoundError(message=f"Inspection '{inspection_id}' not found.")
+
+        inspection, resolved_site_name = insp_row
+        verify_inspection_access(db, inspection, current_user)
+
+        fields_set = getattr(payload, "model_fields_set", set())
+
+        if "site_id" in fields_set and payload.site_id is not None and payload.site_id != inspection.site_id:
+            target_site = db.query(Site).filter(Site.id == payload.site_id).first()
+            if not target_site:
+                raise NotFoundError(message=f"Site '{payload.site_id}' not found.")
+            verify_site_access(payload.site_id, current_user, db)
+            inspection.site_id = payload.site_id
+            resolved_site_name = target_site.name
+
+        prev_assignee_id = getattr(inspection, "assigned_to_user_id", None)
+        new_assignee: Optional[User] = None
+        if "assigned_to_user_id" in fields_set:
+            if payload.assigned_to_user_id is None:
+                inspection.assigned_to_user_id = None
+            else:
+                new_assignee = (
+                    db.query(User)
+                    .filter(User.id == payload.assigned_to_user_id, User.is_active.is_(True))
+                    .first()
+                )
+                if new_assignee is None:
+                    raise NotFoundError(
+                        message=f"Assigned user '{payload.assigned_to_user_id}' not found or inactive."
+                    )
+                caller_comp = _resolve_user_company_id(db, current_user)
+                assignee_comp = _resolve_user_company_id(db, new_assignee)
+                if caller_comp is not None and assignee_comp is not None and assignee_comp != caller_comp:
+                    raise ForbiddenError(
+                        message="Access denied: cannot assign task to a user from another company."
+                    )
+                inspection.assigned_to_user_id = payload.assigned_to_user_id
+                if getattr(inspection, "assigned_by_user_id", None) is None:
+                    inspection.assigned_by_user_id = current_user.id
+
+        if "summary" in fields_set:
+            inspection.summary = payload.summary
+
+        if "due_date" in fields_set:
+            inspection.due_date = payload.due_date
+
+        if "comments" in fields_set:
+            inspection.comments = payload.comments
+
+        if "status" in fields_set and payload.status is not None:
+            raw_st = payload.status.strip().lower().replace(" ", "_")
+            status_aliases = {
+                "scheduled": "pending",
+                "pending": "pending",
+                "in_progress": "in_progress",
+                "processing": "in_progress",
+                "under_review": "under_review",
+                "submitted": "under_review",
+                "review": "under_review",
+                "completed": "completed",
+            }
+            if raw_st not in status_aliases:
+                raise BadRequestError(
+                    message=f"Unsupported status '{payload.status}'. Expected scheduled, in_progress, under_review, or completed."
+                )
+            inspection.status = status_aliases[raw_st]
+
+        db.commit()
+        db.refresh(inspection)
+
+        if (
+            new_assignee is not None
+            and new_assignee.id != current_user.id
+            and new_assignee.id != prev_assignee_id
+        ):
+            try:
+                from app.services.notification_service import NotificationService
+
+                NotificationService.notify_task_assigned(
+                    db,
+                    inspection,
+                    new_assignee,
+                    assigner=current_user,
+                    site_name=resolved_site_name,
+                )
+            except Exception:
+                pass
+
+        return cls._serialize_list_item(inspection, site_name=resolved_site_name)
+
+    @classmethod
     def submit_inspection_for_review(
         cls,
         db: Session,
@@ -422,6 +574,7 @@ class InspectionService:
                 site_name=site_name,
                 notes=notes,
             )
+            NotificationService.notify_if_pending_review(db, inspection)
         except Exception:
             pass
 

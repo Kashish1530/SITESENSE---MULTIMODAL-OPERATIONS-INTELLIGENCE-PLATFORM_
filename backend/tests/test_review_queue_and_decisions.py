@@ -890,3 +890,313 @@ def test_review_history_is_scoped_to_permitted_sites(
 
     assert str(review_setup["seed_reviews"]["a"].id) in ids_admin
     assert str(review_setup["seed_reviews"]["b"].id) in ids_admin
+
+
+def test_low_confidence_detection_notifies_only_site_reviewer_and_no_smtp(
+    client: TestClient, review_setup, monkeypatch
+):
+    """Low-confidence detections notify the assigned site reviewer & manager via dashboard only (zero SMTP)."""
+    import smtplib
+    from app.models.system import Notification
+
+    smtp_calls = []
+
+    def _fail_smtp(*args, **kwargs):
+        smtp_calls.append((args, kwargs))
+        raise AssertionError("SMTP must not be called for operational inspection/review notifications")
+
+    monkeypatch.setattr(smtplib, "SMTP", _fail_smtp)
+
+    db = SessionLocal()
+    try:
+        insp_a = review_setup["insp_a"]
+        reviewer_a = review_setup["reviewer_a"]
+        reviewer_b = review_setup["reviewer_b"]
+        field_user = review_setup["field_user"]
+        manager = review_setup["manager"]
+
+        reviewer_a.company_id = None
+        reviewer_b.company_id = None
+        insp_a.assigned_to_user_id = field_user.id
+        insp_a.assigned_by_user_id = manager.id
+        insp_a.status = "in_progress"
+        db.merge(insp_a)
+        db.commit()
+
+        NotificationService_res = client.post(
+            f"/api/v1/inspections/{insp_a.id}/submit",
+            headers=_headers(review_setup["tokens"]["field"]),
+            json={"notes": "Uploaded evidence; low-confidence detection flagged."},
+        )
+        assert NotificationService_res.status_code == 200, NotificationService_res.text
+        assert NotificationService_res.json()["status"] == "under_review"
+
+        rev_a_notifs = (
+            db.query(Notification)
+            .filter(
+                Notification.user_id == reviewer_a.id,
+                Notification.notification_type == "review_needed",
+            )
+            .all()
+        )
+        rev_b_notifs = (
+            db.query(Notification)
+            .filter(
+                Notification.user_id == reviewer_b.id,
+                Notification.notification_type == "review_needed",
+            )
+            .all()
+        )
+        mgr_notifs = (
+            db.query(Notification)
+            .filter(
+                Notification.user_id == manager.id,
+                Notification.notification_type == "task_submitted_review",
+            )
+            .all()
+        )
+        assert len(rev_a_notifs) >= 1
+        assert len(rev_b_notifs) == 0
+        assert len(mgr_notifs) >= 1
+        assert smtp_calls == []
+    finally:
+        db.query(Notification).filter(
+            Notification.user_id.in_(
+                [
+                    review_setup["reviewer_a"].id,
+                    review_setup["reviewer_b"].id,
+                    review_setup["manager"].id,
+                ]
+            )
+        ).delete(synchronize_session=False)
+        db.commit()
+        db.close()
+
+
+def test_rejecting_low_confidence_detection_reconciles_finding_pass_rate_and_notifies(
+    client: TestClient, review_setup
+):
+    """Rejecting a false-positive low-confidence detection clears its linked finding, recomputes pass_rate, and notifies inspector/manager."""
+    from app.models.system import Notification
+
+    db = SessionLocal()
+    try:
+        insp_a = review_setup["insp_a"]
+        media_a = review_setup["media_a"]
+        rule = review_setup["rule"]
+        field_user = review_setup["field_user"]
+        manager = review_setup["manager"]
+
+        insp_a.assigned_to_user_id = field_user.id
+        insp_a.assigned_by_user_id = manager.id
+        db.merge(insp_a)
+        db.flush()
+
+        low_det = Detection(
+            media_id=media_a.id,
+            site_id=insp_a.site_id,
+            class_name="obstacle",
+            confidence=0.41,
+            bounding_box=[10.0, 20.0, 50.0, 80.0],
+        )
+        db.add(low_det)
+        db.flush()
+
+        linked_finding = Finding(
+            inspection_id=insp_a.id,
+            site_id=insp_a.site_id,
+            rule_id=rule.id,
+            media_id=media_a.id,
+            status="fail",
+            severity="high",
+            evidence_ids=[str(low_det.id)],
+            reasoning="Low-confidence obstacle detected.",
+        )
+        db.add(linked_finding)
+        db.commit()
+        det_id = str(low_det.id)
+        finding_id = linked_finding.id
+    finally:
+        db.close()
+
+    res = _submit(
+        client,
+        review_setup["tokens"]["reviewer_a"],
+        {
+            "item_type": "detection",
+            "item_id": det_id,
+            "inspection_id": str(review_setup["insp_a"].id),
+            "action": "rejected",
+            "reviewer_notes": "Shadow artifact, not an obstacle.",
+        },
+    )
+    assert res.status_code == 201, res.text
+
+    detail_res = client.get(
+        f"/api/v1/inspections/{review_setup['insp_a'].id}",
+        headers=_headers(review_setup["tokens"]["manager"]),
+    )
+    assert detail_res.status_code == 200, detail_res.text
+    detail_json = detail_res.json()
+    matched_det = next(d for d in detail_json["detections"] if d["id"] == det_id)
+    assert matched_det["review_status"] == "rejected"
+    assert matched_det["reviewer_notes"] == "Shadow artifact, not an obstacle."
+
+    matched_finding = next(f for f in detail_json["findings"] if f["id"] == str(finding_id))
+    assert matched_finding["status"] == "pass"
+
+    verify_db = SessionLocal()
+    try:
+        notifs = (
+            verify_db.query(Notification)
+            .filter(
+                Notification.user_id.in_(
+                    [
+                        review_setup["field_user"].id,
+                        review_setup["manager"].id,
+                    ]
+                ),
+                Notification.notification_type == "review_decision",
+            )
+            .all()
+        )
+        assert len(notifs) >= 1
+    finally:
+        verify_db.query(Notification).filter(
+            Notification.user_id.in_(
+                [
+                    review_setup["field_user"].id,
+                    review_setup["manager"].id,
+                ]
+            )
+        ).delete(synchronize_session=False)
+        verify_db.query(Review).filter(Review.item_id == uuid.UUID(det_id)).delete(
+            synchronize_session=False
+        )
+        verify_db.query(Finding).filter(Finding.id == finding_id).delete(
+            synchronize_session=False
+        )
+        verify_db.query(Detection).filter(Detection.id == uuid.UUID(det_id)).delete(
+            synchronize_session=False
+        )
+        verify_db.commit()
+        verify_db.close()
+
+
+def test_ocr_site_text_entity_appears_in_queue_and_updates_inspection(
+    client: TestClient, review_setup
+):
+    """Low-confidence OCR entities (ocr_entities) appear in Review Queue and reflect Accept/Correct/Reject in inspection detail."""
+    from app.models.site_text_intelligence import SiteTextEntity, SiteTextReport
+
+    db = SessionLocal()
+    try:
+        insp_a = review_setup["insp_a"]
+        media_a = review_setup["media_a"]
+        report = SiteTextReport(
+            site_id=str(insp_a.site_id),
+            inspection_id=str(insp_a.id),
+            media_name=media_a.filename or "doc_scan.jpg",
+            full_text="Tag: EXT-091, Exp: 2026-08",
+        )
+        db.add(report)
+        db.flush()
+
+        ent_correct = SiteTextEntity(
+            entity_id=uuid.uuid4(),
+            report_id=report.report_id,
+            entity_type="serial_number",
+            raw_text="EXT-09?",
+            normalized_value="EXT-09?",
+            confidence=0.44,
+            verification_status="needs_review",
+        )
+        ent_reject = SiteTextEntity(
+            entity_id=uuid.uuid4(),
+            report_id=report.report_id,
+            entity_type="general_text",
+            raw_text="noise_smudge",
+            normalized_value="noise_smudge",
+            confidence=0.31,
+            verification_status="needs_review",
+        )
+        db.add_all([ent_correct, ent_reject])
+        db.commit()
+        report_id = report.report_id
+        correct_id = str(ent_correct.entity_id)
+        reject_id = str(ent_reject.entity_id)
+    finally:
+        db.close()
+
+    try:
+        queue = _get_queue(
+            client,
+            review_setup["tokens"]["reviewer_a"],
+            item_type="extraction",
+            limit=100,
+        )
+        q_ids = _ids(queue)
+        assert correct_id in q_ids
+        assert reject_id in q_ids
+
+        # Reviewer B (other site) does NOT see Site A OCR entities
+        queue_b = _get_queue(
+            client,
+            review_setup["tokens"]["reviewer_b"],
+            item_type="extraction",
+            limit=100,
+        )
+        assert correct_id not in _ids(queue_b)
+
+        # Reviewer A corrects first OCR entity & rejects second OCR entity
+        c_res = _submit(
+            client,
+            review_setup["tokens"]["reviewer_a"],
+            {
+                "item_type": "extraction",
+                "item_id": correct_id,
+                "inspection_id": str(review_setup["insp_a"].id),
+                "action": "corrected",
+                "corrected_value": {"field_name": "serial_number", "value": "EXT-091"},
+                "reviewer_notes": "Confirmed stencil digits.",
+            },
+        )
+        assert c_res.status_code == 201, c_res.text
+
+        r_res = _submit(
+            client,
+            review_setup["tokens"]["reviewer_a"],
+            {
+                "item_type": "extraction",
+                "item_id": reject_id,
+                "inspection_id": str(review_setup["insp_a"].id),
+                "action": "rejected",
+                "reviewer_notes": "Smudge artifact.",
+            },
+        )
+        assert r_res.status_code == 201, r_res.text
+
+        detail = client.get(
+            f"/api/v1/inspections/{review_setup['insp_a'].id}",
+            headers=_headers(review_setup["tokens"]["manager"]),
+        )
+        assert detail.status_code == 200, detail.text
+        exts = {e["id"]: e for e in detail.json()["extractions"]}
+        assert exts[correct_id]["status"] == "approved"
+        assert exts[correct_id]["value"] == "EXT-091"
+        assert exts[reject_id]["status"] == "rejected"
+    finally:
+        cleanup = SessionLocal()
+        try:
+            cleanup.query(Review).filter(
+                Review.item_id.in_([uuid.UUID(correct_id), uuid.UUID(reject_id)])
+            ).delete(synchronize_session=False)
+            cleanup.query(SiteTextEntity).filter(
+                SiteTextEntity.report_id == report_id
+            ).delete(synchronize_session=False)
+            cleanup.query(SiteTextReport).filter(
+                SiteTextReport.report_id == report_id
+            ).delete(synchronize_session=False)
+            cleanup.commit()
+        finally:
+            cleanup.close()

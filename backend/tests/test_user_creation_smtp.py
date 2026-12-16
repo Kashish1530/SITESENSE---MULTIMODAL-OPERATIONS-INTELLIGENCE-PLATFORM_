@@ -202,3 +202,55 @@ def test_admin_manager_and_super_admin_user_creation_sends_smtp(
         )
         session.commit()
         session.close()
+
+
+def test_send_email_surfaces_gmail_quota_details_on_smtp_data_error(monkeypatch):
+    import smtplib
+    from types import SimpleNamespace
+    from app.services import email_service
+
+    class _QuotaSMTP:
+        def __init__(self, host, port, timeout=10):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def starttls(self, context=None):
+            pass
+
+        def login(self, user, password):
+            pass
+
+        def send_message(self, message):
+            raise smtplib.SMTPDataError(
+                550, b"5.4.5 Daily user sending limit exceeded. - gsmtp"
+            )
+
+    monkeypatch.setattr(
+        email_service,
+        "get_settings",
+        lambda: SimpleNamespace(
+            SMTP_ENABLED=True,
+            SMTP_HOST="smtp.gmail.com",
+            SMTP_PORT=587,
+            SMTP_STARTTLS=True,
+            SMTP_USERNAME="sender@gmail.com",
+            SMTP_PASSWORD="app-password",
+            SMTP_FROM_EMAIL="sender@gmail.com",
+            SMTP_FROM_NAME="SiteSense",
+            SMTP_TIMEOUT=10,
+        ),
+    )
+    monkeypatch.setattr(smtplib, "SMTP", _QuotaSMTP)
+
+    result = email_service.send_email(
+        to_email="user@example.com",
+        subject="Credentials",
+        body="Password info",
+    )
+    assert result.success is False
+    assert result.error == "SMTPDataError: Gmail daily sending limit exceeded (550 5.4.5)"

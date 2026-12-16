@@ -19,6 +19,10 @@ class DetectionItem(BaseModel):
     message_id: Optional[uuid.UUID] = None
     user_id: Optional[uuid.UUID] = None
     summary: Optional[str] = None
+    review_status: Optional[str] = None
+    reviewer_name: Optional[str] = None
+    reviewer_notes: Optional[str] = None
+    reviewed_at: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -74,6 +78,21 @@ class InspectionCreate(BaseModel):
     due_date: Optional[datetime] = Field(
         default=None, description="Optional task due date in ISO-8601 format"
     )
+
+
+class InspectionUpdate(BaseModel):
+    site_id: Optional[uuid.UUID] = Field(default=None, description="Target site ID")
+    summary: Optional[str] = Field(default=None, description="Updated inspection title/summary")
+    assigned_to_user_id: Optional[uuid.UUID] = Field(
+        default=None, description="Assigned field inspector user UUID"
+    )
+    due_date: Optional[datetime] = Field(
+        default=None, description="Updated task due date in ISO-8601 format"
+    )
+    status: Optional[str] = Field(
+        default=None, description="Updated status: pending | in_progress | under_review | completed"
+    )
+    comments: Optional[str] = Field(default=None, description="Optional manager notes")
 
 
 class InspectionSubmitRequest(BaseModel):

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
-import { ClipboardCheck, RefreshCw, Trash2 } from 'lucide-react'
+import { ClipboardCheck, Pencil, RefreshCw, Trash2 } from 'lucide-react'
 
 import {
     INSPECTION_TEMPLATES,
@@ -12,6 +12,7 @@ import {
     getStoredAccessToken,
     createInspectionApi,
     deleteInspectionApi,
+    updateInspectionApi,
     batchUploadMediaApi,
     getSitesApi,
 } from '../../api/client'
@@ -141,9 +142,149 @@ function InspectionDashboard({
     const [inspectionsToDelete, setInspectionsToDelete] = useState<InspectionRecord[]>([])
     const [isDeletingInspection, setIsDeletingInspection] = useState(false)
     const [deleteInspectionError, setDeleteInspectionError] = useState<string | null>(null)
+    const [editingInspection, setEditingInspection] = useState<InspectionRecord | null>(null)
+    const [editForm, setEditForm] = useState<{
+        title: string
+        siteId: string
+        zone: string
+        assignedToUserId: string
+        dueDate: string
+        status: InspectionRecord['status']
+        description: string
+    }>({
+        title: '',
+        siteId: '',
+        zone: '',
+        assignedToUserId: '',
+        dueDate: '',
+        status: 'Scheduled',
+        description: '',
+    })
+    const [isSavingEdit, setIsSavingEdit] = useState(false)
+    const [editError, setEditError] = useState<string | null>(null)
     const [sitesError, setSitesError] = useState<ClassifiedApiError | null>(null)
     const [remoteSites, setRemoteSites] = useState<DemoSite[]>([])
     const { mode: uiStateMode, resetMode } = useUiState()
+    const isManagerOnly = currentUser.role === 'manager'
+
+    const openEditInspectionModal = (inspection: InspectionRecord) => {
+        if (!isManagerOnly) return
+        setEditingInspection(inspection)
+        setEditError(null)
+        setEditForm({
+            title: inspection.title || '',
+            siteId: inspection.siteId || '',
+            zone: inspection.zone || '',
+            assignedToUserId: inspection.assignedToUserId || '',
+            dueDate: inspection.dueDate ? String(inspection.dueDate).slice(0, 10) : '',
+            status: inspection.status || 'Scheduled',
+            description: inspection.description || '',
+        })
+    }
+
+    const handleSaveEditInspection = async () => {
+        if (!editingInspection || !isManagerOnly) return
+        const trimmedTitle = editForm.title.trim()
+        if (!trimmedTitle) {
+            setEditError('Inspection title is required.')
+            return
+        }
+        setEditError(null)
+
+        const targetId = editingInspection.id
+        const nextSiteId = editForm.siteId || editingInspection.siteId
+        const resolvedSiteObj =
+            remoteSites.find(s => s.id === nextSiteId) ??
+            KNOWN_SITES.find(s => s.id === nextSiteId)
+        const nextSiteName = resolvedSiteObj?.name ?? editingInspection.siteName
+        const nextZone = editForm.zone.trim()
+        const nextDesc = editForm.description.trim()
+        const nextDueDate = editForm.dueDate || editingInspection.dueDate
+        const nextAssigneeId = editForm.assignedToUserId || undefined
+        const nextStatus = editForm.status
+
+        const summaryPayload = nextDesc
+            ? `${trimmedTitle}${nextZone ? ` (${nextZone})` : ''}: ${nextDesc}`
+            : `${trimmedTitle}${nextZone ? ` (${nextZone})` : ''}`
+
+        const statusBackendMap: Record<string, string> = {
+            Scheduled: 'pending',
+            Draft: 'pending',
+            'In Progress': 'in_progress',
+            Submitted: 'under_review',
+            'Under Review': 'under_review',
+            Completed: 'completed',
+        }
+
+        const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+        const token = getStoredAccessToken()
+        const shouldPersistBackend = uuidRe.test(targetId) && Boolean(token)
+
+        if (shouldPersistBackend) {
+            setIsSavingEdit(true)
+            try {
+                const updated = await updateInspectionApi(targetId, {
+                    siteId: nextSiteId,
+                    summary: summaryPayload,
+                    assignedToUserId: nextAssigneeId ?? null,
+                    dueDate: editForm.dueDate ? `${editForm.dueDate}T00:00:00Z` : null,
+                    status: statusBackendMap[nextStatus] ?? 'pending',
+                    comments: nextDesc || undefined,
+                })
+                setInspections(prev =>
+                    prev.map(item =>
+                        item.id === targetId
+                            ? {
+                                  ...item,
+                                  title: trimmedTitle,
+                                  description: nextDesc || summaryPayload,
+                                  siteId: updated.site_id || nextSiteId,
+                                  siteName: updated.site_name || nextSiteName,
+                                  zone: nextZone,
+                                  assignedToUserId:
+                                      updated.assigned_to_user_id || nextAssigneeId || item.assignedToUserId,
+                                  dueDate: updated.due_date
+                                      ? String(updated.due_date).slice(0, 10)
+                                      : nextDueDate,
+                                  status: nextStatus,
+                              }
+                            : item,
+                    ),
+                )
+                setEditingInspection(null)
+                setUploadNotice(`Updated inspection "${trimmedTitle}".`)
+                window.dispatchEvent(new CustomEvent('sitesense-notifications-refresh'))
+                onRefresh?.()
+            } catch (err: any) {
+                setEditError(err?.message || 'Failed to save inspection changes.')
+            } finally {
+                setIsSavingEdit(false)
+            }
+            return
+        }
+
+        setInspections(prev =>
+            prev.map(item =>
+                item.id === targetId
+                    ? {
+                          ...item,
+                          title: trimmedTitle,
+                          description: nextDesc || item.description,
+                          siteId: nextSiteId,
+                          siteName: nextSiteName,
+                          zone: nextZone,
+                          assignedToUserId: nextAssigneeId ?? item.assignedToUserId,
+                          dueDate: nextDueDate,
+                          status: nextStatus,
+                      }
+                    : item,
+            ),
+        )
+        setEditingInspection(null)
+        setUploadNotice(`Updated inspection "${trimmedTitle}".`)
+        window.dispatchEvent(new CustomEvent('sitesense-notifications-refresh'))
+        onRefresh?.()
+    }
 
     const isTestRuntime =
         Boolean((import.meta as any).env?.VITEST) ||
@@ -925,6 +1066,18 @@ function InspectionDashboard({
                                             >
                                                 View
                                             </button>
+                                            {isManagerOnly && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => openEditInspectionModal(inspection)}
+                                                    aria-label={`Edit ${inspection.title}`}
+                                                    title="Edit inspection (Manager only)"
+                                                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-50"
+                                                >
+                                                    <Pencil size={13} />
+                                                    Edit
+                                                </button>
+                                            )}
                                             {selectedPeriod && onOpenReport && currentUser.role !== 'employee' && (
                                                 <button
                                                     type="button"
@@ -1472,6 +1625,230 @@ function InspectionDashboard({
                         },
                     )}
                 />
+            )}
+
+            {editingInspection && isManagerOnly && (
+                <div
+                    role="dialog"
+                    aria-label="Edit inspection"
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+                >
+                    <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+                        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                            <div className="flex items-center gap-2.5">
+                                <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+                                    <Pencil size={17} />
+                                </span>
+                                <div>
+                                    <h3 className="text-base font-bold text-slate-900">
+                                        Edit Inspection
+                                    </h3>
+                                    <p className="text-xs text-slate-500">
+                                        Update inspection schedule, assignee, or status
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="mt-4 space-y-3.5 text-xs">
+                            <div>
+                                <label
+                                    htmlFor="edit-inspection-title"
+                                    className="mb-1 block font-semibold text-slate-700"
+                                >
+                                    Title
+                                </label>
+                                <input
+                                    id="edit-inspection-title"
+                                    type="text"
+                                    value={editForm.title}
+                                    onChange={e =>
+                                        setEditForm(prev => ({ ...prev, title: e.target.value }))
+                                    }
+                                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-500"
+                                />
+                            </div>
+
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                <div>
+                                    <label
+                                        htmlFor="edit-inspection-site"
+                                        className="mb-1 block font-semibold text-slate-700"
+                                    >
+                                        Site
+                                    </label>
+                                    <select
+                                        id="edit-inspection-site"
+                                        value={editForm.siteId}
+                                        onChange={e =>
+                                            setEditForm(prev => ({ ...prev, siteId: e.target.value }))
+                                        }
+                                        className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-500"
+                                    >
+                                        {(remoteSites.length > 0 ? remoteSites : KNOWN_SITES).map(site => (
+                                            <option key={site.id} value={site.id}>
+                                                {site.name}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+
+                                <div>
+                                    <label
+                                        htmlFor="edit-inspection-zone"
+                                        className="mb-1 block font-semibold text-slate-700"
+                                    >
+                                        Zone
+                                    </label>
+                                    <input
+                                        id="edit-inspection-zone"
+                                        type="text"
+                                        value={editForm.zone}
+                                        onChange={e =>
+                                            setEditForm(prev => ({ ...prev, zone: e.target.value }))
+                                        }
+                                        placeholder="e.g. Loading Dock B"
+                                        className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-500"
+                                    />
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                                <div>
+                                    <label
+                                        htmlFor="edit-inspection-assignee"
+                                        className="mb-1 block font-semibold text-slate-700"
+                                    >
+                                        Assigned Inspector
+                                    </label>
+                                    <select
+                                        id="edit-inspection-assignee"
+                                        value={editForm.assignedToUserId}
+                                        onChange={e =>
+                                            setEditForm(prev => ({
+                                                ...prev,
+                                                assignedToUserId: e.target.value,
+                                            }))
+                                        }
+                                        className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-500"
+                                    >
+                                        <option value="">Unassigned</option>
+                                        {users
+                                            .filter(
+                                                u =>
+                                                    u.isActive &&
+                                                    u.role !== 'admin' &&
+                                                    (!currentUser.companyId ||
+                                                        !u.companyId ||
+                                                        u.companyId === currentUser.companyId) &&
+                                                    (u.id === currentUser.id ||
+                                                        u.managerId === currentUser.id ||
+                                                        (u.role === 'employee' &&
+                                                            (!editForm.siteId || u.siteId === editForm.siteId))),
+                                            )
+                                            .map(u => (
+                                                <option key={u.id} value={u.id}>
+                                                    {u.name}
+                                                </option>
+                                            ))}
+                                    </select>
+                                </div>
+
+                                <div>
+                                    <label
+                                        htmlFor="edit-inspection-due-date"
+                                        className="mb-1 block font-semibold text-slate-700"
+                                    >
+                                        Due Date
+                                    </label>
+                                    <input
+                                        id="edit-inspection-due-date"
+                                        type="date"
+                                        value={editForm.dueDate}
+                                        onChange={e =>
+                                            setEditForm(prev => ({ ...prev, dueDate: e.target.value }))
+                                        }
+                                        className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-500"
+                                    />
+                                </div>
+
+                                <div>
+                                    <label
+                                        htmlFor="edit-inspection-status"
+                                        className="mb-1 block font-semibold text-slate-700"
+                                    >
+                                        Status
+                                    </label>
+                                    <select
+                                        id="edit-inspection-status"
+                                        value={editForm.status}
+                                        onChange={e =>
+                                            setEditForm(prev => ({
+                                                ...prev,
+                                                status: e.target.value as InspectionRecord['status'],
+                                            }))
+                                        }
+                                        className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-500"
+                                    >
+                                        <option value="Scheduled">Scheduled</option>
+                                        <option value="In Progress">In Progress</option>
+                                        <option value="Under Review">Under Review</option>
+                                        <option value="Completed">Completed</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div>
+                                <label
+                                    htmlFor="edit-inspection-notes"
+                                    className="mb-1 block font-semibold text-slate-700"
+                                >
+                                    Summary / Notes
+                                </label>
+                                <textarea
+                                    id="edit-inspection-notes"
+                                    rows={2}
+                                    value={editForm.description}
+                                    onChange={e =>
+                                        setEditForm(prev => ({
+                                            ...prev,
+                                            description: e.target.value,
+                                        }))
+                                    }
+                                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-500"
+                                />
+                            </div>
+                        </div>
+
+                        {editError && (
+                            <p className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-xs font-medium text-red-600">
+                                {editError}
+                            </p>
+                        )}
+
+                        <div className="mt-5 flex items-center justify-end gap-2.5">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setEditingInspection(null)
+                                    setEditError(null)
+                                }}
+                                disabled={isSavingEdit}
+                                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => void handleSaveEditInspection()}
+                                disabled={isSavingEdit}
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                            >
+                                {isSavingEdit ? 'Saving...' : 'Save Changes'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
             )}
 
             {inspectionsToDelete.length > 0 && (

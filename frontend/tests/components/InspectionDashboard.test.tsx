@@ -507,4 +507,66 @@ describe('InspectionDashboard', () => {
         expect(screen.getByText('KS Infratech Admin Inspection')).toBeInTheDocument()
         expect(screen.queryByText('Other Manager Buildtech Inspection')).not.toBeInTheDocument()
     })
+
+    it('shows Edit button in All Inspections strictly for manager and saves inspection updates', () => {
+        // 1. Admin does NOT see Edit in All Inspections
+        renderDashboard(admin)
+        openTab('All Inspections')
+        expect(screen.queryByRole('button', { name: /^Edit /i })).not.toBeInTheDocument()
+        cleanup()
+
+        // 2. Employee does NOT see Edit in All Inspections
+        renderDashboard(employee)
+        openTab('All Inspections')
+        expect(screen.queryByRole('button', { name: /^Edit /i })).not.toBeInTheDocument()
+        cleanup()
+
+        // 3. Manager sees Edit in All Inspections and can update the inspection
+        let currentList = [...INSPECTIONS]
+        const setInspectionsMock = vi.fn((updater: any) => {
+            currentList = typeof updater === 'function' ? updater(currentList) : updater
+        })
+        const { rerender } = render(
+            <InspectionDashboard
+                currentUser={manager}
+                users={DEMO_USERS}
+                inspections={currentList}
+                setInspections={setInspectionsMock}
+                findings={INSPECTION_FINDINGS}
+                setFindings={vi.fn()}
+                evidence={INSPECTION_EVIDENCE}
+                setEvidence={vi.fn()}
+                correctiveActions={CORRECTIVE_ACTIONS}
+                setCorrectiveActions={vi.fn()}
+            />,
+        )
+        openTab('All Inspections')
+
+        const editBtn = screen.getAllByRole('button', { name: /^Edit /i })[0]
+        fireEvent.click(editBtn)
+
+        expect(screen.getByRole('dialog', { name: 'Edit inspection' })).toBeInTheDocument()
+        const titleInput = screen.getByLabelText('Title') as HTMLInputElement
+        fireEvent.change(titleInput, { target: { value: 'Updated North Warehouse Safety Sweep' } })
+        fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'In Progress' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+        expect(screen.queryByRole('dialog', { name: 'Edit inspection' })).not.toBeInTheDocument()
+        expect(setInspectionsMock).toHaveBeenCalled()
+        rerender(
+            <InspectionDashboard
+                currentUser={manager}
+                users={DEMO_USERS}
+                inspections={currentList}
+                setInspections={setInspectionsMock}
+                findings={INSPECTION_FINDINGS}
+                setFindings={vi.fn()}
+                evidence={INSPECTION_EVIDENCE}
+                setEvidence={vi.fn()}
+                correctiveActions={CORRECTIVE_ACTIONS}
+                setCorrectiveActions={vi.fn()}
+            />,
+        )
+        expect(screen.getByText('Updated North Warehouse Safety Sweep')).toBeInTheDocument()
+    })
 })

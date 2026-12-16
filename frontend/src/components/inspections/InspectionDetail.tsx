@@ -395,10 +395,10 @@ function InspectionDetail({
                     setRemoteStatus(
                         st === 'completed'
                             ? 'Completed'
-                            : st === 'processing' || st === 'in_progress'
-                              ? 'In Progress'
-                              : st === 'failed'
-                                ? 'Under Review'
+                            : st === 'under_review' || st === 'submitted' || st === 'review' || st === 'failed'
+                              ? 'Under Review'
+                              : st === 'processing' || st === 'in_progress'
+                                ? 'In Progress'
                                 : 'Scheduled',
                     )
                 }
@@ -445,6 +445,10 @@ function InspectionDetail({
                     trackId: d.track_id ?? 0,
                     timestampSeconds: typeof d.timestamp_seconds === 'number' ? d.timestamp_seconds : 0,
                     createdAt: d.created_at ?? null,
+                    reviewStatus: d.review_status ?? null,
+                    reviewerName: d.reviewer_name ?? null,
+                    reviewerNotes: d.reviewer_notes ?? null,
+                    reviewedAt: d.reviewed_at ?? null,
                 }))
                 setRemoteDetections(mappedDets)
 
@@ -724,9 +728,10 @@ function InspectionDetail({
         try {
             const res = await runInspectionDetectionApi(inspection.id)
             const mediaDone = res?.media_processed ?? 0
+            window.dispatchEvent(new CustomEvent('sitesense-notifications-refresh'))
             setActionBanner({
                 kind: 'info',
-                text: `AI detection finished across ${mediaDone} media item(s). Findings and pass rate refreshed.`,
+                text: `AI detection finished across ${mediaDone} media item(s). Any low-confidence items were routed to the site reviewer queue.`,
             })
             setReloadCounter(c => c + 1)
             onInspectionUpdated?.()
@@ -796,6 +801,7 @@ function InspectionDetail({
         try {
             const res = await batchUploadMediaApi(inspection.id, files)
             const uploadedCount = res?.total_uploaded ?? files.length
+            window.dispatchEvent(new CustomEvent('sitesense-notifications-refresh'))
             setActionBanner({
                 kind: 'info',
                 text: `Uploaded ${uploadedCount} file(s) to this inspection.`,
@@ -1357,6 +1363,7 @@ function InspectionDetail({
                                 <tr className="border-b border-slate-200 text-xs uppercase text-slate-400">
                                     <th className="py-2 pr-4">Class</th>
                                     <th className="py-2 pr-4">Confidence</th>
+                                    <th className="py-2 pr-4">Review Status</th>
                                     <th className="py-2 pr-4">Zone</th>
                                     <th className="py-2 pr-4">Frame</th>
                                     <th className="py-2 pr-4">Bounding Box [x1,y1,x2,y2]</th>
@@ -1366,9 +1373,20 @@ function InspectionDetail({
                             <tbody className="divide-y divide-slate-100">
                                 {inspectionDetections.map(det => {
                                     const media = evidenceById.get(det.mediaId)
+                                    const revStatus = (det.reviewStatus || '').toLowerCase()
+                                    const revBadge =
+                                        revStatus === 'accepted'
+                                            ? { label: 'Approved', cls: 'bg-emerald-100 text-emerald-700' }
+                                            : revStatus === 'rejected'
+                                              ? { label: 'Rejected', cls: 'bg-rose-100 text-rose-700' }
+                                              : revStatus === 'corrected'
+                                                ? { label: 'Corrected', cls: 'bg-blue-100 text-blue-700' }
+                                                : det.confidence < 0.65
+                                                  ? { label: 'Needs Review', cls: 'bg-amber-100 text-amber-800' }
+                                                  : { label: 'Auto-Verified', cls: 'bg-slate-100 text-slate-600' }
                                     return (
-                                        <tr key={det.id}>
-                                            <td className="py-2.5 pr-4 font-semibold text-slate-900">
+                                        <tr key={det.id} className={revStatus === 'rejected' ? 'bg-rose-50/30 opacity-75' : ''}>
+                                            <td className={`py-2.5 pr-4 font-semibold text-slate-900 ${revStatus === 'rejected' ? 'line-through text-slate-500' : ''}`}>
                                                 <span className="inline-flex items-center gap-1.5">
                                                     <ScanSearch size={13} className="text-blue-600" />
                                                     {det.className}
@@ -1376,6 +1394,18 @@ function InspectionDetail({
                                             </td>
                                             <td className="py-2.5 pr-4 text-slate-700">
                                                 {(det.confidence * 100).toFixed(1)}%
+                                            </td>
+                                            <td className="py-2.5 pr-4">
+                                                <div className="flex flex-col gap-0.5">
+                                                    <span className={`w-fit rounded-full px-2 py-0.5 text-xs font-semibold ${revBadge.cls}`}>
+                                                        {revBadge.label}
+                                                    </span>
+                                                    {det.reviewerName && (
+                                                        <span className="text-[11px] text-slate-500">
+                                                            by {det.reviewerName}
+                                                        </span>
+                                                    )}
+                                                </div>
                                             </td>
                                             <td className="py-2.5 pr-4 text-slate-600">
                                                 {det.zone || 'Unassigned Zone'}
@@ -1440,9 +1470,11 @@ function InspectionDetail({
                                     const badgeCls =
                                         ext.status === 'approved'
                                             ? 'bg-emerald-100 text-emerald-700'
-                                            : ext.status === 'corrected'
-                                              ? 'bg-blue-100 text-blue-700'
-                                              : 'bg-amber-100 text-amber-800'
+                                            : ext.status === 'rejected'
+                                              ? 'bg-rose-100 text-rose-700'
+                                              : ext.status === 'corrected'
+                                                ? 'bg-blue-100 text-blue-700'
+                                                : 'bg-amber-100 text-amber-800'
                                     return (
                                         <tr key={ext.id}>
                                             <td className="py-2.5 pr-4 font-medium text-slate-800">

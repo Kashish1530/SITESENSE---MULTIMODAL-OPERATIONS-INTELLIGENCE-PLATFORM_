@@ -84,6 +84,7 @@ describe('AdminDashboard & Overview integration', () => {
     expect(screen.getByText('Recent Admin Activities')).toBeInTheDocument()
     expect(await screen.findByText('Platform Sync Summary')).toBeInTheDocument()
     expect(screen.getByText('Quick Actions')).toBeInTheDocument()
+    expect(screen.queryByText('My Sites')).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: /add user/i }))
     expect(onNavigate).toHaveBeenCalledWith('Team')

@@ -58,6 +58,9 @@ describe('Sidebar', () => {
         expect(screen.getByRole('button', { name: 'Inspections' })).toBeInTheDocument()
         expect(screen.getByRole('button', { name: 'Team' })).toBeInTheDocument()
         expect(screen.getByRole('button', { name: 'Settings' })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Upload' })).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Review Queue' })).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Agent Trace' })).not.toBeInTheDocument()
 
         for (const heading of ['WORKSPACE', 'OPERATIONS', 'INTELLIGENCE', 'REPORTS', 'MANAGEMENT']) {
             expect(screen.queryByText(heading)).not.toBeInTheDocument()

@@ -52,6 +52,7 @@ const iconMap = {
 const adminDisplayLabels: Record<string, string> = {
     Overview: 'Dashboard',
     Team: 'Users & Roles',
+    'Sites & Zones': 'Sites',
     'Policies & Knowledge': 'Policies & Rules',
     'Report Viewer': 'Reports',
 }

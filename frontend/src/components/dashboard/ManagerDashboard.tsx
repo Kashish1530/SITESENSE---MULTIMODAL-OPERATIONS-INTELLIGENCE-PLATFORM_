@@ -7,14 +7,12 @@ import {
     BarChart3,
     Check,
     CheckCircle2,
-    CheckSquare,
     ClipboardList,
     Clock3,
     HardHat,
     ListTodo,
     ShieldCheck,
     Sparkles,
-    Users,
     X,
 } from 'lucide-react'
 import {
@@ -239,8 +237,6 @@ export default function ManagerDashboard({
     const [ruleNameMap, setRuleNameMap] = useState<Record<string, string>>({})
     const [liveMetrics, setLiveMetrics] = useState<BackendManagementDashboard | null>(null)
     const [liveMetricsError, setLiveMetricsError] = useState<string | null>(null)
-    const [startDate, setStartDate] = useState('')
-    const [endDate, setEndDate] = useState('')
 
     useEffect(() => {
         const onRefresh = () => setReloadTick(t => t + 1)
@@ -277,8 +273,6 @@ export default function ManagerDashboard({
         let cancelled = false
         getManagementDashboardApi({
             siteId: selectedSiteId,
-            fromDate: startDate || undefined,
-            toDate: endDate || undefined,
         })
             .then(data => {
                 if (!cancelled && data && typeof data.total === 'number') {
@@ -295,7 +289,7 @@ export default function ManagerDashboard({
         return () => {
             cancelled = true
         }
-    }, [hasToken, selectedSiteId, startDate, endDate, reloadTick])
+    }, [hasToken, selectedSiteId, reloadTick])
 
     useEffect(() => {
         if (!hasToken) return
@@ -452,15 +446,9 @@ export default function ManagerDashboard({
         () =>
             activeInspections.filter((i) => {
                 if (selectedSiteId !== 'all' && i.siteId !== selectedSiteId) return false
-                if (startDate || endDate) {
-                    const day = (i.createdAt || '').slice(0, 10)
-                    if (!day) return false
-                    if (startDate && day < startDate) return false
-                    if (endDate && day > endDate) return false
-                }
                 return true
             }),
-        [activeInspections, selectedSiteId, startDate, endDate],
+        [activeInspections, selectedSiteId],
     )
 
     const filteredInspectionIds = useMemo(
@@ -1089,40 +1077,16 @@ export default function ManagerDashboard({
                         ))}
                     </select>
 
-                    <input
-                        type="date"
-                        aria-label="From date"
-                        value={startDate}
-                        onChange={(e) => setStartDate(e.target.value)}
-                        className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 outline-none transition focus:border-blue-500"
-                    />
-                    <input
-                        type="date"
-                        aria-label="To date"
-                        value={endDate}
-                        onChange={(e) => setEndDate(e.target.value)}
-                        className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 outline-none transition focus:border-blue-500"
-                    />
-
-                    {(selectedSiteId !== 'all' || startDate || endDate) && (
+                    {selectedSiteId !== 'all' && (
                         <button
                             type="button"
-                            onClick={() => {
-                                setSelectedSiteId('all')
-                                setStartDate('')
-                                setEndDate('')
-                            }}
+                            onClick={() => setSelectedSiteId('all')}
                             className="inline-flex items-center gap-1 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100"
                         >
-                            Clear filters
+                            Clear filter
                             <X size={13} />
                         </button>
                     )}
-
-                    <div className="inline-flex items-center gap-2 rounded-xl border border-[#dce6f7] bg-[#f4f8ff] px-3.5 py-2 text-xs font-semibold text-slate-700">
-                        <Users size={15} className="text-blue-600" />
-                        {employees.length} assigned employees
-                    </div>
                 </div>
             </section>
 
@@ -1458,24 +1422,6 @@ export default function ManagerDashboard({
                                 <Sparkles size={18} />
                             </span>
                             <span>Ask AI Assistant</span>
-                        </button>
-
-                        <button
-                            type="button"
-                            onClick={() => setShowTicketsModal(true)}
-                            className="flex w-full items-center justify-between gap-3 rounded-xl border border-[#dce6f7] bg-[#f8fbff] px-4 py-3 text-left text-sm font-semibold text-slate-800 shadow-2xs transition hover:border-emerald-300 hover:bg-emerald-50/70"
-                        >
-                            <span className="flex items-center gap-3.5">
-                                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-100/80 text-emerald-600">
-                                    <CheckSquare size={18} />
-                                </span>
-                                <span>Approve Tickets</span>
-                            </span>
-                            {pendingApprovalsCount > 0 && (
-                                <span className="rounded-full bg-orange-100 px-2 py-0.5 text-xs font-bold text-orange-700">
-                                    {pendingApprovalsCount}
-                                </span>
-                            )}
                         </button>
 
                         <button

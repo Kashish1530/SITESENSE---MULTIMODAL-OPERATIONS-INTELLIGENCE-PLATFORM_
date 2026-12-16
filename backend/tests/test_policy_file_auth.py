@@ -245,9 +245,8 @@ def test_policy_file_rejects_inactive_and_stale_tokens(
     assert response.status_code == 401
 
 
-def test_site_member_cannot_download_policy_file(client: TestClient, policy_file_env):
-    # File endpoint applies the same owner check as detail for ALL callers:
-    # a non-admin site member is denied even within the same company.
+def test_same_company_member_can_download_policy_file(client: TestClient, policy_file_env):
+    # All roles inside the same company have read-only access to company policies.
     token = _token(policy_file_env.member_id, policy_file_env.member_email)
 
     response = client.get(
@@ -255,7 +254,8 @@ def test_site_member_cannot_download_policy_file(client: TestClient, policy_file
         headers={"Authorization": f"Bearer {token}"},
     )
 
-    assert response.status_code == 403
+    assert response.status_code == 200
+    assert response.content == POLICY_BYTES
 
 
 def test_uploading_admin_can_download_policy_file(client: TestClient, policy_file_env):
@@ -292,10 +292,10 @@ def test_policy_file_rejects_user_from_another_company(
     assert response.status_code == 403
 
 
-def test_manager_cannot_download_policy_file_even_from_own_company(
+def test_same_company_manager_can_download_policy_file(
     client: TestClient, policy_file_env
 ):
-    # Only the uploading administrator may fetch the file (consistent with detail).
+    # A manager inside the same company can read/download the company's uploaded policy PDF.
     token = _token(
         policy_file_env.manager_id,
         policy_file_env.manager_email,
@@ -307,7 +307,8 @@ def test_manager_cannot_download_policy_file_even_from_own_company(
         headers={"Authorization": f"Bearer {token}"},
     )
 
-    assert response.status_code == 403
+    assert response.status_code == 200
+    assert response.content == POLICY_BYTES
 
     owner_token = _token(policy_file_env.admin_b_id, policy_file_env.admin_b_email, role="admin")
     owner_response = client.get(

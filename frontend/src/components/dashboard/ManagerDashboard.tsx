@@ -1760,7 +1760,7 @@ export default function ManagerDashboard({
                                     </p>
                                     <p className="mt-1 text-xs text-slate-500">
                                         {remoteReviewCount > 0
-                                            ? `There are ${remoteReviewCount} flagged items in the Review Queue.`
+                                            ? `There are ${remoteReviewCount} flagged items awaiting reviewer verification.`
                                             : 'All remediation tickets are up to date.'}
                                     </p>
                                 </div>
@@ -1813,18 +1813,6 @@ export default function ManagerDashboard({
                         </div>
 
                         <div className="flex items-center justify-end gap-3 border-t border-slate-100 bg-slate-50/70 px-6 py-3.5">
-                            {onNavigate && (
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        setShowTicketsModal(false)
-                                        onNavigate('Review Queue')
-                                    }}
-                                    className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
-                                >
-                                    Open Approval Queue
-                                </button>
-                            )}
                             <button
                                 type="button"
                                 onClick={() => setShowTicketsModal(false)}

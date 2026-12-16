@@ -116,8 +116,8 @@ describe('Sidebar', () => {
         ).toBeInTheDocument()
 
         expect(
-            screen.getByRole('button', { name: 'Review Queue' }),
-        ).toBeInTheDocument()
+            screen.queryByRole('button', { name: 'Review Queue' }),
+        ).not.toBeInTheDocument()
 
         expect(
             screen.queryByRole('button', { name: 'Upload' }),

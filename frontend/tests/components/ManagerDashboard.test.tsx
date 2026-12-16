@@ -121,8 +121,9 @@ describe('ManagerDashboard', () => {
 
         fireEvent.click(screen.getByRole('button', { name: /approve tickets/i }))
         expect(screen.getByRole('dialog', { name: 'Pending Ticket Approvals' })).toBeInTheDocument()
-        fireEvent.click(screen.getByRole('button', { name: 'Open Approval Queue' }))
-        expect(onNavigate).toHaveBeenCalledWith('Review Queue')
+        expect(screen.queryByRole('button', { name: 'Open Approval Queue' })).not.toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+        expect(screen.queryByRole('dialog', { name: 'Pending Ticket Approvals' })).not.toBeInTheDocument()
 
         fireEvent.click(screen.getByRole('button', { name: /site performance/i }))
         expect(screen.getByRole('dialog', { name: 'Site Performance Breakdown' })).toBeInTheDocument()

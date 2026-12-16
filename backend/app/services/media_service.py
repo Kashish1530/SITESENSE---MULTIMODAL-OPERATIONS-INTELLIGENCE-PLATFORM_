@@ -1,13 +1,15 @@
+import base64
 from datetime import datetime, time as dt_time, timezone
 import inspect
 import logging
+from pathlib import Path
 import socket
 import time
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 import uuid
 from fastapi import UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from app.api.deps import _resolve_user_company_id, get_accessible_site_ids, verify_site_access
@@ -218,6 +220,11 @@ class MediaService:
             saved_file["metadata"]["quality_metrics"] = quality_res["quality_metrics"]
         if quality_res.get("duplicate_of_media_id"):
             saved_file["metadata"]["duplicate_of_media_id"] = quality_res["duplicate_of_media_id"]
+        inline_preview_b64 = storage_service.build_inline_preview_b64(
+            abs_saved_path, saved_file["media_type"]
+        )
+        if inline_preview_b64:
+            saved_file["metadata"]["inline_preview_jpeg_b64"] = inline_preview_b64
 
         # 4. Save Media + Job in ONE database commit when enqueue_async=True (returns <2s)
         media_id = uuid.uuid4()
@@ -451,6 +458,11 @@ class MediaService:
                     saved_file["metadata"]["quality_metrics"] = quality_res["quality_metrics"]
                 if quality_res.get("duplicate_of_media_id"):
                     saved_file["metadata"]["duplicate_of_media_id"] = quality_res["duplicate_of_media_id"]
+                inline_preview_b64 = storage_service.build_inline_preview_b64(
+                    abs_saved_path, saved_file["media_type"]
+                )
+                if inline_preview_b64:
+                    saved_file["metadata"]["inline_preview_jpeg_b64"] = inline_preview_b64
 
                 media_id = uuid.uuid4()
                 if (
@@ -560,6 +572,25 @@ class MediaService:
         """Enforce site-scoped RBAC on any media item via its inspection or fallback media.site_id."""
         inspection = db.query(Inspection).filter(Inspection.id == media.inspection_id).first()
         target_site_id = inspection.site_id if inspection else media.site_id
+        if target_site_id is None:
+            from app.models.computer_vision import Detection
+            from app.models.knowledge_compliance import Finding
+
+            det_site = (
+                db.query(Detection.site_id)
+                .filter(Detection.media_id == media.id, Detection.site_id.isnot(None))
+                .first()
+            )
+            if det_site and det_site[0]:
+                target_site_id = det_site[0]
+            else:
+                finding_site = (
+                    db.query(Finding.site_id)
+                    .filter(Finding.media_id == media.id, Finding.site_id.isnot(None))
+                    .first()
+                )
+                if finding_site and finding_site[0]:
+                    target_site_id = finding_site[0]
         if target_site_id is not None:
             verify_site_access(target_site_id, current_user, db)
             return target_site_id
@@ -598,10 +629,8 @@ class MediaService:
         media_id: uuid.UUID,
         current_user: User,
         annotated: bool = False,
-    ) -> FileResponse:
-        """Stream original or annotated binary media from storage with site RBAC and accurate MIME type."""
-        from pathlib import Path
-
+    ) -> Response:
+        """Stream original or annotated binary media from storage (with cross-host DB preview fallback)."""
         media = db.query(Media).filter(Media.id == media_id, Media.is_active.is_(True)).first()
         if not media:
             raise NotFoundError(
@@ -632,7 +661,49 @@ class MediaService:
             filename = media.filename or "media_file"
             media_type = media.mime_type or "application/octet-stream"
 
-        abs_path = storage_service.get_absolute_path(target_path_str)
+        abs_path: Optional[Path] = None
+        last_missing_err: Optional[BadRequestError] = None
+        try:
+            abs_path = storage_service.get_absolute_path(target_path_str)
+        except BadRequestError as exc:
+            last_missing_err = exc
+            # Fallback if process CWD differed between repo root and backend/
+            repo_root = Path(__file__).resolve().parents[4]
+            backend_storage = (repo_root / "backend" / "media_storage").resolve()
+            root_storage = (repo_root / "media_storage").resolve()
+            if storage_service.base_dir in (root_storage, backend_storage):
+                alt_root = backend_storage if storage_service.base_dir == root_storage else root_storage
+                try:
+                    clean_rel = str(target_path_str or "").replace("\\", "/").lstrip("/")
+                    candidate = (alt_root / clean_rel).resolve()
+                    candidate.relative_to(alt_root)
+                    if candidate.exists() and candidate.is_file():
+                        abs_path = candidate
+                except Exception:
+                    abs_path = None
+
+        if abs_path is None:
+            meta = media.metadata_json if isinstance(media.metadata_json, dict) else {}
+            b64_key = "annotated_preview_jpeg_b64" if annotated else "inline_preview_jpeg_b64"
+            raw_b64 = meta.get(b64_key)
+            if isinstance(raw_b64, str) and raw_b64.strip():
+                try:
+                    raw_bytes = base64.b64decode(raw_b64)
+                    stem = Path(media.filename or str(media_id)).stem
+                    dl_name = f"{'annotated_' if annotated else ''}{stem}.jpg"
+                    return Response(
+                        content=raw_bytes,
+                        media_type="image/jpeg",
+                        headers={"Content-Disposition": f'inline; filename="{dl_name}"'},
+                    )
+                except Exception:
+                    pass
+            if last_missing_err is not None:
+                raise last_missing_err
+            raise BadRequestError(
+                message="Target media file does not exist on storage.",
+                detail={"path": target_path_str},
+            )
 
         if annotated and media_type == "video/mp4":
             try:

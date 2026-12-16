@@ -533,4 +533,15 @@ describe('App integration', () => {
         expect(screen.getByTestId('active-page')).toHaveTextContent('Overview')
         expect(screen.getByTestId('manager-dashboard')).toBeInTheDocument()
     })
+
+    it('does not allow a manager to navigate to Review Queue because it is excluded from manager navigation', () => {
+        sessionStorage.setItem('sitesense_demo_session', manager.id)
+
+        render(<App />)
+
+        fireEvent.click(screen.getByRole('button', { name: 'Review Queue' }))
+
+        expect(screen.getByTestId('active-page')).toHaveTextContent('Overview')
+        expect(screen.getByTestId('manager-dashboard')).toBeInTheDocument()
+    })
 })

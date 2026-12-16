@@ -112,7 +112,7 @@ def _seed_report_data(
             description="Workers must wear a safety helmet.",
             rule_type="required_object",
             parameters=rule_parameters or {},
-            policy_ref="OSHA 1926.100(a)",
+            policy_ref="PPE-001 · Head Protection",
             severity="critical",
             is_active=True,
         )
@@ -173,7 +173,7 @@ def test_complete_report_includes_observation_compliance_policy_and_recommendati
     assert "person" in body["observation"]
     assert "87.0%" in body["observation"]
     assert body["compliance"]["status"] == "fail"
-    assert body["compliance"]["policy_reference"] == "OSHA 1926.100(a)"
+    assert body["compliance"]["policy_reference"] == "PPE-001 · Head Protection"
     assert (
         body["compliance"]["interpretation"]
         == "2 of 3 detected worker(s) observed without mandatory safety helmet."

@@ -152,7 +152,7 @@ def _seed_detection_workflow_fixture(tmp_path: Path) -> dict:
             description="Workers must wear safety helmets in Loading Bay A.",
             rule_type="required_object",
             parameters={"recommendation": "Issue and verify safety helmet before entry."},
-            policy_ref="OSHA 1926.100(a)",
+            policy_ref="PPE-001 · Head Protection",
             severity="critical",
             is_active=True,
         )
@@ -260,7 +260,7 @@ def test_single_detection_agent_report_persists_links_and_trace(
     assert body["report_id"] is not None
     assert body["agent_run_id"]
     assert body["trace_id"]
-    assert "OSHA 1926.100(a)" in (body["policy_reference"] or "")
+    assert "PPE-001 · Head Protection" in (body["policy_reference"] or "")
     assert "Warehouse_Safety_Handbook.pdf, Page 4" in (body["policy_reference"] or "")
     assert body["tools_used"] == [
         "analyse_media",
@@ -279,7 +279,7 @@ def test_single_detection_agent_report_persists_links_and_trace(
         assert rep.detection_id == data["det_helmet_id"]
         assert rep.inspection_id == data["inspection_id"]
         assert rep.site_id == data["site_id"]
-        assert "OSHA 1926.100(a)" in (rep.policy_reference or "")
+        assert "PPE-001 · Head Protection" in (rep.policy_reference or "")
         assert isinstance(rep.evidence, dict) and rep.evidence["media_id"] == str(data["media_id"])
         assert isinstance(rep.agent_run_trace, dict)
         assert rep.agent_run_trace["tools_used"] == [

@@ -1157,7 +1157,7 @@ def generate_detection_report_impl(
             },
             "policy_reference": {
                 "type": "string",
-                "description": "Resolved governing policy reference or clause citation (e.g. 'OSHA 1926.100(a) | PPE_Policy.pdf p.2')."
+                "description": "Resolved governing policy reference or clause citation (e.g. 'PPE-001 | PPE_Policy.pdf p.2')."
             },
             "policy_context": {
                 "type": "string",

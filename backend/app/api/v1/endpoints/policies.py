@@ -202,7 +202,7 @@ def _authorize_uploaded_document(db: Session, doc_row, doc_id: str, current_user
     "",
     response_model=Dict[str, Any],
     summary="List Operational Policies",
-    description="Returns operational policy documents uploaded by the current administrator.",
+    description="Returns active operational policy documents belonging to the caller's company.",
 )
 def list_policies(
     q: Optional[str] = Query(None, description="Optional search query across title, source file, or description"),
@@ -211,15 +211,8 @@ def list_policies(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    """List operational policy documents uploaded by the current admin, within their company/site scope."""
-    if not _is_admin_user(current_user):
-        return {"items": [], "total": 0, "limit": limit, "offset": offset}
-
-    owner_name = _admin_display_name(current_user)
-    base_filter = [Policy.admin_name == owner_name]
-    user_company_id = getattr(current_user, "company_id", None)
-    if user_company_id is not None:
-        base_filter.append(Policy.company_id == user_company_id)
+    """List operational policy documents within the caller's company scope (visible read-only to all roles)."""
+    base_filter = []
     if q and q.strip():
         term = f"%{q.strip()}%"
         base_filter.append(
@@ -282,7 +275,7 @@ def list_policies(
 )
 def get_uploaded_document_file(
     doc_id: str,
-    viewer: User = Depends(require_pdf_viewer),
+    viewer: User = Depends(get_download_user),
     db: Session = Depends(get_db),
 ) -> FileResponse:
     from pathlib import Path
@@ -326,7 +319,7 @@ def get_uploaded_document_file(
 )
 def get_uploaded_document_content(
     doc_id: str,
-    viewer: User = Depends(require_pdf_viewer),
+    viewer: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     from sqlalchemy import text
@@ -429,7 +422,6 @@ def get_policy(
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     policy = _get_authorized_policy(db, policy_id, current_user)
-    _require_policy_owner(policy, current_user, db)
 
     chunks_count = db.query(func.count(PolicyChunk.id)).filter(PolicyChunk.policy_id == policy_id).scalar() or 0
 
@@ -456,11 +448,10 @@ def get_policy(
 )
 def get_policy_document_content(
     policy_id: uuid.UUID,
-    viewer: User = Depends(require_pdf_viewer),
+    viewer: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     policy = _get_authorized_policy(db, policy_id, viewer)
-    _require_policy_owner(policy, viewer, db)
 
     chunks = (
         db.query(PolicyChunk)
@@ -505,7 +496,6 @@ def get_policy_chunks(
     db: Session = Depends(get_db),
 ) -> List[Dict[str, Any]]:
     policy = _get_authorized_policy(db, policy_id, current_user)
-    _require_policy_owner(policy, current_user, db)
     chunks = (
         db.query(PolicyChunk)
         .filter(PolicyChunk.policy_id == policy_id)
@@ -649,8 +639,6 @@ def get_policy_file(
     db: Session = Depends(get_db),
 ) -> FileResponse:
     policy = _get_authorized_policy(db, policy_id, current_user)
-    # Same owner/company authorization as the detail endpoint, for ALL callers.
-    _require_policy_owner(policy, current_user, db)
     if not policy.file_path:
         raise HTTPException(status_code=404, detail="Policy file not found.")
     storage_root = Path(get_settings().MEDIA_STORAGE_PATH).resolve()
@@ -679,7 +667,6 @@ def delete_policy(
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     policy = _get_authorized_policy(db, policy_id, admin_user)
-    _require_policy_owner(policy, admin_user, db)
 
     policy_title = policy.title
     policy_src = policy.source_file

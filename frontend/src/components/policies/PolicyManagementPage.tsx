@@ -116,9 +116,9 @@ export default function PolicyManagementPage({ currentUser }: Props) {
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null)
 
   const roleLow = (currentUser?.role || '').toLowerCase()
-  const isAdmin = roleLow === 'admin'
-  const canViewPdf = ['admin', 'super_admin', 'supervisor'].includes(roleLow)
-  const canUploadPolicies = ['admin', 'manager', 'reviewer', 'supervisor', 'super_admin'].includes(roleLow)
+  const isAdmin = roleLow === 'admin' || roleLow === 'super_admin'
+  const canViewPdf = true
+  const canUploadPolicies = isAdmin
   const isPolicyVisible = (p: PolicyItem) => {
     if (p.is_active === false) {
       return false
@@ -659,24 +659,6 @@ export default function PolicyManagementPage({ currentUser }: Props) {
             Company-wide standards across these facilities
           </p>
         </div>
-        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-slate-500">
-              Compliance Standard
-            </span>
-            <span className="rounded-lg bg-purple-500/10 p-2 text-purple-600">
-              <ShieldCheck className="h-4 w-4" />
-            </span>
-          </div>
-          <div className="mt-3 flex items-baseline gap-2">
-            <span className="text-2xl font-bold text-slate-900">
-              ISO / OSHA
-            </span>
-          </div>
-          <p className="mt-1 text-xs text-slate-400">
-            Authoritative corporate operations
-          </p>
-        </div>
       </div>
 
       {/* Filter & Search Bar */}
@@ -803,7 +785,9 @@ export default function PolicyManagementPage({ currentUser }: Props) {
               description={
                 Boolean(searchQuery)
                   ? 'Clear your search query to view available standards.'
-                  : 'Upload your company safety manual or warehouse standards using the top-right button to begin.'
+                  : canUploadPolicies
+                    ? 'Upload your company safety manual or warehouse standards using the top-right button to begin.'
+                    : 'Policy documents uploaded by your company administrator will appear here.'
               }
               actionLabel={searchQuery ? 'Clear search' : undefined}
               onAction={

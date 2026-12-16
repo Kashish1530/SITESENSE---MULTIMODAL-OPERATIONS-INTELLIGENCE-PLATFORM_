@@ -277,7 +277,7 @@ class ChatService:
         "last", "time", "checked", "verified", "explained", "asked", "noted", "stated",
         "heyy", "mann", "man", "else", "nothing", "worries", "timeout", "before", "back", "based",
     })
-    _UPPER_ACRONYMS = frozenset({"ppe", "sop", "osha", "iso", "cctv", "vqa", "pdf", "csv", "xlsx", "xls", "id", "sql", "db", "ai", "kpi"})
+    _UPPER_ACRONYMS = frozenset({"ppe", "sop", "cctv", "vqa", "pdf", "csv", "xlsx", "xls", "id", "sql", "db", "ai", "kpi"})
     _DEFAULT_GREETING_TITLES = frozenset({
         "", "new conversation", "operations assistant", "field supervisor assistant",
         "sitesense agent greeting", "operations inquiry", "hi", "hii", "hie", "hello", "hey", "hola", "again",
@@ -777,8 +777,14 @@ class ChatService:
                     .filter(Site.id.in_(accessible_ids), Site.active.is_(True))
                     .first()
                 )
+            elif getattr(user, "company_id", None) is not None:
+                site_row = (
+                    db.query(Site)
+                    .filter(Site.company_id == user.company_id, Site.active.is_(True))
+                    .first()
+                )
             else:
-                site_row = db.query(Site).filter(Site.active.is_(True)).first()
+                site_row = None
             if site_row:
                 resolved_site_id = site_row.id
 
@@ -861,6 +867,14 @@ class ChatService:
             "chat_session_id": str(session_obj.id),
             "attachment_id": str(att.get("id") or (att_uuid or "")),
         }
+        if local_path is not None and not (
+            existing is not None
+            and isinstance(existing.metadata_json, dict)
+            and existing.metadata_json.get("inline_preview_jpeg_b64")
+        ):
+            inline_preview = storage_service.build_inline_preview_b64(local_path, effective_type)
+            if inline_preview:
+                meta_update["inline_preview_jpeg_b64"] = inline_preview
 
         if existing is not None:
             existing.source = "chat_messages"
@@ -953,7 +967,10 @@ class ChatService:
             if chat_inspection is None:
                 resolved_site_id = getattr(user, "site_id", None)
                 if not resolved_site_id:
-                    site_row = db.query(Site).filter(Site.active.is_(True)).first()
+                    site_q = db.query(Site).filter(Site.active.is_(True))
+                    if getattr(user, "company_id", None) is not None:
+                        site_q = site_q.filter(Site.company_id == user.company_id)
+                    site_row = site_q.first()
                     resolved_site_id = site_row.id if site_row else None
                 if resolved_site_id:
                     chat_inspection = Inspection(
@@ -969,6 +986,17 @@ class ChatService:
             return None
 
         file_size = local_path.stat().st_size
+        persist_meta = {
+            "storage_backend": "minio" if storage_service._get_minio_client() else "local",
+            "minio_bucket": storage_service.minio_bucket,
+            "minio_object_key": minio_key,
+            "original_filename": att_name,
+            "source": "intelligence_chat",
+            "chat_session_id": str(session_obj.id if session_obj is not None else (session_id or "general")),
+        }
+        inline_preview = storage_service.build_inline_preview_b64(local_path, effective_type)
+        if inline_preview:
+            persist_meta["inline_preview_jpeg_b64"] = inline_preview
         media_record = Media(
             inspection_id=chat_inspection.id,
             site_id=chat_inspection.site_id,
@@ -978,14 +1006,7 @@ class ChatService:
             mime_type=mime_type,
             file_size_bytes=file_size,
             uploaded_by=user.id,
-            metadata_json={
-                "storage_backend": "minio" if storage_service._get_minio_client() else "local",
-                "minio_bucket": storage_service.minio_bucket,
-                "minio_object_key": minio_key,
-                "original_filename": att_name,
-                "source": "intelligence_chat",
-                "chat_session_id": str(session_obj.id if session_obj is not None else (session_id or "general")),
-            },
+            metadata_json=persist_meta,
             is_annotated=False,
         )
         db.add(media_record)

@@ -221,14 +221,10 @@ def test_pdf_viewer_rbac_and_admin_only_document_cascade_delete(client, tmp_path
         sup_hdr = {"Authorization": f"Bearer {create_access_token(str(sup_u.id), sup_u.email, 'supervisor')}"}
         fld_hdr = {"Authorization": f"Bearer {create_access_token(str(fld_u.id), fld_u.email, 'field')}"}
 
-        # 1. PDF viewer endpoints: unauth -> 401/403, field -> 403.
-        # Policy file applies the uploading-admin owner check to ALL callers
-        # (consistent with policy detail), so a same-company supervisor is
-        # denied while the uploading admin succeeds. Uploaded-document files
-        # are tenant-scoped only, so the supervisor succeeds there.
+        # 1. PDF viewer endpoints: unauth -> 401/403, same-company roles -> 200, cross-company -> 403.
         assert client.get(f"/api/v1/policies/{pol.id}/file").status_code in (401, 403)
         assert client.get(f"/api/v1/policies/{pol.id}/file", headers=fld_hdr).status_code == 403
-        assert client.get(f"/api/v1/policies/{pol.id}/file", headers=sup_hdr).status_code == 403
+        assert client.get(f"/api/v1/policies/{pol.id}/file", headers=sup_hdr).status_code == 200
         assert client.get(f"/api/v1/policies/{pol.id}/file", headers=admin_hdr).status_code == 200
 
         assert client.get(f"/api/v1/policies/documents/{doc_id}/file", headers=fld_hdr).status_code == 403

@@ -89,7 +89,7 @@ const report: DetectionReport = {
     rule_name: 'Hardhat Mandate on Active Site',
     interpretation:
       '2 of 3 detected worker(s) observed without mandatory safety helmet.',
-    policy_reference: 'OSHA 1926.100(a)',
+    policy_reference: 'PPE-001 · Head Protection',
   },
   recommendation: 'Stop work and re-inspect before work resumes.',
   recommendation_source: 'rule_parameters',
@@ -173,7 +173,7 @@ describe('DetectionReportPage', () => {
         '2 of 3 detected worker(s) observed without mandatory safety helmet.',
       ),
     ).toBeInTheDocument()
-    expect(screen.getByText('OSHA 1926.100(a)')).toBeInTheDocument()
+    expect(screen.getByText('PPE-001 · Head Protection')).toBeInTheDocument()
     expect(
       screen.getByText('Stop work and re-inspect before work resumes.'),
     ).toBeInTheDocument()

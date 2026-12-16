@@ -146,6 +146,16 @@ function ReviewQueue({
         } catch {}
         return null
     })
+    const [focusedTicketCode, setFocusedTicketCode] = useState<string | null>(() => {
+        try {
+            const stored = sessionStorage.getItem('sitesense_review_focus_ticket')
+            if (stored) {
+                sessionStorage.removeItem('sitesense_review_focus_ticket')
+                return stored.toUpperCase()
+            }
+        } catch {}
+        return null
+    })
     const [myReviewsOnly, setMyReviewsOnly] = useState(filterMyReviews)
     const [queueItems, setQueueItems] = useState<BackendReviewQueueItem[]>([])
     const [hasMoreQueue, setHasMoreQueue] = useState(false)
@@ -180,6 +190,7 @@ function ReviewQueue({
     const [isInspectionSubmitting, setIsInspectionSubmitting] = useState(false)
     const inspectionSubmittingRef = useRef(false)
     const skipNextSelfRefreshRef = useRef(false)
+    const queueMutationSeqRef = useRef(0)
     // Matches backend review authorization (admin/manager/reviewer).
     // Live supervisor accounts map to the backend reviewer role.
     const canSubmitReviewDecisions = ['admin', 'manager', 'reviewer'].includes(
@@ -193,6 +204,7 @@ function ReviewQueue({
     const loadReviewData = useCallback(
         async (windowCount: number = QUEUE_PAGE_SIZE, options?: { silent?: boolean }) => {
             const silent = options?.silent ?? false
+            const seqAtStart = queueMutationSeqRef.current
             if (!silent) {
                 setIsLoadingQueue(true)
                 setFetchErrorState(null)
@@ -227,8 +239,10 @@ function ReviewQueue({
                 ])
                 let queueOk = false
                 if (qRes.status === 'fulfilled') {
-                    setQueueItems(qRes.value.collected)
-                    setHasMoreQueue(qRes.value.lastPageFull)
+                    if (!silent || queueMutationSeqRef.current === seqAtStart) {
+                        setQueueItems(qRes.value.collected)
+                        setHasMoreQueue(qRes.value.lastPageFull)
+                    }
                     queueOk = true
                 } else if (!silent) {
                     setFetchErrorState(
@@ -239,7 +253,9 @@ function ReviewQueue({
                     )
                 }
                 if (hRes.status === 'fulfilled' && Array.isArray(hRes.value)) {
-                    setHistoryItems(hRes.value)
+                    if (!silent || queueMutationSeqRef.current === seqAtStart) {
+                        setHistoryItems(hRes.value)
+                    }
                 }
                 return queueOk
             } catch (err) {
@@ -319,12 +335,19 @@ function ReviewQueue({
             void loadReviewData(Math.max(QUEUE_PAGE_SIZE, queueItems.length), { silent: true })
         }
         const handleFocusInspection = (evt: Event) => {
-            const detail = (evt as CustomEvent<{ inspectionPrefix?: string | null; tab?: WorkspaceTab }>).detail
+            const detail = (evt as CustomEvent<{
+                inspectionPrefix?: string | null
+                ticketCode?: string | null
+                tab?: WorkspaceTab
+            }>).detail
             if (detail?.tab) {
                 setActiveTab(detail.tab)
             }
             if (detail?.inspectionPrefix) {
                 setFocusedInspectionPrefix(detail.inspectionPrefix.toLowerCase())
+            }
+            if (detail?.ticketCode) {
+                setFocusedTicketCode(detail.ticketCode.toUpperCase())
             }
             void loadReviewData(Math.max(QUEUE_PAGE_SIZE, queueItems.length), { silent: true })
         }
@@ -338,6 +361,18 @@ function ReviewQueue({
 
     const filteredQueueItems = useMemo(() => {
         let base = aiFilter === 'all' ? queueItems : queueItems.filter(item => item.item_type === aiFilter)
+        if (focusedTicketCode) {
+            const matchingTicket = base.filter(item => {
+                const payloadCode = String(item.original_payload?.ticket_code || '').toUpperCase()
+                return (
+                    payloadCode === focusedTicketCode ||
+                    (item.title || '').toUpperCase().includes(focusedTicketCode)
+                )
+            })
+            if (matchingTicket.length > 0) {
+                base = matchingTicket
+            }
+        }
         if (focusedInspectionPrefix) {
             const matching = base.filter(item =>
                 (item.inspection_id || '').toLowerCase().startsWith(focusedInspectionPrefix),
@@ -347,7 +382,7 @@ function ReviewQueue({
             }
         }
         return base
-    }, [aiFilter, queueItems, focusedInspectionPrefix])
+    }, [aiFilter, queueItems, focusedInspectionPrefix, focusedTicketCode])
 
     const selectedAiItem =
         filteredQueueItems.find(item => item.id === selectedItemId) ??
@@ -446,32 +481,29 @@ function ReviewQueue({
             proposed_value: getProposedDisplayValue(selectedAiItem),
         }
 
+        const decidedItem = selectedAiItem
         setIsSubmitting(true)
         try {
             const savedRecord = await submitReviewDecisionApi(
-                selectedAiItem.id,
+                decidedItem.id,
                 action,
                 reviewerNotes.trim() || undefined,
                 correctedValue,
-                selectedAiItem.item_type,
-                selectedAiItem.inspection_id,
+                decidedItem.item_type,
+                decidedItem.inspection_id,
                 originalPayload,
             )
 
-            // Re-fetch the loaded window from the server so the list/counts
-            // match persisted state; fall back to local removal if it fails.
-            const refreshed = await loadReviewData(Math.max(QUEUE_PAGE_SIZE, queueItems.length), {
-                silent: true,
-            })
-            if (!refreshed) {
-                setQueueItems(queueItems.filter(item => item.id !== selectedAiItem.id))
-            }
+            // Immediately advance the queue and update attributed history without blocking on a full reload.
+            queueMutationSeqRef.current += 1
+            const remainingCount = Math.max(QUEUE_PAGE_SIZE, queueItems.length)
+            setQueueItems(prev => prev.filter(item => item.id !== decidedItem.id))
 
             const attributedRecord: BackendReviewRecord = {
                 id: savedRecord?.id || `rev-${Date.now()}`,
-                item_type: savedRecord?.item_type || selectedAiItem.item_type,
-                item_id: savedRecord?.item_id || selectedAiItem.id,
-                inspection_id: savedRecord?.inspection_id ?? selectedAiItem.inspection_id,
+                item_type: savedRecord?.item_type || decidedItem.item_type,
+                item_id: savedRecord?.item_id || decidedItem.id,
+                inspection_id: savedRecord?.inspection_id ?? decidedItem.inspection_id,
                 original_value: savedRecord?.original_value || originalPayload,
                 corrected_value: savedRecord?.corrected_value ?? correctedValue ?? null,
                 action: savedRecord?.action || action,
@@ -493,16 +525,14 @@ function ReviewQueue({
                 type: 'success',
                 message:
                     action === 'corrected'
-                        ? `Correction saved for ${selectedAiItem.field_label || selectedAiItem.title} and attributed to ${attributedRecord.reviewer_name || currentUser.name}.`
+                        ? `Correction saved for ${decidedItem.field_label || decidedItem.title} and attributed to ${attributedRecord.reviewer_name || currentUser.name}.`
                         : `Review decision (${action}) recorded and attributed to ${attributedRecord.reviewer_name || currentUser.name}.`,
             })
             skipNextSelfRefreshRef.current = true
             window.dispatchEvent(new CustomEvent('sitesense-notifications-refresh'))
 
-            const updatedHistory = await getReviewHistoryApi(50).catch(() => null)
-            if (Array.isArray(updatedHistory) && updatedHistory.length > 0) {
-                setHistoryItems(updatedHistory)
-            }
+            // Silently sync server queue & history in the background without blocking rapid sequential reviews.
+            void loadReviewData(remainingCount, { silent: true })
         } catch (err) {
             setAiFeedback({
                 type: 'error',
@@ -762,6 +792,15 @@ function ReviewQueue({
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                            {focusedTicketCode && (
+                                <button
+                                    type="button"
+                                    onClick={() => setFocusedTicketCode(null)}
+                                    className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                                >
+                                    Ticket {focusedTicketCode} · Clear focus
+                                </button>
+                            )}
                             {focusedInspectionPrefix && (
                                 <button
                                     type="button"

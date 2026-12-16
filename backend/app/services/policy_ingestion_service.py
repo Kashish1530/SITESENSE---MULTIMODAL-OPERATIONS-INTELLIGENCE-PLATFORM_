@@ -246,7 +246,7 @@ class PolicyIngestionService:
             return {
                 "policy_id": str(policy_id),
                 "company_id": str(company_id),
-                "admin_name": uploader_name,
+                "admin_name": admin_name,
                 "title": title,
                 "filename": original_name,
                 "pages_extracted": len(pages),

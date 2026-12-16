@@ -39,6 +39,7 @@ import { useUiState } from '../../contexts/UiStateContext'
 import LineChart from '../analytics/LineChart'
 import PieChart from '../analytics/PieChart'
 import BarChart from '../analytics/BarChart'
+import { getRoleTheme } from '../../utils/roleTheme'
 import CreateInspectionModal from './CreateInspectionModal'
 import InspectionDetail from './InspectionDetail'
 
@@ -618,6 +619,7 @@ function InspectionDashboard({
                     value: completedInspections.filter(
                         inspection => inspection.siteId === site.id,
                     ).length,
+                    color: getRoleTheme(currentUser.role).chartColor,
                 })),
             }
         }
@@ -642,6 +644,7 @@ function InspectionDashboard({
 
                         return assignee?.managerId === manager.id
                     }).length,
+                    color: getRoleTheme(manager.role).chartColor,
                 })),
             }
         }
@@ -663,6 +666,7 @@ function InspectionDashboard({
                         inspection =>
                             inspection.assignedToUserId === employee.id,
                     ).length,
+                    color: getRoleTheme(employee.role).chartColor,
                 })),
             }
         }
@@ -1389,6 +1393,12 @@ function InspectionDashboard({
                                 title="Inspection Status"
                                 description="Current status distribution"
                                 data={statusCounts}
+                                onSegmentSelect={item => {
+                                    setStatusFilter(previous =>
+                                        previous === item.label ? 'All' : item.label,
+                                    )
+                                    setActiveTab('All Inspections')
+                                }}
                             />
                         </div>
                     </div>
@@ -1398,6 +1408,16 @@ function InspectionDashboard({
                         title={performanceChart.title}
                         description={performanceChart.description}
                         emptyMessage="No performance data available yet."
+                        onBarSelect={
+                            performanceChart.title === 'Site Performance'
+                                ? item => {
+                                      setSiteFilter(previous =>
+                                          previous === item.id ? 'all' : item.id,
+                                      )
+                                      setActiveTab('All Inspections')
+                                  }
+                                : undefined
+                        }
                     />
                 </>
             )}

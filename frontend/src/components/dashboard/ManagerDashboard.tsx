@@ -43,6 +43,7 @@ import type {
     InspectionRecord,
 } from '../../inspections/types'
 import MetricCard from './MetricCard'
+import { getRoleTheme } from '../../utils/roleTheme'
 import ScreenState from '../common/ScreenState'
 import { useUiState } from '../../contexts/UiStateContext'
 import { formatStandardDateTime } from '../../data/platformSettings'
@@ -104,13 +105,6 @@ type RecentInspectionRow = {
     status: 'Pass' | 'Fail' | 'Pending'
     sortTime: number
 }
-
-const employeeColors = [
-    'bg-blue-100 text-blue-700',
-    'bg-violet-100 text-violet-700',
-    'bg-emerald-100 text-emerald-700',
-    'bg-amber-100 text-amber-700',
-]
 
 const VIOLATION_COLORS = ['#ef4444', '#f97316', '#facc15', '#3b82f6', '#8b5cf6']
 
@@ -1532,14 +1526,13 @@ export default function ManagerDashboard({
                     </div>
 
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-                        {employees.map((employee, index) => (
+                        {employees.map((employee) => (
                             <div
                                 key={employee.id}
                                 className="flex items-center gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs transition hover:-translate-y-0.5 hover:shadow-md"
                             >
                                 <div
-                                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-sm font-bold ${employeeColors[index % employeeColors.length]
-                                        }`}
+                                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-sm font-bold ${getRoleTheme(employee.role).softClass}`}
                                 >
                                     {employee.name
                                         .split(' ')

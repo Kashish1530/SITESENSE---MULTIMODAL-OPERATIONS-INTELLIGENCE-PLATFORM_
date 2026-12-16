@@ -14,6 +14,11 @@ type BarChartProps = {
     description?: string
     valueSuffix?: string
     emptyMessage?: string
+    /**
+     * Optional selection callback fired when a bar is clicked, so parents
+     * can filter/navigate to the records behind the selected bar.
+     */
+    onBarSelect?: (item: BarChartItem) => void
 }
 
 const DEFAULT_COLOR = '#3b82f6'
@@ -29,6 +34,7 @@ export default function BarChart({
     description,
     valueSuffix = '',
     emptyMessage = 'No data available for this period.',
+    onBarSelect,
 }: BarChartProps) {
     const chartId = useId()
     const [activeId, setActiveId] = useState<string | null>(null)
@@ -116,13 +122,15 @@ export default function BarChart({
                                         onMouseLeave={() => setActiveId(null)}
                                         onFocus={() => setActiveId(itemId)}
                                         onBlur={() => setActiveId(null)}
-                                        onClick={() =>
+                                        onClick={() => {
                                             setActiveId(isActive ? null : itemId)
-                                        }
+                                            onBarSelect?.(item)
+                                        }}
                                         onKeyDown={(event) => {
                                             if (event.key === 'Enter' || event.key === ' ') {
                                                 event.preventDefault()
                                                 setActiveId(isActive ? null : itemId)
+                                                onBarSelect?.(item)
                                             }
                                         }}
                                         className="cursor-pointer"

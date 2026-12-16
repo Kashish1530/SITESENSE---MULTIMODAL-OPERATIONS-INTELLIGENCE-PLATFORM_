@@ -87,24 +87,26 @@ class NotificationService:
         if site is None:
             return []
 
-        scoped: List[User] = []
+        direct_site_matches: List[User] = []
+        company_unpinned_matches: List[User] = []
         for u in matching:
-            # Directly site-assigned users are always included, regardless
-            # of company (these are direct assignments, not role broadcasts).
-            if getattr(u, "site_id", None) == site_id or site.user_id == u.id:
-                scoped.append(u)
+            u_site_id = getattr(u, "site_id", None)
+            # Directly site-assigned users are always included for their site.
+            if u_site_id == site_id or site.user_id == u.id:
+                direct_site_matches.append(u)
                 continue
-            # Company branch: only same-company privileged/reviewer roles.
-            # NULL-company users are NOT auto-included here, and a
-            # NULL-company site has no company scope to match against.
+            # Company branch: only unpinned (site_id is None) same-company
+            # privileged/reviewer roles. Users pinned to another site and
+            # NULL-company users/sites are never auto-included.
             if (
-                (u.role or "").strip().lower() in ("admin", "manager", "supervisor", "reviewer")
+                u_site_id is None
+                and (u.role or "").strip().lower() in ("admin", "manager", "supervisor", "reviewer")
                 and site.company_id is not None
                 and getattr(u, "company_id", None) is not None
                 and u.company_id == site.company_id
             ):
-                scoped.append(u)
-        return scoped
+                company_unpinned_matches.append(u)
+        return direct_site_matches or company_unpinned_matches
 
     @classmethod
     def emit_notification(

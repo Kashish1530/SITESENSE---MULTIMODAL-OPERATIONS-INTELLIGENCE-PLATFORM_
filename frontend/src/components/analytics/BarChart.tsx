@@ -170,15 +170,17 @@ export default function BarChart({
                         </svg>
                     </div>
 
-                    {selectedItem && (
-                        <div className="mt-3 rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
-                            <span className="font-semibold text-slate-800">
-                                {selectedItem.label}
-                            </span>
-                            {' — '}
-                            {selectedItem.value}{valueSuffix} ({percentageOf(selectedItem.value)}% of total)
-                        </div>
-                    )}
+                    <div className="mt-3 flex min-h-[44px] items-center rounded-lg bg-white p-3 text-xs text-slate-600">
+                        {selectedItem ? (
+                            <p>
+                                <span className="font-semibold text-slate-800">
+                                    {selectedItem.label}
+                                </span>
+                                {' — '}
+                                {selectedItem.value}{valueSuffix} ({percentageOf(selectedItem.value)}% of total)
+                            </p>
+                        ) : null}
+                    </div>
                 </>
             )}
         </section>

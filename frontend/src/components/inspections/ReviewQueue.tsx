@@ -916,7 +916,7 @@ function ReviewQueue({
                                 </div>
                                 <div
                                     data-testid="review-queue-list"
-                                    className={`space-y-2.5 ${queueListCollapsed ? 'hidden lg:block' : ''}`}
+                                    className={`space-y-2.5 lg:max-h-[430px] lg:overflow-y-auto lg:pr-1 ${queueListCollapsed ? 'hidden lg:block' : ''}`}
                                 >
                                 {filteredQueueItems.map(item => {
                                     const active = item.id === selectedAiItem?.id

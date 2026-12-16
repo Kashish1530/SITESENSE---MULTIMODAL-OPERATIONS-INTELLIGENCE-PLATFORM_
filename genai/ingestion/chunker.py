@@ -52,6 +52,70 @@ _APPENDIX_FLAT_RE = re.compile(
 )
 
 
+def _section_heading_from_line(line: str) -> str | None:
+    """Return the section heading for a single raw line, or None.
+
+    A line qualifies as a section heading when it is an explicit Markdown
+    heading, a ``Section|Clause|Appendix|Chapter ...`` label, or a short
+    numbered title (e.g. ``4. Head, eye and face protection``). Numbered
+    clause sentences (long, sentence-like, ending in ``.``) are rejected so
+    clause text is never mistaken for a heading.
+    """
+    cleaned = _BANNER_PREFIX_RE.sub("", line.strip()).strip()
+    if not cleaned:
+        return None
+    if re.match(r"^(?:SITESENSE|ABC COMPANY)\b.*\|", cleaned, re.IGNORECASE):
+        return None
+    md_m = re.match(r"^#{1,4}\s+(.+)$", cleaned)
+    if md_m:
+        heading = md_m.group(1).strip()
+        return heading[:200] if heading else None
+    # NOTE: bare "Clause W6.1" label lines are clause identifiers inside a
+    # section, not section headings, so "Clause" is deliberately excluded.
+    if re.match(r"^(?:Section|Appendix|Chapter)\s+[A-Z0-9.\-]+", cleaned, re.IGNORECASE) and len(cleaned) <= 120 and not cleaned.endswith("."):
+        return cleaned[:200]
+    num_m = re.match(r"^\d+(?:\.\d+)*\.?\s+([A-Z].*)$", cleaned)
+    if num_m:
+        rest = num_m.group(1).strip()
+        words = rest.split()
+        if (
+            1 <= len(words) <= 9
+            and len(cleaned) <= 120
+            and not cleaned.endswith(".")
+            and not any(ch in rest for ch in ".;:")
+        ):
+            return cleaned[:200]
+    return None
+
+
+def _split_page_into_segments(
+    text: str,
+    initial_heading: str | None = None,
+) -> list[tuple[str | None, str]]:
+    """Split one extracted page into (heading, text) segments.
+
+    Headings are detected on **every** line of the page (not just the first
+    lines), so a section that starts mid-page is tracked correctly. Text
+    before the first heading on the page keeps ``initial_heading`` (the last
+    heading seen on a previous page, when supplied).
+    """
+    segments: list[tuple[str | None, str]] = []
+    current_heading = initial_heading
+    buf: list[str] = []
+    for raw_line in (text or "").splitlines():
+        heading = _section_heading_from_line(raw_line)
+        if heading is not None:
+            if any(ln.strip() for ln in buf):
+                segments.append((current_heading, "\n".join(buf)))
+            current_heading = heading
+            buf = [raw_line]
+        else:
+            buf.append(raw_line)
+    if any(ln.strip() for ln in buf) or not segments:
+        segments.append((current_heading, "\n".join(buf)))
+    return [(h, t) for h, t in segments if t.strip()]
+
+
 def extract_section_heading(
     text: str,
     page_number: int | None = None,
@@ -63,7 +127,7 @@ def extract_section_heading(
 
     # 1. Inspect raw lines first when newlines are preserved (Markdown, DOCX, digital PDF)
     lines = [ln.strip() for ln in re.split(r"[\r\n]+", text) if ln.strip()]
-    for ln in lines[:12]:
+    for ln in lines:
         cleaned = _BANNER_PREFIX_RE.sub("", ln).strip()
         if not cleaned:
             continue
@@ -361,37 +425,39 @@ def create_document_chunks(
 
         page_number = page["page_number"]
 
-        page_heading = page.get("section_heading") or extract_section_heading(
+        # Segment the page by every section heading on it (tracking the last
+        # seen heading across the whole page and across pages), then chunk
+        # each segment so every chunk carries its correct section heading.
+        page_chunks: list[dict] = []
+        segments = _split_page_into_segments(
             page_text,
-            page_number=page_number,
-            fallback=active_section or f"Page {page_number}",
+            initial_heading=page.get("section_heading") or active_section,
         )
-        active_section = page_heading
+        for seg_heading, seg_text in segments:
+            if seg_heading:
+                active_section = seg_heading
+            chunk_heading = seg_heading or active_section or f"Page {page_number}"
+            for seg_chunk_text in split_text(
+                seg_text,
+                chunk_size=chunk_size,
+                chunk_overlap=chunk_overlap,
+            ):
+                page_chunks.append(
+                    {"text": seg_chunk_text, "section_heading": chunk_heading}
+                )
 
-        page_chunks = split_text(
-            page_text,
-            chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
-        )
-
-        for chunk_index, chunk_text in enumerate(
+        for chunk_index, page_chunk in enumerate(
             page_chunks,
             start=1
         ):
+            chunk_text = page_chunk["text"]
+            chunk_heading = page_chunk["section_heading"]
 
             chunk_id = (
                 f"{document_id}-"
                 f"P{page_number:02d}-"
                 f"C{chunk_index:02d}"
             )
-            if chunk_index == 1 and page_heading and not page_heading.startswith("Page "):
-                chunk_heading = page_heading
-            else:
-                chunk_heading = extract_section_heading(
-                    chunk_text,
-                    page_number=page_number,
-                    fallback=active_section or page_heading,
-                )
             active_section = chunk_heading
 
             document_chunks.append({

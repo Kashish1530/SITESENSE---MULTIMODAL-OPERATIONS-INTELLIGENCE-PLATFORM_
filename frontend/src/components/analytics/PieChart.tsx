@@ -172,13 +172,15 @@ export default function PieChart({
                 </div>
             )}
 
-            {activeItem && (
-                <div className="mt-4 rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
-                    <span className="font-semibold text-slate-800">{activeItem.label}</span>
-                    {' — '}
-                    {activeItem.value} records ({(activeItem.percentage * 100).toFixed(1)}%)
-                </div>
-            )}
+            <div className="mt-4 flex min-h-[44px] items-center rounded-lg bg-white p-3 text-xs text-slate-600">
+                {activeItem ? (
+                    <p>
+                        <span className="font-semibold text-slate-800">{activeItem.label}</span>
+                        {' — '}
+                        {activeItem.value} records ({(activeItem.percentage * 100).toFixed(1)}%)
+                    </p>
+                ) : null}
+            </div>
         </section>
     )
 }

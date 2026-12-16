@@ -332,7 +332,7 @@ describe('Header', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Notifications' }))
 
         expect(fetchSpy).not.toHaveBeenCalled()
-        expect(await screen.findByText('No notifications yet')).toBeInTheDocument()
+        expect(await screen.findByText(/all caught up/i)).toBeInTheDocument()
         expect(screen.queryByText('Ticket Review: PPE Alert')).not.toBeInTheDocument()
         expect(
             screen.queryByRole('button', { name: /mark all read/i }),
@@ -373,7 +373,7 @@ describe('Header', () => {
             />,
         )
 
-        expect(await screen.findByText('No notifications yet')).toBeInTheDocument()
+        expect(await screen.findByText(/all caught up/i)).toBeInTheDocument()
         expect(screen.queryByText('Ticket Review: PPE Alert')).not.toBeInTheDocument()
         expect(fetchSpy.mock.calls.length).toBe(callsBeforeSwitch)
     })

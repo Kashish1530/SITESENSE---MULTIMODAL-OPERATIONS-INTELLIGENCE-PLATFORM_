@@ -116,3 +116,37 @@ class ResetPasswordRequest(BaseModel):
     """Payload to confirm a password reset using a single-use token."""
     token: str = Field(..., min_length=10, max_length=256)
     new_password: str = Field(..., min_length=6, max_length=128)
+
+
+class PasswordResetRequestResponse(BaseModel):
+    """Serialized approval-gated password reset request for Admin / Super Admin review."""
+    id: str
+    user_id: str
+    user_name: str
+    user_email: str
+    requester_role: str
+    approver_role: str
+    company_id: Optional[str] = None
+    company_name: Optional[str] = None
+    status: str
+    rejection_reason: Optional[str] = None
+    reviewed_by_user_id: Optional[str] = None
+    reviewed_by_name: Optional[str] = None
+    reviewed_at: Optional[str] = None
+    created_at: str
+    updated_at: Optional[str] = None
+    expires_at: Optional[str] = None
+
+
+class PasswordResetRequestRejectInput(BaseModel):
+    """Optional rejection reason when denying a password reset request."""
+    reason: Optional[str] = Field(default=None, max_length=500)
+
+
+class PasswordResetRequestApproveResponse(BaseModel):
+    """Result of approving a password reset request."""
+    request: PasswordResetRequestResponse
+    email_sent: bool = False
+    email_error: Optional[str] = None
+    reset_url: Optional[str] = None
+    message: str

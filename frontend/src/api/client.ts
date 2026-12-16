@@ -1008,6 +1008,7 @@ export async function batchUploadMediaApi(
   onProgress?: (progress: number) => void,
   captureMetadata?: {
     deviceType?: string
+    cameraId?: string
     gpsLatitude?: number
     gpsLongitude?: number
     capturedAt?: string
@@ -1017,6 +1018,9 @@ export async function batchUploadMediaApi(
   formData.append('inspection_id', inspectionId)
   if (captureMetadata?.deviceType) {
     formData.append('device_type', captureMetadata.deviceType)
+  }
+  if (captureMetadata?.cameraId) {
+    formData.append('camera_id', captureMetadata.cameraId)
   }
   if (captureMetadata?.gpsLatitude !== undefined && captureMetadata?.gpsLongitude !== undefined) {
     formData.append('gps_latitude', String(captureMetadata.gpsLatitude))
@@ -2885,4 +2889,89 @@ export function reportUiEventApi(
   } catch {
     // Telemetry is strictly best-effort and must never interrupt navigation.
   }
+}
+
+export interface PasswordResetApprovalRequest {
+  id: string
+  user_id: string
+  user_name: string
+  user_email: string
+  requester_role: string
+  approver_role: string
+  company_id: string | null
+  company_name: string | null
+  status: 'pending' | 'approved' | 'rejected' | 'completed' | 'cancelled' | string
+  rejection_reason: string | null
+  reviewed_by_user_id: string | null
+  reviewed_by_name: string | null
+  reviewed_at: string | null
+  created_at: string
+  updated_at: string | null
+  expires_at: string | null
+}
+
+export interface PasswordResetApprovalResult {
+  request: PasswordResetApprovalRequest
+  email_sent: boolean
+  email_error?: string | null
+  reset_url: string | null
+  message: string
+}
+
+export async function getAdminPasswordResetRequestsApi(
+  status?: string,
+): Promise<PasswordResetApprovalRequest[]> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : ''
+  return await apiFetch<PasswordResetApprovalRequest[]>(`/admin/password-reset-requests${qs}`)
+}
+
+export async function approveAdminPasswordResetRequestApi(
+  requestId: string,
+): Promise<PasswordResetApprovalResult> {
+  return await apiFetch<PasswordResetApprovalResult>(
+    `/admin/password-reset-requests/${encodeURIComponent(requestId)}/approve`,
+    { method: 'POST' },
+  )
+}
+
+export async function rejectAdminPasswordResetRequestApi(
+  requestId: string,
+  reason?: string,
+): Promise<PasswordResetApprovalRequest> {
+  return await apiFetch<PasswordResetApprovalRequest>(
+    `/admin/password-reset-requests/${encodeURIComponent(requestId)}/reject`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ reason: reason?.trim() || undefined }),
+    },
+  )
+}
+
+export async function getPlatformPasswordResetRequestsApi(
+  status?: string,
+): Promise<PasswordResetApprovalRequest[]> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : ''
+  return await apiFetch<PasswordResetApprovalRequest[]>(`/platform/password-reset-requests${qs}`)
+}
+
+export async function approvePlatformPasswordResetRequestApi(
+  requestId: string,
+): Promise<PasswordResetApprovalResult> {
+  return await apiFetch<PasswordResetApprovalResult>(
+    `/platform/password-reset-requests/${encodeURIComponent(requestId)}/approve`,
+    { method: 'POST' },
+  )
+}
+
+export async function rejectPlatformPasswordResetRequestApi(
+  requestId: string,
+  reason?: string,
+): Promise<PasswordResetApprovalRequest> {
+  return await apiFetch<PasswordResetApprovalRequest>(
+    `/platform/password-reset-requests/${encodeURIComponent(requestId)}/reject`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ reason: reason?.trim() || undefined }),
+    },
+  )
 }

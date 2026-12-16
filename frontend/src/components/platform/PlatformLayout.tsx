@@ -14,7 +14,14 @@ import type { NewPlatformAuditEvent, PlatformAuditEvent } from '../../data/platf
 import PlatformSettingsPage from './PlatformSettings'
 import { arePlatformSettingsEqual, type PlatformSettings } from '../../data/platformSettings'
 import type { PlatformCompanyAdminInvitation, PlatformCompanyAdminInvitationInput } from '../../data/platformCompanyInvitations'
-import { reportUiEventApi, type CompanyAdminInvitationDelivery } from '../../api/client'
+import {
+  approvePlatformPasswordResetRequestApi,
+  getPlatformPasswordResetRequestsApi,
+  rejectPlatformPasswordResetRequestApi,
+  reportUiEventApi,
+  type CompanyAdminInvitationDelivery,
+} from '../../api/client'
+import PasswordResetRequestsPanel from '../common/PasswordResetRequestsPanel'
 import PlatformHeader from './PlatformHeader'
 import PlatformSidebar from './PlatformSidebar'
 import type { PlatformPage } from './platformNavigation'
@@ -185,6 +192,8 @@ export default function PlatformLayout({
           platformName={platformName}
           activePage={activePage}
           mobileOpen={mobileOpen}
+          isSynced={isSynced}
+          onNavigate={handlePlatformNavigate}
           onLogout={handleLogout}
           onMobileMenuToggle={() => setMobileOpen(open => !open)}
         />
@@ -225,6 +234,15 @@ export default function PlatformLayout({
                 onUpdateSubscriptionDates={onUpdateSubscriptionDates}
                 onRevokeSubscription={onRevokeSubscription}
                 subscriptionPlans={subscriptionPlans}
+              />
+            ) : activePage === 'Password Resets' ? (
+              <PasswordResetRequestsPanel
+                title="Admin Password Reset Approval Requests"
+                subtitle="Company Admins must be approved by a Super Admin before they can reset their password."
+                emptyMessage="No Admin password reset requests pending or recorded."
+                loadRequests={getPlatformPasswordResetRequestsApi}
+                onApprove={approvePlatformPasswordResetRequestApi}
+                onReject={rejectPlatformPasswordResetRequestApi}
               />
             ) : activePage === 'Super Admin Management' ? (
               <PlatformSuperAdmins

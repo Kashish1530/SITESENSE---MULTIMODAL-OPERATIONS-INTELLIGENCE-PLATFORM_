@@ -2,6 +2,7 @@ import {
   Building2,
   ClipboardList,
   HardHat,
+  KeyRound,
   Settings2,
   LayoutDashboard,
   ShieldCheck,
@@ -23,6 +24,7 @@ const pageIcons = {
   Dashboard: LayoutDashboard,
   Companies: Building2,
   'Company Requests': ClipboardList,
+  'Password Resets': KeyRound,
   'Super Admin Management': ShieldCheck,
   'Platform Settings': Settings2,
 }

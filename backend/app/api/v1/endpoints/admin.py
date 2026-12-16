@@ -15,8 +15,14 @@ from app.schemas.admin import (
     ManagementDashboardResponse,
     OrganizationSettingsPayload,
 )
+from app.schemas.auth import (
+    PasswordResetRequestApproveResponse,
+    PasswordResetRequestRejectInput,
+    PasswordResetRequestResponse,
+)
 from app.schemas.common import PaginatedResponse
 from app.services.admin_service import AdminService
+from app.services.auth_service import AuthService
 
 router = APIRouter()
 
@@ -297,3 +303,63 @@ def update_admin_settings(
     from app.services.platform_service import PlatformService
 
     return PlatformService.update_organization_settings(db, payload, admin_user)
+
+
+@router.get(
+    "/password-reset-requests",
+    response_model=List[PasswordResetRequestResponse],
+    summary="List Role Password Reset Approval Requests (Admin Only)",
+    description="Returns password reset requests submitted by non-admin organization roles for Admin approval.",
+)
+def list_admin_password_reset_requests(
+    status_filter: Optional[str] = Query(None, alias="status", description="Filter by status (pending, approved, rejected, completed, all)"),
+    admin_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> List[PasswordResetRequestResponse]:
+    rows = AuthService.list_password_reset_requests(
+        db,
+        approver_role="admin",
+        company_id=admin_user.company_id,
+        status_filter=status_filter,
+    )
+    return [PasswordResetRequestResponse(**row) for row in rows]
+
+
+@router.post(
+    "/password-reset-requests/{request_id}/approve",
+    response_model=PasswordResetRequestApproveResponse,
+    summary="Approve Role Password Reset Request (Admin Only)",
+)
+def approve_admin_password_reset_request(
+    request_id: uuid.UUID,
+    admin_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> PasswordResetRequestApproveResponse:
+    result = AuthService.approve_password_reset_request(
+        db,
+        request_id,
+        reviewer=admin_user,
+        expected_approver_role="admin",
+    )
+    return PasswordResetRequestApproveResponse(**result)
+
+
+@router.post(
+    "/password-reset-requests/{request_id}/reject",
+    response_model=PasswordResetRequestResponse,
+    summary="Reject Role Password Reset Request (Admin Only)",
+)
+def reject_admin_password_reset_request(
+    request_id: uuid.UUID,
+    payload: Optional[PasswordResetRequestRejectInput] = None,
+    admin_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> PasswordResetRequestResponse:
+    result = AuthService.reject_password_reset_request(
+        db,
+        request_id,
+        reviewer=admin_user,
+        expected_approver_role="admin",
+        reason=payload.reason if payload else None,
+    )
+    return PasswordResetRequestResponse(**result)

@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-    Activity,
     BookOpen,
     Camera,
     Check,
     CheckCircle2,
+    Copy,
     ExternalLink,
     FileSpreadsheet,
     FileText,
@@ -15,8 +15,10 @@ import {
     MessageSquare,
     PanelLeftOpen,
     Paperclip,
+    Pencil,
     Plus,
     RefreshCw,
+    RotateCcw,
     Send,
     ShieldAlert,
     ShieldCheck,
@@ -524,9 +526,17 @@ function FormattedMessage({ content }: { content: string }) {
                                                                         {formatStandardDateTime(cleanCell, cleanCell)}
                                                                     </span>
                                                                 ) : (
-                                                                    <span className="font-medium text-slate-800">
-                                                                        {renderInlineFormatting(cell)}
-                                                                    </span>
+                                                                    <div className="space-y-1 font-medium text-slate-800">
+                                                                        {cell
+                                                                            .split(/<br\s*\/?>/gi)
+                                                                            .map(part => part.trim())
+                                                                            .filter(Boolean)
+                                                                            .map((part, partIdx) => (
+                                                                                <div key={partIdx}>
+                                                                                    {renderInlineFormatting(part)}
+                                                                                </div>
+                                                                            ))}
+                                                                    </div>
                                                                 )}
                                                             </td>
                                                         )
@@ -749,7 +759,7 @@ function HistoryAttachmentMedia({
 
 function ChatPage({
     currentUser,
-    onOpenAgentTrace,
+    onOpenAgentTrace: _onOpenAgentTrace,
 }: {
     currentUser?: DemoUser
     onOpenAgentTrace?: () => void
@@ -776,6 +786,9 @@ function ChatPage({
     } | null>(null)
     const [isStreaming, setIsStreaming] = useState(false)
     const [attachmentError, setAttachmentError] = useState('')
+    const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null)
+    const [editingMessageId, setEditingMessageId] = useState<string | null>(null)
+    const [editingDraft, setEditingDraft] = useState('')
     const isTestRuntime =
         Boolean((import.meta as any).env?.VITEST) ||
         (import.meta as any).env?.MODE === 'test' ||
@@ -1468,7 +1481,25 @@ function ChatPage({
         })
     }
 
-    async function sendMessage(overrideQuestion?: string) {
+    async function handleCopyMessage(messageId: string, text: string) {
+        if (!text) return
+        try {
+            if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                await navigator.clipboard.writeText(text)
+            }
+        } catch {
+            // Clipboard may be unavailable in restricted contexts.
+        }
+        setCopiedMessageId(messageId)
+        window.setTimeout(() => {
+            setCopiedMessageId(prev => (prev === messageId ? null : prev))
+        }, 1800)
+    }
+
+    async function sendMessage(
+        overrideQuestion?: string,
+        options?: { truncateAtIndex?: number },
+    ) {
         const question = (overrideQuestion ?? input).trim()
 
         if ((!question && attachments.length === 0) || isStreaming) {
@@ -1496,11 +1527,16 @@ function ChatPage({
             isStreamingMessage: true,
         }
 
-        setMessages(previous => [
-            ...previous,
-            userMessage,
-            assistantMessage,
-        ])
+        setMessages(previous => {
+            const base =
+                typeof options?.truncateAtIndex === 'number'
+                    ? previous.slice(0, options.truncateAtIndex)
+                    : previous
+            return [...base, userMessage, assistantMessage]
+        })
+
+        setEditingMessageId(null)
+        setEditingDraft('')
 
         setInput('')
         setAttachments([])
@@ -1699,9 +1735,10 @@ function ChatPage({
                     }
                 } catch (apiErr) {
                     console.warn('Live chat API call fallback:', apiErr)
-                    const fallbackDetail =
-                        apiErr instanceof ApiException && apiErr.status > 0
-                            ? `Backend returned an error (${apiErr.status}): ${apiErr.message}`
+                    const fallbackDetail = apiErr instanceof ApiException && apiErr.status >= 500
+                        ? 'The backend could not complete this message. Please try again shortly.'
+                        : apiErr instanceof ApiException && apiErr.status > 0
+                            ? `The request could not be completed (${apiErr.status}): ${apiErr.message}`
                             : 'Unable to reach the live SiteSense Intelligence backend. Please ensure the backend server and PostgreSQL database are running.'
                     setMessages(previous =>
                         previous.map(message =>
@@ -1770,11 +1807,25 @@ function ChatPage({
         setInput('')
         setAttachments([])
         setAttachmentError('')
+        setEditingMessageId(null)
+        setEditingDraft('')
     }
 
     const firstName = (currentUser?.name || 'there').split(' ')[0]
     const showGeminiHero = messages.length <= 1 && activeSessionId === null
     const hasRightDrawer = Boolean(selectedCitation && canOpenCitedPdf)
+    const activeSessionRecord = activeSessionId
+        ? chatSessions.find(s => s.id === activeSessionId)
+        : undefined
+    const firstUserMessageText =
+        messages.find(m => m.role === 'user' && m.content.trim())?.content.trim() || ''
+    const activeChatTitle = activeSessionRecord?.title?.trim()
+        ? activeSessionRecord.title.trim()
+        : firstUserMessageText
+          ? firstUserMessageText.length > 52
+              ? `${firstUserMessageText.slice(0, 52)}…`
+              : firstUserMessageText
+          : 'New conversation'
     const { mode: uiStateMode, resetMode } = useUiState()
 
     if (uiStateMode !== 'normal') {
@@ -1821,9 +1872,9 @@ function ChatPage({
     }
 
     return (
-        <div>
+        <div className="flex min-h-0 flex-1 flex-col">
             <div
-                className={`grid h-[calc(100vh-132px)] min-h-[620px] grid-cols-1 gap-3 ${
+                className={`grid min-h-0 flex-1 grid-cols-1 bg-white ${
                     hasRightDrawer
                         ? 'xl:grid-cols-[270px_minmax(0,1fr)_440px] 2xl:grid-cols-[270px_minmax(0,1fr)_500px]'
                         : 'xl:grid-cols-[270px_minmax(0,1fr)]'
@@ -1838,10 +1889,9 @@ function ChatPage({
                     />
                 )}
 
-                {/* Gemini-style Left Navigation & Chat History Rail — a slide-in
-                    second sidebar below xl, a fixed 270px column from xl up */}
+                {/* Gemini-style Left Navigation & Chat History Rail — flush left beside app sidebar */}
                 <aside
-                    className={`flex min-h-0 flex-col rounded-3xl bg-[#F0F4F9] p-3.5 text-slate-800 max-xl:fixed max-xl:inset-y-0 max-xl:left-0 max-xl:z-40 max-xl:w-[280px] max-xl:rounded-none max-xl:shadow-2xl max-xl:transition-transform max-xl:duration-300 ${
+                    className={`flex min-h-0 flex-col border-r border-slate-200/70 bg-[#F0F4F9] p-3.5 text-slate-800 max-xl:fixed max-xl:inset-y-0 max-xl:left-0 max-xl:z-40 max-xl:w-[280px] max-xl:shadow-2xl max-xl:transition-transform max-xl:duration-300 ${
                         mobileHistoryOpen ? 'max-xl:translate-x-0' : 'max-xl:-translate-x-full'
                     }`}
                 >
@@ -1978,9 +2028,9 @@ function ChatPage({
                 </aside>
 
                 {/* Gemini-style Center Conversation Canvas */}
-                <section className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-3xl border border-slate-200/70 bg-white">
-                    <div className="flex items-center justify-between px-6 py-3.5">
-                        <div className="flex items-center gap-2.5">
+                <section className="flex min-h-0 min-w-0 flex-col overflow-hidden bg-white">
+                    <div className="grid shrink-0 grid-cols-[1fr_auto_1fr] items-center border-b border-slate-100 px-4 py-3 sm:px-6">
+                        <div className="flex items-center justify-self-start">
                             <button
                                 type="button"
                                 aria-label="Open chat history"
@@ -1990,32 +2040,19 @@ function ChatPage({
                             >
                                 <PanelLeftOpen size={17} />
                             </button>
-                            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-blue-600 via-indigo-500 to-teal-500 text-white shadow-xs">
-                                <Sparkles size={16} />
-                            </div>
-                            <h2 className="text-base font-medium text-slate-800">
-                                SiteSense Assistant
-                            </h2>
                         </div>
 
-                        {/* Single Agent Trace entry point (6.5): opens the trace
-                            viewer. Icon-only on small phones so the header
-                            stays clean; labelled pill on larger screens. */}
-                        <div className="flex shrink-0 items-center gap-2">
-                            <button
-                                type="button"
-                                aria-label="Agent Trace"
-                                title="Agent Trace"
-                                onClick={() => onOpenAgentTrace?.()}
-                                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-[#F0F4F9] max-sm:px-2"
-                            >
-                                <Activity size={13} />
-                                <span className="max-sm:hidden">Agent Trace</span>
-                            </button>
-                        </div>
+                        <h2
+                            title={activeChatTitle}
+                            className="max-w-[56vw] justify-self-center truncate text-center text-sm font-semibold tracking-tight text-slate-800 sm:text-base"
+                        >
+                            {activeChatTitle}
+                        </h2>
+
+                        <div className="shrink-0 justify-self-end" />
                     </div>
 
-                    <div className="flex-1 overflow-y-auto px-6 py-4">
+                    <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
                         <div className="flex w-full flex-col space-y-6">
                             {isLoadingSessionMessages && (
                                 <div className="flex items-center gap-2 rounded-2xl bg-[#F0F4F9] px-4 py-2.5 text-xs font-medium text-slate-700">
@@ -2025,7 +2062,7 @@ function ChatPage({
                             )}
 
                             {showGeminiHero && (
-                                <div className="py-2 sm:py-4">
+                                <div className="py-4 sm:py-8">
                                     <h1 className="bg-gradient-to-r from-[#1A73E8] via-[#6C47FF] to-[#0D9488] bg-clip-text text-3xl font-semibold tracking-tight text-transparent sm:text-4xl">
                                         Hello, {firstName}
                                     </h1>
@@ -2044,30 +2081,23 @@ function ChatPage({
                                     )
                                 }
 
-                                return (
-                                    <div
-                                        key={message.id}
-                                        className={`flex gap-3.5 ${
-                                            message.role === 'user' ? 'flex-row-reverse' : 'items-start'
-                                        }`}
-                                    >
-                                        {message.role === 'assistant' ? (
-                                            <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-blue-600 via-indigo-500 to-teal-500 text-white shadow-xs">
-                                                <Sparkles size={15} />
-                                            </div>
-                                        ) : (
-                                            <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-200 text-slate-700">
-                                                <User size={15} />
-                                            </div>
-                                        )}
+                                const isUser = message.role === 'user'
+                                const isCopied = copiedMessageId === message.id
+                                const isEditingThis = editingMessageId === message.id
+                                const prevUserIndex = !isUser
+                                    ? (() => {
+                                          for (let j = idx - 1; j >= 0; j -= 1) {
+                                              if (messages[j]?.role === 'user') return j
+                                          }
+                                          return -1
+                                      })()
+                                    : -1
+                                const isWelcomeAssistant = !isUser && idx === 0 && prevUserIndex < 0
+                                const hasNextUserTurn =
+                                    !isUser && messages[idx + 1]?.role === 'user'
 
-                                        <div
-                                            className={`min-w-0 ${
-                                                message.role === 'assistant'
-                                                    ? 'flex-1 py-1 text-slate-800'
-                                                    : 'max-w-[82%] rounded-3xl bg-[#E8EFF7] px-5 py-3 text-slate-900'
-                                            }`}
-                                        >
+                                const messageBody = (
+                                    <>
                                     {message.role === 'assistant' &&
                                         message.liveToolSteps &&
                                         message.liveToolSteps.length > 0 && (
@@ -2100,8 +2130,44 @@ function ChatPage({
                                     {message.content && (
                                         message.role === 'assistant' ? (
                                             <FormattedMessage content={message.content} />
+                                        ) : isEditingThis ? (
+                                            <div className="rounded-2xl border border-blue-300 bg-[#F0F4F9] p-3 shadow-xs">
+                                                <textarea
+                                                    aria-label="Edit user prompt"
+                                                    value={editingDraft}
+                                                    onChange={e => setEditingDraft(e.target.value)}
+                                                    rows={3}
+                                                    className="w-full resize-none rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
+                                                />
+                                                <div className="mt-2 flex items-center justify-end gap-2">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setEditingMessageId(null)
+                                                            setEditingDraft('')
+                                                        }}
+                                                        className="rounded-full px-3 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-200/70"
+                                                    >
+                                                        Cancel
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        disabled={!editingDraft.trim() || isStreaming}
+                                                        onClick={() => {
+                                                            const nextPrompt = editingDraft.trim()
+                                                            if (!nextPrompt) return
+                                                            void sendMessage(nextPrompt, {
+                                                                truncateAtIndex: idx,
+                                                            })
+                                                        }}
+                                                        className="rounded-full bg-[#1A73E8] px-3.5 py-1 text-xs font-semibold text-white transition hover:bg-blue-700 disabled:opacity-40"
+                                                    >
+                                                        Send
+                                                    </button>
+                                                </div>
+                                            </div>
                                         ) : (
-                                            <p className="whitespace-pre-wrap text-sm leading-relaxed">
+                                            <p className="whitespace-pre-wrap text-left text-sm leading-relaxed">
                                                 {message.content}
                                             </p>
                                         )
@@ -2109,12 +2175,12 @@ function ChatPage({
 
                                     {message.attachments &&
                                         message.attachments.length > 0 && (
-                                            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                                            <div className="mt-2.5 flex flex-wrap justify-start gap-2.5">
                                                 {message.attachments.map(
                                                     attachment => (
                                                         <div
                                                             key={attachment.id}
-                                                            className="overflow-hidden rounded-lg border border-white/30 bg-black/20"
+                                                            className="w-40 shrink-0 overflow-hidden rounded-xl border border-slate-300/60 bg-black/15 sm:w-44"
                                                         >
                                                             {attachment.type === 'video' || attachment.type === 'image' || !attachment.type ? (
                                                                 <HistoryAttachmentMedia
@@ -2468,6 +2534,135 @@ function ChatPage({
                                             </div>
                                         )
                                     })()}
+                                    </>
+                                )
+
+                                return (
+                                    <div
+                                        key={message.id}
+                                        className={`group flex gap-3.5 ${
+                                            isUser
+                                                ? 'flex-row-reverse items-start'
+                                                : `items-start ${hasNextUserTurn ? 'pb-4' : ''}`
+                                        }`}
+                                    >
+                                        {message.role === 'assistant' ? (
+                                            <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#1A73E8] via-[#6C47FF] to-[#0D9488] text-white shadow-xs">
+                                                <Sparkles size={15} />
+                                            </div>
+                                        ) : (
+                                            <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#D3E3FD] text-[#041E49]">
+                                                <User size={15} />
+                                            </div>
+                                        )}
+
+                                        <div
+                                            className={`min-w-0 ${
+                                                message.role === 'assistant'
+                                                    ? 'flex-1 py-0.5 text-slate-800'
+                                                    : isEditingThis
+                                                      ? 'w-full max-w-[82%]'
+                                                      : 'flex max-w-[82%] flex-col items-end'
+                                            }`}
+                                        >
+                                            {isUser && !isEditingThis ? (
+                                                <div className="flex items-start gap-2">
+                                                    <div
+                                                        className={`mt-1.5 flex shrink-0 items-center gap-0.5 transition-opacity ${
+                                                            isCopied
+                                                                ? 'opacity-100'
+                                                                : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
+                                                        }`}
+                                                    >
+                                                        <button
+                                                            type="button"
+                                                            aria-label="Edit message"
+                                                            title="Edit"
+                                                            disabled={isStreaming}
+                                                            onClick={() => {
+                                                                setEditingMessageId(message.id)
+                                                                setEditingDraft(message.content || '')
+                                                            }}
+                                                            className="rounded-full p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40 cursor-pointer"
+                                                        >
+                                                            <Pencil size={13} />
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            aria-label="Copy message"
+                                                            title={isCopied ? 'Copied' : 'Copy'}
+                                                            onClick={() =>
+                                                                void handleCopyMessage(
+                                                                    message.id,
+                                                                    message.content || '',
+                                                                )
+                                                            }
+                                                            className="rounded-full p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+                                                        >
+                                                            {isCopied ? (
+                                                                <Check size={13} className="text-emerald-600" />
+                                                            ) : (
+                                                                <Copy size={13} />
+                                                            )}
+                                                        </button>
+                                                    </div>
+
+                                                    <div className="w-fit rounded-[24px] rounded-tr-md bg-[#E9EEF6] px-4 py-3 text-left text-slate-900 shadow-2xs">
+                                                        {messageBody}
+                                                    </div>
+                                                </div>
+                                            ) : (
+                                                messageBody
+                                            )}
+                                    {!isUser &&
+                                        !isWelcomeAssistant &&
+                                        !message.isStreamingMessage &&
+                                        Boolean(message.content?.trim()) && (
+                                            <div className="mt-3 flex items-center gap-1.5 text-slate-500">
+                                                <button
+                                                    type="button"
+                                                    aria-label="Retry response"
+                                                    title="Retry"
+                                                    disabled={isStreaming || prevUserIndex < 0}
+                                                    onClick={() => {
+                                                        if (prevUserIndex < 0) return
+                                                        const prevUser = messages[prevUserIndex]
+                                                        if (!prevUser?.content?.trim()) return
+                                                        void sendMessage(prevUser.content, {
+                                                            truncateAtIndex: prevUserIndex,
+                                                        })
+                                                    }}
+                                                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 disabled:opacity-40 cursor-pointer"
+                                                >
+                                                    <RotateCcw size={13} />
+                                                    <span>Retry</span>
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    aria-label="Copy response"
+                                                    title={isCopied ? 'Copied' : 'Copy'}
+                                                    onClick={() =>
+                                                        void handleCopyMessage(
+                                                            message.id,
+                                                            message.content || '',
+                                                        )
+                                                    }
+                                                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 cursor-pointer"
+                                                >
+                                                    {isCopied ? (
+                                                        <>
+                                                            <Check size={13} className="text-emerald-600" />
+                                                            <span className="text-emerald-600">Copied</span>
+                                                        </>
+                                                    ) : (
+                                                        <>
+                                                            <Copy size={13} />
+                                                            <span>Copy</span>
+                                                        </>
+                                                    )}
+                                                </button>
+                                            </div>
+                                        )}
                                 </div>
                             </div>
                             )
@@ -2487,8 +2682,8 @@ function ChatPage({
                         </div>
                     </div>
 
-                    {/* Gemini-style Centered Pill Composer */}
-                    <div className="px-6 pb-4 pt-2">
+                    {/* Gemini-style Full-Width Pill Composer */}
+                    <div className="shrink-0 bg-white px-4 pb-4 pt-2 sm:px-6">
                         <div className="w-full">
                             <div className="rounded-[28px] border border-slate-200/90 bg-[#F0F4F9]/85 p-3.5 transition-all focus-within:border-blue-400 focus-within:bg-white focus-within:shadow-md">
                                 {attachments.length > 0 && (

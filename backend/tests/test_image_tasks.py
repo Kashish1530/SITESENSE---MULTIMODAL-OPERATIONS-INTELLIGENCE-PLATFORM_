@@ -3,20 +3,55 @@
 import pytest
 
 from app.db.session import SessionLocal
-from app.models.inspections_media import Job
-from app.models.users_sites import User
+from app.models.inspections_media import Inspection, Job, Media
+from app.models.users_sites import Company, Site, User
 from app.workers import image_tasks
 
 
 @pytest.fixture
 def worker_job():
-    user_id = uuid.uuid4()
-    job_id = uuid.uuid4()
+    suffix = uuid.uuid4().hex[:8]
     db = SessionLocal()
     try:
-        db.add(User(id=user_id, email=f"worker-{user_id}@example.test", role="field"))
-        db.add(Job(id=job_id, status="queued", progress=0))
+        company = Company(name=f"Worker Job Company {suffix}", code=f"WJ{suffix.upper()}")
+        db.add(company)
+        db.flush()
+        site = Site(
+            name=f"Worker Job Site {suffix}",
+            type="warehouse",
+            company_id=company.id,
+            active=True,
+        )
+        db.add(site)
+        db.flush()
+        user = User(
+            id=uuid.uuid4(),
+            name=f"Worker {suffix}",
+            email=f"worker-{suffix}@example.test",
+            role="admin",
+            company_id=company.id,
+        )
+        db.add(user)
+        db.flush()
+        inspection = Inspection(
+            site_id=site.id,
+            user_id=user.id,
+            status="pending",
+            summary="Worker task fixture",
+        )
+        db.add(inspection)
+        db.flush()
+        job = Job(
+            id=uuid.uuid4(),
+            inspection_id=inspection.id,
+            site_id=site.id,
+            user_id=user.id,
+            status="queued",
+            progress=0,
+        )
+        db.add(job)
         db.commit()
+        job_id, user_id = job.id, user.id
     finally:
         db.close()
     return job_id, user_id
@@ -53,9 +88,167 @@ def successful_result(media_id):
     }
 
 
+def _add_worker_media(job_id, media_ids):
+    db = SessionLocal()
+    try:
+        job = db.query(Job).filter(Job.id == job_id).one()
+        for index, media_id in enumerate(media_ids):
+            db.add(
+                Media(
+                    id=media_id,
+                    inspection_id=job.inspection_id,
+                    site_id=job.site_id,
+                    filename=f"worker_media_{index}.jpg",
+                    path=f"worker-media/{media_id}.jpg",
+                    type="image",
+                )
+            )
+        db.commit()
+    finally:
+        db.close()
+
+
+def _create_scoped_worker_world():
+    db = SessionLocal()
+    try:
+        suffix = uuid.uuid4().hex[:8]
+        company = Company(name=f"Worker Scope {suffix}", code=f"WS{suffix.upper()}")
+        db.add(company)
+        db.flush()
+
+        site_a = Site(
+            name=f"Worker Site A {suffix}",
+            type="warehouse",
+            location="North",
+            company_id=company.id,
+            active=True,
+        )
+        site_b = Site(
+            name=f"Worker Site B {suffix}",
+            type="warehouse",
+            location="South",
+            company_id=company.id,
+            active=True,
+        )
+        db.add_all([site_a, site_b])
+        db.flush()
+
+        field_user = User(
+            id=uuid.uuid4(),
+            name=f"Field User {suffix}",
+            email=f"worker_scope_{suffix}@example.test",
+            role="field",
+            company_id=company.id,
+            site_id=site_a.id,
+        )
+        inspection_a = Inspection(
+            site_id=site_a.id,
+            user_id=field_user.id,
+            status="pending",
+            summary="Site A worker scope test",
+        )
+        inspection_b = Inspection(
+            site_id=site_b.id,
+            user_id=field_user.id,
+            status="pending",
+            summary="Site B worker scope test",
+        )
+        db.add_all([field_user, inspection_a, inspection_b])
+        db.flush()
+
+        job_a = Job(
+            id=uuid.uuid4(),
+            inspection_id=inspection_a.id,
+            site_id=site_a.id,
+            user_id=field_user.id,
+            job_type="vision_ocr_batch",
+            status="queued",
+            progress=0,
+        )
+        media_a = Media(
+            id=uuid.uuid4(),
+            inspection_id=inspection_a.id,
+            site_id=site_a.id,
+            uploaded_by=field_user.id,
+            filename="site_a.jpg",
+            path=f"worker-scope/{suffix}/site_a.jpg",
+            type="image",
+        )
+        media_b = Media(
+            id=uuid.uuid4(),
+            inspection_id=inspection_b.id,
+            site_id=site_b.id,
+            uploaded_by=field_user.id,
+            filename="site_b.jpg",
+            path=f"worker-scope/{suffix}/site_b.jpg",
+            type="image",
+        )
+        job_b = Job(
+            id=uuid.uuid4(),
+            inspection_id=inspection_b.id,
+            site_id=site_b.id,
+            user_id=field_user.id,
+            job_type="vision_ocr_batch",
+            status="queued",
+            progress=0,
+        )
+        db.add_all([job_a, job_b, media_a, media_b])
+        db.commit()
+        return {
+            "user_id": field_user.id,
+            "job_a_id": job_a.id,
+            "job_b_id": job_b.id,
+            "media_a_id": media_a.id,
+            "media_b_id": media_b.id,
+        }
+    finally:
+        db.close()
+
+
+def test_worker_rejects_cross_site_media_before_processing_any_item(monkeypatch):
+    """A Site A job cannot smuggle Site B media into the processing pipeline."""
+    world = _create_scoped_worker_world()
+    monkeypatch.setattr(
+        image_tasks,
+        "run_single_media_pipeline",
+        lambda *args, **kwargs: pytest.fail("cross-site batches must be rejected before processing"),
+    )
+
+    with pytest.raises(ValueError, match="does not belong to job inspection"):
+        invoke_worker(
+            world["job_a_id"],
+            [world["media_a_id"], world["media_b_id"]],
+            world["user_id"],
+        )
+
+    persisted = load_job(world["job_a_id"])
+    assert persisted["status"] == "failed"
+    assert "does not belong to job inspection" in persisted["error_message"]
+
+
+def test_worker_rejects_site_outside_callers_scope(monkeypatch):
+    """A queued Site B job cannot use a Site A field user's identity."""
+    from app.core.exceptions import ForbiddenError
+
+    world = _create_scoped_worker_world()
+    monkeypatch.setattr(
+        image_tasks,
+        "run_single_media_pipeline",
+        lambda *args, **kwargs: pytest.fail("unauthorized jobs must be rejected before processing"),
+    )
+
+    with pytest.raises(ForbiddenError, match="Access denied"):
+        invoke_worker(world["job_b_id"], [world["media_b_id"]], world["user_id"])
+
+    persisted = load_job(world["job_b_id"])
+    assert persisted["status"] == "failed"
+    assert "Access denied" in persisted["error_message"]
+
+
 def test_process_image_batch_all_items_succeed(worker_job, monkeypatch):
     job_id, user_id = worker_job
     media_ids = [uuid.uuid4(), uuid.uuid4()]
+    _add_worker_media(job_id, media_ids)
     monkeypatch.setattr(
         image_tasks,
         "run_single_media_pipeline",
@@ -78,9 +271,37 @@ def test_process_image_batch_all_items_succeed(worker_job, monkeypatch):
     assert persisted["error_message"] is None
 
 
+def test_process_image_batch_json_normalizes_uuid_detection_ids(worker_job, monkeypatch):
+    job_id, user_id = worker_job
+    media_id = uuid.uuid4()
+    _add_worker_media(job_id, [media_id])
+    detection_id = uuid.uuid4()
+    monkeypatch.setattr(
+        image_tasks,
+        "run_single_media_pipeline",
+        lambda db, media_id, user, progress_callback=None: {
+            "media_id": str(media_id),
+            "media_type": "image",
+            "detection_summary": {
+                "total_detections": 1,
+                "detections": [{"id": detection_id, "confidence": 0.91}],
+            },
+            "ocr_summary": {},
+        },
+    )
+
+    payload = invoke_worker(job_id, [media_id], user_id)
+    persisted = load_job(job_id)
+
+    assert payload["stage"] == "completed"
+    assert persisted["status"] == "completed"
+    assert persisted["result_payload"]["items"][0]["detection_summary"]["detections"][0]["id"] == str(detection_id)
+
+
 def test_process_image_batch_all_items_fail(worker_job, monkeypatch):
     job_id, user_id = worker_job
     media_ids = [uuid.uuid4(), uuid.uuid4()]
+    _add_worker_media(job_id, media_ids)
 
     def fail_item(db, media_id, user, progress_callback=None):
         raise RuntimeError(f"processing failed for {media_id}")
@@ -106,6 +327,7 @@ def test_process_image_batch_all_items_fail(worker_job, monkeypatch):
 def test_process_image_batch_partial_success(worker_job, monkeypatch):
     job_id, user_id = worker_job
     successful_id, failed_id = uuid.uuid4(), uuid.uuid4()
+    _add_worker_media(job_id, [successful_id, failed_id])
 
     def process_item(db, media_id, user, progress_callback=None):
         if media_id == failed_id:

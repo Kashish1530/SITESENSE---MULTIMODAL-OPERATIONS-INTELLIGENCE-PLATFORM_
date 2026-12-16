@@ -19,7 +19,7 @@ from app.db.session import SessionLocal
 from app.models.computer_vision import Detection
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Finding, Rule
-from app.models.system import Report
+from app.models.system import AuditEvent, Report
 from app.models.users_sites import Company, Site, User
 
 settings = get_settings()
@@ -302,6 +302,284 @@ def test_single_detection_agent_report_persists_links_and_trace(
     assert get_body["site_id"] == str(data["site_id"])
     assert get_body["agent_run_id"] == body["agent_run_id"]
     assert get_body["tools_used"] == body["tools_used"]
+
+
+def test_failed_detection_report_is_persisted_visible_and_retryable(
+    client: TestClient, tmp_path: Path, monkeypatch
+):
+    data = _seed_detection_workflow_fixture(tmp_path)
+    headers = _login(client, data["manager_email"])
+    calls = []
+
+    def _failed_run(*_args, **kwargs):
+        calls.append(kwargs.get("force"))
+        return {
+            "success": False,
+            "eligible": True,
+            "status": "failed",
+            "error": "simulated model timeout",
+            "trace_id": "trace-failed-report",
+        }
+
+    monkeypatch.setattr(
+        "agentic.detection_report_workflow.run_detection_report_for_detection",
+        _failed_run,
+    )
+    endpoint = (
+        f"{BASE}/inspections/{data['inspection_id']}"
+        f"/detections/{data['det_helmet_id']}/report"
+    )
+    for _ in range(2):
+        response = client.post(endpoint, headers=headers, json={"force": False, "export_pdf": False})
+        assert response.status_code == 201, response.text
+        assert response.json()["status"] == "failed"
+
+    assert calls == [False, False]
+    report = client.get(endpoint, headers=headers)
+    assert report.status_code == 200, report.text
+    body = report.json()
+    assert body["generation_status"] == "failed"
+    assert body["generation_error"] == "simulated model timeout"
+    assert body["report_id"]
+
+    session = SessionLocal()
+    try:
+        stored = session.query(Report).filter(Report.id == uuid.UUID(body["report_id"])).one()
+        assert stored.status == "failed"
+        assert stored.detection_id == data["det_helmet_id"]
+        assert stored.inspection_id == data["inspection_id"]
+        assert stored.site_id == data["site_id"]
+        assert stored.evidence["media_id"] == str(data["media_id"])
+        assert stored.agent_run_trace["trace_id"] == "trace-failed-report"
+        audit = (
+            session.query(AuditEvent)
+            .filter(
+                AuditEvent.action == "detection_report_generation_failed",
+                AuditEvent.target_id == str(data["det_helmet_id"]),
+            )
+            .first()
+        )
+        assert audit is not None
+        assert audit.actor_id is not None
+    finally:
+        session.close()
+
+
+def test_site_report_analytics_reconciles_and_is_site_scoped(
+    client: TestClient, tmp_path: Path
+):
+    data = _seed_detection_workflow_fixture(tmp_path)
+    manager_headers = _login(client, data["manager_email"])
+    response = client.get(
+        f"{BASE}/reports/site-analytics",
+        params={"site_id": str(data["site_id"])},
+        headers=manager_headers,
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["total_detections"] == sum(x["value"] for x in body["detections_by_category"])
+    assert body["total_detections"] == sum(x["value"] for x in body["detections_by_confidence"])
+    assert body["total_findings"] == sum(x["value"] for x in body["findings_by_outcome"])
+    assert body["total_findings"] == sum(x["value"] for x in body["findings_by_severity"])
+
+    empty_range = client.get(
+        f"{BASE}/reports/site-analytics",
+        params={"site_id": str(data["site_id"]), "from_date": "2000-01-01", "to_date": "2000-01-02"},
+        headers=manager_headers,
+    )
+    assert empty_range.status_code == 200, empty_range.text
+    assert empty_range.json()["total_detections"] == 0
+    assert empty_range.json()["total_findings"] == 0
+
+    other_headers = _login(client, data["other_manager_email"])
+    denied = client.get(
+        f"{BASE}/reports/site-analytics",
+        params={"site_id": str(data["site_id"])},
+        headers=other_headers,
+    )
+    assert denied.status_code == 403, denied.text
+
+
+def test_audit_write_degrades_safely_before_schema_migration(monkeypatch):
+    from types import SimpleNamespace
+    from app.services.audit_service import AuditService
+
+    session = SessionLocal()
+    monkeypatch.setattr(
+        "app.services.audit_service.sa_inspect",
+        lambda _bind: SimpleNamespace(has_table=lambda _name: False),
+    )
+    try:
+        assert AuditService.record_event(session, "agent_run_completed") is None
+    finally:
+        session.rollback()
+        session.close()
+
+
+def test_detection_report_does_not_invent_policy_reference_when_none_is_found(
+    client: TestClient, tmp_path: Path, monkeypatch
+):
+    _mock_workflow_tools(monkeypatch)
+    data = _seed_detection_workflow_fixture(tmp_path)
+
+    from agentic.tools import registry
+
+    def _no_policy_match(*_args, **_kwargs):
+        return {"found": False, "results": []}
+
+    monkeypatch.setattr("agentic.tools.search_policies.search_policies", _no_policy_match)
+    monkeypatch.setitem(registry._tools, "search_policies", _no_policy_match)
+
+    db = SessionLocal()
+    try:
+        finding = next(
+            (
+                item
+                for item in db.query(Finding)
+                .filter(Finding.inspection_id == data["inspection_id"])
+                .all()
+                if str(data["det_helmet_id"]) in (item.evidence_ids or [])
+            ),
+            None,
+        )
+        assert finding is not None
+        rule = db.query(Rule).filter(Rule.id == finding.rule_id).first()
+        assert rule is not None
+        rule.policy_ref = ""
+        db.commit()
+    finally:
+        db.close()
+
+    response = client.post(
+        f"{BASE}/inspections/{data['inspection_id']}/detections/{data['det_helmet_id']}/report",
+        headers=_login(client, data["manager_email"]),
+        json={"export_pdf": False},
+    )
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["status"] == "uncertain"
+    assert "policy retrieval returned no usable" in body["reason"].lower()
+    assert body["trace_id"]
+    assert body["policy_reference"] is None
+    assert all("Site Safety Standard" not in source for source in body["sources_used"])
+
+
+def test_conflicting_findings_return_uncertain_report_and_trace_reason(
+    client: TestClient, tmp_path: Path, monkeypatch
+):
+    _mock_workflow_tools(monkeypatch)
+    data = _seed_detection_workflow_fixture(tmp_path)
+    db = SessionLocal()
+    try:
+        original = next(
+            item
+            for item in db.query(Finding)
+            .filter(Finding.inspection_id == data["inspection_id"])
+            .all()
+            if str(data["det_helmet_id"]) in (item.evidence_ids or [])
+        )
+        db.add(
+            Finding(
+                inspection_id=original.inspection_id,
+                media_id=original.media_id,
+                rule_id=original.rule_id,
+                status="pass",
+                severity="medium",
+                reasoning="A conflicting pass result was recorded for this same detection.",
+                evidence_ids=[str(data["det_helmet_id"])],
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    headers = _login(client, data["manager_email"])
+    generated = client.post(
+        f"{BASE}/inspections/{data['inspection_id']}/detections/{data['det_helmet_id']}/report",
+        headers=headers,
+        json={"export_pdf": False},
+    )
+    assert generated.status_code == 201, generated.text
+    body = generated.json()
+    assert body["status"] == "uncertain"
+    assert "conflicting linked findings" in body["reason"].lower()
+    assert body["trace_id"]
+    assert body["report_id"] is None
+    assert body["tools_used"] == []
+
+    viewed = client.get(
+        f"{BASE}/inspections/{data['inspection_id']}/detections/{data['det_helmet_id']}/report",
+        headers=headers,
+    )
+    assert viewed.status_code == 200, viewed.text
+    report = viewed.json()
+    assert report["report_status"] == "uncertain"
+    assert report["compliance"]["status"] == "review"
+    assert len(report["compliance"]["conflicting_findings"]) == 2
+    assert "do not act" in report["recommendation"].lower()
+
+
+def test_malformed_report_tool_output_is_rejected_with_trace_reason(
+    client: TestClient, tmp_path: Path, monkeypatch
+):
+    _mock_workflow_tools(monkeypatch)
+    data = _seed_detection_workflow_fixture(tmp_path)
+    monkeypatch.setattr(
+        "agentic.detection_report_workflow.generate_detection_report_impl",
+        lambda **_kwargs: {"success": True, "report_id": "malformed"},
+    )
+    response = client.post(
+        f"{BASE}/inspections/{data['inspection_id']}/detections/{data['det_helmet_id']}/report",
+        headers=_login(client, data["manager_email"]),
+        json={"export_pdf": False},
+    )
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["status"] == "failed"
+    assert "malformed output" in body["reason"].lower()
+    assert body["trace_id"]
+    assert body["tools_used"] == ["analyse_media", "search_policies", "generate_detection_report"]
+
+
+def test_malformed_policy_retrieval_returns_uncertain_with_trace_reason(
+    client: TestClient, tmp_path: Path, monkeypatch
+):
+    _mock_workflow_tools(monkeypatch)
+    data = _seed_detection_workflow_fixture(tmp_path)
+
+    from agentic.tools import registry
+
+    malformed_search = lambda *_args, **_kwargs: {"found": True, "results": "not-a-list"}
+    monkeypatch.setattr("agentic.tools.search_policies.search_policies", malformed_search)
+    monkeypatch.setitem(registry._tools, "search_policies", malformed_search)
+
+    db = SessionLocal()
+    try:
+        finding = next(
+            item
+            for item in db.query(Finding)
+            .filter(Finding.inspection_id == data["inspection_id"])
+            .all()
+            if str(data["det_helmet_id"]) in (item.evidence_ids or [])
+        )
+        rule = db.query(Rule).filter(Rule.id == finding.rule_id).first()
+        assert rule is not None
+        rule.policy_ref = ""
+        db.commit()
+    finally:
+        db.close()
+
+    response = client.post(
+        f"{BASE}/inspections/{data['inspection_id']}/detections/{data['det_helmet_id']}/report",
+        headers=_login(client, data["manager_email"]),
+        json={"export_pdf": False},
+    )
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["status"] == "uncertain"
+    assert "malformed" in body["reason"].lower()
+    assert body["trace_id"]
+    assert body["report_id"] is None
 
 
 def test_batch_inspection_triggers_one_agent_run_per_eligible_detection(

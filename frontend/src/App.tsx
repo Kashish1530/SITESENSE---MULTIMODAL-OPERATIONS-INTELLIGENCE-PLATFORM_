@@ -905,6 +905,44 @@ function AppContent() {
       .catch(() => {})
   }, [effectiveUser?.id, platformAdmin, platformLoginMode, previewUserId])
 
+  // Global capture-phase click telemetry: logs user button clicks across all screens
+  // without impacting test runs or unauthenticated views.
+  useEffect(() => {
+    if (isVitestRuntime()) return
+    let lastSig = ''
+    let lastAt = 0
+    const onDocumentClick = (ev: MouseEvent) => {
+      if (!getStoredAccessToken()) return
+      const target = ev.target as HTMLElement | null
+      if (!target || typeof target.closest !== 'function') return
+      const btn = target.closest('button, [role="button"], a[href]') as HTMLElement | null
+      if (!btn) return
+      // Skip explicit sidebar nav links handled by handleNavigate / handlePlatformNavigate
+      if (btn.closest('nav') && btn.getAttribute('aria-current') !== null) return
+      const rawLabel =
+        btn.getAttribute('aria-label') ||
+        btn.getAttribute('title') ||
+        (btn.textContent || '').replace(/\s+/g, ' ').trim()
+      const label = rawLabel.slice(0, 80)
+      if (!label) return
+      const now = Date.now()
+      const sig = `${selectedPage}:${label.toLowerCase()}`
+      if (sig === lastSig && now - lastAt < 250) return
+      lastSig = sig
+      lastAt = now
+      reportUiEventApi(
+        label,
+        platformAdmin ? 'super_admin' : 'standard',
+        'button_click',
+        { page: selectedPage },
+      )
+    }
+    document.addEventListener('click', onDocumentClick, true)
+    return () => {
+      document.removeEventListener('click', onDocumentClick, true)
+    }
+  }, [selectedPage, platformAdmin])
+
   async function syncUsersFromBackend(): Promise<DemoUser[]> {
     // Skip in preview: the directory would be fetched with the admin's JWT
     // while the UI presents the previewed role as the caller.
@@ -1104,6 +1142,9 @@ function AppContent() {
 
   function handleLogout() {
     authEpochRef.current += 1
+    reportUiEventApi('Logout', platformAdmin ? 'super_admin' : 'standard', 'logout', {
+      page: selectedPage,
+    })
     logoutApi().catch(() => {})
     try {
       sessionStorage.removeItem(SESSION_KEY)
@@ -1843,7 +1884,7 @@ function AppContent() {
         </div>
       )}
       {(chatMounted || showChatPage) && canUseChat && (
-        <div className={showChatPage ? 'block' : 'hidden'}>
+        <div className={showChatPage ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
           <ChatPage
             currentUser={effectiveUser}
             onOpenAgentTrace={() => handleNavigate('Agent Trace')}

@@ -54,6 +54,7 @@ except Exception:
         *,
         level: str = "info",
         trace_id: Optional[str] = None,
+        action: Optional[str] = None,
         **fields: Any,
     ) -> None:
         return None

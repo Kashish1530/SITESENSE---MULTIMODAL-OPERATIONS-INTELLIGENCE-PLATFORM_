@@ -752,6 +752,17 @@ class AdminService:
                 for linked_comp in linked_companies:
                     sync_company_and_admin_user(db, linked_comp, user)
 
+            from app.services.audit_service import AuditService
+            AuditService.record_event(
+                db,
+                "user_configuration_updated",
+                actor=admin_user,
+                company_id=target_company_id,
+                target_type="user",
+                target_id=user.id,
+                details={"changed_fields": sorted(changes.keys())},
+            )
+
         db.commit()
         return cls.get_user(db, user.id, include_inactive=True)
 

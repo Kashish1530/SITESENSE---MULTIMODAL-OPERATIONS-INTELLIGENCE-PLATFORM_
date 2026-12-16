@@ -368,6 +368,41 @@ def export_report_to_pdf(report_data: Dict[str, Any], output_path: Path) -> str:
                 width_chars=92,
                 step=12,
             )
+            for media in (media_overview.get("items") or [])[:20]:
+                media_kind = str(media.get("type") or "media").upper()
+                filename = str(media.get("filename") or "uploaded media")
+                media_id = str(media.get("media_id") or "")[:8]
+                uploaded = str(media.get("uploaded_at") or "upload time unavailable")
+                _draw_wrapped(
+                    62,
+                    f"- [{media_kind}] {filename} (Media ID: {media_id}; uploaded: {uploaded})",
+                    fontsize=7.5,
+                    color=c_gray,
+                    width_chars=100,
+                    step=10,
+                )
+            remaining_media = max(0, len(media_overview.get("items") or []) - 20)
+            if remaining_media:
+                _draw_wrapped(62, f"- {remaining_media} additional media file(s) listed in the JSON report.", fontsize=7.5, color=c_gray)
+            for video in (media_overview.get("video_evidence") or [])[:20]:
+                video_dets = video.get("detections") or []
+                if video_dets:
+                    det_labels = []
+                    for det in video_dets[:5]:
+                        timestamp = det.get("timestamp_seconds")
+                        when = f" at {float(timestamp):.1f}s" if timestamp is not None else ""
+                        det_labels.append(f"{str(det.get('class_name') or 'object').replace('_', ' ')} ({float(det.get('confidence') or 0.0):.0%}){when}")
+                    description = "; ".join(det_labels)
+                else:
+                    description = "No CV detections recorded"
+                _draw_wrapped(
+                    62,
+                    f"Video evidence {video.get('filename') or 'video'}: {len(video_dets)} detection(s) — {description}",
+                    fontsize=7.5,
+                    color=c_gray,
+                    width_chars=100,
+                    step=10,
+                )
 
     # 8. Remediation Tickets
     tickets_list = report_data.get("tickets") or []
@@ -959,7 +994,37 @@ def generate_detection_report_impl(
                     "error": "Access denied: detection belongs to a site outside your authorized scope.",
                 }
 
+            linked_findings = DetectionReportService._linked_findings(
+                sess, inspection.id, detection
+            )
+            conflicting_findings = DetectionReportService._conflicting_findings(
+                linked_findings
+            )
             finding, rule = DetectionReportService._resolve_finding(sess, inspection.id, detection)
+            if conflicting_findings:
+                conflict_detail = "; ".join(
+                    f"{item['status']} ({item['rule_name'] or 'unnamed rule'})"
+                    for item in conflicting_findings
+                )
+                reason = f"Conflicting linked findings require human review: {conflict_detail}."
+                if det_span is not None:
+                    det_span.set_attribute("uncertain", True)
+                    det_span.set_attribute("reason", reason)
+                    det_span.status = "error"
+                    det_span.error = reason
+                return {
+                    "success": False,
+                    "eligible": True,
+                    "uncertain": True,
+                    "status": "uncertain",
+                    "detection_id": str(detection.id),
+                    "inspection_id": str(inspection.id),
+                    "site_id": str(site.id),
+                    "error": reason,
+                    "reason": reason,
+                    "conflicting_findings": conflicting_findings,
+                }
+
             elig = evaluate_detection_eligibility(
                 detection,
                 media,
@@ -984,8 +1049,29 @@ def generate_detection_report_impl(
             resolved_policy_ref = (
                 str(policy_reference or "").strip()
                 or str(rule_policy_ref or "").strip()
-                or f"Site Safety Policy ({str(detection.class_name or 'object').replace('_', ' ').title()})"
+                or None
             )
+            if not resolved_policy_ref:
+                reason = (
+                    "No linked rule reference or retrieved policy clause is available. "
+                    "Compliance remains uncertain pending policy review."
+                )
+                if det_span is not None:
+                    det_span.set_attribute("uncertain", True)
+                    det_span.set_attribute("reason", reason)
+                    det_span.status = "error"
+                    det_span.error = reason
+                return {
+                    "success": False,
+                    "eligible": True,
+                    "uncertain": True,
+                    "status": "uncertain",
+                    "detection_id": str(detection.id),
+                    "inspection_id": str(inspection.id),
+                    "site_id": str(site.id),
+                    "error": reason,
+                    "reason": reason,
+                }
 
             extra_ev = dict(evidence_context) if isinstance(evidence_context, dict) else {}
             evidence_payload: Dict[str, Any] = {
@@ -1025,8 +1111,9 @@ def generate_detection_report_impl(
             summary_bits = [
                 f"Agent detection report {report_code} for {detection.class_name} ({float(detection.confidence or 0.0) * 100:.1f}%) at {site.name}",
                 f"zone={detection.zone or 'General Site Area'}",
-                f"policy_ref={resolved_policy_ref}",
             ]
+            if resolved_policy_ref:
+                summary_bits.append(f"policy_ref={resolved_policy_ref}")
             if finding is not None:
                 summary_bits.append(f"finding={finding.status} ({finding.severity})")
             summary_text = " | ".join(summary_bits) + "."

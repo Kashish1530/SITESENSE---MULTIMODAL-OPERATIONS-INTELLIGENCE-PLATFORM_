@@ -65,6 +65,7 @@ class PeriodReportGenerateRequest(BaseModel):
 
 class ReportResponse(BaseModel):
     id: uuid.UUID
+    status: str = "completed"
     detection_id: Optional[uuid.UUID] = None
     inspection_id: Optional[uuid.UUID] = None
     site_id: Optional[uuid.UUID] = None
@@ -100,3 +101,20 @@ class CrossSiteSummaryResponse(BaseModel):
     rule_breakdown: Dict[str, int] = Field(default_factory=dict)
     summary_markdown: str = ""
     error: Optional[str] = None
+
+
+class ReportChartValue(BaseModel):
+    label: str
+    value: int
+
+
+class SiteReportAnalyticsResponse(BaseModel):
+    site_id: uuid.UUID
+    from_date: Optional[str] = None
+    to_date: Optional[str] = None
+    total_detections: int
+    total_findings: int
+    detections_by_category: List[ReportChartValue]
+    findings_by_outcome: List[ReportChartValue]
+    findings_by_severity: List[ReportChartValue]
+    detections_by_confidence: List[ReportChartValue]

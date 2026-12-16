@@ -46,6 +46,15 @@ class InspectionService:
     ) -> Tuple[List[InspectionListItem], int]:
         """List inspections with optional filters, scoped to user role permissions."""
         query = db.query(Inspection, Site.name.label("site_name")).join(Site, Site.id == Inspection.site_id).filter(Inspection.is_active.is_(True))
+        # Intelligence Chat creates synthetic inspection rows to anchor chat
+        # attachments and agent findings. Keep those out of the actual
+        # inspection workflow and its report selector.
+        query = query.filter(
+            or_(
+                Inspection.summary.is_(None),
+                ~Inspection.summary.ilike("Chat Session %"),
+            )
+        )
 
         user_role = (current_user.role or "").lower()
         if user_role == "super_admin":

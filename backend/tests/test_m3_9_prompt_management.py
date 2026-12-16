@@ -92,3 +92,24 @@ def test_prompt_rendering_version_override_and_git_diff_visibility(monkeypatch, 
         )
     finally:
         test_v.unlink(missing_ok=True)
+
+
+def test_role_specific_prompts_cover_all_roles_and_boundaries():
+    """Verify every SiteSense role resolves a dedicated concise, boundary-aligned prompt."""
+    field_p = prompt_manager.get_role_prompt("field")
+    emp_p = prompt_manager.get_role_prompt("employee")
+    rev_p = prompt_manager.get_role_prompt("reviewer")
+    sup_p = prompt_manager.get_role_prompt("supervisor")
+    mgr_p = prompt_manager.get_role_prompt("manager")
+    adm_p = prompt_manager.get_role_prompt("admin")
+    sup_adm_p = prompt_manager.get_role_prompt("super_admin")
+
+    assert field_p == emp_p
+    assert "FIELD INSPECTOR" in field_p
+    assert "`search_policies`, `analyse_media` ONLY" in field_p
+    assert "REVIEWER" in rev_p and "Review Queue" in rev_p
+    assert "SUPERVISOR" in sup_p
+    assert "MANAGER" in mgr_p and "Executive" in mgr_p
+    assert adm_p == sup_adm_p and "ADMIN" in adm_p
+    # Unknown role safely defaults to least-privilege field guidance
+    assert prompt_manager.get_role_prompt("unknown_role") == field_p

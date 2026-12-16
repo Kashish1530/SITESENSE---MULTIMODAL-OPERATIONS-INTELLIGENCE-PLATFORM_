@@ -255,6 +255,7 @@ class DocumentExtractor:
 
         out: Dict[str, Any] = {
             "success": True,
+            "extraction_mode": "rule_parser" if fallback else "llm",
             "fields": fields_json,
             "typed_fields": typed_fields,
             "field_details": field_results,
@@ -374,7 +375,14 @@ class DocumentExtractor:
                 )
                 elapsed_sec = max(0.01, time.perf_counter() - t0)
                 est_tokens = tokens_used or max(250, len(text[:4000]) // 4 + 200)
-                est_cost = round((est_tokens / 1000.0) * _get_settings().AGENT_COST_PER_1K_TOKENS, 6)
+                # AGENT_COST_PER_1K_TOKENS is Optional; an unset rate must not
+                # discard an already-validated extraction (None * float -> TypeError).
+                cost_rate = _get_settings().AGENT_COST_PER_1K_TOKENS
+                est_cost = (
+                    round((est_tokens / 1000.0) * float(cost_rate), 6)
+                    if cost_rate is not None
+                    else None
+                )
                 if doc_cache is not None and doc_cache_key is not None:
                     doc_cache.put_document(doc_cache_key, result_out, cost=est_cost, latency=elapsed_sec)
                 return result_out

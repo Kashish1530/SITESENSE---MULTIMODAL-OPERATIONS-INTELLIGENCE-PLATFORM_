@@ -100,11 +100,20 @@ class ReportService:
         by_source: Dict[str, int] = {}
         annotated_count = 0
         evidence_images: List[Dict[str, Any]] = []
+        media_inventory: List[Dict[str, Any]] = []
+        video_evidence: List[Dict[str, Any]] = []
         for m in media_items:
             mtype = str(m.type or "doc").lower()
             by_type[mtype] = by_type.get(mtype, 0) + 1
             msrc = str(getattr(m, "source", None) or "inspections")
             by_source[msrc] = by_source.get(msrc, 0) + 1
+            media_inventory.append({
+                "media_id": str(m.id),
+                "filename": m.filename or Path(str(m.path or "media")).name,
+                "type": mtype,
+                "source": msrc,
+                "uploaded_at": m.created_at.isoformat() if m.created_at else None,
+            })
             m_meta = dict(m.metadata_json) if isinstance(m.metadata_json, dict) else {}
             ann = m.annotated_path or m_meta.get("annotated_path")
             if ann:
@@ -118,12 +127,31 @@ class ReportService:
                     "is_annotated": bool(ann),
                     "caption": f"Uploaded {m.filename or 'site photo'}" + (" (YOLO Annotated)" if ann else ""),
                 })
+            elif mtype == "video":
+                linked_video_detections = [d for d in detections if d.media_id == m.id]
+                video_evidence.append({
+                    "media_id": str(m.id),
+                    "filename": m.filename or Path(str(m.path or "video")).name,
+                    "uploaded_at": m.created_at.isoformat() if m.created_at else None,
+                    "detections": [
+                        {
+                            "class_name": d.class_name or "object",
+                            "confidence": round(float(d.confidence or 0.0), 3),
+                            "timestamp_seconds": d.timestamp_seconds,
+                            "frame_no": d.frame_no,
+                            "summary": d.summary,
+                        }
+                        for d in linked_video_detections
+                    ],
+                })
 
         media_overview = {
             "total_media": len(media_items),
             "by_type": by_type,
             "by_source": by_source,
             "annotated_count": annotated_count,
+            "items": media_inventory,
+            "video_evidence": video_evidence,
         }
 
         document_extractions = [
@@ -268,6 +296,9 @@ class ReportService:
         if not inspection:
             raise NotFoundError(message=f"Inspection '{payload.inspection_id}' not found.")
 
+        if str(inspection.summary or "").strip().lower().startswith("chat session "):
+            raise NotFoundError(message="Chat attachments are not inspection records and cannot generate inspection reports.")
+
         verify_site_access(inspection.site_id, current_user, db)
 
         from app.services.job_service import JobService
@@ -344,7 +375,11 @@ class ReportService:
             if rule_ids
             else {}
         )
-        media_items = list(inspection.media_items or [])
+        media_items = [
+            media
+            for media in (inspection.media_items or [])
+            if str(media.source or "inspections").strip().lower() in {"inspection", "inspections"}
+        ]
         media_ids = [m.id for m in media_items]
         detections = (
             db.query(Detection)
@@ -633,41 +668,47 @@ class ReportService:
                     Inspection.site_id.in_(site_ids),
                     Inspection.is_active.is_(True),
                     Inspection.created_at >= start_dt,
+                    or_(
+                        Inspection.summary.is_(None),
+                        ~Inspection.summary.ilike("Chat Session %"),
+                    ),
                 )
                 .order_by(Inspection.created_at.desc())
                 .all()
             )
             insp_ids = [i.id for i in inspections]
 
-            finding_conds = [Finding.site_id.in_(site_ids)]
-            if insp_ids:
-                finding_conds.append(Finding.inspection_id.in_(insp_ids))
             findings = (
                 db.query(Finding)
-                .filter(or_(*finding_conds), Finding.created_at >= start_dt)
+                .filter(Finding.inspection_id.in_(insp_ids), Finding.created_at >= start_dt)
                 .order_by(Finding.created_at.desc())
                 .all()
+                if insp_ids
+                else []
             )
 
-            media_conds = [Media.site_id.in_(site_ids)]
-            if insp_ids:
-                media_conds.append(Media.inspection_id.in_(insp_ids))
             media_items = (
                 db.query(Media)
-                .filter(Media.is_active.is_(True), or_(*media_conds), Media.created_at >= start_dt)
+                .filter(
+                    Media.is_active.is_(True),
+                    Media.inspection_id.in_(insp_ids),
+                    Media.source.in_(["inspection", "inspections"]),
+                    Media.created_at >= start_dt,
+                )
                 .order_by(Media.created_at.desc())
                 .all()
+                if insp_ids
+                else []
             )
             media_ids = [m.id for m in media_items]
 
-            det_conds = [Detection.site_id.in_(site_ids)]
-            if media_ids:
-                det_conds.append(Detection.media_id.in_(media_ids))
             detections = (
                 db.query(Detection)
-                .filter(or_(*det_conds), Detection.created_at >= start_dt)
+                .filter(Detection.media_id.in_(media_ids), Detection.created_at >= start_dt)
                 .order_by(Detection.serial_no.asc(), Detection.created_at.asc())
                 .all()
+                if media_ids
+                else []
             )
 
             if media_ids:

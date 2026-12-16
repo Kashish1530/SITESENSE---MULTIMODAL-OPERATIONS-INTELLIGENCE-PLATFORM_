@@ -100,13 +100,22 @@ export default function ReportViewer({
         let cancelled = false
         getSitesApi()
             .then(list => {
-                if (!cancelled) setPeriodSites(list)
+                if (!cancelled) {
+                    setPeriodSites(list)
+                    setPeriodSiteId(current => {
+                        if (current && list.some(site => site.id === current)) return current
+                        if (currentUser.siteId && list.some(site => site.id === currentUser.siteId)) {
+                            return currentUser.siteId
+                        }
+                        return list[0]?.id ?? ''
+                    })
+                }
             })
             .catch(() => {})
         return () => {
             cancelled = true
         }
-    }, [canGeneratePeriodReport])
+    }, [canGeneratePeriodReport, currentUser.siteId])
 
     const [selectedId, setSelectedId] = useState(initialInspectionId ?? '')
     const [activeReportTab, setActiveReportTab] = useState<ReportTab>('inspection')
@@ -411,12 +420,16 @@ export default function ReportViewer({
             })
             return
         }
+        if (!periodSiteId) {
+            setExportStatus({ kind: 'error', message: 'Select a site before generating its period report.' })
+            return
+        }
         setGeneratingPeriodPdf(true)
         setExportStatus(null)
         try {
             const generated = await generatePeriodReportApi({
                 period: periodCode,
-                siteId: periodSiteId || null,
+                siteId: periodSiteId,
                 format: 'pdf',
             })
             setPeriodReportResult({
@@ -442,7 +455,7 @@ export default function ReportViewer({
             setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
             setExportStatus({
                 kind: 'success',
-                message: `Generated & downloaded ${periodCode.toUpperCase()} compliance PDF (${Math.max(1, Math.round((generated.file_size_bytes || blob.size) / 1024))} KB).`,
+                message: `Generated & downloaded the ${periodCode.toUpperCase()} compliance report for ${periodSites.find(site => site.id === periodSiteId)?.name || 'the selected site'} (${Math.max(1, Math.round((generated.file_size_bytes || blob.size) / 1024))} KB).`,
             })
         } catch (err: any) {
             setExportStatus({
@@ -502,7 +515,7 @@ export default function ReportViewer({
                         <button
                             type="button"
                             onClick={handleExportPeriodPdf}
-                            disabled={generatingPeriodPdf}
+                            disabled={generatingPeriodPdf || (Boolean(getStoredAccessToken()) && !periodSiteId)}
                             className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                             {generatingPeriodPdf ? 'Generating Period PDF...' : 'Generate & Download PDF'}
@@ -546,7 +559,7 @@ export default function ReportViewer({
                                 htmlFor="report-period-site"
                                 className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-600"
                             >
-                                Site Scope
+                                Site
                             </label>
                             <select
                                 id="report-period-site"
@@ -554,7 +567,9 @@ export default function ReportViewer({
                                 onChange={e => setPeriodSiteId(e.target.value)}
                                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:border-blue-500 focus:outline-none"
                             >
-                                <option value="">All Accessible Sites</option>
+                                {!periodSites.length && (
+                                    <option value="">No permitted sites available</option>
+                                )}
                                 {periodSites.map(s => (
                                     <option key={s.id} value={s.id}>
                                         {s.name}

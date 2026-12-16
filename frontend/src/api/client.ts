@@ -2859,6 +2859,7 @@ export function reportUiEventApi(
   tabName: string,
   portal: 'standard' | 'super_admin' = 'standard',
   eventType = 'nav_click',
+  details?: Record<string, any>,
 ): void {
   try {
     const isTestEnv =
@@ -2879,6 +2880,7 @@ export function reportUiEventApi(
         event_type: eventType,
         tab_name: tabName.trim(),
         portal,
+        ...(details ? { details } : {}),
       }),
       keepalive: true,
     }).catch(() => {})

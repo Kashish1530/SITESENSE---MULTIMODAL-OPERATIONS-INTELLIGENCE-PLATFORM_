@@ -174,7 +174,7 @@ class PolicyIngestionService:
             except Exception:
                 pass
 
-            uploader_name = (
+            admin_name = (
                 (getattr(current_user, "full_name", None) or getattr(current_user, "name", None) or "").strip()
                 or f"{getattr(current_user, 'first_name', '') or ''} {getattr(current_user, 'last_name', '') or ''}".strip()
                 or getattr(current_user, "email", None)
@@ -189,8 +189,8 @@ class PolicyIngestionService:
                 effective_date=effective_date,
                 file_path=relative_path,
                 description=description,
+                admin_name=admin_name,
                 status="active",
-                admin_name=uploader_name,
             )
 
             db.add(policy)

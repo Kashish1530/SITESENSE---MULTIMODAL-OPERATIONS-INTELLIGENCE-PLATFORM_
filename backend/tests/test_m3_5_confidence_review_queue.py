@@ -81,6 +81,8 @@ def test_extraction_review_queue_db_and_api_end_to_end(client):
         )
         db.add_all([site, reviewer])
         db.flush()
+        reviewer.site_id = site.id
+        db.flush()
 
         reviewer.site_id = site.id
         inspection = Inspection(site_id=site.id, user_id=reviewer.id, status="pending")

@@ -1058,6 +1058,61 @@ function ReviewQueue({
                                                         </div>
                                                     )}
 
+                                                {(selectedAiItem.original_payload?.chat_ticket_id ||
+                                                    selectedAiItem.original_payload?.ticket_code) && (
+                                                    <div
+                                                        data-testid="dispatched-ticket-review-content"
+                                                        className="space-y-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 p-3 text-xs text-slate-700"
+                                                    >
+                                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                                            <span className="font-bold uppercase tracking-wide text-indigo-900">
+                                                                Dispatched Human Review Ticket
+                                                            </span>
+                                                            {selectedAiItem.original_payload?.ticket_code && (
+                                                                <code className="rounded bg-indigo-100 px-1.5 py-0.5 font-mono font-bold text-indigo-900">
+                                                                    {String(selectedAiItem.original_payload.ticket_code)}
+                                                                </code>
+                                                            )}
+                                                        </div>
+                                                        {selectedAiItem.original_payload?.ticket_title && (
+                                                            <div className="font-semibold text-slate-900">
+                                                                {String(selectedAiItem.original_payload.ticket_title)}
+                                                            </div>
+                                                        )}
+                                                        {selectedAiItem.original_payload?.ticket_description && (
+                                                            <p className="leading-relaxed text-slate-700">
+                                                                {String(selectedAiItem.original_payload.ticket_description)}
+                                                            </p>
+                                                        )}
+                                                        <div className="flex flex-wrap gap-x-4 gap-y-1 pt-1 text-[11px] text-slate-600">
+                                                            {selectedAiItem.original_payload?.approved_by && (
+                                                                <span>
+                                                                    Dispatched by:{' '}
+                                                                    <strong className="text-slate-800">
+                                                                        {String(selectedAiItem.original_payload.approved_by)}
+                                                                    </strong>
+                                                                </span>
+                                                            )}
+                                                            {selectedAiItem.original_payload?.dispatched_to && (
+                                                                <span>
+                                                                    Dispatched to:{' '}
+                                                                    <strong className="text-slate-800">
+                                                                        {String(selectedAiItem.original_payload.dispatched_to)}
+                                                                    </strong>
+                                                                </span>
+                                                            )}
+                                                            {selectedAiItem.original_payload?.zone && (
+                                                                <span>
+                                                                    Zone:{' '}
+                                                                    <strong className="text-slate-800">
+                                                                        {String(selectedAiItem.original_payload.zone)}
+                                                                    </strong>
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                )}
+
                                                 {/* Inline Correction Input */}
                                                 {isCorrecting && (
                                                     <div className="space-y-2.5 rounded-xl border border-indigo-200 bg-white p-3">

@@ -377,4 +377,95 @@ describe('Header', () => {
         expect(screen.queryByText('Ticket Review: PPE Alert')).not.toBeInTheDocument()
         expect(fetchSpy.mock.calls.length).toBe(callsBeforeSwitch)
     })
+
+    it('navigates and removes a notification when clicked', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+        const onNavigate = vi.fn()
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+            const url = String(input)
+            if (url.includes('/notifications/notif-1/read')) {
+                return new Response(
+                    JSON.stringify({ id: 'notif-1', is_read: true, status: 'read' }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } },
+                )
+            }
+            return new Response(
+                JSON.stringify({
+                    items: [
+                        {
+                            id: 'notif-1',
+                            title: 'Inspection Completed',
+                            message: 'Inspection c2c347f6 completed (Pass rate: 50.0%).',
+                            notification_type: 'inspection_complete',
+                            status: 'unread',
+                            is_read: false,
+                            created_at: new Date().toISOString(),
+                        },
+                    ],
+                    total: 1,
+                    unread_count: 1,
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } },
+            )
+        })
+
+        renderHeader({ onNavigate })
+        fireEvent.click(screen.getByRole('button', { name: 'Notifications' }))
+
+        const notifBtn = await screen.findByText('Inspection Completed')
+        fireEvent.click(notifBtn)
+
+        expect(onNavigate).toHaveBeenCalledWith('Inspections')
+        expect(screen.queryByLabelText('Notifications panel')).not.toBeInTheDocument()
+    })
+
+    it('clears all notifications from the panel when Mark all read is clicked', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+            const url = String(input)
+            if (url.includes('/notifications/read-all')) {
+                return new Response(
+                    JSON.stringify({ success: true, marked_read: 2 }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } },
+                )
+            }
+            return new Response(
+                JSON.stringify({
+                    items: [
+                        {
+                            id: 'notif-1',
+                            title: 'Approval Required: TCK-4541CC49',
+                            message: 'Manager review required.',
+                            notification_type: 'ticket_approval',
+                            status: 'unread',
+                            is_read: false,
+                            created_at: new Date().toISOString(),
+                        },
+                        {
+                            id: 'notif-2',
+                            title: 'Inspection Completed',
+                            message: 'Inspection c2c347f6 completed.',
+                            notification_type: 'inspection_complete',
+                            status: 'unread',
+                            is_read: false,
+                            created_at: new Date().toISOString(),
+                        },
+                    ],
+                    total: 2,
+                    unread_count: 2,
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } },
+            )
+        })
+
+        renderHeader()
+        fireEvent.click(screen.getByRole('button', { name: 'Notifications' }))
+
+        expect(await screen.findByText('Approval Required: TCK-4541CC49')).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: /mark all read/i }))
+
+        expect(screen.queryByText('Approval Required: TCK-4541CC49')).not.toBeInTheDocument()
+        expect(screen.queryByText('Inspection Completed')).not.toBeInTheDocument()
+        expect(screen.getByText(/all caught up/i)).toBeInTheDocument()
+    })
 })

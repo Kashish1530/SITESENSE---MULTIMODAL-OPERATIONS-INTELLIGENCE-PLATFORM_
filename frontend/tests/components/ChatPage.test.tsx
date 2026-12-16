@@ -1041,6 +1041,7 @@ describe('ChatPage Human Approval Gate (Feature 4.8)', () => {
                         approved_by: 'mgr-uuid-1',
                         approver_name: 'Priya Manager',
                         approved_at: '2026-12-07T19:10:00Z',
+                        dispatched_to: 'Alex Morgan (Manager)',
                     }),
                     { status: 200, headers: { 'Content-Type': 'application/json' } },
                 )
@@ -1067,6 +1068,7 @@ describe('ChatPage Human Approval Gate (Feature 4.8)', () => {
             expect(approveCalls).toBe(1)
             expect(gate).toHaveTextContent('APPROVED')
             expect(gate).toHaveTextContent(/Approved by Priya Manager/i)
+            expect(gate).toHaveTextContent(/Passed \/ Dispatched to: Alex Morgan \(Manager\)/i)
             expect(gate).toHaveTextContent(/Ticket Activated & Dispatched/i)
         })
     })
@@ -1148,6 +1150,174 @@ describe('ChatPage Human Approval Gate (Feature 4.8)', () => {
             expect(adminGate).not.toHaveTextContent('APPROVED')
             expect(screen.getByRole('alert')).toHaveTextContent(/403|forbidden/i)
         })
+    })
+
+    it('allows Field User to approve low-confidence human-review ticket and permanently removes clickable buttons', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+        const ticketUuid = '22222222-3333-4444-5555-666666666666'
+
+        const sessionsPayload = {
+            items: [
+                {
+                    id: 'sess-hr-1',
+                    title: 'Low Conf Detection',
+                    created_at: new Date().toISOString(),
+                    updated_at: new Date().toISOString(),
+                },
+            ],
+            total: 1,
+            limit: 50,
+            offset: 0,
+        }
+
+        const messagesPayload = {
+            items: [
+                {
+                    id: 'msg-hr-asst-1',
+                    session_id: 'sess-hr-1',
+                    role: 'assistant',
+                    content: `- **Proposed Human Review Ticket:** \`TCK-22222222\` (Ticket ID: \`${ticketUuid}\`) — **Status: PROPOSED (Awaiting Approval for Human Review Queue)**.`,
+                    attachment_metadata: [
+                        {
+                            kind: 'ticket',
+                            ticket_id: ticketUuid,
+                            code: 'TCK-22222222',
+                            status: 'proposed',
+                            priority: 'medium',
+                            ticket_type: 'human_review',
+                        },
+                    ],
+                    created_at: new Date().toISOString(),
+                },
+            ],
+            total: 1,
+            limit: 100,
+            offset: 0,
+        }
+
+        let approveCalls = 0
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+            const url = String(input)
+            const method = (init?.method || 'GET').toUpperCase()
+            if (url.includes('/chat/sessions/sess-hr-1/messages')) {
+                return new Response(JSON.stringify(messagesPayload), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+            if (url.includes(`/tickets/${ticketUuid}/approve`) && method === 'POST') {
+                approveCalls += 1
+                return new Response(
+                    JSON.stringify({
+                        id: ticketUuid,
+                        status: 'approved',
+                        ticket_type: 'human_review',
+                        routed_to_review_queue: true,
+                        approved_by: fieldUser.id,
+                        approver_name: fieldUser.name,
+                        approved_at: '2026-12-14T10:00:00Z',
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } },
+                )
+            }
+            if (url.includes('/chat/sessions')) {
+                return new Response(JSON.stringify(sessionsPayload), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+            return new Response(JSON.stringify({}), { status: 404 })
+        })
+
+        render(<ChatPage currentUser={fieldUser} />)
+        fireEvent.click(await screen.findByRole('button', { name: /^low conf detection/i }))
+
+        const gate = await screen.findByTestId(`ticket-approval-gate-${ticketUuid}`)
+        expect(gate).toHaveTextContent('PROPOSED')
+
+        const approveBtn = screen.getByRole('button', { name: /approve for review/i })
+        expect(approveBtn).not.toBeDisabled()
+        fireEvent.click(approveBtn)
+
+        await waitFor(() => {
+            expect(approveCalls).toBe(1)
+            expect(gate).toHaveTextContent('APPROVED')
+            expect(gate).toHaveTextContent(/Sent to Review Queue for Verification/i)
+            expect(screen.queryByRole('button', { name: /approve for review/i })).not.toBeInTheDocument()
+            expect(screen.queryByRole('button', { name: /^reject$/i })).not.toBeInTheDocument()
+        })
+    })
+
+    it('renders already-decided tickets from chat history as permanently locked with no clickable buttons', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+        const ticketUuid = '33333333-4444-5555-6666-777777777777'
+
+        const sessionsPayload = {
+            items: [
+                {
+                    id: 'sess-hr-locked',
+                    title: 'Locked Ticket Session',
+                    created_at: new Date().toISOString(),
+                    updated_at: new Date().toISOString(),
+                },
+            ],
+            total: 1,
+            limit: 50,
+            offset: 0,
+        }
+
+        const messagesPayload = {
+            items: [
+                {
+                    id: 'msg-locked-1',
+                    session_id: 'sess-hr-locked',
+                    role: 'assistant',
+                    content: `- **Proposed Human Review Ticket:** \`TCK-33333333\` (Ticket ID: \`${ticketUuid}\`) — **Status: PROPOSED**.`,
+                    attachment_metadata: [
+                        {
+                            kind: 'ticket',
+                            ticket_id: ticketUuid,
+                            code: 'TCK-33333333',
+                            status: 'rejected',
+                            priority: 'medium',
+                            ticket_type: 'human_review',
+                            approver_name: 'Operations Manager',
+                            approved_at: '2026-12-14T10:05:00Z',
+                        },
+                    ],
+                    created_at: new Date().toISOString(),
+                },
+            ],
+            total: 1,
+            limit: 100,
+            offset: 0,
+        }
+
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+            const url = String(input)
+            if (url.includes('/chat/sessions/sess-hr-locked/messages')) {
+                return new Response(JSON.stringify(messagesPayload), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+            if (url.includes('/chat/sessions')) {
+                return new Response(JSON.stringify(sessionsPayload), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+            return new Response(JSON.stringify({}), { status: 404 })
+        })
+
+        render(<ChatPage currentUser={admin} />)
+        fireEvent.click(await screen.findByRole('button', { name: /^locked ticket session/i }))
+
+        const gate = await screen.findByTestId(`ticket-approval-gate-${ticketUuid}`)
+        expect(gate).toHaveTextContent('REJECTED')
+        expect(gate).toHaveTextContent(/Rejected by Operations Manager/i)
+        expect(screen.queryByRole('button', { name: /approve/i })).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /^reject$/i })).not.toBeInTheDocument()
     })
 })
 

@@ -2100,8 +2100,10 @@ export type BackendNotification = {
 
 export async function getNotificationsApi(
   limit: number = 25,
+  unreadOnly: boolean = false,
 ): Promise<{ items: BackendNotification[]; total: number; unread_count: number }> {
-  const data = await apiFetch<any>(`/notifications?limit=${limit}`)
+  const query = unreadOnly ? `?limit=${limit}&unread_only=true` : `?limit=${limit}`
+  const data = await apiFetch<any>(`/notifications${query}`)
   return {
     items: Array.isArray(data?.items) ? data.items : [],
     total: Number(data?.total ?? 0),

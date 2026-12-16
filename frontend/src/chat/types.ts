@@ -60,6 +60,22 @@ export type TraceSpanStep = {
     attributes?: Record<string, any>
 }
 
+export type ChatTicketMeta = {
+    ticketId: string
+    code: string
+    title?: string
+    status: 'proposed' | 'approved' | 'rejected' | 'resolved'
+    priority?: string
+    ticketType?: 'human_review' | 'remediation'
+    approverName?: string
+    approvedAt?: string
+    dispatchedTo?: string
+    dispatchedToRole?: string
+    lowConfidenceCount?: number
+    minConfidence?: number
+    detectionSummary?: string
+}
+
 export type ChatMessage = {
     id: string
     role: ChatRole
@@ -68,6 +84,7 @@ export type ChatMessage = {
     attachments?: ChatAttachment[]
     citations?: ChatCitation[]
     violationSnapshots?: ViolationSnapshot[]
+    ticketMeta?: ChatTicketMeta
     auditRunId?: string
     route?: string
     totalTokens?: number

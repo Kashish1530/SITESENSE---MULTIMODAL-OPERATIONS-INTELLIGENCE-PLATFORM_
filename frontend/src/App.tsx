@@ -1016,6 +1016,7 @@ function AppContent() {
     if (page !== 'Review Queue') {
       setReviewTargetDetectionId(null)
     }
+
     reportUiEventApi(page, 'standard')
     setSelectedPage(page)
     // Push (not replace) a history entry so the mobile/browser Back button

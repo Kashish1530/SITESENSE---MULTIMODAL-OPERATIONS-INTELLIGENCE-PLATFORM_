@@ -766,7 +766,7 @@ class VideoService:
         use_cuda = is_cuda_usable()
         if not use_cuda:
             try:
-                torch.set_num_threads(min(6, max(2, (os.cpu_count() or 4) // 2)))
+                torch.set_num_threads(min(6, max(4, (os.cpu_count() or 4) - 1)))
             except Exception:
                 pass
         infer_device = "cuda" if use_cuda else "cpu"
@@ -778,6 +778,9 @@ class VideoService:
             if duration_est > 300.0:
                 effective_cfg_fps = min(base_sample_fps, 0.35)
                 adaptive_max_samples: Optional[int] = 120
+            elif duration_est >= 240.0:
+                effective_cfg_fps = min(base_sample_fps, 0.5)
+                adaptive_max_samples = 150
             else:
                 effective_cfg_fps = base_sample_fps
                 adaptive_max_samples = None

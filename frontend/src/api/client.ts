@@ -758,7 +758,6 @@ export interface DetectionReport {
   download_url?: string | null
   stored_summary?: string | null
   agent_run_trace?: Record<string, any> | null
-  generation_error?: string | null
   generated_at: string
 }
 

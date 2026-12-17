@@ -4,6 +4,7 @@ import type { BackendReviewQueueItem } from '../../api/client'
 import { useAuthenticatedMediaState } from '../../utils/authenticatedMedia'
 import type { LightboxImage } from '../common/ImageLightboxModal'
 import { inferLightboxMediaType } from '../common/ImageLightboxModal'
+import TabPill from '../common/TabPill'
 
 type Props = {
     item: BackendReviewQueueItem
@@ -120,29 +121,18 @@ export default function ReviewQueueMediaPane({
 
                 <div className="flex items-center gap-1.5">
                     {hasAnnotated && (
-                        <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px] font-medium">
-                            <button
-                                type="button"
-                                onClick={() => setViewMode('source')}
-                                className={`rounded-md px-2 py-0.5 transition ${
-                                    viewMode === 'source'
-                                        ? 'bg-white text-slate-900 shadow-xs'
-                                        : 'text-slate-600 hover:text-slate-900'
-                                }`}
-                            >
-                                Original
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => setViewMode('annotated')}
-                                className={`rounded-md px-2 py-0.5 transition ${
-                                    viewMode === 'annotated'
-                                        ? 'bg-white text-slate-900 shadow-xs'
-                                        : 'text-slate-600 hover:text-slate-900'
-                                }`}
-                            >
-                                Annotated
-                            </button>
+                        <div className="inline-flex rounded-full border border-slate-200 bg-slate-100 p-0.5 text-[11px] font-medium">
+                            <TabPill
+                                tabs={[
+                                    { id: 'source' as const, label: 'Original' },
+                                    { id: 'annotated' as const, label: 'Annotated' },
+                                ]}
+                                activeTab={viewMode}
+                                onChange={setViewMode}
+                                ariaLabel="Media view mode"
+                                size="sm"
+                                bare
+                            />
                         </div>
                     )}
 

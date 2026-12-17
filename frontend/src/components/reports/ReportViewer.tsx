@@ -26,6 +26,7 @@ import {
     getVisibleReportInspections,
 } from '../../reports/reportUtils'
 import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
+import TabPill from '../common/TabPill'
 import PieChart from '../analytics/PieChart'
 import BarChart from '../analytics/BarChart'
 import DetectionReportPage from '../detections/DetectionReportPage'
@@ -457,28 +458,7 @@ export default function ReportViewer({
 
     return (
         <div className="space-y-6">
-            <div
-                role="tablist"
-                aria-label="Report views"
-                className="flex flex-wrap gap-2 border-b border-slate-200 pb-3"
-            >
-                {reportTabs.map(tab => (
-                    <button
-                        key={tab.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={activeReportTab === tab.id}
-                        onClick={() => setActiveReportTab(tab.id)}
-                        className={`rounded-lg px-4 py-2 text-sm font-semibold transition ${
-                            activeReportTab === tab.id
-                                ? 'bg-slate-900 text-white shadow-xs'
-                                : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                        }`}
-                    >
-                        {tab.label}
-                    </button>
-                ))}
-            </div>
+            <TabPill tabs={reportTabs} activeTab={activeReportTab} onChange={setActiveReportTab} ariaLabel="Report views" />
 
             {activeReportTab === 'detections' ? (
                 <DetectionReportPage

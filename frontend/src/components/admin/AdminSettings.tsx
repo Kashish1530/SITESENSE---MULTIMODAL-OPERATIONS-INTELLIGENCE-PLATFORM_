@@ -11,6 +11,7 @@ import {
 } from '../../api/client'
 import { useUiState } from '../../contexts/UiStateContext'
 import ScreenState from '../common/ScreenState'
+import TabPill from '../common/TabPill'
 
 type AdminSettingsState = {
   organizationName: string
@@ -173,29 +174,7 @@ export default function AdminSettings({ onNavigate }: AdminSettingsProps) {
 
   return (
     <div className="space-y-6 pb-8">
-      <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3" role="tablist" aria-label="Settings sections">
-        {SETTINGS_TABS.map((tab) => {
-          const Icon = tab.icon
-          const isActive = activeTab === tab.id
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={isActive}
-              onClick={() => setActiveTab(tab.id)}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-semibold transition-colors ${
-                isActive
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-indigo-50 hover:text-indigo-700'
-              }`}
-            >
-              <Icon className="h-4 w-4" />
-              {tab.label}
-            </button>
-          )
-        })}
-      </div>
+      <TabPill tabs={SETTINGS_TABS} activeTab={activeTab} onChange={setActiveTab} ariaLabel="Settings sections" />
 
       {activeTab === 'subscription' ? (
         <AdminSubscription />

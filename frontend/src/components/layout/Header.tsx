@@ -16,6 +16,8 @@ import {
     Users,
     ChevronRight,
 } from 'lucide-react'
+import SearchBar from '../common/SearchBar'
+import OriginPopover from '../common/OriginPopover'
 import type { DemoUser } from '../../data/users'
 import {
     getInspectionsApi,
@@ -544,16 +546,12 @@ export default function Header({
                     ref={searchBoxRef}
                     onSubmit={submitSearch}
                     role="search"
-                    className="relative w-28 min-[480px]:w-44 lg:w-56"
+                    className="relative"
                 >
-                    <Search
-                        size={14}
-                        className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400"
-                    />
-                    <input
-                        type="search"
+                    <SearchBar
+                        size="sm"
                         value={searchQuery}
-                        onChange={e => setSearchQuery(e.target.value)}
+                        onChange={setSearchQuery}
                         onFocus={() => {
                             if (searchQuery.trim().length >= 2) setSearchOpen(true)
                         }}
@@ -572,9 +570,10 @@ export default function Header({
                             }
                         }}
                         placeholder="Search people, sites…"
-                        aria-label="Search"
+                        ariaLabel="Search"
                         title="Search people, sites, inspections and policies"
-                        className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-2 text-xs font-medium text-slate-600 placeholder:text-slate-400 outline-none transition focus:border-indigo-400"
+                        collapsedClassName="w-28 min-[480px]:w-44 lg:w-56"
+                        expandedClassName="w-44 min-[480px]:w-64 lg:w-80"
                     />
                     {searchOpen && searchQuery.trim().length >= 2 && (
                         <div
@@ -666,23 +665,32 @@ export default function Header({
                     <button
                         type="button"
                         onClick={handleToggleNotifications}
-                        className="relative rounded-lg p-2 text-slate-500 hover:bg-slate-100"
+                        className="group relative rounded-lg p-2 text-slate-500 hover:bg-slate-100"
                         aria-label="Notifications"
                         aria-expanded={notificationsOpen}
                     >
-                        <Bell size={19} />
+                        <span
+                            key={unreadCount}
+                            className={`inline-flex origin-top group-hover:[animation:bell-ring_0.6s_ease-in-out] ${unreadCount > 0 ? 'bell-ring' : ''}`}
+                        >
+                            <Bell size={19} />
+                        </span>
                         {unreadCount > 0 && (
-                            <span className="absolute right-1 top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">
+                            <span
+                                key={unreadCount}
+                                className="bell-badge-pop absolute right-1 top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white"
+                            >
                                 {unreadCount > 9 ? '9+' : unreadCount}
                             </span>
                         )}
                     </button>
 
-                    {notificationsOpen && (
-                        <div
-                            aria-label="Notifications panel"
-                            className="absolute right-0 top-full z-50 mt-2 w-80 sm:w-96 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl"
-                        >
+                    <OriginPopover
+                        open={notificationsOpen}
+                        anchorRef={notifBoxRef}
+                        ariaLabel="Notifications panel"
+                        className="w-80 max-w-[calc(100vw-2rem)] sm:w-96 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl"
+                    >
                             <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/70 px-4 py-2.5">
                                 <div className="flex items-center gap-2">
                                     <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
@@ -760,8 +768,7 @@ export default function Header({
                                     })
                                 )}
                             </div>
-                        </div>
-                    )}
+                    </OriginPopover>
                 </div>
 
                 <div ref={profileBoxRef} className="relative">
@@ -781,8 +788,11 @@ export default function Header({
                         </div>
                     </button>
 
-                    {profileOpen && (
-                        <div className="absolute right-0 top-full z-50 mt-2 w-64 rounded-xl border border-slate-200 bg-white p-2 shadow-xl">
+                    <OriginPopover
+                        open={profileOpen}
+                        anchorRef={profileBoxRef}
+                        className="w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 bg-white p-2 shadow-xl"
+                    >
                             <div className="border-b border-slate-100 px-3 py-3">
                                 <p className="truncate text-sm font-semibold text-slate-800">
                                     {currentUser.name}
@@ -819,8 +829,7 @@ export default function Header({
                                 <LogOut size={17} />
                                 Sign out
                             </button>
-                        </div>
-                    )}
+                    </OriginPopover>
                 </div>
             </div>
         </header>

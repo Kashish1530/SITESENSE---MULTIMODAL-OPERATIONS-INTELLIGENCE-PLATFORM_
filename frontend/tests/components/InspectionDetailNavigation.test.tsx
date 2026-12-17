@@ -52,7 +52,7 @@ function renderDashboard(userId = 'USER-001') {
 
 function openAllInspections() {
     fireEvent.click(
-        screen.getByRole('button', { name: 'All Inspections' }),
+        screen.getByRole('tab', { name: 'All Inspections' }),
     )
 }
 

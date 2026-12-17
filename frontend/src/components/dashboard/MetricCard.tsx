@@ -1,5 +1,6 @@
 
 import { TrendingUp, TrendingDown, Minus, AlertCircle } from 'lucide-react'
+import NumberOdometer from '../common/NumberOdometer'
 
 type MetricCardProps = {
     title: string
@@ -41,7 +42,7 @@ export default function MetricCard({
 
             <div className="mt-3 flex items-end justify-between gap-2">
                 <h3 className="text-3xl font-extrabold leading-none tracking-tight text-slate-900">
-                    {value}
+                    <NumberOdometer value={value} />
                 </h3>
 
                 <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${style}`}>

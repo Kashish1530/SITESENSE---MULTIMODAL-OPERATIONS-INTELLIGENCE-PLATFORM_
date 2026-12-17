@@ -183,6 +183,20 @@ describe('AgentTraceViewer', () => {
     })
   })
 
+  it('keeps the runs table scrollable and hides secondary columns on mobile', async () => {
+    const { container } = render(<AgentTraceViewer currentUser={admin} />)
+    await screen.findByText('Trace Admin')
+
+    expect(container.querySelector('.overflow-x-auto')).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'User' })).toHaveClass('hidden', 'lg:table-cell')
+    expect(screen.getByRole('columnheader', { name: 'Site' })).toHaveClass('hidden', 'lg:table-cell')
+    expect(screen.getByRole('columnheader', { name: 'Route' })).toHaveClass('hidden', 'sm:table-cell')
+    expect(screen.getByRole('columnheader', { name: 'Latency' })).toHaveClass('hidden', 'md:table-cell')
+    // Essential columns stay visible at every width.
+    expect(screen.getByRole('columnheader', { name: 'Status' })).not.toHaveClass('hidden')
+    expect(screen.getByRole('columnheader', { name: 'Tools' })).not.toHaveClass('hidden')
+  })
+
   it('paginates with the current filters', async () => {
     mockPage({ total: 25 })
     render(<AgentTraceViewer currentUser={admin} />)

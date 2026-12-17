@@ -1,5 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react'
-import { Eye, EyeOff, Pencil, Plus, Search, ShieldCheck, Trash2, UserRoundCog } from 'lucide-react'
+import { Eye, EyeOff, Pencil, Plus, ShieldCheck, Trash2, UserRoundCog } from 'lucide-react'
 import {
   createPlatformAdminAccount,
   updatePlatformAdminAccount,
@@ -11,6 +11,8 @@ import {
 } from '../../data/platformAdmin'
 import type { PlatformAdmin } from '../../data/platformAdmin'
 import type { NewPlatformAuditEvent } from '../../data/platformAuditLogs'
+import TabPill from '../common/TabPill'
+import SearchBar from '../common/SearchBar'
 
 type PlatformSuperAdminsProps = {
   admin: PlatformAdmin
@@ -306,18 +308,25 @@ export default function PlatformSuperAdmins({
 
       <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="flex flex-col gap-3 border-b border-slate-100 p-4 sm:flex-row sm:items-center sm:justify-between">
-          <label className="relative block w-full sm:max-w-sm">
-            <span className="sr-only">Search administrators by name, email, or ID</span>
-            <Search size={17} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input type="search" aria-label="Search administrators" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search name, email, or ID" className="w-full rounded-lg border border-slate-200 py-2.5 pl-9 pr-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10" />
-          </label>
-          <div role="group" aria-label="Filter administrators" className="flex flex-wrap gap-2">
-            {(['All', 'Active', 'Inactive'] as const).map(option => (
-              <button key={option} type="button" aria-pressed={filter === option} onClick={() => setFilter(option)} className={`rounded-lg px-3 py-2 text-sm font-medium ${filter === option ? 'bg-blue-50 text-blue-700' : 'text-slate-600 hover:bg-slate-50'}`}>
-                {option} {option === 'All' ? counts.total : option === 'Active' ? counts.active : counts.inactive}
-              </button>
-            ))}
-          </div>
+          <SearchBar
+            value={query}
+            onChange={setQuery}
+            placeholder="Search name, email, or ID"
+            ariaLabel="Search administrators"
+            collapsedClassName="w-full sm:w-56"
+            expandedClassName="w-full sm:w-80"
+          />
+          <TabPill
+            tabs={(['All', 'Active', 'Inactive'] as const).map(option => ({
+              id: option,
+              label: option,
+              count: option === 'All' ? counts.total : option === 'Active' ? counts.active : counts.inactive,
+            }))}
+            activeTab={filter}
+            onChange={setFilter}
+            ariaLabel="Filter administrators"
+            bare
+          />
         </div>
         {visibleAdministrators.length === 0 ? (
           <div className="px-6 py-16 text-center">

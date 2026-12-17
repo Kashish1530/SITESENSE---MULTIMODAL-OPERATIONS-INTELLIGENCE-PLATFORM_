@@ -105,7 +105,7 @@ function renderDashboard(
 }
 
 function openTab(name: string) {
-    fireEvent.click(screen.getByRole('button', { name }))
+    fireEvent.click(screen.getByRole('tab', { name }))
 }
 
 function getInspectionRows() {

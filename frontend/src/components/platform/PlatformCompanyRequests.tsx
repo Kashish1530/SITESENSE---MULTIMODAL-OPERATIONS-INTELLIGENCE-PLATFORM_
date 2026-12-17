@@ -1,5 +1,6 @@
 import { useMemo, useState, type FormEvent } from 'react'
-import { ArrowLeft, ClipboardList, Eye, Search } from 'lucide-react'
+import { ArrowLeft, ClipboardList, Eye } from 'lucide-react'
+import SearchBar from '../common/SearchBar'
 import {
   getCompanyRequestStatusLabel,
   getCompanyRequestType,
@@ -698,11 +699,14 @@ export default function PlatformCompanyRequests({
 
       <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="flex flex-col gap-3 border-b border-slate-100 p-4 sm:flex-row sm:items-center sm:justify-between">
-          <label className="relative block w-full sm:max-w-sm">
-            <span className="sr-only">Search requests by company name, requester, or email</span>
-            <Search size={17} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input type="search" aria-label="Search company requests" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search company, requester, or email" className="w-full rounded-lg border border-slate-200 py-2.5 pl-9 pr-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10" />
-          </label>
+          <SearchBar
+            value={query}
+            onChange={setQuery}
+            placeholder="Search company, requester, or email"
+            ariaLabel="Search company requests"
+            collapsedClassName="w-full sm:w-56"
+            expandedClassName="w-full sm:w-80"
+          />
           <div className="flex flex-wrap items-center gap-3">
             <label className="flex items-center gap-2 text-sm font-medium text-slate-600">
               Request Type

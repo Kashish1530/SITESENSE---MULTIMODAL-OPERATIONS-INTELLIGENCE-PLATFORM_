@@ -359,7 +359,7 @@ describe('Feature 6.10: Loading, empty and error states across every main screen
             expect(screen.getAllByText('OCR Signboard').length).toBeGreaterThan(0)
         })
 
-        fireEvent.click(screen.getByRole('button', { name: /Detections \(0\)/i }))
+        fireEvent.click(screen.getByRole('tab', { name: /Detections \(0\)/i }))
         expect(container.querySelector('[data-screen-state="no_results"]')).not.toBeNull()
         fireEvent.click(screen.getByRole('button', { name: 'Show all items' }))
         expect(screen.getAllByText('OCR Signboard').length).toBeGreaterThan(0)

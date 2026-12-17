@@ -350,18 +350,18 @@ export default function AgentTraceViewer({ currentUser, initialRunId }: AgentTra
       )}
 
       {!loading && !unauthorized && !error && runs.length > 0 && (
-        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-          <table className="min-w-full divide-y divide-slate-200 text-sm">
+        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+          <table className="min-w-full divide-y divide-slate-200 text-xs sm:text-sm">
             <thead className="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
               <tr>
-                <th className="px-4 py-3 font-medium">Started</th>
-                <th className="px-4 py-3 font-medium">Status</th>
-                <th className="px-4 py-3 font-medium">Route</th>
-                <th className="px-4 py-3 font-medium">User</th>
-                <th className="px-4 py-3 font-medium">Site</th>
-                <th className="px-4 py-3 font-medium">Latency</th>
-                <th className="px-4 py-3 font-medium">Tokens</th>
-                <th className="px-4 py-3 font-medium">Tools</th>
+                <th className="px-3 py-3 font-medium sm:px-4">Started</th>
+                <th className="px-3 py-3 font-medium sm:px-4">Status</th>
+                <th className="hidden px-3 py-3 font-medium sm:table-cell sm:px-4">Route</th>
+                <th className="hidden px-3 py-3 font-medium lg:table-cell sm:px-4">User</th>
+                <th className="hidden px-3 py-3 font-medium lg:table-cell sm:px-4">Site</th>
+                <th className="hidden px-3 py-3 font-medium md:table-cell sm:px-4">Latency</th>
+                <th className="hidden px-3 py-3 font-medium md:table-cell sm:px-4">Tokens</th>
+                <th className="px-3 py-3 font-medium sm:px-4">Tools</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -371,18 +371,18 @@ export default function AgentTraceViewer({ currentUser, initialRunId }: AgentTra
                   onClick={() => void openRun(run)}
                   className="cursor-pointer hover:bg-slate-50"
                 >
-                  <td className="px-4 py-3 text-slate-700">{formatDate(run.started_at)}</td>
-                  <td className="px-4 py-3">
+                  <td className="px-3 py-3 text-slate-700 sm:px-4">{formatDate(run.started_at)}</td>
+                  <td className="px-3 py-3 sm:px-4">
                     <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${statusClasses(run.status)}`}>
                       {run.status}
                     </span>
                   </td>
-                  <td className="px-4 py-3 text-slate-600">{run.route || '—'}</td>
-                  <td className="px-4 py-3 text-slate-600">{run.user_name || run.user_id || '—'}</td>
-                  <td className="px-4 py-3 text-slate-600">{run.site_name || '—'}</td>
-                  <td className="px-4 py-3 text-slate-600">{formatNumber(run.latency_ms, ' ms')}</td>
-                  <td className="px-4 py-3 text-slate-600">{formatNumber(run.total_tokens)}</td>
-                  <td className="px-4 py-3 text-slate-600">{run.tool_call_count}</td>
+                  <td className="hidden px-3 py-3 text-slate-600 sm:table-cell sm:px-4">{run.route || '—'}</td>
+                  <td className="hidden px-3 py-3 text-slate-600 lg:table-cell sm:px-4">{run.user_name || run.user_id || '—'}</td>
+                  <td className="hidden px-3 py-3 text-slate-600 lg:table-cell sm:px-4">{run.site_name || '—'}</td>
+                  <td className="hidden px-3 py-3 whitespace-nowrap text-slate-600 md:table-cell sm:px-4">{formatNumber(run.latency_ms, ' ms')}</td>
+                  <td className="hidden px-3 py-3 text-slate-600 md:table-cell sm:px-4">{formatNumber(run.total_tokens)}</td>
+                  <td className="px-3 py-3 text-slate-600 sm:px-4">{run.tool_call_count}</td>
                 </tr>
               ))}
             </tbody>
@@ -425,7 +425,7 @@ export default function AgentTraceViewer({ currentUser, initialRunId }: AgentTra
               <dl className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
                 <div>
                   <dt className="text-xs uppercase tracking-wide text-slate-500">Run</dt>
-                  <dd className="font-mono text-xs text-slate-700">{selectedRun.id}</dd>
+                  <dd className="break-all font-mono text-xs text-slate-700">{selectedRun.id}</dd>
                 </div>
                 <div>
                   <dt className="text-xs uppercase tracking-wide text-slate-500">Status</dt>

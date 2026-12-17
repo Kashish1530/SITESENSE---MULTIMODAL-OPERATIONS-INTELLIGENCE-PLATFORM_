@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import {
-    UserPlus, Search, Users, UserCheck, Building2,
+    UserPlus, Users, UserCheck, Building2,
     ShieldCheck, Mail, X, CheckCircle2, AlertCircle,
     ArrowRightLeft, Eye, Pencil, RefreshCw, Trash2,
 } from 'lucide-react'
@@ -16,6 +16,7 @@ import {
 } from '../../api/client'
 import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
 import LocationFields from '../common/LocationFields'
+import SearchBar from '../common/SearchBar'
 import { useUiState } from '../../contexts/UiStateContext'
 import { formatStandardDateTime } from '../../data/platformSettings'
 
@@ -911,15 +912,14 @@ export default function TeamManagement({
                             </p>
                         </div>
                         <div className="flex flex-wrap gap-2.5">
-                            <div className="relative">
-                                <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                                <input
-                                    value={search}
-                                    onChange={event => setSearch(event.target.value)}
-                                    placeholder="Search name, email, company, site, city..."
-                                    className="w-full rounded-lg border border-slate-200 py-2 pl-9 pr-3 text-sm outline-none focus:border-blue-500 sm:w-64"
-                                />
-                            </div>
+                            <SearchBar
+                                value={search}
+                                onChange={setSearch}
+                                placeholder="Search name, email, company, site, city..."
+                                ariaLabel="Search users"
+                                collapsedClassName="w-52 sm:w-64"
+                                expandedClassName="w-64 sm:w-96"
+                            />
                             <select value={roleFilter} onChange={event => setRoleFilter(event.target.value as RoleFilter)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700">
                                 <option value="all">All roles</option>
                                 {!isManagerActor && <option value="admin">Admins</option>}

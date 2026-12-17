@@ -1,6 +1,6 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import Header from '../../src/components/layout/Header'
 import { DEMO_USERS } from '../../src/data/users'
 import * as apiClient from '../../src/api/client'
@@ -294,6 +294,38 @@ describe('Header', () => {
         expect(
             await screen.findByText('Worker detected without helmet in Bay 2.'),
         ).toBeInTheDocument()
+    })
+
+    it('animates the bell and unread badge when there are unread notifications', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+            new Response(
+                JSON.stringify({
+                    items: [
+                        {
+                            id: 'notif-1',
+                            title: 'Ticket Review: PPE Alert',
+                            message: 'Worker detected without helmet in Bay 2.',
+                            notification_type: 'ticket_alert',
+                            status: 'unread',
+                            is_read: false,
+                            created_at: new Date().toISOString(),
+                        },
+                    ],
+                    total: 1,
+                    unread_count: 1,
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } },
+            ),
+        )
+
+        renderHeader()
+
+        const bellButton = screen.getByRole('button', { name: 'Notifications' })
+        await waitFor(() => {
+            expect(bellButton.querySelector('.bell-ring')).not.toBeNull()
+            expect(bellButton.querySelector('.bell-badge-pop')).not.toBeNull()
+        })
     })
 
     const notificationPayload = () =>

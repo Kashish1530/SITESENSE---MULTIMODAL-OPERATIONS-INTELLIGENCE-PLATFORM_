@@ -35,6 +35,8 @@ import { formatFileSize } from '../../inspections/uploadAdapter'
 
 import MetricCard from '../dashboard/MetricCard'
 import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
+import TabPill, { type TabPillItem } from '../common/TabPill'
+import SearchBar from '../common/SearchBar'
 import { useUiState } from '../../contexts/UiStateContext'
 import LineChart from '../analytics/LineChart'
 import PieChart from '../analytics/PieChart'
@@ -65,11 +67,11 @@ type Props = {
     onRefresh?: () => void
 }
 
-const tabs: InspectionTab[] = [
-    'Overview',
-    'All Inspections',
-    'Templates',
-    'Findings',
+const tabs: TabPillItem<InspectionTab>[] = [
+    { id: 'Overview', label: 'Overview' },
+    { id: 'All Inspections', label: 'All Inspections' },
+    { id: 'Templates', label: 'Templates' },
+    { id: 'Findings', label: 'Findings' },
 ]
 
 const statusColors: Record<string, string> = {
@@ -1258,21 +1260,7 @@ function InspectionDashboard({
                 </div>
             )}
 
-            <div className="flex gap-2 overflow-x-auto border-b border-slate-200">
-                {tabs.map(tab => (
-                    <button
-                        key={tab}
-                        type="button"
-                        onClick={() => setActiveTab(tab)}
-                        className={`whitespace-nowrap border-b-2 px-4 py-3 text-sm font-medium ${activeTab === tab
-                            ? 'border-blue-600 text-blue-600'
-                            : 'border-transparent text-slate-500 hover:text-slate-800'
-                            }`}
-                    >
-                        {tab}
-                    </button>
-                ))}
-            </div>
+            <TabPill tabs={tabs} activeTab={activeTab} onChange={setActiveTab} ariaLabel="Inspection views" />
 
             {activeTab === 'Overview' && (
                 <>
@@ -1439,11 +1427,14 @@ function InspectionDashboard({
                         </div>
                     )}
                     <div className="flex flex-col gap-3 border-b border-slate-200 p-5 sm:flex-row">
-                        <input
+                        <SearchBar
                             value={search}
-                            onChange={event => setSearch(event.target.value)}
+                            onChange={setSearch}
                             placeholder="Search inspection name or ID..."
-                            className="min-w-0 flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-500"
+                            ariaLabel="Search inspections"
+                            className="min-w-0"
+                            collapsedClassName="w-full sm:w-72"
+                            expandedClassName="w-full sm:w-96 lg:w-[32rem]"
                         />
 
                         <select

@@ -37,6 +37,7 @@ import type {
 } from '../../inspections/types'
 import ImageLightboxModal, { type LightboxImage } from '../common/ImageLightboxModal'
 import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
+import TabPill from '../common/TabPill'
 import { useUiState } from '../../contexts/UiStateContext'
 import ReviewQueueMediaPane from './ReviewQueueMediaPane'
 import {
@@ -725,71 +726,36 @@ function ReviewQueue({
                 inspectionQueueCount={queue.length}
             />
             {/* Workspace Tabs */}
-            <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
-                <button
-                    type="button"
-                    onClick={() => setActiveTab('ai_queue')}
-                    className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
-                        activeTab === 'ai_queue'
-                            ? 'bg-slate-900 text-white shadow-xs'
-                            : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
-                    }`}
-                >
-                    <ScanSearch className="h-3.5 w-3.5" />
-                    AI Verification Queue ({queueItems.length})
-                </button>
-
-                <button
-                    type="button"
-                    onClick={() => setActiveTab('inspections')}
-                    className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
-                        activeTab === 'inspections'
-                            ? 'bg-slate-900 text-white shadow-xs'
-                            : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
-                    }`}
-                >
-                    <ClipboardCheck className="h-3.5 w-3.5" />
-                    Inspection Sign-offs ({queue.length})
-                </button>
-
-                <button
-                    type="button"
-                    onClick={() => setActiveTab('history')}
-                    className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
-                        activeTab === 'history'
-                            ? 'bg-slate-900 text-white shadow-xs'
-                            : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
-                    }`}
-                >
-                    <History className="h-3.5 w-3.5" />
-                    Attributed History ({historyItems.length})
-                </button>
-            </div>
+            <TabPill
+                tabs={[
+                    { id: 'ai_queue', label: 'AI Verification Queue', icon: ScanSearch, count: queueItems.length },
+                    { id: 'inspections', label: 'Inspection Sign-offs', icon: ClipboardCheck, count: queue.length },
+                    { id: 'history', label: 'Attributed History', icon: History, count: historyItems.length },
+                ]}
+                activeTab={activeTab}
+                onChange={setActiveTab}
+                ariaLabel="Review workspace views"
+                size="sm"
+            />
 
             {activeTab === 'ai_queue' && (
                 <div className="space-y-5">
                     {/* Type Filter Strip */}
                     <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex flex-wrap gap-2">
-                            {(['all', 'extraction', 'detection', 'finding'] as AiItemFilter[]).map(
-                                filterKey => (
-                                    <button
-                                        key={filterKey}
-                                        type="button"
-                                        onClick={() => setAiFilter(filterKey)}
-                                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                                            aiFilter === filterKey
-                                                ? 'bg-indigo-600 text-white'
-                                                : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                                        }`}
-                                    >
-                                        {filterKey === 'all'
-                                            ? `All (${typeCounts.all})`
-                                            : `${itemTypeLabel(filterKey)}s (${typeCounts[filterKey]})`}
-                                    </button>
-                                ),
+                        <TabPill
+                            tabs={(['all', 'extraction', 'detection', 'finding'] as AiItemFilter[]).map(
+                                filterKey => ({
+                                    id: filterKey,
+                                    label: filterKey === 'all' ? 'All' : `${itemTypeLabel(filterKey)}s`,
+                                    count: typeCounts[filterKey],
+                                }),
                             )}
-                        </div>
+                            activeTab={aiFilter}
+                            onChange={setAiFilter}
+                            ariaLabel="Filter review items by type"
+                            size="sm"
+                            bare
+                        />
 
                         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                             {focusedTicketCode && (
@@ -1368,24 +1334,17 @@ function ReviewQueue({
             {activeTab === 'inspections' && (
                 <div className="space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex gap-2">
-                            {(['All', 'Pending', 'Under Review'] as InspectionFilter[]).map(
-                                filter => (
-                                    <button
-                                        key={filter}
-                                        type="button"
-                                        onClick={() => setInspectionFilter(filter)}
-                                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
-                                            inspectionFilter === filter
-                                                ? 'bg-slate-900 text-white'
-                                                : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                                        }`}
-                                    >
-                                        {filter}
-                                    </button>
-                                ),
-                            )}
-                        </div>
+                        <TabPill
+                            tabs={(['All', 'Pending', 'Under Review'] as InspectionFilter[]).map(filter => ({
+                                id: filter,
+                                label: filter,
+                            }))}
+                            activeTab={inspectionFilter}
+                            onChange={setInspectionFilter}
+                            ariaLabel="Filter inspections by review status"
+                            size="sm"
+                            bare
+                        />
                     </div>
 
                     {filteredInspections.length === 0 ? (

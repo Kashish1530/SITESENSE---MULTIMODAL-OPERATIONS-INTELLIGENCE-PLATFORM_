@@ -5,6 +5,7 @@ import Sidebar from './Sidebar'
 import Header from './Header'
 import type { DemoUser } from '../../data/users'
 import { UI_STATE_LABELS, useUiState } from '../../contexts/UiStateContext'
+import { useRubberBandScroll } from '../../hooks/useRubberBandScroll'
 
 type AppLayoutProps = {
     children: React.ReactNode
@@ -33,6 +34,7 @@ export default function AppLayout({
     const isReviewer = currentUser.role === 'reviewer'
     const isManager = currentUser.role === 'manager'
     const { mode: uiStateMode, resetMode } = useUiState()
+    const rubberBand = useRubberBandScroll()
 
     return (
         <div className={`relative h-screen overflow-hidden lg:flex ${isAdmin ? 'bg-[#f4f6fc]' : isReviewer ? 'bg-[#fdf9f4]' : isManager ? 'bg-[#eef4fc]' : 'bg-[#f4f7f6]'}`}>
@@ -115,7 +117,8 @@ export default function AppLayout({
                 />
 
                 <main
-                    className={`flex-1 ${
+                    ref={rubberBand.scrollRef}
+                    className={`flex-1 overscroll-contain ${
                         activePage === 'Intelligence Chat'
                             ? 'flex min-h-0 flex-col overflow-hidden p-0'
                             : activePage === 'Team' || activePage === 'Policies & Knowledge'
@@ -124,7 +127,8 @@ export default function AppLayout({
                     }`}
                 >
                     <div
-                        className={`w-full ${
+                        style={rubberBand.style}
+                        className={`${rubberBand.className} w-full ${
                             activePage === 'Intelligence Chat'
                                 ? 'flex min-h-0 flex-1 flex-col'
                                 : activePage === 'Team' || activePage === 'Policies & Knowledge'

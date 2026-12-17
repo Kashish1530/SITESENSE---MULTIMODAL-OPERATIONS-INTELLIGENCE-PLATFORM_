@@ -4,6 +4,7 @@ import type {
   BackendReviewQueueItem,
   BackendReviewRecord,
 } from '../../api/client'
+import NumberOdometer from '../common/NumberOdometer'
 
 type ReviewerStatsProps = {
   queueItems: BackendReviewQueueItem[]
@@ -87,7 +88,7 @@ export function ReviewerKpiStrip({
             </div>
             <div className="min-w-0">
               <p className="text-2xl font-extrabold leading-none tracking-tight text-slate-900">
-                {card.value}
+                <NumberOdometer value={card.value} />
               </p>
               <p className="mt-1.5 text-xs font-semibold text-slate-600">
                 {card.label}

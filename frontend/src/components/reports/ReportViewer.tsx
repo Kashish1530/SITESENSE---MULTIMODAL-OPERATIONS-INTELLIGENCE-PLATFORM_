@@ -1,18 +1,32 @@
-import { useEffect, useMemo, useState } from 'react'
-import { FileText, ImageOff } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+    AlertTriangle,
+    CheckCircle2,
+    ChevronDown,
+    ChevronUp,
+    Clock,
+    Download,
+    FileJson,
+    FileSpreadsheet,
+    FileText,
+    SlidersHorizontal,
+} from 'lucide-react'
 import {
     API_BASE_URL,
-    generatePeriodReportApi,
-    generateReportApi,
+    generateAdvancedReportApi,
+    getCompaniesApi,
     getInspectionDetailApi,
-    getReportDownloadUrl,
+    getReportDetailApi,
+    getReportsPagedApi,
     getSitesApi,
     getStoredAccessToken,
-    type ReportPeriodCode,
+    previewAdvancedReportApi,
+    type AdvancedReportFormat,
+    type AdvancedReportKind,
+    type AdvancedReportRequestPayload,
+    type AdvancedReportScope,
 } from '../../api/client'
-import { INSPECTION_TEMPLATES } from '../../data/inspectionData'
-import { formatStandardDateTime } from '../../data/platformSettings'
-import type { DemoSite, DemoUser } from '../../data/users'
+import { DEMO_SITES, type DemoSite, type DemoUser } from '../../data/users'
 import type {
     ChecklistAnswer,
     CorrectiveAction,
@@ -21,16 +35,22 @@ import type {
     InspectionRecord,
 } from '../../inspections/types'
 import {
+    REPORT_FORMAT_OPTIONS,
+    REPORT_SCOPE_OPTIONS,
+    REPORT_TYPE_OPTIONS,
+    type BackendReportHistoryItem,
+} from '../../reports/reportTypes'
+import {
     buildInspectionReport,
-    getReportCompletionLabel,
+    buildLocalAggregatedPerformance,
+    filterScopedInspections,
     getVisibleReportInspections,
 } from '../../reports/reportUtils'
 import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
 import TabPill from '../common/TabPill'
-import PieChart from '../analytics/PieChart'
-import BarChart from '../analytics/BarChart'
 import DetectionReportPage from '../detections/DetectionReportPage'
 import { useUiState } from '../../contexts/UiStateContext'
+import ReportHistoryPanel, { type HistoryQueryControls } from './ReportHistoryPanel'
 
 type Props = {
     currentUser: DemoUser
@@ -47,26 +67,7 @@ type Props = {
 
 type ReportTab = 'inspection' | 'detections'
 
-function formatDate(value?: string) {
-    return formatStandardDateTime(value, 'Not recorded')
-}
-
-function Section({
-    title,
-    children,
-}: {
-    title: string
-    children: React.ReactNode
-}) {
-    return (
-        <section className="rounded-xl border border-slate-200 bg-white">
-            <div className="border-b border-slate-100 px-5 py-4">
-                <h2 className="font-semibold text-slate-900">{title}</h2>
-            </div>
-            <div className="p-5">{children}</div>
-        </section>
-    )
-}
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export default function ReportViewer({
     currentUser,
@@ -83,26 +84,111 @@ export default function ReportViewer({
         [currentUser, users, inspections],
     )
 
-    const canGeneratePeriodReport = ['admin', 'manager', 'supervisor'].includes(
-        (currentUser.role || '').toLowerCase(),
-    )
-    const [periodCode, setPeriodCode] = useState<ReportPeriodCode>('7d')
+    const roleLow = (currentUser.role || '').toLowerCase()
+    const canGenerateReports = ['admin', 'manager', 'supervisor'].includes(roleLow)
+    const canCompanyAggregate = roleLow === 'admin'
+
+    // Report Configuration State
+    const [reportKind, setReportKind] = useState<AdvancedReportKind>('comprehensive')
+    const [exportFormat, setExportFormat] = useState<AdvancedReportFormat>('pdf')
+    const [dataScope, setDataScope] = useState<AdvancedReportScope>('inspection')
+    const [includeAppendix, setIncludeAppendix] = useState<boolean>(false)
+    const [asyncMode, setAsyncMode] = useState<boolean>(false)
+    const [showMoreFilters, setShowMoreFilters] = useState<boolean>(false)
+
+    const [selectedCompanyId, setSelectedCompanyId] = useState<string>(currentUser.companyId || '')
+    const [companies, setCompanies] = useState<{ id: string; name: string }[]>([])
     const [periodSiteId, setPeriodSiteId] = useState<string>('')
+    const [selectedSiteIds, setSelectedSiteIds] = useState<string[]>([])
     const [periodSites, setPeriodSites] = useState<DemoSite[]>([])
     const [periodUserId, setPeriodUserId] = useState<string>('')
-    const [generatingPeriodPdf, setGeneratingPeriodPdf] = useState(false)
-    const [periodReportResult, setPeriodReportResult] = useState<{
-        id: string
-        summary?: string
-        metrics?: Record<string, any>
+    const [zoneFilter, setZoneFilter] = useState<string>('')
+    const [fromDate, setFromDate] = useState<string>('')
+    const [toDate, setToDate] = useState<string>('')
+    const [severityFilter, setSeverityFilter] = useState<string>('all')
+    const [categoryFilter, setCategoryFilter] = useState<string>('')
+    const [complianceFilter, setComplianceFilter] = useState<string>('ALL')
+    const [ticketStatusFilter, setTicketStatusFilter] = useState<string>('all')
+
+    const [selectedId, setSelectedId] = useState(initialInspectionId ?? '')
+    const [selectedInspectionIds, setSelectedInspectionIds] = useState<string[]>([])
+    const [activeReportTab, setActiveReportTab] = useState<ReportTab>('inspection')
+    const [searchQuery, setSearchQuery] = useState('')
+    const [liveDetail, setLiveDetail] = useState<any | null>(null)
+    const [isLoadingDetail, setIsLoadingDetail] = useState(false)
+    const [detailError, setDetailError] = useState<ClassifiedApiError | null>(null)
+    const [retryNonce, setRetryNonce] = useState(0)
+    const [livePreviewUrls, setLivePreviewUrls] = useState<Record<string, string>>({})
+    const [generatingAdvanced, setGeneratingAdvanced] = useState(false)
+    const [activeAsyncJob, setActiveAsyncJob] = useState<{
+        reportId: string
+        jobId?: string | null
+        status: string
+        fileName: string
+        format: string
     } | null>(null)
+    const [lastGeneratedReport, setLastGeneratedReport] = useState<{
+        id: string
+        fileName: string
+        format: string
+        sizeBytes: number
+    } | null>(null)
+    const [exportStatus, setExportStatus] = useState<{ kind: 'success' | 'error'; message: string } | null>(null)
+
+    const [backendPreview, setBackendPreview] = useState<any | null>(null)
+    const [loadingPreview, setLoadingPreview] = useState(false)
+
+    const [reportHistory, setReportHistory] = useState<BackendReportHistoryItem[]>([])
+    const [historyTotal, setHistoryTotal] = useState(0)
+    const [historyLoading, setHistoryLoading] = useState(false)
+    const [historyError, setHistoryError] = useState<string | null>(null)
+    const [historyControls, setHistoryControls] = useState<HistoryQueryControls>({
+        q: '',
+        reportKind: '',
+        format: '',
+        status: '',
+        sortBy: 'created_at',
+        sortDir: 'desc',
+        page: 1,
+        pageSize: 8,
+    })
+
+    const { mode: uiStateMode, resetMode } = useUiState()
+
+    const loadReportHistory = useCallback(async () => {
+        if (!getStoredAccessToken()) {
+            setReportHistory([])
+            setHistoryTotal(0)
+            return
+        }
+        setHistoryLoading(true)
+        setHistoryError(null)
+        try {
+            const res = await getReportsPagedApi({
+                q: historyControls.q || undefined,
+                report_kind: historyControls.reportKind || undefined,
+                format: historyControls.format || undefined,
+                status: historyControls.status || undefined,
+                sort_by: historyControls.sortBy,
+                sort_dir: historyControls.sortDir,
+                limit: historyControls.pageSize,
+                offset: (historyControls.page - 1) * historyControls.pageSize,
+            })
+            setReportHistory(res.items)
+            setHistoryTotal(res.total)
+        } catch (err: any) {
+            setHistoryError(err?.message || 'Unable to load persisted report history.')
+        } finally {
+            setHistoryLoading(false)
+        }
+    }, [historyControls])
 
     useEffect(() => {
-        if (!canGeneratePeriodReport || !getStoredAccessToken()) return
+        if (!canGenerateReports || !getStoredAccessToken()) return
         let cancelled = false
         getSitesApi()
             .then(list => {
-                if (!cancelled) {
+                if (!cancelled && Array.isArray(list)) {
                     setPeriodSites(list)
                     setPeriodSiteId(current => {
                         if (current && list.some(site => site.id === current)) return current
@@ -114,68 +200,79 @@ export default function ReportViewer({
                 }
             })
             .catch(() => {})
+        if (canCompanyAggregate) {
+            getCompaniesApi()
+                .then(list => {
+                    if (!cancelled && Array.isArray(list)) {
+                        setCompanies(list.map(c => ({ id: c.id, name: c.name })))
+                    }
+                })
+                .catch(() => {})
+        }
         return () => {
             cancelled = true
         }
-    }, [canGeneratePeriodReport, currentUser.siteId])
+    }, [canGenerateReports, canCompanyAggregate, currentUser.siteId])
 
-    const [selectedId, setSelectedId] = useState(initialInspectionId ?? '')
-    const [activeReportTab, setActiveReportTab] = useState<ReportTab>('inspection')
-    const [searchQuery, setSearchQuery] = useState('')
-    const [liveDetail, setLiveDetail] = useState<any | null>(null)
-    const [isLoadingDetail, setIsLoadingDetail] = useState(false)
-    const [detailError, setDetailError] = useState<ClassifiedApiError | null>(null)
-    const [retryNonce, setRetryNonce] = useState(0)
-    const [livePreviewUrls, setLivePreviewUrls] = useState<Record<string, string>>({})
-    const [exportingPdf, setExportingPdf] = useState(false)
-    const [exportStatus, setExportStatus] = useState<{ kind: 'success' | 'error'; message: string } | null>(null)
-    const { mode: uiStateMode, resetMode } = useUiState()
+    useEffect(() => {
+        loadReportHistory()
+    }, [loadReportHistory])
 
-    const matchedFilterUserIds = useMemo(() => {
-        const q = searchQuery.trim().toLowerCase()
-        if (!q) return new Set<string>()
-        const ids = new Set<string>()
-        for (const u of users) {
-            if (
-                u.id.toLowerCase().includes(q) ||
-                u.name.toLowerCase().includes(q) ||
-                u.email.toLowerCase().includes(q)
-            ) {
-                ids.add(u.id.toLowerCase())
-            }
+    // Poll active async report job until completed or failed
+    useEffect(() => {
+        if (!activeAsyncJob || !['queued', 'processing'].includes(activeAsyncJob.status.toLowerCase())) {
+            return
         }
-        return ids
-    }, [searchQuery, users])
-
-    const filteredInspections = useMemo(() => {
-        const q = searchQuery.trim().toLowerCase()
-        if (!q) return visibleInspections
-        return visibleInspections.filter(item => {
-            if (
-                item.title.toLowerCase().includes(q) ||
-                item.id.toLowerCase().includes(q)
-            ) {
-                return true
+        let cancelled = false
+        const timer = setInterval(async () => {
+            try {
+                const updated = await getReportDetailApi(activeAsyncJob.reportId)
+                if (cancelled) return
+                const st = String(updated?.status || 'completed').toLowerCase()
+                setActiveAsyncJob(prev => (prev ? { ...prev, status: st } : null))
+                if (st === 'completed' || st === 'failed') {
+                    clearInterval(timer)
+                    loadReportHistory()
+                    if (st === 'completed') {
+                        setLastGeneratedReport({
+                            id: updated.id,
+                            fileName: updated.file_name || activeAsyncJob.fileName,
+                            format: (updated.format || activeAsyncJob.format).toUpperCase(),
+                            sizeBytes: updated.file_size_bytes || 0,
+                        })
+                        setExportStatus({
+                            kind: 'success',
+                            message: `Async report ${updated.id.slice(0, 8)} completed and ready for download.`,
+                        })
+                    } else {
+                        setExportStatus({
+                            kind: 'error',
+                            message: updated.summary || 'Async report generation failed.',
+                        })
+                    }
+                }
+            } catch {
+                // Keep polling briefly on transient network hiccup
             }
-            const candidateUserIds = [
-                item.assignedToUserId,
-                item.assignedByUserId,
-                item.createdByUserId,
-                item.reviewerUserId,
-            ]
-                .filter(Boolean)
-                .map(val => String(val).toLowerCase())
-            return candidateUserIds.some(
-                uid => uid.includes(q) || matchedFilterUserIds.has(uid),
-            )
-        })
-    }, [visibleInspections, searchQuery, matchedFilterUserIds])
+        }, 1800)
+        return () => {
+            cancelled = true
+            clearInterval(timer)
+        }
+    }, [activeAsyncJob, loadReportHistory])
+
+    const availableSites = useMemo(() => {
+        if (periodSites.length > 0) return periodSites
+        if (currentUser.siteId) {
+            return DEMO_SITES.filter(s => s.id === currentUser.siteId)
+        }
+        return DEMO_SITES
+    }, [periodSites, currentUser.siteId])
 
     const inferredSearchUserId = useMemo(() => {
         const trimmed = searchQuery.trim()
         if (!trimmed) return ''
         const qLow = trimmed.toLowerCase()
-        // Do not treat an exact inspection ID search as a user filter
         if (visibleInspections.some(i => i.id.toLowerCase() === qLow)) {
             return ''
         }
@@ -186,7 +283,7 @@ export default function ReportViewer({
                 u.name.toLowerCase() === qLow,
         )
         if (exactUser) return exactUser.id
-        if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmed)) {
+        if (UUID_RE.test(trimmed)) {
             return trimmed
         }
         return ''
@@ -194,19 +291,42 @@ export default function ReportViewer({
 
     const effectivePeriodUserId = (periodUserId.trim() || inferredSearchUserId).trim()
 
+    const filteredInspections = useMemo(
+        () =>
+            filterScopedInspections(visibleInspections, users, {
+                siteId:
+                    dataScope === 'site' || dataScope === 'filtered_recent'
+                        ? periodSiteId || undefined
+                        : undefined,
+                zone: zoneFilter || undefined,
+                fromDate: fromDate || undefined,
+                toDate: toDate || undefined,
+                userId: periodUserId || undefined,
+                searchQuery,
+            }),
+        [visibleInspections, users, dataScope, periodSiteId, zoneFilter, fromDate, toDate, periodUserId, searchQuery],
+    )
+
     const selectedInspection =
-        filteredInspections.find(item => item.id === selectedId) ??
-        filteredInspections[0]
+        filteredInspections.find(item => item.id === selectedId) ?? filteredInspections[0]
 
     useEffect(() => {
         if (initialInspectionId) setSelectedId(initialInspectionId)
     }, [initialInspectionId])
 
+    const selectedReportOption = useMemo(
+        () => REPORT_TYPE_OPTIONS.find(r => r.id === reportKind) ?? REPORT_TYPE_OPTIONS[0],
+        [reportKind],
+    )
+    useEffect(() => {
+        if (!selectedReportOption.supportedFormats.includes(exportFormat)) {
+            setExportFormat(selectedReportOption.supportedFormats[0])
+        }
+    }, [selectedReportOption, exportFormat])
+
     useEffect(() => {
         const token = getStoredAccessToken()
-        const isUuid =
-            selectedInspection?.id &&
-            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(selectedInspection.id)
+        const isUuid = Boolean(selectedInspection?.id && UUID_RE.test(selectedInspection.id))
 
         if (!token || !isUuid || !selectedInspection) {
             setLiveDetail(null)
@@ -288,6 +408,104 @@ export default function ReportViewer({
         }
     }, [selectedInspection?.id, retryNonce])
 
+    const buildAdvancedPayload = useCallback(
+        (formatOverride?: AdvancedReportFormat, requestId?: string): AdvancedReportRequestPayload => {
+            const validSiteUuids = selectedSiteIds.filter(id => UUID_RE.test(id))
+            const validSiteUuid = periodSiteId && UUID_RE.test(periodSiteId) ? periodSiteId : undefined
+            const validCompUuid =
+                canCompanyAggregate && selectedCompanyId && UUID_RE.test(selectedCompanyId)
+                    ? selectedCompanyId
+                    : undefined
+            const validMultiInsp = selectedInspectionIds.filter(id => UUID_RE.test(id))
+            const validInspUuid =
+                dataScope === 'inspection' && selectedInspection?.id && UUID_RE.test(selectedInspection.id)
+                    ? selectedInspection.id
+                    : undefined
+            const validUserUuid =
+                effectivePeriodUserId && UUID_RE.test(effectivePeriodUserId)
+                    ? effectivePeriodUserId
+                    : undefined
+
+            return {
+                report_kind: reportKind,
+                format: formatOverride || exportFormat,
+                scope: dataScope,
+                company_id: validCompUuid,
+                site_id: dataScope !== 'inspection' && validSiteUuids.length === 0 ? validSiteUuid : undefined,
+                site_ids: dataScope === 'site' && validSiteUuids.length > 0 ? validSiteUuids : undefined,
+                inspection_id: dataScope === 'inspection' && validMultiInsp.length === 0 ? validInspUuid : undefined,
+                inspection_ids:
+                    dataScope === 'inspection' && validMultiInsp.length > 0 ? validMultiInsp : undefined,
+                zone: zoneFilter.trim() || undefined,
+                from_date: fromDate || undefined,
+                to_date: toDate || undefined,
+                severity: severityFilter !== 'all' ? severityFilter : undefined,
+                category: categoryFilter.trim() || undefined,
+                compliance_status: complianceFilter !== 'ALL' ? complianceFilter : undefined,
+                ticket_status: ticketStatusFilter !== 'all' ? ticketStatusFilter : undefined,
+                user_id: validUserUuid,
+                include_appendix: includeAppendix,
+                detail_limit: 25,
+                detail_offset: 0,
+                async_mode: asyncMode,
+                client_request_id: requestId || undefined,
+            }
+        },
+        [
+            reportKind,
+            exportFormat,
+            dataScope,
+            canCompanyAggregate,
+            selectedCompanyId,
+            selectedSiteIds,
+            periodSiteId,
+            selectedInspectionIds,
+            selectedInspection?.id,
+            zoneFilter,
+            fromDate,
+            toDate,
+            severityFilter,
+            categoryFilter,
+            complianceFilter,
+            ticketStatusFilter,
+            effectivePeriodUserId,
+            includeAppendix,
+            asyncMode,
+        ],
+    )
+
+    useEffect(() => {
+        const token = getStoredAccessToken()
+        const hasRealTarget =
+            dataScope === 'site' ||
+            dataScope === 'company' ||
+            dataScope === 'filtered_recent' ||
+            dataScope === 'current_upload' ||
+            selectedInspectionIds.some(id => UUID_RE.test(id)) ||
+            Boolean(selectedInspection?.id && UUID_RE.test(selectedInspection.id))
+        if (!token || !hasRealTarget || uiStateMode !== 'normal') {
+            setBackendPreview(null)
+            return
+        }
+        let cancelled = false
+        setLoadingPreview(true)
+        previewAdvancedReportApi(buildAdvancedPayload())
+            .then(data => {
+                if (!cancelled && data && typeof data === 'object' && 'report_kind' in data) {
+                    setBackendPreview(data)
+                }
+            })
+            .catch(() => {
+                if (!cancelled) setBackendPreview(null)
+            })
+            .finally(() => {
+                if (!cancelled) setLoadingPreview(false)
+            })
+        return () => {
+            cancelled = true
+        }
+    }, [buildAdvancedPayload, dataScope, selectedInspection?.id, selectedInspectionIds, uiStateMode, retryNonce])
+
     const baseReport = selectedInspection
         ? buildInspectionReport(
             selectedInspection,
@@ -342,19 +560,20 @@ export default function ReportViewer({
             }))
             : []
 
-        const dbAnswers: ChecklistAnswer[] = Array.isArray(liveDetail.findings) && liveDetail.findings.length > 0
-            ? liveDetail.findings.map((f: any): ChecklistAnswer => ({
-                questionId: f.rule_name || String(f.rule_id),
-                result:
-                    String(f.status || '').toLowerCase() === 'fail'
-                        ? ('Failed' as const)
-                        : String(f.status || '').toLowerCase() === 'pass'
-                          ? ('Passed' as const)
-                          : ('Not Applicable' as const),
-                comment: f.reasoning || '',
-                evidenceIds: f.media_id ? [String(f.media_id)] : [],
-            }))
-            : baseReport.inspection.answers
+        const dbAnswers: ChecklistAnswer[] =
+            Array.isArray(liveDetail.findings) && liveDetail.findings.length > 0
+                ? liveDetail.findings.map((f: any): ChecklistAnswer => ({
+                    questionId: f.rule_name || String(f.rule_id),
+                    result:
+                        String(f.status || '').toLowerCase() === 'fail'
+                            ? ('Failed' as const)
+                            : String(f.status || '').toLowerCase() === 'pass'
+                              ? ('Passed' as const)
+                              : ('Not Applicable' as const),
+                    comment: f.reasoning || '',
+                    evidenceIds: f.media_id ? [String(f.media_id)] : [],
+                }))
+                : baseReport.inspection.answers
 
         return {
             ...baseReport,
@@ -368,199 +587,235 @@ export default function ReportViewer({
         }
     }, [baseReport, liveDetail, livePreviewUrls])
 
-    const template = report
-        ? INSPECTION_TEMPLATES.find(
-            item => item.id === report.inspection.templateId,
+    const availableZones = useMemo(() => {
+        const zones = new Set<string>()
+        for (const insp of visibleInspections) {
+            if (insp.zone) zones.add(insp.zone)
+        }
+        const dets = backendPreview?.payload?.detections || liveDetail?.detections || []
+        for (const d of dets) {
+            if (d?.zone && d.zone !== 'Unspecified') zones.add(d.zone)
+        }
+        return Array.from(zones).sort()
+    }, [visibleInspections, backendPreview, liveDetail])
+
+    const effectiveScopedLocalInspections = useMemo(() => {
+        if (dataScope === 'inspection') {
+            if (selectedInspectionIds.length > 0) {
+                const chosen = new Set(selectedInspectionIds)
+                return filteredInspections.filter(i => chosen.has(i.id))
+            }
+            return selectedInspection ? [selectedInspection] : []
+        }
+        if (dataScope === 'current_upload') return filteredInspections.slice(0, 1)
+        if (selectedSiteIds.length > 0 && dataScope === 'site') {
+            const siteSet = new Set(selectedSiteIds)
+            return filteredInspections.filter(i => siteSet.has(i.siteId))
+        }
+        return filteredInspections
+    }, [dataScope, selectedInspectionIds, selectedInspection, filteredInspections, selectedSiteIds])
+
+    const localPerformance = useMemo(() => {
+        const detCount =
+            backendPreview?.detections_count ??
+            (Array.isArray(liveDetail?.detections) ? liveDetail.detections.length : 0)
+        return buildLocalAggregatedPerformance(
+            effectiveScopedLocalInspections,
+            findings,
+            correctiveActions,
+            detCount,
         )
-        : undefined
+    }, [effectiveScopedLocalInspections, findings, correctiveActions, backendPreview, liveDetail])
 
-    const completionLabel = report
-        ? getReportCompletionLabel(report.inspection)
-        : ''
+    const companyNameLabel =
+        backendPreview?.company_name ||
+        companies.find(c => c.id === selectedCompanyId)?.name ||
+        currentUser.companyName ||
+        'SiteSense Organization'
+    const siteNameLabel =
+        backendPreview?.site_name ||
+        (dataScope === 'inspection' && selectedInspectionIds.length <= 1 && report
+            ? report.siteName
+            : periodSiteId
+              ? availableSites.find(s => s.id === periodSiteId)?.name || 'Selected Site'
+              : 'All Accessible Sites')
+    const includedSiteNames: string[] =
+        backendPreview?.included_site_names ||
+        Array.from(
+            new Set(
+                effectiveScopedLocalInspections
+                    .map(i => availableSites.find(s => s.id === i.siteId)?.name || i.siteId)
+                    .filter(Boolean),
+            ),
+        )
+    const dateRangeLabel =
+        backendPreview?.date_range_label ||
+        (fromDate || toDate ? `${fromDate || 'Beginning'} to ${toDate || 'Present'}` : 'All available dates')
 
-    const passedCount =
-        report?.inspection.answers.filter(
-            answer => answer.result === 'Passed',
-        ).length ?? 0
+    const previewSummary = useMemo(() => {
+        if (backendPreview) {
+            return {
+                sitesCount: backendPreview.included_sites_count ?? includedSiteNames.length,
+                inspections: backendPreview.inspections_count,
+                detections: backendPreview.detections_count,
+                findings: backendPreview.findings_count,
+                violations: backendPreview.confirmed_violations_count,
+                complianceDisplay:
+                    backendPreview.compliance_percentage_display ||
+                    (backendPreview.compliance_percentage !== null && backendPreview.compliance_percentage !== undefined
+                        ? `${backendPreview.compliance_percentage}%`
+                        : 'N/A'),
+                evidence: backendPreview.evidence_count,
+                pending: backendPreview.pending_processing_count,
+                failed: backendPreview.failed_processing_count,
+                warnings: backendPreview.warnings as string[],
+            }
+        }
+        const pending = effectiveScopedLocalInspections.filter(i => i.status !== 'Completed').length
+        const evCount = report?.evidence.length ?? 0
+        const warnings: string[] = []
+        if (effectiveScopedLocalInspections.length === 0) {
+            warnings.push('No inspections match your selected scope/filters.')
+        }
+        if (evCount === 0) warnings.push('No visual evidence assets available in this selection.')
+        if ((report?.findings.length ?? 0) === 0) {
+            warnings.push('No confirmed findings recorded; raw AI detections alone are never counted as violations.')
+        }
+        if (pending > 0) warnings.push(`${pending} inspection(s) are not yet completed/processed.`)
+        const localDenom = localPerformance.passedFindings + localPerformance.confirmedViolations
+        return {
+            sitesCount: includedSiteNames.length || (report ? 1 : 0),
+            inspections: effectiveScopedLocalInspections.length,
+            detections: Array.isArray(liveDetail?.detections) ? liveDetail.detections.length : 0,
+            findings: localPerformance.totalFindings,
+            violations: localPerformance.confirmedViolations,
+            complianceDisplay:
+                localDenom > 0
+                    ? `${Math.round((localPerformance.passedFindings / localDenom) * 1000) / 10}%`
+                    : 'N/A',
+            evidence: evCount,
+            pending,
+            failed: 0,
+            warnings,
+        }
+    }, [backendPreview, includedSiteNames.length, effectiveScopedLocalInspections, report, liveDetail, localPerformance])
 
-    const failedCount =
-        report?.inspection.answers.filter(
-            answer => answer.result === 'Failed',
-        ).length ?? 0
-
-    const notApplicableCount =
-        report?.inspection.answers.filter(
-            answer => answer.result === 'Not Applicable',
-        ).length ?? 0
-
-    const severityColors: Record<string, string> = {
-        Critical: '#ef4444',
-        High: '#f97316',
-        Medium: '#eab308',
-        Low: '#3b82f6',
+    const triggerBlobDownload = (blob: Blob, fileName: string) => {
+        const blobUrl = URL.createObjectURL(blob)
+        const link = document.createElement('a')
+        link.href = blobUrl
+        link.download = fileName
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
     }
-    const findingsBySeverity = ['Critical', 'High', 'Medium', 'Low']
-        .map(severity => ({
-            id: severity,
-            label: severity,
-            value:
-                report?.findings.filter(finding => finding.severity === severity)
-                    .length ?? 0,
-            color: severityColors[severity],
-        }))
-        .filter(item => item.value > 0)
 
-    const handlePrint = () => {
-        window.print()
-    }
-
-    const handleExportPdf = async () => {
-        if (!selectedInspection) return
-        const token = getStoredAccessToken()
-        if (!token) {
-            // Never silently fall back to browser print: the exported PDF must
-            // be the backend-generated file with embedded evidence images.
+    const handleGenerateAdvancedReport = async () => {
+        if (!canGenerateReports) {
             setExportStatus({
                 kind: 'error',
-                message:
-                    'Authentication required to export the PDF report. Please sign in again, then use Export PDF.',
+                message: 'Your role does not have permission to generate or download reports.',
             })
             return
         }
-        setExportingPdf(true)
+        const token = getStoredAccessToken()
+        if (!token) {
+            setExportStatus({
+                kind: 'error',
+                message: `Authentication required to export the ${exportFormat.toUpperCase()} report. Please sign in again.`,
+            })
+            return
+        }
+        if (generatingAdvanced) return
+        setGeneratingAdvanced(true)
         setExportStatus(null)
         try {
-            const generated = await generateReportApi(selectedInspection.id, 'pdf')
-            const downloadUrl = getReportDownloadUrl(generated.id)
-            const resp = await fetch(downloadUrl, {
-                headers: { Authorization: `Bearer ${token}` },
-            })
-            if (!resp.ok) {
-                throw new Error(`Failed to download exported PDF (${resp.status})`)
-            }
-            const blob = await resp.blob()
-            const blobUrl = URL.createObjectURL(blob)
-            const link = document.createElement('a')
-            link.href = blobUrl
-            link.download = `SiteSense_Report_${selectedInspection.id.slice(0, 8)}.pdf`
-            document.body.appendChild(link)
-            link.click()
-            link.remove()
-            setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
-            setExportStatus({
-                kind: 'success',
-                message: `Exported PDF (${Math.max(1, Math.round((generated.file_size_bytes || blob.size) / 1024))} KB) with embedded evidence images.`,
-            })
-        } catch (err: any) {
-            setExportStatus({
-                kind: 'error',
-                message: err?.message || 'PDF export failed.',
-            })
-        } finally {
-            setExportingPdf(false)
-        }
-    }
+            const reqId = `gen-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+            const payload = buildAdvancedPayload(exportFormat, reqId)
+            const generated = await generateAdvancedReportApi(payload)
+            const st = String(generated?.status || 'completed').toLowerCase()
+            const fname =
+                generated.file_name ||
+                `SiteSense_${reportKind}_${String(generated.id || '').slice(0, 8)}.${exportFormat}`
 
-    const reportTabs: { id: ReportTab; label: string }[] = [
-        { id: 'inspection', label: 'Inspection Report' },
-        { id: 'detections', label: 'Detection Report' },
-    ]
-    const handleExportPeriodPdf = async () => {
-        if (!canGeneratePeriodReport) return
-        const token = getStoredAccessToken()
-        if (!token) {
-            setExportStatus({
-                kind: 'error',
-                message: 'Sign in with a live backend session to generate period PDF reports.',
-            })
-            return
-        }
-        if (!periodSiteId && !effectivePeriodUserId && periodSites.length === 0) {
-            setExportStatus({ kind: 'error', message: 'Select a site or enter a user ID before generating a period report.' })
-            return
-        }
-        if (
-            effectivePeriodUserId &&
-            !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(effectivePeriodUserId)
-        ) {
-            const matchedUser = users.find(
-                u =>
-                    u.name.toLowerCase().includes(effectivePeriodUserId.toLowerCase()) ||
-                    u.email.toLowerCase().includes(effectivePeriodUserId.toLowerCase()),
-            )
-            if (!matchedUser) {
-                setExportStatus({
-                    kind: 'error',
-                    message: 'Enter a valid User UUID or select an inspector from the list.',
+            if (st === 'queued' || st === 'processing') {
+                setActiveAsyncJob({
+                    reportId: generated.id,
+                    jobId: generated.job_id,
+                    status: st,
+                    fileName: fname,
+                    format: exportFormat.toUpperCase(),
                 })
+                setExportStatus({
+                    kind: 'success',
+                    message: `Report job ${String(generated.id).slice(0, 8)} queued (${st}). Polling until ready for download...`,
+                })
+                loadReportHistory()
                 return
             }
-        }
-        const resolvedUserUuid = (() => {
-            if (!effectivePeriodUserId) return undefined
-            if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(effectivePeriodUserId)) {
-                return effectivePeriodUserId
-            }
-            return users.find(
-                u =>
-                    u.name.toLowerCase().includes(effectivePeriodUserId.toLowerCase()) ||
-                    u.email.toLowerCase().includes(effectivePeriodUserId.toLowerCase()),
-            )?.id
-        })()
-        setGeneratingPeriodPdf(true)
-        setExportStatus(null)
-        try {
-            const generated = await generatePeriodReportApi({
-                period: periodCode,
-                siteId: periodSiteId || undefined,
-                userId: resolvedUserUuid,
-                format: 'pdf',
-            })
-            setPeriodReportResult({
+
+            setLastGeneratedReport({
                 id: generated.id,
-                summary: generated.summary,
-                metrics: generated.metrics,
+                fileName: fname,
+                format: exportFormat.toUpperCase(),
+                sizeBytes: generated.file_size_bytes || 0,
             })
-            const downloadUrl = getReportDownloadUrl(generated.id)
-            const resp = await fetch(downloadUrl, {
-                headers: { Authorization: `Bearer ${token}` },
-            })
-            if (!resp.ok) {
-                throw new Error(`Failed to download period PDF (${resp.status})`)
-            }
-            const blob = await resp.blob()
-            const blobUrl = URL.createObjectURL(blob)
-            const link = document.createElement('a')
-            link.href = blobUrl
-            link.download = `SiteSense_Period_Report_${periodCode}_${String(generated.id || '').slice(0, 8)}.pdf`
-            document.body.appendChild(link)
-            link.click()
-            link.remove()
-            setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
-            const siteLabel = periodSiteId
-                ? periodSites.find(site => site.id === periodSiteId)?.name || 'the selected site'
-                : 'all accessible sites'
-            const inspectorSuffix = resolvedUserUuid
-                ? ` for ${generated?.metrics?.inspector_name || users.find(u => u.id === resolvedUserUuid)?.name || resolvedUserUuid.slice(0, 8)}`
-                : ''
             setExportStatus({
                 kind: 'success',
-                message: `Generated & downloaded the ${periodCode.toUpperCase()} compliance report for ${siteLabel}${inspectorSuffix} (${Math.max(1, Math.round((generated.file_size_bytes || blob.size) / 1024))} KB).`,
+                message: `Generated ${selectedReportOption.shortLabel} (${exportFormat.toUpperCase()}) — Report ID ${String(generated.id).slice(0, 8)} is ready for download.`,
             })
+            loadReportHistory()
         } catch (err: any) {
             setExportStatus({
                 kind: 'error',
-                message: err?.message || 'Period PDF generation failed.',
+                message: err?.message || 'Report generation failed.',
             })
         } finally {
-            setGeneratingPeriodPdf(false)
+            setGeneratingAdvanced(false)
         }
     }
 
+    const handleDownloadLastGenerated = async () => {
+        if (!lastGeneratedReport) return
+        const token = getStoredAccessToken()
+        if (!token) return
+        try {
+            const resp = await fetch(`${API_BASE_URL}/reports/${lastGeneratedReport.id}/download`, {
+                headers: { Authorization: `Bearer ${token}` },
+            })
+            if (!resp.ok) throw new Error(`Download failed (${resp.status})`)
+            const blob = await resp.blob()
+            triggerBlobDownload(blob, lastGeneratedReport.fileName)
+        } catch (err: any) {
+            setExportStatus({ kind: 'error', message: err?.message || 'Download failed.' })
+        }
+    }
+
+    const activeExtraFilterCount =
+        (searchQuery.trim() ? 1 : 0) +
+        (zoneFilter ? 1 : 0) +
+        (severityFilter !== 'all' ? 1 : 0) +
+        (categoryFilter.trim() ? 1 : 0) +
+        (complianceFilter !== 'ALL' ? 1 : 0) +
+        (ticketStatusFilter !== 'all' ? 1 : 0) +
+        (periodUserId.trim() ? 1 : 0) +
+        (selectedSiteIds.length > 0 ? 1 : 0) +
+        (selectedInspectionIds.length > 0 ? 1 : 0)
+
+    const reportTabs: { id: ReportTab; label: string }[] = [
+        { id: 'inspection', label: 'Compliance & Inspection Reports' },
+        { id: 'detections', label: 'Detection Report' },
+    ]
 
     return (
-        <div className="space-y-6">
-            <TabPill tabs={reportTabs} activeTab={activeReportTab} onChange={setActiveReportTab} ariaLabel="Report views" />
+        <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+                <TabPill tabs={reportTabs} activeTab={activeReportTab} onChange={setActiveReportTab} ariaLabel="Report views" />
+                <span className="text-xs text-slate-500">
+                    Consolidated Company · Site · Inspection Deliverables
+                </span>
+            </div>
 
             {activeReportTab === 'detections' ? (
                 <DetectionReportPage
@@ -569,668 +824,760 @@ export default function ReportViewer({
                     onOpenReviewQueue={onOpenReviewQueue}
                 />
             ) : (
-            <>
-            {canGeneratePeriodReport && (
-                <div className="report-controls rounded-xl border border-blue-200 bg-gradient-to-br from-blue-50/70 to-white p-5">
-                    <div className="flex flex-wrap items-start justify-between gap-4">
-                        <div>
-                            <h2 className="text-base font-semibold text-slate-900">
-                                Generate Compliance Period Report (PDF)
-                            </h2>
-                            <p className="mt-0.5 text-xs text-slate-600">
-                                Compiles findings, rules, CV detections, media evidence, tickets, and unified summary for Admin, Manager, and Supervisor roles.
-                            </p>
-                        </div>
-                        <button
-                            type="button"
-                            onClick={handleExportPeriodPdf}
-                            disabled={generatingPeriodPdf}
-                            className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                            {generatingPeriodPdf ? 'Generating Period PDF...' : 'Generate & Download PDF'}
-                        </button>
-                    </div>
-
-                    <div className="mt-4 grid gap-4 sm:grid-cols-3">
-                        <div>
-                            <label
-                                htmlFor="report-period"
-                                className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-600"
-                            >
-                                Time Window
-                            </label>
-                            <div id="report-period" className="flex flex-wrap gap-1.5">
-                                {([
-                                    { code: '1d', label: '1 Day' },
-                                    { code: '7d', label: '1 Week' },
-                                    { code: '15d', label: '15 Days' },
-                                    { code: '30d', label: '1 Month' },
-                                    { code: '90d', label: '3 Months' },
-                                ] as Array<{ code: ReportPeriodCode; label: string }>).map(opt => (
-                                    <button
-                                        key={opt.code}
-                                        type="button"
-                                        onClick={() => setPeriodCode(opt.code)}
-                                        className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
-                                            periodCode === opt.code
-                                                ? 'border-blue-600 bg-blue-600 text-white'
-                                                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-                                        }`}
-                                    >
-                                        {opt.label}
-                                    </button>
-                                ))}
-                            </div>
-                        </div>
-
-                        <div>
-                            <label
-                                htmlFor="report-period-site"
-                                className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-600"
-                            >
-                                Site Scope
-                            </label>
-                            <select
-                                id="report-period-site"
-                                value={periodSiteId}
-                                onChange={e => setPeriodSiteId(e.target.value)}
-                                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:border-blue-500 focus:outline-none"
-                            >
-                                <option value="">All Accessible Sites</option>
-                                {periodSites.map(s => (
-                                    <option key={s.id} value={s.id}>
-                                        {s.name}
-                                    </option>
-                                ))}
-                            </select>
-                        </div>
-
-                        <div>
-                            <label
-                                htmlFor="report-period-user"
-                                className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-600"
-                            >
-                                User / Inspector ID (Optional)
-                            </label>
-                            <input
-                                id="report-period-user"
-                                type="text"
-                                list="report-period-users-list"
-                                value={periodUserId || inferredSearchUserId}
-                                onChange={e => setPeriodUserId(e.target.value)}
-                                placeholder="All users (or paste user ID / name)"
-                                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:border-blue-500 focus:outline-none"
-                            />
-                            <datalist id="report-period-users-list">
-                                {users
-                                    .filter(u => !currentUser.companyId || !u.companyId || u.companyId === currentUser.companyId)
-                                    .map(u => (
-                                        <option key={u.id} value={u.id}>
-                                            {u.name} ({u.role})
-                                        </option>
-                                    ))}
-                            </datalist>
-                        </div>
-                    </div>
-
-                    {periodReportResult && (
-                        <div className="mt-4 rounded-lg border border-slate-200 bg-white p-3.5 text-xs text-slate-700">
-                            <p className="font-semibold text-slate-900">
-                                {periodReportResult.metrics?.period_label || periodCode.toUpperCase()} Summary
-                            </p>
-                            <p className="mt-1 text-slate-700">{periodReportResult.summary}</p>
-                            {periodReportResult.metrics && (
-                                <div className="mt-2.5 flex flex-wrap gap-2">
-                                    <span className="rounded-md bg-slate-100 px-2 py-1 font-medium">
-                                        Inspections: {periodReportResult.metrics.inspections ?? 0}
-                                    </span>
-                                    <span className="rounded-md bg-slate-100 px-2 py-1 font-medium">
-                                        Findings: {periodReportResult.metrics.findings ?? 0} (Pass Rate {periodReportResult.metrics.pass_rate || '100.0%'})
-                                    </span>
-                                    <span className="rounded-md bg-slate-100 px-2 py-1 font-medium">
-                                        Rules: {periodReportResult.metrics.rules ?? 0}
-                                    </span>
-                                    <span className="rounded-md bg-slate-100 px-2 py-1 font-medium">
-                                        Detections: {periodReportResult.metrics.detections ?? 0}
-                                    </span>
-                                    <span className="rounded-md bg-slate-100 px-2 py-1 font-medium">
-                                        Media: {periodReportResult.metrics.media ?? 0}
-                                    </span>
-                                    <span className="rounded-md bg-slate-100 px-2 py-1 font-medium">
-                                        Tickets: {periodReportResult.metrics.tickets ?? 0}
-                                    </span>
-                                </div>
-                            )}
-                        </div>
-                    )}
-                </div>
-            )}
-            <div className="report-controls flex flex-wrap items-center justify-end gap-2">
-                <button
-                    type="button"
-                    onClick={handleExportPdf}
-                    disabled={!report || exportingPdf}
-                    className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                    {exportingPdf ? 'Exporting PDF...' : 'Export PDF'}
-                </button>
-                <button
-                    type="button"
-                    onClick={handlePrint}
-                    disabled={!report}
-                    className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                    Print / Save as PDF
-                </button>
-            </div>
-
-            {exportStatus && (
-                <div
-                    role={exportStatus.kind === 'error' ? 'alert' : 'status'}
-                    className={`report-controls rounded-xl border px-4 py-3 text-sm font-medium ${
-                        exportStatus.kind === 'error'
-                            ? 'border-red-200 bg-red-50 text-red-700'
-                            : 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                    }`}
-                >
-                    {exportStatus.message}
-                </div>
-            )}
-
-            <div className="report-controls rounded-xl border border-slate-200 bg-white p-5">
-                <div className="grid gap-4 sm:grid-cols-2">
-                    <div>
-                        <label
-                            htmlFor="report-inspection"
-                            className="mb-2 block text-sm font-semibold text-slate-700"
-                        >
-                            Select inspection
-                        </label>
-
-                        <select
-                            id="report-inspection"
-                            value={selectedInspection?.id ?? ''}
-                            onChange={event => setSelectedId(event.target.value)}
-                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-800 focus:border-blue-500 focus:outline-none"
-                        >
-                            {filteredInspections.map(inspection => (
-                                <option key={inspection.id} value={inspection.id}>
-                                    {inspection.title} — {inspection.id}
-                                </option>
-                            ))}
-                        </select>
-                    </div>
-
-                    <div>
-                        <label
-                            htmlFor="report-search"
-                            className="mb-2 block text-sm font-semibold text-slate-700"
-                        >
-                            Filter reports
-                        </label>
-                        <input
-                            id="report-search"
-                            type="text"
-                            value={searchQuery}
-                            onChange={event => setSearchQuery(event.target.value)}
-                            placeholder="Filter by title, inspection ID, user ID, or inspector..."
-                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-800 focus:border-blue-500 focus:outline-none"
-                        />
-                    </div>
-                </div>
-
-                <p className="mt-2 text-xs text-slate-500">
-                    {filteredInspections.length} inspection
-                    {filteredInspections.length === 1 ? '' : 's'} available
-                    under your role permissions.
-                </p>
-            </div>
-
-            {uiStateMode !== 'normal' ? (
-                <ScreenState
-                    kind={uiStateMode}
-                    title={
-                        uiStateMode === 'loading'
-                            ? 'Compiling inspection report & evidence assets...'
-                            : uiStateMode === 'empty'
-                              ? 'No reports available yet'
-                              : uiStateMode === 'no_results'
-                                ? 'No reports match your filter'
-                                : uiStateMode === 'service_unavailable'
-                                  ? 'Report export service unavailable'
-                                  : 'Report access permission denied'
-                    }
-                    actionLabel={
-                        uiStateMode === 'no_results'
-                            ? 'Clear filter'
-                            : uiStateMode === 'service_unavailable'
-                              ? 'Retry'
-                              : 'Return to live view'
-                    }
-                    onAction={() => {
-                        setSearchQuery('')
-                        resetMode()
-                        if (uiStateMode === 'service_unavailable') setRetryNonce(n => n + 1)
-                    }}
-                />
-            ) : detailError ? (
-                <ScreenState
-                    kind={detailError.kind}
-                    title={
-                        detailError.kind === 'permission_denied'
-                            ? 'Permission denied for selected report'
-                            : 'Report service unavailable'
-                    }
-                    description={detailError.message}
-                    actionLabel={detailError.kind === 'service_unavailable' ? 'Retry' : undefined}
-                    onAction={
-                        detailError.kind === 'service_unavailable'
-                            ? () => setRetryNonce(n => n + 1)
-                            : undefined
-                    }
-                />
-            ) : isLoadingDetail ? (
-                <ScreenState
-                    kind="loading"
-                    title="Loading inspection report..."
-                    description="Fetching findings, evidence images, and compliance metadata."
-                />
-            ) : !report ? (
-                <ScreenState
-                    kind={visibleInspections.length === 0 ? 'empty' : 'no_results'}
-                    title={
-                        visibleInspections.length === 0
-                            ? 'No reports available'
-                            : 'No reports match your filter'
-                    }
-                    description={
-                        visibleInspections.length === 0
-                            ? 'No inspections are currently available within your access scope.'
-                            : `No reports match "${searchQuery}".`
-                    }
-                    actionLabel={searchQuery ? 'Clear filter' : undefined}
-                    onAction={searchQuery ? () => setSearchQuery('') : undefined}
-                />
-            ) : (
-                <article className="report-document space-y-5 rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-8">
-                    <header className="border-b border-slate-200 pb-5">
-                        <div className="flex flex-wrap items-start justify-between gap-4">
-                            <div>
-                                <p className="text-xs font-bold uppercase tracking-widest text-blue-600">
-                                    SiteSense · Inspection Report
-                                </p>
-                                <h1 className="mt-2 text-2xl font-bold text-slate-900">
-                                    {report.inspection.title}
-                                </h1>
-                                <p className="mt-1 text-sm text-slate-500">
-                                    Report ID: {report.inspection.id}
-                                </p>
-                            </div>
-
-                            <span className="rounded-full bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700">
-                                {completionLabel}
+                <>
+                    {/* Report Configuration: Type, Scope & Format */}
+                    <section
+                        aria-label="Report Configuration"
+                        className="report-controls rounded-xl border border-slate-200/90 bg-white p-5 shadow-sm"
+                    >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <h2 className="text-sm font-semibold text-slate-900">Report Type</h2>
+                            <span className="text-xs text-slate-500">
+                                Concise enterprise reporting with verified DB metrics
                             </span>
                         </div>
 
-                        {report.inspection.status !== 'Completed' && (
-                            <p className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
-                                Draft report — this inspection has not been
-                                completed and must not be treated as a final report.
-                            </p>
-                        )}
-                    </header>
-
-                    <Section title="Inspection information">
-                        <dl className="grid gap-4 sm:grid-cols-2">
-                            <div>
-                                <dt className="text-xs text-slate-500">Site</dt>
-                                <dd className="mt-1 text-sm font-medium text-slate-800">
-                                    {report.siteName}
-                                </dd>
-                            </div>
-                            <div>
-                                <dt className="text-xs text-slate-500">Zone</dt>
-                                <dd className="mt-1 text-sm font-medium text-slate-800">
-                                    {report.inspection.zone}
-                                </dd>
-                            </div>
-                            <div>
-                                <dt className="text-xs text-slate-500">Inspection type</dt>
-                                <dd className="mt-1 text-sm font-medium text-slate-800">
-                                    {report.inspection.type}
-                                </dd>
-                            </div>
-                            <div>
-                                <dt className="text-xs text-slate-500">Template</dt>
-                                <dd className="mt-1 text-sm font-medium text-slate-800">
-                                    {report.templateName}
-                                </dd>
-                            </div>
-                            <div>
-                                <dt className="text-xs text-slate-500">Assigned employee</dt>
-                                <dd className="mt-1 text-sm font-medium text-slate-800">
-                                    {report.assignedUserName}
-                                </dd>
-                            </div>
-                            <div>
-                                <dt className="text-xs text-slate-500">Assigned by</dt>
-                                <dd className="mt-1 text-sm font-medium text-slate-800">
-                                    {report.assignedByUserName}
-                                </dd>
-                            </div>
-                            <div>
-                                <dt className="text-xs text-slate-500">Created</dt>
-                                <dd className="mt-1 text-sm font-medium text-slate-800">
-                                    {formatDate(report.inspection.createdAt)}
-                                </dd>
-                            </div>
-                            <div>
-                                <dt className="text-xs text-slate-500">Due date</dt>
-                                <dd className="mt-1 text-sm font-medium text-slate-800">
-                                    {formatDate(report.inspection.dueDate)}
-                                </dd>
-                            </div>
-                            <div>
-                                <dt className="text-xs text-slate-500">Submitted</dt>
-                                <dd className="mt-1 text-sm font-medium text-slate-800">
-                                    {formatDate(report.inspection.submittedAt)}
-                                </dd>
-                            </div>
-                            <div>
-                                <dt className="text-xs text-slate-500">Completed</dt>
-                                <dd className="mt-1 text-sm font-medium text-slate-800">
-                                    {formatDate(report.inspection.completedAt)}
-                                </dd>
-                            </div>
-                        </dl>
-                    </Section>
-
-                    <Section title="Checklist summary">
-                        <div className="mb-5 grid grid-cols-3 gap-3">
-                            <div className="rounded-lg bg-green-50 p-3">
-                                <p className="text-xs text-green-700">Passed</p>
-                                <p className="mt-1 text-2xl font-bold text-green-800">
-                                    {passedCount}
-                                </p>
-                            </div>
-                            <div className="rounded-lg bg-red-50 p-3">
-                                <p className="text-xs text-red-700">Failed</p>
-                                <p className="mt-1 text-2xl font-bold text-red-800">
-                                    {failedCount}
-                                </p>
-                            </div>
-                            <div className="rounded-lg bg-slate-100 p-3">
-                                <p className="text-xs text-slate-600">Not applicable</p>
-                                <p className="mt-1 text-2xl font-bold text-slate-800">
-                                    {notApplicableCount}
-                                </p>
-                            </div>
-                        </div>
-
-                        <div className="mb-5 grid grid-cols-1 gap-5 lg:grid-cols-2">
-                            <PieChart
-                                title="Checklist outcomes"
-                                description="Distribution of answers for this inspection — matches the counts above"
-                                data={[
-                                    { label: 'Passed', value: passedCount, color: '#22c55e' },
-                                    { label: 'Failed', value: failedCount, color: '#ef4444' },
-                                    { label: 'Not applicable', value: notApplicableCount, color: '#94a3b8' },
-                                ]}
-                            />
-                            <BarChart
-                                title="Severity breakdown"
-                                description="Findings in this report grouped by severity"
-                                data={findingsBySeverity}
-                                emptyMessage="No findings recorded for this inspection."
-                            />
-                        </div>
-
-                        {report.inspection.answers.length === 0 ? (
-                            <p className="text-sm text-slate-500">
-                                No checklist answers recorded.
-                            </p>
-                        ) : (
-                            <div className="space-y-3">
-                                {report.inspection.answers.map((answer, index) => {
-                                    const question = template?.checklist.find(
-                                        item => item.id === answer.questionId,
-                                    )
-
-                                    return (
-                                        <div
-                                            key={answer.questionId}
-                                            className="rounded-lg border border-slate-200 p-4"
-                                        >
-                                            <div className="flex flex-wrap justify-between gap-2">
-                                                <p className="text-sm font-medium text-slate-800">
-                                                    {index + 1}. {question?.question ?? answer.questionId}
-                                                </p>
-                                                <span className="text-xs font-semibold text-slate-600">
-                                                    {answer.result}
-                                                </span>
-                                            </div>
-                                            <p className="mt-2 text-sm text-slate-600">
-                                                Comment: {answer.comment?.trim() || 'No comment recorded'}
-                                            </p>
-                                            <p className="mt-1 text-xs text-slate-400">
-                                                Question ID: {answer.questionId}
-                                            </p>
-                                        </div>
-                                    )
-                                })}
-                            </div>
-                        )}
-                    </Section>
-
-                    <Section title={`Findings (${report.findings.length})`}>
-                        {report.findings.length === 0 ? (
-                            <p className="text-sm text-slate-500">No findings recorded.</p>
-                        ) : (
-                            <div className="space-y-3">
-                                {report.findings.map(finding => {
-                                    const findingEvidence = report.evidence.filter(
-                                        item => item.findingId === finding.id,
-                                    )
-                                    return (
-                                    <div key={finding.id} className="rounded-lg border border-slate-200 p-4">
-                                        <div className="flex flex-wrap justify-between gap-2">
-                                            <h3 className="font-semibold text-slate-800">
-                                                {finding.title}
-                                            </h3>
-                                            <span className="text-xs font-semibold text-slate-600">
-                                                {finding.severity} · {finding.status}
+                        <div className="mt-3 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+                            {REPORT_TYPE_OPTIONS.map(opt => {
+                                const active = reportKind === opt.id
+                                return (
+                                    <button
+                                        key={opt.id}
+                                        type="button"
+                                        aria-pressed={active}
+                                        onClick={() => setReportKind(opt.id)}
+                                        className={`rounded-xl border p-3 text-left transition ${
+                                            active
+                                                ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-600'
+                                                : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/80'
+                                        }`}
+                                    >
+                                        <div className="flex items-start justify-between gap-1.5">
+                                            <span className="text-xs font-semibold text-slate-900">
+                                                {opt.label}
                                             </span>
+                                            {opt.defaultBadge && (
+                                                <span className="shrink-0 rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                                                    {opt.defaultBadge}
+                                                </span>
+                                            )}
                                         </div>
-                                        <p className="mt-2 text-sm text-slate-600">
-                                            {finding.description}
+                                        <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-slate-500">
+                                            {opt.description}
                                         </p>
-                                        <p className="mt-2 text-xs text-slate-500">
-                                            Location: {finding.location} · Finding ID: {finding.id}
+                                    </button>
+                                )
+                            })}
+                        </div>
+
+                        <div className="mt-4 grid gap-4 border-t border-slate-100 pt-4 lg:grid-cols-12">
+                            <div className="lg:col-span-7">
+                                <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                                    Data Scope
+                                </p>
+                                <div className="flex flex-wrap gap-2">
+                                    {REPORT_SCOPE_OPTIONS.map(opt => {
+                                        const restricted = Boolean(opt.adminOnly && !canCompanyAggregate)
+                                        const active = dataScope === opt.id
+                                        return (
+                                            <button
+                                                key={opt.id}
+                                                type="button"
+                                                title={opt.description}
+                                                disabled={restricted}
+                                                aria-pressed={active}
+                                                onClick={() => setDataScope(opt.id)}
+                                                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                                                    active
+                                                        ? 'border-blue-600 bg-blue-600 text-white shadow-xs'
+                                                        : 'border-slate-200 bg-slate-50/70 text-slate-700 hover:bg-slate-100'
+                                                } disabled:cursor-not-allowed disabled:opacity-45`}
+                                            >
+                                                <span>{opt.label}</span>
+                                                {opt.adminOnly && (
+                                                    <span
+                                                        className={`rounded px-1 py-0.2 text-[10px] font-semibold ${
+                                                            active
+                                                                ? 'bg-blue-500 text-white'
+                                                                : 'bg-slate-200/80 text-slate-600'
+                                                        }`}
+                                                    >
+                                                        Admin
+                                                    </span>
+                                                )}
+                                            </button>
+                                        )
+                                    })}
+                                </div>
+                            </div>
+
+                            <div className="lg:col-span-5">
+                                <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                                    Output Format
+                                </p>
+                                <div className="flex flex-wrap gap-2">
+                                    {REPORT_FORMAT_OPTIONS.map(fmt => {
+                                        const supported = selectedReportOption.supportedFormats.includes(fmt.id)
+                                        const active = exportFormat === fmt.id
+                                        const Icon =
+                                            fmt.id === 'xlsx'
+                                                ? FileSpreadsheet
+                                                : fmt.id === 'json'
+                                                  ? FileJson
+                                                  : FileText
+                                        return (
+                                            <button
+                                                key={fmt.id}
+                                                type="button"
+                                                title={fmt.description}
+                                                disabled={!supported}
+                                                aria-pressed={active}
+                                                onClick={() => setExportFormat(fmt.id)}
+                                                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                                                    active
+                                                        ? 'border-slate-900 bg-slate-900 text-white shadow-xs'
+                                                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                                                } disabled:cursor-not-allowed disabled:opacity-40`}
+                                            >
+                                                <Icon size={14} />
+                                                <span>{fmt.label}</span>
+                                            </button>
+                                        )
+                                    })}
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+
+                    {/* Essential Filters + Collapsible More Filters */}
+                    <section
+                        aria-label="Report Filters"
+                        className="report-controls rounded-xl border border-slate-200/90 bg-white p-5 shadow-sm"
+                    >
+                        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                                <h2 className="text-sm font-semibold text-slate-900">Scope & Filters</h2>
+                                <p className="text-xs text-slate-500">
+                                    {filteredInspections.length} inspection
+                                    {filteredInspections.length === 1 ? '' : 's'} available within your access scope
+                                </p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setShowMoreFilters(prev => !prev)}
+                                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                                        showMoreFilters || activeExtraFilterCount > 0
+                                            ? 'border-blue-200 bg-blue-50 text-blue-700'
+                                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                                    }`}
+                                >
+                                    <SlidersHorizontal size={13} />
+                                    <span>
+                                        More Filters
+                                        {activeExtraFilterCount > 0 ? ` (${activeExtraFilterCount})` : ''}
+                                    </span>
+                                    {showMoreFilters ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setPeriodSiteId('')
+                                        setZoneFilter('')
+                                        setFromDate('')
+                                        setToDate('')
+                                        setSeverityFilter('all')
+                                        setCategoryFilter('')
+                                        setComplianceFilter('ALL')
+                                        setTicketStatusFilter('all')
+                                        setPeriodUserId('')
+                                        setSearchQuery('')
+                                        setSelectedSiteIds([])
+                                        setSelectedInspectionIds([])
+                                    }}
+                                    className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                                >
+                                    Reset
+                                </button>
+                            </div>
+                        </div>
+
+                        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                            <div>
+                                <label
+                                    htmlFor="report-inspection"
+                                    className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500"
+                                >
+                                    Select inspection
+                                </label>
+                                <select
+                                    id="report-inspection"
+                                    value={selectedInspection?.id ?? ''}
+                                    onChange={event => setSelectedId(event.target.value)}
+                                    disabled={dataScope !== 'inspection'}
+                                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none disabled:bg-slate-50 disabled:text-slate-400"
+                                >
+                                    {filteredInspections.map(inspection => (
+                                        <option key={inspection.id} value={inspection.id}>
+                                            {inspection.title} — {inspection.id}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+
+                            <div>
+                                <label
+                                    htmlFor="report-period-site"
+                                    className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500"
+                                >
+                                    Site Scope
+                                </label>
+                                <select
+                                    id="report-period-site"
+                                    value={periodSiteId}
+                                    onChange={e => setPeriodSiteId(e.target.value)}
+                                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                                >
+                                    <option value="">All Accessible Sites</option>
+                                    {availableSites.map(s => (
+                                        <option key={s.id} value={s.id}>
+                                            {s.name}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+
+                            <div>
+                                <label
+                                    htmlFor="report-from-date"
+                                    className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500"
+                                >
+                                    From Date
+                                </label>
+                                <input
+                                    id="report-from-date"
+                                    type="date"
+                                    value={fromDate}
+                                    onChange={e => setFromDate(e.target.value)}
+                                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                                />
+                            </div>
+
+                            <div>
+                                <label
+                                    htmlFor="report-to-date"
+                                    className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500"
+                                >
+                                    To Date
+                                </label>
+                                <input
+                                    id="report-to-date"
+                                    type="date"
+                                    value={toDate}
+                                    onChange={e => setToDate(e.target.value)}
+                                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                                />
+                            </div>
+                        </div>
+
+                        {showMoreFilters && (
+                            <div className="mt-4 space-y-3 border-t border-slate-100 pt-4">
+                                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                                    <div>
+                                        <label
+                                            htmlFor="report-search"
+                                            className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500"
+                                        >
+                                            Filter reports
+                                        </label>
+                                        <input
+                                            id="report-search"
+                                            type="text"
+                                            value={searchQuery}
+                                            onChange={event => setSearchQuery(event.target.value)}
+                                            placeholder="Title, inspection ID, or inspector..."
+                                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                                        />
+                                    </div>
+
+                                    {canCompanyAggregate && companies.length > 1 && (
+                                        <div>
+                                            <label
+                                                htmlFor="report-company-filter"
+                                                className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500"
+                                            >
+                                                Company
+                                            </label>
+                                            <select
+                                                id="report-company-filter"
+                                                value={selectedCompanyId}
+                                                onChange={e => setSelectedCompanyId(e.target.value)}
+                                                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                                            >
+                                                <option value="">Authorized Company</option>
+                                                {companies.map(c => (
+                                                    <option key={c.id} value={c.id}>
+                                                        {c.name}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        </div>
+                                    )}
+
+                                    <div>
+                                        <label
+                                            htmlFor="report-zone-filter"
+                                            className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500"
+                                        >
+                                            Operational Zone
+                                        </label>
+                                        <select
+                                            id="report-zone-filter"
+                                            value={zoneFilter}
+                                            onChange={e => setZoneFilter(e.target.value)}
+                                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                                        >
+                                            <option value="">All Zones</option>
+                                            {availableZones.map(z => (
+                                                <option key={z} value={z}>
+                                                    {z}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+
+                                    <div>
+                                        <label
+                                            htmlFor="report-severity-filter"
+                                            className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500"
+                                        >
+                                            Finding Severity
+                                        </label>
+                                        <select
+                                            id="report-severity-filter"
+                                            value={severityFilter}
+                                            onChange={e => setSeverityFilter(e.target.value)}
+                                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                                        >
+                                            <option value="all">All Severities</option>
+                                            <option value="critical">Critical</option>
+                                            <option value="high">High</option>
+                                            <option value="medium">Medium</option>
+                                            <option value="low">Low</option>
+                                        </select>
+                                    </div>
+
+                                    <div>
+                                        <label
+                                            htmlFor="report-compliance-filter"
+                                            className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500"
+                                        >
+                                            Compliance Status
+                                        </label>
+                                        <select
+                                            id="report-compliance-filter"
+                                            value={complianceFilter}
+                                            onChange={e => setComplianceFilter(e.target.value)}
+                                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                                        >
+                                            <option value="ALL">All (PASS / FAIL / REVIEW)</option>
+                                            <option value="PASS">PASS</option>
+                                            <option value="FAIL">FAIL (Violations)</option>
+                                            <option value="REVIEW">REVIEW</option>
+                                        </select>
+                                    </div>
+
+                                    <div>
+                                        <label
+                                            htmlFor="report-category-filter"
+                                            className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500"
+                                        >
+                                            Violation Category / Rule
+                                        </label>
+                                        <input
+                                            id="report-category-filter"
+                                            type="text"
+                                            value={categoryFilter}
+                                            onChange={e => setCategoryFilter(e.target.value)}
+                                            placeholder="e.g. helmet, ppe, clearance..."
+                                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                                        />
+                                    </div>
+
+                                    <div>
+                                        <label
+                                            htmlFor="report-ticket-status-filter"
+                                            className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500"
+                                        >
+                                            Corrective Action Status
+                                        </label>
+                                        <select
+                                            id="report-ticket-status-filter"
+                                            value={ticketStatusFilter}
+                                            onChange={e => setTicketStatusFilter(e.target.value)}
+                                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                                        >
+                                            <option value="all">All Action Statuses</option>
+                                            <option value="proposed">Proposed</option>
+                                            <option value="approved">Approved</option>
+                                            <option value="resolved">Resolved / Closed</option>
+                                            <option value="rejected">Rejected</option>
+                                        </select>
+                                    </div>
+
+                                    <div>
+                                        <label
+                                            htmlFor="report-period-user"
+                                            className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500"
+                                        >
+                                            Inspector / User ID
+                                        </label>
+                                        <input
+                                            id="report-period-user"
+                                            type="text"
+                                            list="report-period-users-list"
+                                            value={periodUserId || inferredSearchUserId}
+                                            onChange={e => setPeriodUserId(e.target.value)}
+                                            placeholder="All users (or select)"
+                                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                                        />
+                                        <datalist id="report-period-users-list">
+                                            {users
+                                                .filter(u => !currentUser.companyId || !u.companyId || u.companyId === currentUser.companyId)
+                                                .map(u => (
+                                                    <option key={u.id} value={u.id}>
+                                                        {u.name} ({u.role})
+                                                    </option>
+                                                ))}
+                                        </datalist>
+                                    </div>
+                                </div>
+
+                                {dataScope === 'site' && availableSites.length > 1 && (
+                                    <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                                        <p className="text-xs font-semibold text-slate-700">
+                                            Multi-Site Selection ({selectedSiteIds.length > 0 ? `${selectedSiteIds.length} selected` : 'All matching sites'}):
                                         </p>
-                                        <p className="mt-1 text-sm text-slate-600">
-                                            Recommended action: {finding.recommendedAction}
+                                        <div className="mt-2 flex flex-wrap gap-1.5">
+                                            {availableSites.map(s => {
+                                                const picked = selectedSiteIds.includes(s.id)
+                                                return (
+                                                    <button
+                                                        key={s.id}
+                                                        type="button"
+                                                        aria-pressed={picked}
+                                                        onClick={() =>
+                                                            setSelectedSiteIds(prev =>
+                                                                prev.includes(s.id) ? prev.filter(x => x !== s.id) : [...prev, s.id],
+                                                            )
+                                                        }
+                                                        className={`rounded-full border px-2.5 py-1 text-xs font-medium transition ${
+                                                            picked
+                                                                ? 'border-blue-600 bg-blue-600 text-white'
+                                                                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                                                        }`}
+                                                    >
+                                                        {s.name}
+                                                    </button>
+                                                )
+                                            })}
+                                        </div>
+                                    </div>
+                                )}
+
+                                {dataScope === 'inspection' && filteredInspections.length > 1 && (
+                                    <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                                        <p className="text-xs font-semibold text-slate-700">
+                                            Combine Inspections ({selectedInspectionIds.length > 0 ? `${selectedInspectionIds.length} selected` : 'single selected inspection'}):
                                         </p>
+                                        <div className="mt-2 flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
+                                            {filteredInspections.slice(0, 20).map(insp => {
+                                                const picked = selectedInspectionIds.includes(insp.id)
+                                                return (
+                                                    <button
+                                                        key={insp.id}
+                                                        type="button"
+                                                        aria-pressed={picked}
+                                                        onClick={() =>
+                                                            setSelectedInspectionIds(prev =>
+                                                                prev.includes(insp.id) ? prev.filter(x => x !== insp.id) : [...prev, insp.id],
+                                                            )
+                                                        }
+                                                        className={`rounded-full border px-2.5 py-1 text-xs font-medium transition ${
+                                                            picked
+                                                                ? 'border-blue-600 bg-blue-600 text-white'
+                                                                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                                                        }`}
+                                                    >
+                                                        {insp.title}
+                                                    </button>
+                                                )
+                                            })}
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+                    </section>
+
+                    {/* Consolidated Preview Summary + Single Export Action */}
+                    <div className="report-controls grid gap-5 lg:grid-cols-12">
+                        <section
+                            aria-label="Report Scope Summary"
+                            className="rounded-xl border border-slate-200/90 bg-white p-5 shadow-sm lg:col-span-8"
+                        >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                    <h2 className="text-sm font-semibold text-slate-900">
+                                        Report Scope Summary
+                                    </h2>
+                                    <p className="text-xs text-slate-500">
+                                        {companyNameLabel} · {previewSummary.sitesCount} site(s) ({siteNameLabel}) · {dateRangeLabel}
+                                    </p>
+                                </div>
+                                {loadingPreview && (
+                                    <span className="text-xs text-blue-600">Syncing counts...</span>
+                                )}
+                            </div>
+
+                            <div className="mt-3.5 grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+                                <div className="rounded-lg border border-slate-100 bg-slate-50/80 px-3 py-2">
+                                    <p className="text-[11px] text-slate-500">Inspections</p>
+                                    <p className="mt-0.5 text-base font-bold text-slate-900">{previewSummary.inspections}</p>
+                                </div>
+                                <div className="rounded-lg border border-emerald-100 bg-emerald-50/60 px-3 py-2">
+                                    <p className="text-[11px] text-emerald-700">Compliance</p>
+                                    <p className="mt-0.5 text-base font-bold text-emerald-900">{previewSummary.complianceDisplay}</p>
+                                </div>
+                                <div className="rounded-lg border border-slate-100 bg-slate-50/80 px-3 py-2">
+                                    <p className="text-[11px] text-slate-500">Confirmed Violations</p>
+                                    <p className="mt-0.5 text-base font-bold text-slate-900">
+                                        {previewSummary.violations}
+                                        <span className="ml-1 text-[11px] font-normal text-slate-400">
+                                            / {previewSummary.findings}
+                                        </span>
+                                    </p>
+                                </div>
+                                <div className="rounded-lg border border-slate-100 bg-slate-50/80 px-3 py-2">
+                                    <p className="text-[11px] text-slate-500">AI Detections</p>
+                                    <p className="mt-0.5 text-base font-bold text-slate-900">{previewSummary.detections}</p>
+                                </div>
+                                <div className="rounded-lg border border-slate-100 bg-slate-50/80 px-3 py-2">
+                                    <p className="text-[11px] text-slate-500">Evidence Files</p>
+                                    <p className="mt-0.5 text-base font-bold text-slate-900">
+                                        {previewSummary.evidence}
+                                        {(previewSummary.pending > 0 || previewSummary.failed > 0) && (
+                                            <span className="ml-1 text-[11px] font-medium text-amber-600">
+                                                ({previewSummary.failed} err)
+                                            </span>
+                                        )}
+                                    </p>
+                                </div>
+                            </div>
+
+                            {previewSummary.warnings.length > 0 && (
+                                <div className="mt-3 rounded-lg border border-amber-200/80 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-900">
+                                    <p className="flex items-center gap-1.5 font-semibold">
+                                        <AlertTriangle size={13} />
+                                        Audit Notes
+                                    </p>
+                                    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px]">
+                                        {previewSummary.warnings.slice(0, 3).map((w, idx) => (
+                                            <li key={idx}>{w}</li>
+                                        ))}
+                                    </ul>
+                                </div>
+                            )}
+                        </section>
+
+                        <section
+                            aria-label="Export Deliverable"
+                            className="flex flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-5 shadow-sm lg:col-span-4"
+                        >
+                            <div>
+                                <h2 className="text-sm font-semibold text-slate-900">
+                                    Export {selectedReportOption.shortLabel}
+                                </h2>
+                                <p className="mt-0.5 text-xs text-slate-500">
+                                    Generates a concise {exportFormat.toUpperCase()} deliverable for manual download.
+                                </p>
+
+                                <div className="mt-3 space-y-2 text-xs text-slate-600">
+                                    <label className="flex items-center gap-2">
+                                        <input
+                                            type="checkbox"
+                                            checked={includeAppendix}
+                                            onChange={e => setIncludeAppendix(e.target.checked)}
+                                            className="rounded border-slate-300 text-blue-600"
+                                        />
+                                        Include full detection log & glossary appendix
+                                    </label>
+                                    <label className="flex items-center gap-2">
+                                        <input
+                                            type="checkbox"
+                                            checked={asyncMode}
+                                            onChange={e => setAsyncMode(e.target.checked)}
+                                            className="rounded border-slate-300 text-blue-600"
+                                        />
+                                        Run in background (for large scopes)
+                                    </label>
+                                </div>
+                            </div>
+
+                            <div className="mt-4 space-y-2.5">
+                                <button
+                                    type="button"
+                                    onClick={handleGenerateAdvancedReport}
+                                    disabled={generatingAdvanced || !canGenerateReports}
+                                    className="flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                    {exportFormat === 'xlsx' ? (
+                                        <FileSpreadsheet size={15} />
+                                    ) : exportFormat === 'json' ? (
+                                        <FileJson size={15} />
+                                    ) : (
+                                        <FileText size={15} />
+                                    )}
+                                    {generatingAdvanced
+                                        ? `Generating ${exportFormat.toUpperCase()}...`
+                                        : exportFormat === 'pdf'
+                                          ? 'Export PDF'
+                                          : exportFormat === 'xlsx'
+                                            ? 'Export Excel (.xlsx)'
+                                            : 'Export JSON'}
+                                </button>
+
+                                {activeAsyncJob && (
+                                    <div className="rounded-lg border border-blue-200 bg-blue-50 p-2.5 text-xs text-blue-900">
+                                        <p className="flex items-center gap-1.5 font-semibold">
+                                            <Clock size={14} />
+                                            Job Status: {activeAsyncJob.status.toUpperCase()}
+                                        </p>
+                                        <p className="mt-0.5 text-[11px] text-blue-700">
+                                            Report ID: {activeAsyncJob.reportId.slice(0, 8)} · {activeAsyncJob.fileName}
+                                        </p>
+                                    </div>
+                                )}
+
+                                {lastGeneratedReport && (
+                                    <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-xs text-emerald-900">
+                                        <div className="min-w-0">
+                                            <p className="flex items-center gap-1.5 truncate font-semibold">
+                                                <CheckCircle2 size={14} className="shrink-0" />
+                                                <span className="truncate">Ready: {lastGeneratedReport.fileName}</span>
+                                            </p>
+                                            <p className="mt-0.5 text-[11px] text-emerald-700">
+                                                ID: {lastGeneratedReport.id.slice(0, 8)} · {lastGeneratedReport.format} ·{' '}
+                                                {Math.max(1, Math.round(lastGeneratedReport.sizeBytes / 1024))} KB
+                                            </p>
+                                        </div>
                                         <button
                                             type="button"
-                                            onClick={() => setActiveReportTab('detections')}
-                                            className="mt-2 inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 transition hover:bg-indigo-100"
+                                            onClick={handleDownloadLastGenerated}
+                                            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
                                         >
-                                            View detection reports
+                                            <Download size={12} />
+                                            Download
                                         </button>
-                                        {findingEvidence.length > 0 && (
-                                            <div className="mt-3 border-t border-slate-100 pt-3">
-                                                <p className="text-xs font-semibold text-slate-600">
-                                                    Finding evidence ({findingEvidence.length})
-                                                </p>
-                                                <div className="mt-2 space-y-1">
-                                                    {findingEvidence.map(item => (
-                                                        <div key={item.id} className="flex flex-wrap items-center gap-2 text-sm">
-                                                            <span className="break-all text-slate-700">{item.fileName}</span>
-                                                            {item.previewUrl ? (
-                                                                <a
-                                                                    href={item.previewUrl}
-                                                                    target="_blank"
-                                                                    rel="noreferrer"
-                                                                    className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-100"
-                                                                >
-                                                                    Open preview
-                                                                </a>
-                                                            ) : (
-                                                                <span className="text-xs text-slate-500">
-                                                                    Metadata only · preview unavailable
-                                                                </span>
-                                                            )}
-                                                        </div>
-                                                    ))}
-                                                </div>
-                                            </div>
-                                        )}
                                     </div>
-                                    )
-                                })}
+                                )}
                             </div>
-                        )}
-                    </Section>
+                        </section>
+                    </div>
 
-                    <Section title={`Corrective actions (${report.correctiveActions.length})`}>
-                        {report.correctiveActions.length === 0 ? (
-                            <p className="text-sm text-slate-500">
-                                No corrective actions recorded.
-                            </p>
-                        ) : (
-                            <div className="space-y-3">
-                                {report.correctiveActions.map(action => (
-                                    <div key={action.id} className="rounded-lg border border-slate-200 p-4">
-                                        <div className="flex flex-wrap justify-between gap-2">
-                                            <h3 className="font-semibold text-slate-800">
-                                                {action.title}
-                                            </h3>
-                                            <span className="text-xs font-semibold text-slate-600">
-                                                {action.status}
-                                            </span>
-                                        </div>
-                                        <p className="mt-2 text-sm text-slate-600">
-                                            {action.description}
-                                        </p>
-                                        <p className="mt-2 text-xs text-slate-500">
-                                            Action ID: {action.id} · Finding ID: {action.findingId}
-                                        </p>
-                                        <p className="mt-1 text-xs text-slate-500">
-                                            Due: {formatDate(action.dueDate)}
-                                        </p>
-                                        {action.completionNotes && (
-                                            <p className="mt-2 text-sm text-slate-600">
-                                                Completion notes: {action.completionNotes}
-                                            </p>
-                                        )}
-                                    </div>
-                                ))}
-                            </div>
-                        )}
-                    </Section>
-
-                    <Section title={`Evidence (${report.evidence.length})`}>
-                        {report.evidence.length === 0 ? (
-                            <p className="text-sm text-slate-500">No evidence linked.</p>
-                        ) : (
-                            <div className="grid gap-4 sm:grid-cols-2">
-                                {report.evidence.map(item => (
-                                    <div key={item.id} className="break-inside-avoid rounded-lg border border-slate-200 p-3">
-                                        {item.previewUrl && item.type === 'Photo' ? (
-                                            <img
-                                                src={item.previewUrl}
-                                                alt={item.caption || item.fileName}
-                                                className="mb-3 max-h-64 w-full rounded-lg object-contain"
-                                            />
-                                        ) : item.previewUrl && item.type === 'Video' ? (
-                                            <video
-                                                src={item.previewUrl}
-                                                controls
-                                                playsInline
-                                                preload="metadata"
-                                                aria-label={`Video evidence: ${item.fileName}`}
-                                                className="mb-3 max-h-64 w-full rounded-lg bg-black object-contain"
-                                            />
-                                        ) : item.previewUrl && item.type === 'Document' ? (
-                                            <div className="mb-3 flex min-h-24 flex-col items-center justify-center gap-1.5 rounded-lg bg-slate-50 px-3 py-4 text-center text-sm text-slate-600">
-                                                <FileText size={22} className="text-slate-400" />
-                                                <a
-                                                    href={item.previewUrl}
-                                                    target="_blank"
-                                                    rel="noreferrer"
-                                                    className="inline-flex max-w-full items-center gap-1.5 break-all rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-100"
-                                                >
-                                                    Open document: {item.fileName}
-                                                </a>
-                                            </div>
-                                        ) : (
-                                            <div className="mb-3 flex min-h-24 flex-col items-center justify-center gap-1 rounded-lg bg-slate-50 px-3 py-4 text-center text-sm text-slate-500">
-                                                <ImageOff size={20} className="text-slate-400" />
-                                                <span className="font-medium text-slate-600">
-                                                    {item.type === 'Photo'
-                                                        ? 'Photo preview unavailable'
-                                                        : `${item.type} preview unavailable`}
-                                                </span>
-                                                <span className="text-xs">
-                                                    No preview file is attached to this evidence record.
-                                                </span>
-                                            </div>
-                                        )}
-                                        <p className="break-all text-sm font-semibold text-slate-800">
-                                            {item.fileName}
-                                        </p>
-                                        <p className="mt-1 text-xs text-slate-500">
-                                            {item.type} · {item.fileSizeLabel} · {item.mimeType}
-                                        </p>
-                                        {item.caption && (
-                                            <p className="mt-2 text-sm text-slate-600">
-                                                {item.caption}
-                                            </p>
-                                        )}
-                                        <p className="mt-1 text-xs text-slate-400">
-                                            Evidence ID: {item.id}
-                                        </p>
-                                    </div>
-                                ))}
-                            </div>
-                        )}
-                    </Section>
-
-                    <Section title="Review information">
-                        <dl className="grid gap-4 sm:grid-cols-2">
-                            <div>
-                                <dt className="text-xs text-slate-500">Review status</dt>
-                                <dd className="mt-1 text-sm font-medium text-slate-800">
-                                    {report.inspection.reviewStatus ?? 'Not recorded'}
-                                </dd>
-                            </div>
-                            <div>
-                                <dt className="text-xs text-slate-500">Reviewer</dt>
-                                <dd className="mt-1 text-sm font-medium text-slate-800">
-                                    {report.reviewerName}
-                                </dd>
-                            </div>
-                            <div>
-                                <dt className="text-xs text-slate-500">Reviewed at</dt>
-                                <dd className="mt-1 text-sm font-medium text-slate-800">
-                                    {formatDate(report.inspection.reviewedAt)}
-                                </dd>
-                            </div>
-                        </dl>
-                        <div className="mt-4">
-                            <p className="text-xs text-slate-500">Review notes</p>
-                            <p className="mt-1 whitespace-pre-wrap text-sm text-slate-700">
-                                {report.inspection.reviewNotes?.trim() || 'No review notes recorded.'}
-                            </p>
+                    {exportStatus && (
+                        <div
+                            role={exportStatus.kind === 'error' ? 'alert' : 'status'}
+                            className={`report-controls rounded-xl border px-4 py-3 text-xs font-medium ${
+                                exportStatus.kind === 'error'
+                                    ? 'border-red-200 bg-red-50 text-red-700'
+                                    : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                            }`}
+                        >
+                            {exportStatus.message}
                         </div>
-                    </Section>
+                    )}
 
-                    <footer className="border-t border-slate-200 pt-4 text-xs text-slate-400">
-                        Generated from SiteSense Operations Intelligence Platform · Inspection ID: {report.inspection.id}
-                    </footer>
-                </article>
-            )}
-            </>
+                    {/* Non-happy Screen States (download-only interface never renders per-user report inline) */}
+                    {uiStateMode !== 'normal' ? (
+                        <ScreenState
+                            kind={uiStateMode}
+                            title={
+                                uiStateMode === 'loading'
+                                    ? 'Compiling inspection report & evidence assets...'
+                                    : uiStateMode === 'empty'
+                                      ? 'No reports available yet'
+                                      : uiStateMode === 'no_results'
+                                        ? 'No reports match your filter'
+                                        : uiStateMode === 'service_unavailable'
+                                          ? 'Report export service unavailable'
+                                          : 'Report access permission denied'
+                            }
+                            actionLabel={
+                                uiStateMode === 'no_results'
+                                    ? 'Clear filter'
+                                    : uiStateMode === 'service_unavailable'
+                                      ? 'Retry'
+                                      : 'Return to live view'
+                            }
+                            onAction={() => {
+                                setSearchQuery('')
+                                resetMode()
+                                if (uiStateMode === 'service_unavailable') setRetryNonce(n => n + 1)
+                            }}
+                        />
+                    ) : detailError ? (
+                        <ScreenState
+                            kind={detailError.kind}
+                            title={
+                                detailError.kind === 'permission_denied'
+                                    ? 'Permission denied for selected report'
+                                    : 'Report service unavailable'
+                            }
+                            description={detailError.message}
+                            actionLabel={detailError.kind === 'service_unavailable' ? 'Retry' : undefined}
+                            onAction={
+                                detailError.kind === 'service_unavailable'
+                                    ? () => setRetryNonce(n => n + 1)
+                                    : undefined
+                            }
+                        />
+                    ) : !report &&
+                      !isLoadingDetail &&
+                      (effectiveScopedLocalInspections.length === 0 ||
+                          (dataScope === 'inspection' && selectedInspectionIds.length === 0)) ? (
+                        <ScreenState
+                            kind={visibleInspections.length === 0 ? 'empty' : 'no_results'}
+                            title={
+                                visibleInspections.length === 0
+                                    ? 'No reports available'
+                                    : 'No reports match your filter'
+                            }
+                            description={
+                                visibleInspections.length === 0
+                                    ? 'No inspections are currently available within your access scope.'
+                                    : `No reports match "${searchQuery}".`
+                            }
+                            actionLabel={searchQuery ? 'Clear filter' : undefined}
+                            onAction={searchQuery ? () => setSearchQuery('') : undefined}
+                        />
+                    ) : null}
+
+                    {/* Step 7 — Persisted Report History (Download on demand) */}
+                    <ReportHistoryPanel
+                        reports={reportHistory}
+                        total={historyTotal}
+                        loading={historyLoading}
+                        error={historyError}
+                        controls={historyControls}
+                        onControlsChange={patch =>
+                            setHistoryControls(prev => ({ ...prev, ...patch }))
+                        }
+                        onRefresh={loadReportHistory}
+                        onStatusMessage={setExportStatus}
+                        canDownload={canGenerateReports}
+                    />
+                </>
             )}
         </div>
     )

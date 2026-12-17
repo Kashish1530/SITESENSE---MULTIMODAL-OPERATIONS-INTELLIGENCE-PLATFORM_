@@ -284,18 +284,24 @@ describe('6.13 site report + detection review workflow acceptance', () => {
         expect(expected.length).toBeGreaterThan(0)
         fireEvent.click(activePoint)
 
-        // 2. Open the report of the first inspection behind that chart point
+        // 2. Open the report section preselected to the first inspection behind that chart point
         const target = expected[0]
         fireEvent.click(
             screen.getByRole('button', { name: `Open report for ${target.title}` }),
         )
 
         expect(
-            await screen.findByText('Emergency walkway partially obstructed'),
+            await screen.findByRole('heading', { name: /Report Scope Summary/i }),
         ).toBeInTheDocument()
+        expect(
+            screen.getByRole('combobox', { name: /select inspection/i }),
+        ).toHaveValue(target.id)
+        expect(
+            screen.queryByText('Emergency walkway partially obstructed'),
+        ).not.toBeInTheDocument()
 
-        // 3. From the site report, open the detection reports for this inspection
-        fireEvent.click(screen.getAllByRole('button', { name: 'View detection reports' })[0])
+        // 3. Switch to the Detection Report tab for this inspection
+        fireEvent.click(screen.getByRole('tab', { name: 'Detection Report' }))
 
         expect(
             await screen.findByRole('heading', { name: 'Detection Reports' }),

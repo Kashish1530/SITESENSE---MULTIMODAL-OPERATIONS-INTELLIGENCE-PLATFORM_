@@ -2720,16 +2720,22 @@ class ChatService:
                     rep = tc["result"]
                     if rep.get("success") and rep.get("download_url"):
                         rep_id = rep.get("report_id") or "REPORT"
+                        dl_url = str(rep["download_url"])
                         assistant_attachments.append({
                             "id": f"report-{rep_id}",
                             "kind": "report",
                             "name": f"{rep_id}.pdf",
                             "type": "pdf",
                             "report_id": rep_id,
-                            "download_url": rep.get("download_url"),
-                            "preview_url": rep.get("download_url"),
+                            "download_url": dl_url,
+                            "preview_url": dl_url,
                             "storage_path": rep.get("pdf_path"),
                         })
+                        if dl_url not in assistant_content:
+                            assistant_content += (
+                                f"\n\n- **Generated Report:** `{rep_id}` — "
+                                f"Document location: `{dl_url}`"
+                            )
                 elif tc.get("tool") == "raise_ticket" and isinstance(tc.get("result"), dict):
                     tck = tc["result"]
                     if tck.get("success") and tck.get("ticket_id"):

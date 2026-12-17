@@ -758,6 +758,7 @@ export interface DetectionReport {
   download_url?: string | null
   stored_summary?: string | null
   agent_run_trace?: Record<string, any> | null
+  generation_error?: string | null
   generated_at: string
 }
 
@@ -1660,6 +1661,122 @@ export async function generatePeriodReportApi(payload: {
 export function getReportDownloadUrl(reportId: string): string {
   const token = getStoredAccessToken()
   return `${API_BASE_URL}/reports/${reportId}/download?token=${encodeURIComponent(token || '')}`
+}
+
+export type AdvancedReportKind =
+  | 'comprehensive'
+  | 'inspection'
+  | 'detection_evidence'
+  | 'compliance_findings'
+  | 'storage_manifest'
+
+export type AdvancedReportFormat = 'pdf' | 'xlsx' | 'json'
+
+export type AdvancedReportScope =
+  | 'current_upload'
+  | 'filtered_recent'
+  | 'inspection'
+  | 'site'
+  | 'company'
+
+export interface AdvancedReportRequestPayload {
+  report_kind: AdvancedReportKind
+  format: AdvancedReportFormat
+  scope: AdvancedReportScope
+  company_id?: string | null
+  site_id?: string | null
+  site_ids?: string[] | null
+  inspection_id?: string | null
+  inspection_ids?: string[] | null
+  zone?: string | null
+  from_date?: string | null
+  to_date?: string | null
+  severity?: string | null
+  category?: string | null
+  compliance_status?: string | null
+  ticket_status?: string | null
+  user_id?: string | null
+  summary?: string | null
+  include_appendix?: boolean
+  detail_limit?: number
+  detail_offset?: number
+  async_mode?: boolean
+  client_request_id?: string | null
+}
+
+export async function previewAdvancedReportApi(
+  payload: AdvancedReportRequestPayload,
+): Promise<any> {
+  return await apiFetch<any>('/reports/preview', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function generateAdvancedReportApi(
+  payload: AdvancedReportRequestPayload,
+): Promise<any> {
+  return await apiFetch<any>('/reports/generate-advanced', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function getReportDetailApi(reportId: string): Promise<any> {
+  return await apiFetch<any>(`/reports/${encodeURIComponent(reportId)}`)
+}
+
+export async function retryReportApi(reportId: string): Promise<any> {
+  return await apiFetch<any>(`/reports/${encodeURIComponent(reportId)}/retry`, {
+    method: 'POST',
+  })
+}
+
+export async function getReportsPagedApi(params?: {
+  inspection_id?: string
+  site_id?: string
+  q?: string
+  report_kind?: string
+  format?: string
+  status?: string
+  sort_by?: string
+  sort_dir?: 'asc' | 'desc'
+  limit?: number
+  offset?: number
+}): Promise<{ items: any[]; total: number; limit: number; offset: number }> {
+  const sp = new URLSearchParams()
+  if (params?.inspection_id) sp.set('inspection_id', params.inspection_id)
+  if (params?.site_id) sp.set('site_id', params.site_id)
+  if (params?.q) sp.set('q', params.q)
+  if (params?.report_kind) sp.set('report_kind', params.report_kind)
+  if (params?.format) sp.set('format', params.format)
+  if (params?.status) sp.set('status', params.status)
+  if (params?.sort_by) sp.set('sort_by', params.sort_by)
+  if (params?.sort_dir) sp.set('sort_dir', params.sort_dir)
+  if (params?.limit !== undefined) sp.set('limit', String(params.limit))
+  if (params?.offset !== undefined) sp.set('offset', String(params.offset))
+  const qs = sp.toString() ? `?${sp.toString()}` : ''
+  const data = await apiFetch<any>(`/reports${qs}`)
+  if (Array.isArray(data)) {
+    return { items: data, total: data.length, limit: data.length, offset: 0 }
+  }
+  return {
+    items: Array.isArray(data?.items) ? data.items : [],
+    total: Number(data?.total ?? 0),
+    limit: Number(data?.limit ?? 50),
+    offset: Number(data?.offset ?? 0),
+  }
+}
+
+export async function getSiteReportAnalyticsApi(params: {
+  siteId: string
+  fromDate?: string
+  toDate?: string
+}): Promise<any> {
+  const sp = new URLSearchParams({ site_id: params.siteId })
+  if (params.fromDate) sp.set('from_date', params.fromDate)
+  if (params.toDate) sp.set('to_date', params.toDate)
+  return await apiFetch<any>(`/reports/site-analytics?${sp.toString()}`)
 }
 
 // ==========================================

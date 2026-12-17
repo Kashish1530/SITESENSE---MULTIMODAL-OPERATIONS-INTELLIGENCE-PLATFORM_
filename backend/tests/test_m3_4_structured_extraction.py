@@ -143,12 +143,26 @@ def test_retry_on_validation_failure_recovers_and_records_attempts():
     )
 
     assert result["success"] is True
+    assert result["extraction_mode"] == "llm"
     assert result["attempts"] == 3
     assert len(result["validation_errors"]) == 2
     assert "failed validation" in calls[-1][-1].lower()
     assert isinstance(result["typed_fields"]["date"], DateType)
     assert result["typed_fields"]["document_type"] is DocumentType.WORK_PERMIT
     assert result["fields"]["document_number"] == "WP-2026-881"
+
+
+def test_offline_benchmark_labels_rule_parser_as_fallback():
+    extractor = DocumentExtractor()
+    result = extractor.extract_from_text(
+        "DELIVERY NOTE DN-2026-1\nDate: 2026-11-18\nVendor: Apex\n"
+        "Site: Site 7\nItems: 1\nSafety Signoff: YES",
+        use_llm=False,
+        use_cache=False,
+    )
+    assert result["success"] is True
+    assert result["extraction_mode"] == "rule_parser"
+    assert result["fallback"] is True
 
 
 def test_per_field_accuracy_across_at_least_30_hand_keyed_documents():

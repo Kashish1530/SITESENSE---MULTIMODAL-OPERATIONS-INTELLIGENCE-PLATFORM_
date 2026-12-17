@@ -24,7 +24,17 @@ load_dotenv(PROJECT_ROOT / ".env")
 
 MODEL_NAME = _get_settings().EMBEDDING_MODEL
 
-model = SentenceTransformer(MODEL_NAME)
+# Loading the encoder contacts the model hub when its weights are not cached.
+# Keep imports (including chat and non-retrieval endpoints) offline; load it only
+# when a semantic query actually needs an embedding.
+model: SentenceTransformer | None = None
+
+
+def _get_model() -> SentenceTransformer:
+    global model
+    if model is None:
+        model = SentenceTransformer(MODEL_NAME)
+    return model
 
 
 # --------------------------------------------------
@@ -58,7 +68,7 @@ def generate_query_embedding(query: str):
     if not query or not query.strip():
         raise ValueError("Search query cannot be empty.")
 
-    embedding = model.encode(
+    embedding = _get_model().encode(
         query,
         normalize_embeddings=True
     )

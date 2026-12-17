@@ -30,6 +30,21 @@ DEFAULT_VERSIONS: Dict[str, str] = {
     "multimodal_vqa": "v1.0",
     "multimodal_chat_policy": "v1.0",
     "multimodal_chat_visual": "v1.0",
+    "role_field": "v1.0",
+    "role_reviewer": "v1.0",
+    "role_supervisor": "v1.0",
+    "role_manager": "v1.0",
+    "role_admin": "v1.0",
+}
+
+ROLE_PROMPT_MAP: Dict[str, str] = {
+    "field": "role_field",
+    "employee": "role_field",
+    "reviewer": "role_reviewer",
+    "supervisor": "role_supervisor",
+    "manager": "role_manager",
+    "admin": "role_admin",
+    "super_admin": "role_admin",
 }
 
 _VERSION_SORT_RE = re.compile(r"v(\d+)(?:\.(\d+))?", re.IGNORECASE)
@@ -117,6 +132,13 @@ class PromptManager:
                 if avail:
                     active[name] = avail[-1]
         return active
+
+    @classmethod
+    def get_role_prompt(cls, user_role: Optional[str], version: Optional[str] = None) -> str:
+        """Load the concise, capability-aligned prompt guidance for the caller's role."""
+        normalized = (user_role or "field").strip().lower()
+        prompt_name = ROLE_PROMPT_MAP.get(normalized, "role_field")
+        return cls.get_prompt(prompt_name, version=version)
 
     @classmethod
     def get_prompt_metadata(cls, prompt_name: str, version: Optional[str] = None) -> Dict[str, Any]:

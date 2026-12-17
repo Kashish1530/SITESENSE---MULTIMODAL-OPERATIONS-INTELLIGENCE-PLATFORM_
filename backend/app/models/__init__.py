@@ -57,6 +57,7 @@ from app.models.agent_review import (
 
 # Group F: System management
 from app.models.system import (
+    AuditEvent,
     Notification,
     Report,
     RequestTraceRecord,
@@ -103,6 +104,7 @@ __all__ = [
     "Ticket",
     # Group F
     "Report",
+    "AuditEvent",
     "Notification",
     "RequestTraceRecord",
     "PlatformSetting",

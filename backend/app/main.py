@@ -170,13 +170,6 @@ def _ensure_policy_admin_name_column() -> None:
         cols = {c["name"] for c in inspector.get_columns("policies")}
         is_pg = engine.dialect.name == "postgresql"
         with engine.begin() as conn:
-            if "site_id" not in cols:
-                conn.execute(text(
-                    "ALTER TABLE policies ADD COLUMN IF NOT EXISTS site_id UUID REFERENCES sites(site_id) ON DELETE SET NULL"
-                    if is_pg
-                    else "ALTER TABLE policies ADD COLUMN site_id CHAR(36)"
-                ))
-                logger.info("Added `policies.site_id` column.")
             if "admin_name" not in cols:
                 conn.execute(text(
                     "ALTER TABLE policies ADD COLUMN IF NOT EXISTS admin_name VARCHAR(255)"
@@ -325,6 +318,34 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.error(f"Database connection failed on startup: {db_status.get('error')}")
 
     stop_event = threading.Event()
+
+    def _stale_job_recovery_loop() -> None:
+        if not db_status.get("connected"):
+            return
+        while not stop_event.is_set():
+            db = SessionLocal()
+            try:
+                from app.services.job_recovery_service import JobRecoveryService
+
+                recovered = JobRecoveryService.fail_stale_processing_jobs(
+                    db,
+                    stale_after_seconds=settings.JOB_STALE_AFTER_SECONDS,
+                )
+                if recovered:
+                    logger.warning("Marked %s abandoned processing job(s) as failed.", recovered)
+            except Exception as exc:
+                db.rollback()
+                logger.warning("Stale job recovery pass failed: %s", exc)
+            finally:
+                db.close()
+            if stop_event.wait(settings.JOB_RECOVERY_INTERVAL_SECONDS):
+                break
+
+    threading.Thread(
+        target=_stale_job_recovery_loop,
+        daemon=True,
+        name="stale-job-recovery",
+    ).start()
 
     def _retention_loop() -> None:
         if db_status.get("connected"):

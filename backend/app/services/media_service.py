@@ -246,7 +246,20 @@ class MediaService:
             created_at=now_utc,
         )
         db.add(media)
-
+        from app.services.audit_service import AuditService
+        AuditService.record_event(
+            db,
+            "media_uploaded",
+            actor=current_user,
+            site_id=inspection.site_id,
+            target_type="media",
+            target_id=media_id,
+            details={
+                "media_type": saved_file["media_type"],
+                "filename": saved_file["filename"],
+                "file_size_bytes": saved_file["file_size_bytes"] or 0,
+            },
+        )
         detection_summary: Optional[Dict[str, Any]] = None
         ocr_summary: Optional[Dict[str, Any]] = None
 
@@ -535,6 +548,17 @@ class MediaService:
         job = None
         if media_objs:
             db.add_all(media_objs)
+            from app.services.audit_service import AuditService
+            for media_obj in media_objs:
+                AuditService.record_event(
+                    db,
+                    "media_uploaded",
+                    actor=current_user,
+                    site_id=site_id,
+                    target_type="media",
+                    target_id=media_obj.id,
+                    details={"media_type": media_obj.type, "filename": media_obj.filename, "file_size_bytes": media_obj.file_size_bytes or 0},
+                )
             if eligible_media_ids:
                 job = cls._enqueue_image_job(
                     db=db,

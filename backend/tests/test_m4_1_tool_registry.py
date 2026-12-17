@@ -171,6 +171,8 @@ def test_adding_new_tool_requires_no_changes_to_agent_core(monkeypatch):
                 self.chat = SimpleNamespace(completions=_FakeCompletions())
 
         monkeypatch.setattr(core_mod, "Groq", _FakeGroq)
+        # LLM clients are built in genai.llm_client (multi-provider fallback layer).
+        monkeypatch.setattr("genai.llm_client._make_groq_client", lambda *a, **kw: _FakeGroq())
         monkeypatch.setattr(core_mod, "route_query", lambda *a, **kw: {"route": "database", "confidence": 0.99})
         monkeypatch.setattr(core_mod, "has_indexed_knowledge_pdfs", lambda: True)
 

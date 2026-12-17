@@ -88,6 +88,7 @@ export default function ReportViewer({
     const [periodCode, setPeriodCode] = useState<ReportPeriodCode>('7d')
     const [periodSiteId, setPeriodSiteId] = useState<string>('')
     const [periodSites, setPeriodSites] = useState<DemoSite[]>([])
+    const [periodUserId, setPeriodUserId] = useState<string>('')
     const [generatingPeriodPdf, setGeneratingPeriodPdf] = useState(false)
     const [periodReportResult, setPeriodReportResult] = useState<{
         id: string
@@ -100,13 +101,22 @@ export default function ReportViewer({
         let cancelled = false
         getSitesApi()
             .then(list => {
-                if (!cancelled) setPeriodSites(list)
+                if (!cancelled) {
+                    setPeriodSites(list)
+                    setPeriodSiteId(current => {
+                        if (current && list.some(site => site.id === current)) return current
+                        if (currentUser.siteId && list.some(site => site.id === currentUser.siteId)) {
+                            return currentUser.siteId
+                        }
+                        return ''
+                    })
+                }
             })
             .catch(() => {})
         return () => {
             cancelled = true
         }
-    }, [canGeneratePeriodReport])
+    }, [canGeneratePeriodReport, currentUser.siteId])
 
     const [selectedId, setSelectedId] = useState(initialInspectionId ?? '')
     const [activeReportTab, setActiveReportTab] = useState<ReportTab>('inspection')
@@ -120,15 +130,68 @@ export default function ReportViewer({
     const [exportStatus, setExportStatus] = useState<{ kind: 'success' | 'error'; message: string } | null>(null)
     const { mode: uiStateMode, resetMode } = useUiState()
 
+    const matchedFilterUserIds = useMemo(() => {
+        const q = searchQuery.trim().toLowerCase()
+        if (!q) return new Set<string>()
+        const ids = new Set<string>()
+        for (const u of users) {
+            if (
+                u.id.toLowerCase().includes(q) ||
+                u.name.toLowerCase().includes(q) ||
+                u.email.toLowerCase().includes(q)
+            ) {
+                ids.add(u.id.toLowerCase())
+            }
+        }
+        return ids
+    }, [searchQuery, users])
+
     const filteredInspections = useMemo(() => {
         const q = searchQuery.trim().toLowerCase()
         if (!q) return visibleInspections
-        return visibleInspections.filter(
-            item =>
+        return visibleInspections.filter(item => {
+            if (
                 item.title.toLowerCase().includes(q) ||
-                item.id.toLowerCase().includes(q),
+                item.id.toLowerCase().includes(q)
+            ) {
+                return true
+            }
+            const candidateUserIds = [
+                item.assignedToUserId,
+                item.assignedByUserId,
+                item.createdByUserId,
+                item.reviewerUserId,
+            ]
+                .filter(Boolean)
+                .map(val => String(val).toLowerCase())
+            return candidateUserIds.some(
+                uid => uid.includes(q) || matchedFilterUserIds.has(uid),
+            )
+        })
+    }, [visibleInspections, searchQuery, matchedFilterUserIds])
+
+    const inferredSearchUserId = useMemo(() => {
+        const trimmed = searchQuery.trim()
+        if (!trimmed) return ''
+        const qLow = trimmed.toLowerCase()
+        // Do not treat an exact inspection ID search as a user filter
+        if (visibleInspections.some(i => i.id.toLowerCase() === qLow)) {
+            return ''
+        }
+        const exactUser = users.find(
+            u =>
+                u.id.toLowerCase() === qLow ||
+                u.email.toLowerCase() === qLow ||
+                u.name.toLowerCase() === qLow,
         )
-    }, [visibleInspections, searchQuery])
+        if (exactUser) return exactUser.id
+        if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmed)) {
+            return trimmed
+        }
+        return ''
+    }, [searchQuery, users, visibleInspections])
+
+    const effectivePeriodUserId = (periodUserId.trim() || inferredSearchUserId).trim()
 
     const selectedInspection =
         filteredInspections.find(item => item.id === selectedId) ??
@@ -411,12 +474,45 @@ export default function ReportViewer({
             })
             return
         }
+        if (!periodSiteId && !effectivePeriodUserId && periodSites.length === 0) {
+            setExportStatus({ kind: 'error', message: 'Select a site or enter a user ID before generating a period report.' })
+            return
+        }
+        if (
+            effectivePeriodUserId &&
+            !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(effectivePeriodUserId)
+        ) {
+            const matchedUser = users.find(
+                u =>
+                    u.name.toLowerCase().includes(effectivePeriodUserId.toLowerCase()) ||
+                    u.email.toLowerCase().includes(effectivePeriodUserId.toLowerCase()),
+            )
+            if (!matchedUser) {
+                setExportStatus({
+                    kind: 'error',
+                    message: 'Enter a valid User UUID or select an inspector from the list.',
+                })
+                return
+            }
+        }
+        const resolvedUserUuid = (() => {
+            if (!effectivePeriodUserId) return undefined
+            if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(effectivePeriodUserId)) {
+                return effectivePeriodUserId
+            }
+            return users.find(
+                u =>
+                    u.name.toLowerCase().includes(effectivePeriodUserId.toLowerCase()) ||
+                    u.email.toLowerCase().includes(effectivePeriodUserId.toLowerCase()),
+            )?.id
+        })()
         setGeneratingPeriodPdf(true)
         setExportStatus(null)
         try {
             const generated = await generatePeriodReportApi({
                 period: periodCode,
-                siteId: periodSiteId || null,
+                siteId: periodSiteId || undefined,
+                userId: resolvedUserUuid,
                 format: 'pdf',
             })
             setPeriodReportResult({
@@ -440,9 +536,15 @@ export default function ReportViewer({
             link.click()
             link.remove()
             setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
+            const siteLabel = periodSiteId
+                ? periodSites.find(site => site.id === periodSiteId)?.name || 'the selected site'
+                : 'all accessible sites'
+            const inspectorSuffix = resolvedUserUuid
+                ? ` for ${generated?.metrics?.inspector_name || users.find(u => u.id === resolvedUserUuid)?.name || resolvedUserUuid.slice(0, 8)}`
+                : ''
             setExportStatus({
                 kind: 'success',
-                message: `Generated & downloaded ${periodCode.toUpperCase()} compliance PDF (${Math.max(1, Math.round((generated.file_size_bytes || blob.size) / 1024))} KB).`,
+                message: `Generated & downloaded the ${periodCode.toUpperCase()} compliance report for ${siteLabel}${inspectorSuffix} (${Math.max(1, Math.round((generated.file_size_bytes || blob.size) / 1024))} KB).`,
             })
         } catch (err: any) {
             setExportStatus({
@@ -509,7 +611,7 @@ export default function ReportViewer({
                         </button>
                     </div>
 
-                    <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                    <div className="mt-4 grid gap-4 sm:grid-cols-3">
                         <div>
                             <label
                                 htmlFor="report-period"
@@ -561,6 +663,33 @@ export default function ReportViewer({
                                     </option>
                                 ))}
                             </select>
+                        </div>
+
+                        <div>
+                            <label
+                                htmlFor="report-period-user"
+                                className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-600"
+                            >
+                                User / Inspector ID (Optional)
+                            </label>
+                            <input
+                                id="report-period-user"
+                                type="text"
+                                list="report-period-users-list"
+                                value={periodUserId || inferredSearchUserId}
+                                onChange={e => setPeriodUserId(e.target.value)}
+                                placeholder="All users (or paste user ID / name)"
+                                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:border-blue-500 focus:outline-none"
+                            />
+                            <datalist id="report-period-users-list">
+                                {users
+                                    .filter(u => !currentUser.companyId || !u.companyId || u.companyId === currentUser.companyId)
+                                    .map(u => (
+                                        <option key={u.id} value={u.id}>
+                                            {u.name} ({u.role})
+                                        </option>
+                                    ))}
+                            </datalist>
                         </div>
                     </div>
 
@@ -664,7 +793,7 @@ export default function ReportViewer({
                             type="text"
                             value={searchQuery}
                             onChange={event => setSearchQuery(event.target.value)}
-                            placeholder="Filter by title or ID..."
+                            placeholder="Filter by title, inspection ID, user ID, or inspector..."
                             className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-800 focus:border-blue-500 focus:outline-none"
                         />
                     </div>

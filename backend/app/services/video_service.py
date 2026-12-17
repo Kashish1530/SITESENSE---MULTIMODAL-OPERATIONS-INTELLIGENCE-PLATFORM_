@@ -682,6 +682,34 @@ class VideoService:
                 )
             raise
 
+    @staticmethod
+    def _persist_tracking_results(
+        db,
+        *,
+        media: Media,
+        inspection: Inspection,
+        tracks: Dict[int, Dict[str, Any]],
+        fps: float,
+        line_crossings_count: int,
+    ) -> None:
+        """Persist track summaries with the authoritative media/inspection site."""
+        site_id = media.site_id or inspection.site_id
+        for track_id, track in tracks.items():
+            dwell_seconds = round((track["end_frame"] - track["start_frame"]) / fps, 2)
+            db.add(
+                TrackingResult(
+                    media_id=media.id,
+                    site_id=site_id,
+                    track_id=track_id,
+                    class_name=track["class_name"],
+                    start_frame=track["start_frame"],
+                    end_frame=track["end_frame"],
+                    dwell_time_seconds=dwell_seconds,
+                    trajectory=track["trajectory"],
+                    counting_line_crossed=line_crossings_count > 0,
+                )
+            )
+
     @classmethod
     def _execute_process_video(
         cls,
@@ -1427,21 +1455,15 @@ class VideoService:
         media.is_annotated = True
         storage_service.upload_local_file(annotated_video_abs, rel_annotated_video, content_type="video/mp4")
 
-        # Persist TrackingResult rows in Neon
-        for tid, trk in all_tracks_history.items():
-            dwell_s = round((trk["end_frame"] - trk["start_frame"]) / fps, 2)
-            db.add(
-                TrackingResult(
-                    media_id=media.id,
-                    track_id=tid,
-                    class_name=trk["class_name"],
-                    start_frame=trk["start_frame"],
-                    end_frame=trk["end_frame"],
-                    dwell_time_seconds=dwell_s,
-                    trajectory=trk["trajectory"],
-                    counting_line_crossed=line_crossings_count > 0,
-                )
-            )
+        # Persist site-scoped track summaries in Neon.
+        cls._persist_tracking_results(
+            db,
+            media=media,
+            inspection=inspection,
+            tracks=all_tracks_history,
+            fps=fps,
+            line_crossings_count=line_crossings_count,
+        )
 
         # Persist Finding rows for video violations/alerts
         if violations_list:

@@ -71,6 +71,16 @@ class Settings(BaseSettings):
     DB_POOL_PRE_PING: bool = Field(
         default=True, description="Pre-ping database connections before checkout (essential for Neon serverless)"
     )
+    JOB_STALE_AFTER_SECONDS: int = Field(
+        default=21600,
+        ge=60,
+        description="Fail processing jobs with no progress after this many seconds (default: 6 hours)",
+    )
+    JOB_RECOVERY_INTERVAL_SECONDS: int = Field(
+        default=300,
+        ge=30,
+        description="How often the backend checks for abandoned processing jobs",
+    )
 
     # CORS configuration
     CORS_ORIGINS: Union[List[str], str] = Field(
@@ -324,9 +334,9 @@ class Settings(BaseSettings):
         default=0.10, ge=0.0001, description="Maximum estimated LLM cost ceiling in USD per agent run"
     )
     AGENT_COST_PER_1K_TOKENS: Optional[float] = Field(
-        default=None,
+        default=0.003,
         ge=0.0,
-        description="Trusted USD cost per 1,000 tokens for agent cost tracking. When unset, agent cost is reported as unavailable rather than estimated from a hardcoded rate.",
+        description="Default USD estimate per 1,000 tokens for cost tracking and run ceilings; override with the trusted rate for the configured provider.",
     )
     OLLAMA_BASE_URL: str = Field(
         default="http://localhost:11434", description="Local Ollama server URL for fallback/offline Q&A"

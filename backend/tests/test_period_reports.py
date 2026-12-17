@@ -147,6 +147,19 @@ def _seed_period_report_world(db, tmp_path):
         created_at=old_dt,
     )
     db.add_all([med_recent, med_old])
+    video_old = Media(
+        inspection_id=insp_old.id,
+        site_id=site_a.id,
+        uploaded_by=sup_a.id,
+        source="inspections",
+        type="video",
+        path="inspections/old_walkthrough.mp4",
+        filename="old_walkthrough.mp4",
+        mime_type="video/mp4",
+        file_size_bytes=400,
+        created_at=old_dt,
+    )
+    db.add(video_old)
     db.flush()
 
     d1 = Detection(
@@ -215,6 +228,54 @@ def _seed_period_report_world(db, tmp_path):
     db.add_all([f_fail, f_pass_old])
     db.flush()
 
+    # Chat uses synthetic inspection rows to anchor attachments. They must
+    # never appear in inspection reports or period counts.
+    chat_inspection = Inspection(
+        site_id=site_a.id,
+        user_id=sup_a.id,
+        status="processing",
+        summary=f"Chat Session {uuid.uuid4()}",
+        created_at=recent_dt,
+    )
+    db.add(chat_inspection)
+    db.flush()
+    chat_media = Media(
+        inspection_id=chat_inspection.id,
+        site_id=site_a.id,
+        uploaded_by=sup_a.id,
+        source="chat_messages",
+        type="image",
+        path="chat/session-photo.jpg",
+        filename="session-photo.jpg",
+        mime_type="image/jpeg",
+        file_size_bytes=100,
+        created_at=recent_dt,
+    )
+    db.add(chat_media)
+    db.flush()
+    chat_detection = Detection(
+        media_id=chat_media.id,
+        site_id=site_a.id,
+        user_id=sup_a.id,
+        class_name="chat_only_detection",
+        confidence=0.99,
+        bounding_box=[1.0, 2.0, 3.0, 4.0],
+        created_at=recent_dt,
+    )
+    db.add(chat_detection)
+    db.flush()
+    db.add(Finding(
+        inspection_id=chat_inspection.id,
+        site_id=site_a.id,
+        rule_id=rule_helmet.id,
+        media_id=chat_media.id,
+        status="fail",
+        severity="critical",
+        title="Chat-only test finding",
+        evidence_ids=[str(chat_detection.id)],
+        created_at=recent_dt,
+    ))
+
     t1 = Ticket(
         finding_id=f_fail.id,
         inspection_id=insp_recent.id,
@@ -232,6 +293,14 @@ def _seed_period_report_world(db, tmp_path):
     return {
         "site_a_id": str(site_a.id),
         "site_b_id": str(site_b.id),
+        "chat_inspection_id": str(chat_inspection.id),
+        "user_ids": {
+            "admin": str(admin_a.id),
+            "manager": str(manager_a.id),
+            "supervisor": str(sup_a.id),
+            "field": str(field_a.id),
+            "other_admin": str(admin_b.id),
+        },
         "emails": {
             "admin": "rep.admin@apex.test",
             "manager": "rep.manager@apex.test",
@@ -293,6 +362,17 @@ def test_period_pdf_report_rbac_windows_and_combined_sections(tmp_path, monkeypa
         fld_h = _login_headers(client, seeded["emails"]["field"])
         other_h = _login_headers(client, seeded["emails"]["other_admin"])
 
+        listed_inspections = client.get("/api/v1/inspections", headers=sup_h)
+        assert listed_inspections.status_code == 200, listed_inspections.text
+        assert listed_inspections.json()["total"] == 2
+        assert all(not (row.get("summary") or "").startswith("Chat Session ") for row in listed_inspections.json()["items"])
+        chat_report = client.post(
+            "/api/v1/reports/generate",
+            headers=sup_h,
+            json={"inspection_id": seeded["chat_inspection_id"], "format": "pdf"},
+        )
+        assert chat_report.status_code == 404, chat_report.text
+
         # 1. Field user MUST be forbidden (403)
         r_fld = client.post(
             "/api/v1/reports/generate-period",
@@ -340,6 +420,7 @@ def test_period_pdf_report_rbac_windows_and_combined_sections(tmp_path, monkeypa
         assert "5. EVIDENCE PHOTOGRAPHS & ANNOTATED FRAMES" in full_pdf_text
 
         # 4. All supported windows (1 week, 15 days, 1 month, 3 months) work for Manager/Admin
+        monthly_report_id = None
         for label, expected_insps, expected_findings, expected_dets in [
             ("1 week", 1, 1, 2),
             ("15d", 1, 1, 2),
@@ -356,6 +437,19 @@ def test_period_pdf_report_rbac_windows_and_combined_sections(tmp_path, monkeypa
             assert m["inspections"] == expected_insps
             assert m["findings"] == expected_findings
             assert m["detections"] == expected_dets
+            if label == "1 month":
+                monthly_report_id = resp.json()["id"]
+
+        assert monthly_report_id is not None
+        monthly_download = client.get(
+            f"/api/v1/reports/{monthly_report_id}/download", headers=admin_h
+        )
+        assert monthly_download.status_code == 200, monthly_download.text
+        monthly_pdf = fitz.open(stream=BytesIO(monthly_download.content), filetype="pdf")
+        monthly_text = "\n".join(page.get_text("text") for page in monthly_pdf)
+        monthly_pdf.close()
+        assert "old_walkthrough.mp4" in monthly_text
+        assert "Video evidence old_walkthrough.mp4" in monthly_text
 
         # 5. Cross-tenant isolation: Other company Admin gets 403 on Company A site or report
         r_cross = client.post(
@@ -374,3 +468,29 @@ def test_period_pdf_report_rbac_windows_and_combined_sections(tmp_path, monkeypa
         co_report_id = r_co_wide.json()["id"]
         assert client.get(f"/api/v1/reports/{co_report_id}/download", headers=other_h).status_code == 403
         assert client.get(f"/api/v1/reports/{co_report_id}/download", headers=fld_h).status_code == 403
+
+        # 6. Filtering period report by user_id returns only that user's inspections & isolates cross-company users
+        r_sup_only = client.post(
+            "/api/v1/reports/generate-period",
+            headers=admin_h,
+            json={"period": "7d", "user_id": seeded["user_ids"]["supervisor"], "format": "json"},
+        )
+        assert r_sup_only.status_code == 201, r_sup_only.text
+        assert r_sup_only.json()["metrics"]["inspections"] == 1
+        assert r_sup_only.json()["metrics"]["user_id"] == seeded["user_ids"]["supervisor"]
+        assert "Priya Supervisor" in (r_sup_only.json()["metrics"].get("inspector_name") or "")
+
+        r_field_empty = client.post(
+            "/api/v1/reports/generate-period",
+            headers=admin_h,
+            json={"period": "7d", "user_id": seeded["user_ids"]["field"], "format": "json"},
+        )
+        assert r_field_empty.status_code == 201, r_field_empty.text
+        assert r_field_empty.json()["metrics"]["inspections"] == 0
+
+        r_cross_user = client.post(
+            "/api/v1/reports/generate-period",
+            headers=admin_h,
+            json={"period": "7d", "user_id": seeded["user_ids"]["other_admin"], "format": "json"},
+        )
+        assert r_cross_user.status_code == 403

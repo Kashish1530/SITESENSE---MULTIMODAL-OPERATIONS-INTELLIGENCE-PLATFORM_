@@ -44,6 +44,8 @@ Changing any tunable value (for example `CHUNK_SIZE`, `YOLO_CONFIDENCE_THRESHOLD
 | `DATABASE_URL` | `sqlite:///./sitesense.db` | PostgreSQL/Neon or SQLite connection URI |
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | `None` | Discrete PostgreSQL connection fields used if `DATABASE_URL` is unset |
 | `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` / `DB_POOL_PRE_PING` | `10` / `20` / `True` | SQLAlchemy connection pool tuning |
+| `JOB_STALE_AFTER_SECONDS` | `21600` | Processing jobs older than this (6 hours) are marked failed by stale-job recovery |
+| `JOB_RECOVERY_INTERVAL_SECONDS` | `300` | How often the backend checks for abandoned processing jobs |
 | `GROQ_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY` | `None` | LLM API credentials (env / secret store only) |
 
 ### Storage, Media Preprocessing & Quality Gate Limits

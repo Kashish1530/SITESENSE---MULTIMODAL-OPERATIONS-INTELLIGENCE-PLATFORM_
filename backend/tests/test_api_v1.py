@@ -7,6 +7,7 @@ from app.db.session import SessionLocal
 from app.models.computer_vision import Detection
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Finding, Rule
+from app.models.system import AuditEvent
 from app.models.users_sites import Company, Site, User
 
 
@@ -476,6 +477,24 @@ def test_multiformat_batch_upload_and_persisted_metadata(client: TestClient, api
     body = res.json()
     assert body["total_uploaded"] == 18
     assert body["errors"] == []
+    audit_db = SessionLocal()
+    try:
+        uploaded_ids = [str(item["id"]) for item in body["uploaded"]]
+        upload_events = (
+            audit_db.query(AuditEvent)
+            .filter(AuditEvent.action == "media_uploaded", AuditEvent.target_id.in_(uploaded_ids))
+            .count()
+        )
+        assert upload_events == len(uploaded_ids)
+    finally:
+        audit_db.close()
+    audit_api = client.get(
+        "/api/v1/admin/audit-events",
+        params={"action": "media_uploaded", "site_id": api_test_setup["site_id"], "limit": 100},
+        headers=headers,
+    )
+    assert audit_api.status_code == 200, audit_api.text
+    assert audit_api.json()["total"] >= 18
 
     type_counts = {}
     for item in body["uploaded"]:

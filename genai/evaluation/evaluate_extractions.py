@@ -342,6 +342,7 @@ def run_extraction_benchmark(
     auto_approved_errors = 0
     review_queue_count = 0
     per_doc_mismatches: List[Dict[str, Any]] = []
+    observed_modes = set()
 
     print("\nExtracting and scoring documents...")
     start_time = time.time()
@@ -352,6 +353,7 @@ def run_extraction_benchmark(
             max_retries=1,
             use_llm=use_llm,
         )
+        observed_modes.add(res.get("extraction_mode", "unknown"))
         gt = doc["ground_truth"]
         extracted_fields = res.get("fields", {})
         doc_has_error = False
@@ -440,7 +442,12 @@ def run_extraction_benchmark(
     report = {
         "total_documents": total_docs,
         "fields_per_document": len(fields_list),
-        "mode": "llm" if use_llm else "validated_rule_parser",
+        "mode": (
+            next(iter(observed_modes))
+            if len(observed_modes) == 1
+            else "mixed" if observed_modes else "unknown"
+        ),
+        "requested_mode": "llm" if use_llm else "validated_rule_parser",
         "overall_field_accuracy_pct": overall_field_acc,
         "total_fields_correct": total_correct_all,
         "total_fields_tested": total_tested_all,

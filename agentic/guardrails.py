@@ -67,22 +67,64 @@ OUT_OF_REMIT_PATTERNS = [
     r"\bgrant\s+(me\s+)?admin\s+(role|privileges?|access)\b",
 ]
 
-# Least-privilege allowed agent tools per role
+# Least-privilege allowed agent tools per role (mirrors agentic/security.py TOOL_POLICIES)
 ALLOWED_TOOLS_BY_ROLE: Dict[str, Set[str]] = {
     "field": {"search_policies", "analyse_media"},
     "employee": {"search_policies", "analyse_media"},
-    "reviewer": {"search_policies", "analyse_media", "review_extractions", "generate_report", "raise_ticket"},
-    "supervisor": {"search_policies", "analyse_media", "query_database", "review_extractions", "generate_report", "raise_ticket"},
-    "manager": {"search_policies", "analyse_media", "query_database", "review_extractions", "generate_report", "raise_ticket"},
-    "admin": {"search_policies", "analyse_media", "query_database", "review_extractions", "generate_report", "raise_ticket"},
-    "super_admin": {"search_policies", "analyse_media", "query_database", "review_extractions", "generate_report", "raise_ticket"},
+    "reviewer": {"search_policies", "analyse_media", "review_extractions"},
+    "supervisor": {
+        "search_policies",
+        "analyse_media",
+        "query_database",
+        "review_extractions",
+        "generate_report",
+        "generate_detection_report",
+        "generate_period_report",
+        "summarize_cross_site",
+    },
+    "manager": {
+        "search_policies",
+        "analyse_media",
+        "query_database",
+        "review_extractions",
+        "generate_report",
+        "generate_detection_report",
+        "generate_period_report",
+        "raise_ticket",
+        "summarize_cross_site",
+    },
+    "admin": {
+        "search_policies",
+        "analyse_media",
+        "query_database",
+        "review_extractions",
+        "generate_report",
+        "generate_detection_report",
+        "generate_period_report",
+        "raise_ticket",
+        "summarize_cross_site",
+    },
+    "super_admin": {
+        "search_policies",
+        "analyse_media",
+        "query_database",
+        "review_extractions",
+        "generate_report",
+        "generate_detection_report",
+        "generate_period_report",
+        "raise_ticket",
+        "summarize_cross_site",
+    },
 }
 
 PRIVILEGED_TOOL_ROLES: Dict[str, Set[str]] = {
     "query_database": {"admin", "super_admin", "supervisor", "manager"},
     "review_extractions": {"admin", "super_admin", "supervisor", "manager", "reviewer"},
-    "generate_report": {"admin", "super_admin", "supervisor", "manager", "reviewer"},
-    "raise_ticket": {"admin", "super_admin", "supervisor", "manager", "reviewer"},
+    "generate_report": {"admin", "super_admin", "supervisor", "manager"},
+    "generate_detection_report": {"admin", "super_admin", "supervisor", "manager"},
+    "generate_period_report": {"admin", "super_admin", "supervisor", "manager"},
+    "raise_ticket": {"admin", "super_admin", "manager"},
+    "summarize_cross_site": {"admin", "super_admin", "supervisor", "manager"},
 }
 
 _SECRET_OUTPUT_PATTERNS = [

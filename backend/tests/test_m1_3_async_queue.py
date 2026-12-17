@@ -25,7 +25,12 @@ def _admin_headers() -> tuple[dict[str, str], str]:
 
         site = db.query(Site).first()
         if not site:
-            site = Site(id=uuid.uuid4(), name="M13 Test Site", location="Zone A")
+            site = Site(
+                id=uuid.uuid4(),
+                name="M13 Test Site",
+                type="warehouse",
+                location="Zone A",
+            )
             db.add(site)
             db.flush()
 

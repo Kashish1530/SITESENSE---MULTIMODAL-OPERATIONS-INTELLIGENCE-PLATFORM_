@@ -277,24 +277,41 @@ class ChatMessage(Base):
         self._transient_attachment_metadata = value
 
     def iter_tool_calls(self) -> List[Dict[str, Any]]:
-        """Reconstruct ordered tool-call audit dicts from tool_name and result columns."""
+        """Reconstruct detailed calls, supporting both legacy and structured audit rows."""
         names = self.tool_name if isinstance(self.tool_name, list) else []
         results = self.result if isinstance(self.result, list) else []
         count = max(len(names), len(results))
         calls: List[Dict[str, Any]] = []
         for idx in range(count):
-            t_name = str(names[idx]) if idx < len(names) and names[idx] else "agent_tool"
+            raw_name = names[idx] if idx < len(names) else None
             t_res = results[idx] if idx < len(results) else None
-            calls.append({
-                "id": str(uuid.uuid5(self.id, str(idx + 1))),
-                "step_index": idx + 1,
-                "tool_name": t_name,
-                "arguments": {},
-                "result": t_res,
-                "status": "success",
-                "latency_ms": 0.0,
-                "created_at": self.completed_at,
-            })
+            if isinstance(t_res, dict) and {
+                "tool_name", "arguments", "result"
+            }.issubset(t_res):
+                call = dict(t_res)
+                call.setdefault("id", str(uuid.uuid5(self.id, str(idx + 1))))
+                call.setdefault("step_index", idx + 1)
+                call.setdefault("tool_name", str(raw_name or "agent_tool"))
+                call.setdefault("arguments", {})
+                call.setdefault("status", "success")
+                call.setdefault("latency_ms", 0.0)
+                call.setdefault("created_at", self.completed_at)
+                calls.append(call)
+                continue
+
+            # Legacy rows stored only tool names and raw results.
+            calls.append(
+                {
+                    "id": str(uuid.uuid5(self.id, str(idx + 1))),
+                    "step_index": idx + 1,
+                    "tool_name": str(raw_name) if raw_name else "agent_tool",
+                    "arguments": {},
+                    "result": t_res,
+                    "status": "success",
+                    "latency_ms": 0.0,
+                    "created_at": self.completed_at,
+                }
+            )
         return calls
 
     # Relationships

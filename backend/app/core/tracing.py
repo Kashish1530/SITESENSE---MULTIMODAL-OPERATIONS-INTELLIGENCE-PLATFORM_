@@ -395,6 +395,46 @@ def ensure_root_trace(
 
 _flow_logger = None
 
+_STAGE_ACTION_MAP = {
+    "AUTH": "user login",
+    "LOGOUT": "user logout",
+    "UI_NAV": "user click button",
+    "UI_CLICK": "user click button",
+    "CHAT": "user query send",
+    "AGENT": "agent invoke",
+    "TOOL": "tool call",
+    "DB_QUERY": "database query run",
+    "POLICY": "policy search",
+    "LLM": "agent response",
+    "CITATIONS": "citations",
+    "MODEL_FAIL": "model failure timeout",
+    "CV_MEDIA": "media analysis",
+    "DB_SAVE": "database save",
+    "REPORT": "report generated",
+    "TICKET": "ticket action",
+    "SYSTEM": "system",
+}
+
+
+def _resolve_flow_action(stage_tag: str, message: str, level: str, explicit_action: Optional[str]) -> str:
+    if explicit_action and explicit_action.strip():
+        return explicit_action.strip().lower()
+    if stage_tag == "ISSUE":
+        low = (message or "").lower()
+        if "login failed" in low or "login rejected" in low:
+            return "user login failed"
+        if any(
+            tok in low
+            for tok in ("llm", "model", "timeout", "timed out", "rate limit", "429", "fallback", "vlm")
+        ):
+            return "model failure timeout"
+        if "database query" in low or "sql" in low:
+            return "database query failed"
+        if "tool call" in low:
+            return "tool call failed"
+        return "warning" if (level or "").lower() == "warning" else "error"
+    return _STAGE_ACTION_MAP.get(stage_tag, stage_tag.lower().replace("_", " ") or "system")
+
 
 def log_flow_step(
     stage: str,
@@ -402,6 +442,7 @@ def log_flow_step(
     *,
     level: str = "info",
     trace_id: Optional[str] = None,
+    action: Optional[str] = None,
     **fields: Any,
 ) -> None:
     """Emit a clean, structured end-to-end terminal trace line under logger `app.flow`."""
@@ -424,8 +465,17 @@ def log_flow_step(
 
     detail_suffix = f" ({', '.join(extras)})" if extras else ""
     trace_suffix = f" [trace={resolved_trace}]" if resolved_trace else ""
-    clean_msg = str(message).encode("ascii", "replace").decode("ascii")
+    single_line_msg = " ".join(str(message).splitlines()).strip()
+    clean_msg = single_line_msg.encode("ascii", "replace").decode("ascii")
+    clean_task = f"{clean_msg}{detail_suffix}{trace_suffix}".encode("ascii", "replace").decode("ascii")
     clean_line = f"[{stage_tag:<11}] {clean_msg}{detail_suffix}{trace_suffix}"
+    flow_action = _resolve_flow_action(stage_tag, clean_msg, level, action)
 
     log_fn = getattr(_flow_logger, (level or "info").lower(), _flow_logger.info)
-    log_fn(clean_line)
+    log_fn(
+        clean_line,
+        extra={
+            "flow_action": flow_action,
+            "flow_task": clean_task,
+        },
+    )

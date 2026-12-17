@@ -277,7 +277,7 @@ class ChatService:
         "last", "time", "checked", "verified", "explained", "asked", "noted", "stated",
         "heyy", "mann", "man", "else", "nothing", "worries", "timeout", "before", "back", "based",
     })
-    _UPPER_ACRONYMS = frozenset({"ppe", "sop", "osha", "iso", "cctv", "vqa", "pdf", "csv", "xlsx", "xls", "id", "sql", "db", "ai", "kpi"})
+    _UPPER_ACRONYMS = frozenset({"ppe", "sop", "cctv", "vqa", "pdf", "csv", "xlsx", "xls", "id", "sql", "db", "ai", "kpi"})
     _DEFAULT_GREETING_TITLES = frozenset({
         "", "new conversation", "operations assistant", "field supervisor assistant",
         "sitesense agent greeting", "operations inquiry", "hi", "hii", "hie", "hello", "hey", "hola", "again",
@@ -777,8 +777,14 @@ class ChatService:
                     .filter(Site.id.in_(accessible_ids), Site.active.is_(True))
                     .first()
                 )
+            elif getattr(user, "company_id", None) is not None:
+                site_row = (
+                    db.query(Site)
+                    .filter(Site.company_id == user.company_id, Site.active.is_(True))
+                    .first()
+                )
             else:
-                site_row = db.query(Site).filter(Site.active.is_(True)).first()
+                site_row = None
             if site_row:
                 resolved_site_id = site_row.id
 
@@ -861,6 +867,14 @@ class ChatService:
             "chat_session_id": str(session_obj.id),
             "attachment_id": str(att.get("id") or (att_uuid or "")),
         }
+        if local_path is not None and not (
+            existing is not None
+            and isinstance(existing.metadata_json, dict)
+            and existing.metadata_json.get("inline_preview_jpeg_b64")
+        ):
+            inline_preview = storage_service.build_inline_preview_b64(local_path, effective_type)
+            if inline_preview:
+                meta_update["inline_preview_jpeg_b64"] = inline_preview
 
         if existing is not None:
             existing.source = "chat_messages"
@@ -953,7 +967,10 @@ class ChatService:
             if chat_inspection is None:
                 resolved_site_id = getattr(user, "site_id", None)
                 if not resolved_site_id:
-                    site_row = db.query(Site).filter(Site.active.is_(True)).first()
+                    site_q = db.query(Site).filter(Site.active.is_(True))
+                    if getattr(user, "company_id", None) is not None:
+                        site_q = site_q.filter(Site.company_id == user.company_id)
+                    site_row = site_q.first()
                     resolved_site_id = site_row.id if site_row else None
                 if resolved_site_id:
                     chat_inspection = Inspection(
@@ -969,6 +986,17 @@ class ChatService:
             return None
 
         file_size = local_path.stat().st_size
+        persist_meta = {
+            "storage_backend": "minio" if storage_service._get_minio_client() else "local",
+            "minio_bucket": storage_service.minio_bucket,
+            "minio_object_key": minio_key,
+            "original_filename": att_name,
+            "source": "intelligence_chat",
+            "chat_session_id": str(session_obj.id if session_obj is not None else (session_id or "general")),
+        }
+        inline_preview = storage_service.build_inline_preview_b64(local_path, effective_type)
+        if inline_preview:
+            persist_meta["inline_preview_jpeg_b64"] = inline_preview
         media_record = Media(
             inspection_id=chat_inspection.id,
             site_id=chat_inspection.site_id,
@@ -978,14 +1006,7 @@ class ChatService:
             mime_type=mime_type,
             file_size_bytes=file_size,
             uploaded_by=user.id,
-            metadata_json={
-                "storage_backend": "minio" if storage_service._get_minio_client() else "local",
-                "minio_bucket": storage_service.minio_bucket,
-                "minio_object_key": minio_key,
-                "original_filename": att_name,
-                "source": "intelligence_chat",
-                "chat_session_id": str(session_obj.id if session_obj is not None else (session_id or "general")),
-            },
+            metadata_json=persist_meta,
             is_annotated=False,
         )
         db.add(media_record)
@@ -2359,6 +2380,7 @@ class ChatService:
                         policy_clauses=explicit_clauses,
                         token_callback=lambda text: _emit({"type": "token", "text": text}) if text else None,
                         tool_context=tool_ctx,
+                        user_role=user.role,
                     )
                     vqa_ms = round(max(0.0, (datetime.now(timezone.utc) - vqa_t0).total_seconds() * 1000.0), 2)
                     pipeline_tools_audit.append({
@@ -2987,14 +3009,13 @@ class ChatService:
         _root_dir = _Path(__file__).resolve().parent.parent.parent.parent
         if str(_root_dir) not in _sys.path:
             _sys.path.insert(0, str(_root_dir))
-        from agentic.core import deduplicate_tool_results, resolve_token_cost_breakdown
+        from agentic.core import resolve_token_cost_breakdown
 
-        dedup_names, dedup_results = deduplicate_tool_results(detailed_tool_calls)
         turn_msg.started_at = turn_started_dt
         turn_msg.completed_at = completed_dt
         turn_msg.route = route
-        turn_msg.tool_name = dedup_names
-        turn_msg.result = dedup_results
+        turn_msg.tool_name = [call["tool_name"] for call in detailed_tool_calls]
+        turn_msg.result = detailed_tool_calls
 
         usage_breakdown = resolve_token_cost_breakdown(
             prompt_text=user_prompt_text,
@@ -3103,10 +3124,13 @@ class ChatService:
         db.commit()
         db.refresh(turn_msg)
 
+        ans_preview = " ".join((assistant_content or "").split())[:180]
+        model_used = agent_result.get("model") if isinstance(agent_result, dict) else None
         log_flow_step(
             "LLM",
-            f"Response generated ({run_status})",
+            f"Response generated ({run_status}): {ans_preview!r}",
             route=route,
+            model=model_used,
             tokens=usage_breakdown["total_tokens"],
             cost_usd=usage_breakdown["cost_usd"],
             latency_ms=latency_ms_val,
@@ -3260,7 +3284,7 @@ class ChatService:
         if role_low == "super_admin":
             return ToolContext.from_user(user, session_site_id, company_id=None)
         company_id = _resolve_user_company_id(db, user)
-        if role_low in ALL_SITES_ROLES:
+        if role_low in ALL_SITES_ROLES or role_low == "manager":
             site_ids = get_accessible_site_ids(db, user) or []
         else:
             site_ids = [s.id for s in get_user_assigned_sites(db, user)]

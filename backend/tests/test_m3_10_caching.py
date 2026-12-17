@@ -50,7 +50,9 @@ def test_agent_caches_exact_and_semantically_similar_policy_questions(monkeypatc
     local_cache = SemanticCacheManager(semantic_threshold=0.95, embed_fn=_test_embed)
     monkeypatch.setattr(agent_core, "cache_manager", local_cache)
 
-    agent = agent_core.SiteSenseAgent(llm_client=fake_groq)
+    # Cost telemetry intentionally has no baked-in provider price. Supply a
+    # known rate for this measurement so the test verifies real accounting.
+    agent = agent_core.SiteSenseAgent(llm_client=fake_groq, cost_per_1k_tokens=0.05)
     agent.api_key = "test-key"
 
     # 1. Cold miss -> calls LLM once
@@ -112,6 +114,21 @@ def test_reprocessed_identical_document_extraction_uses_cache(monkeypatch):
 
     local_cache = SemanticCacheManager(semantic_threshold=0.95)
     monkeypatch.setattr(cm_mod, "cache_manager", local_cache)
+    import genai.extraction.document_extractor as extractor_mod
+
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        extractor_mod,
+        "_get_settings",
+        lambda: SimpleNamespace(
+            AGENT_COST_PER_1K_TOKENS=0.05,
+            EXTRACTION_REVIEW_THRESHOLD=0.85,
+            GROQ_MODEL="test-model",
+            GROQ_API_KEY=None,
+            QA_TEMPERATURE=0.0,
+        ),
+    )
 
     llm_calls = {"count": 0}
     valid_payload = json.dumps({
@@ -152,6 +169,19 @@ def test_reprocessed_identical_document_extraction_uses_cache(monkeypatch):
     report = local_cache.get_metrics_report()
     assert report["document_hits"] == 1
     assert report["measured_cost_reduction_percentage"] == 50.0
+
+
+def test_unknown_cost_is_reported_as_unavailable_not_zero_savings():
+    cache = SemanticCacheManager(semantic_threshold=0.95)
+    cache.put("unpriced request", {"answer": "ok"}, cost=None, latency=1.0)
+    hit, _, _ = cache.get("unpriced request")
+    assert hit is True
+
+    report = cache.get_metrics_report()
+    assert report["cost_measurement_available"] is False
+    assert report["cost_without_cache_usd"] is None
+    assert report["cost_with_cache_usd"] is None
+    assert report["measured_cost_reduction_percentage"] is None
 
 
 def test_measured_cost_reduction_20_repeated_questions_and_admin_endpoint(client, monkeypatch):

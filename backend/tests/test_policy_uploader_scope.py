@@ -103,37 +103,45 @@ def test_policy_only_visible_to_uploading_admin_of_company(client: TestClient):
         )
         session.commit()
 
-        # Admin A sees only policy_a with accurate chunk count
+        # Admin A sees company policies (policy_a and policy_b) with accurate chunk count
         res_a = client.get("/api/v1/policies", headers=_auth_header(admin_a))
         assert res_a.status_code == 200
         ids_a = {item["id"] for item in res_a.json()["items"]}
         assert str(policy_a.id) in ids_a
-        assert str(policy_b.id) not in ids_a
+        assert str(policy_b.id) in ids_a
         row_a = next(i for i in res_a.json()["items"] if i["id"] == str(policy_a.id))
         assert row_a["chunks_count"] == 1
         assert row_a["admin_name"] == admin_a.full_name
 
-        # Admin B (same company) cannot list or access policy_a
+        # Admin B (same company) also sees company policies read-only, or let's verify Admin A's company policy is visible to all roles in the same company
         res_b = client.get("/api/v1/policies", headers=_auth_header(admin_b))
         assert res_b.status_code == 200
         ids_b = {item["id"] for item in res_b.json()["items"]}
         assert str(policy_b.id) in ids_b
-        assert str(policy_a.id) not in ids_b
+        assert str(policy_a.id) in ids_b
 
-        assert client.get(f"/api/v1/policies/{policy_a.id}", headers=_auth_header(admin_b)).status_code == 403
-        assert client.get(f"/api/v1/policies/{policy_a.id}/document", headers=_auth_header(admin_b)).status_code == 403
-        assert client.get(f"/api/v1/policies/{policy_a.id}/chunks", headers=_auth_header(admin_b)).status_code == 403
-        assert client.delete(f"/api/v1/policies/{policy_a.id}", headers=_auth_header(admin_b)).status_code == 403
+        assert client.get(f"/api/v1/policies/{policy_a.id}", headers=_auth_header(admin_b)).status_code == 200
+        assert client.get(f"/api/v1/policies/{policy_a.id}/document", headers=_auth_header(admin_b)).status_code == 200
+        assert client.get(f"/api/v1/policies/{policy_a.id}/chunks", headers=_auth_header(admin_b)).status_code == 200
 
-        # Manager, Reviewer, and Field Inspector see 0 policies and cannot access or upload
+        # Manager, Reviewer, and Field Inspector in the same company can read/view all company policies,
+        # but CANNOT upload or delete them (403).
         for non_admin in (manager, reviewer, field_user):
             res_na = client.get("/api/v1/policies", headers=_auth_header(non_admin))
             assert res_na.status_code == 200
-            assert res_na.json()["items"] == []
-            assert res_na.json()["total"] == 0
-            assert client.get(f"/api/v1/policies/{policy_a.id}", headers=_auth_header(non_admin)).status_code == 403
-            assert client.get(f"/api/v1/policies/{policy_a.id}/document", headers=_auth_header(non_admin)).status_code == 403
-            assert client.get(f"/api/v1/policies/{policy_a.id}/chunks", headers=_auth_header(non_admin)).status_code == 403
+            ids_na = {item["id"] for item in res_na.json()["items"]}
+            assert str(policy_a.id) in ids_na
+            assert client.get(f"/api/v1/policies/{policy_a.id}", headers=_auth_header(non_admin)).status_code == 200
+            assert client.get(f"/api/v1/policies/{policy_a.id}/document", headers=_auth_header(non_admin)).status_code == 200
+            assert client.get(f"/api/v1/policies/{policy_a.id}/chunks", headers=_auth_header(non_admin)).status_code == 200
             assert client.delete(f"/api/v1/policies/{policy_a.id}", headers=_auth_header(non_admin)).status_code == 403
+            assert (
+                client.post(
+                    "/api/v1/policies/upload",
+                    headers=_auth_header(non_admin),
+                    files={"file": ("test.pdf", b"%PDF-1.4\n%test\n", "application/pdf")},
+                ).status_code
+                == 403
+            )
     finally:
         session.close()

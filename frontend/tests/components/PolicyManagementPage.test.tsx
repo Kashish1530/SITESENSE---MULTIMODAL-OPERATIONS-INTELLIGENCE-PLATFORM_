@@ -76,6 +76,7 @@ describe('PolicyManagementPage persistence & admin deletion', () => {
         render(<PolicyManagementPage currentUser={admin} />)
 
         expect(await screen.findByText('Uploaded Site Helmet Standard')).toBeInTheDocument()
+        expect(screen.queryByText('ISO / OSHA')).not.toBeInTheDocument()
         expect(screen.queryByText('Occupational Health, Safety & Storage Handbook')).not.toBeInTheDocument()
 
         const deleteTrigger = screen.getByTitle(/delete/i)
@@ -106,12 +107,10 @@ describe('PolicyManagementPage persistence & admin deletion', () => {
         })
     })
 
-    it('shows upload to manager/reviewer but not employee, hides delete from all non-admins, and makes no mutation API calls', async () => {
-        // Merged (harsh) guards in PolicyManagementPage:
-        //   canUploadPolicies = admin, manager, reviewer, supervisor, super_admin
-        //   isAdmin (delete button + delete handler) = admin only
-        //   list visibility = company-scoped/active only, not role-gated,
-        //   so every role sees the View Document action for a visible policy.
+    it('shows uploaded company policies read-only to manager, reviewer, and employee without upload or delete', async () => {
+        // Policy access rules:
+        //   canUploadPolicies & delete = admin / super_admin only
+        //   list/view visibility = all roles within the same company (read-only for non-admins)
         sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
         const employee = DEMO_USERS.find((u) => u.role === 'employee')!
         const manager = DEMO_USERS.find((u) => u.role === 'manager')!
@@ -133,21 +132,11 @@ describe('PolicyManagementPage persistence & admin deletion', () => {
             return new Response(JSON.stringify({}), { status: 404 })
         })
 
-        // employee: no upload, no delete, but policyRow is visible (View Document present)
-        {
-            const { unmount } = render(<PolicyManagementPage currentUser={employee} />)
-            expect(await screen.findByText('Uploaded Site Helmet Standard')).toBeInTheDocument()
-            expect(screen.queryByRole('button', { name: /Upload New Policy/i })).not.toBeInTheDocument()
-            expect(screen.getByRole('button', { name: /View Document/i })).toBeInTheDocument()
-            expect(screen.queryByTitle(/delete/i)).not.toBeInTheDocument()
-            unmount()
-        }
-
-        // manager + reviewer: upload present, delete still admin-only, view present
-        for (const nonAdmin of [manager, reviewer]) {
+        // manager, reviewer, and employee: read-only access (no upload, no delete, View Document present)
+        for (const nonAdmin of [manager, reviewer, employee]) {
             const { unmount } = render(<PolicyManagementPage currentUser={nonAdmin} />)
             expect(await screen.findByText('Uploaded Site Helmet Standard')).toBeInTheDocument()
-            expect(screen.getByRole('button', { name: /Upload New Policy/i })).toBeInTheDocument()
+            expect(screen.queryByRole('button', { name: /Upload New Policy/i })).not.toBeInTheDocument()
             expect(screen.getByRole('button', { name: /View Document/i })).toBeInTheDocument()
             expect(screen.queryByTitle(/delete/i)).not.toBeInTheDocument()
             unmount()

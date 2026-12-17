@@ -581,4 +581,75 @@ describe('ReviewQueue (6.6 Human review queue)', () => {
         })
         expect(screen.getByRole('button', { name: /Inspection 04ac1140 · Show all/i })).toBeInTheDocument()
     })
+
+    it('focuses chat-originated ticket item by ticketCode and shows clear error state if media fetch fails', async () => {
+        const regularItem = {
+            ...sampleDetectionItem,
+            id: 'det-regular-1',
+            proposed_value: 'pallet',
+            title: 'Low-Confidence Object: pallet',
+        }
+        const chatTicketItem: BackendReviewQueueItem = {
+            ...sampleDetectionItem,
+            id: 'det-chat-tck-1',
+            media_id: 'media-chat-1',
+            media_filename: 'Screenshot 2026-11-24 170004.png',
+            media_url: '/api/v1/media/media-chat-1/download',
+            annotated_media_url: undefined,
+            proposed_value: 'safety_helmet',
+            title: '[TCK-B7B116AA] Low-Confidence Object: safety_helmet',
+            flagged_reason: 'Approved from Intelligence Chat for human review verification',
+            original_payload: {
+                class_name: 'safety_helmet',
+                zone: 'General Site Area',
+                media_id: 'media-chat-1',
+                ticket_code: 'TCK-B7B116AA',
+            },
+        }
+        mockGetReviewQueueApi.mockResolvedValue([regularItem, chatTicketItem])
+        sessionStorage.setItem('sitesense_access_token', 'test-jwt-token')
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+            ok: false,
+            status: 400,
+        } as Response)
+
+        try {
+            render(
+                <ReviewQueue
+                    currentUser={reviewerUser}
+                    users={[reviewerUser]}
+                    inspections={[]}
+                    setInspections={vi.fn()}
+                    evidence={[]}
+                    findings={[]}
+                    correctiveActions={[]}
+                />,
+            )
+
+            await waitFor(() => {
+                expect(screen.getByTestId('proposed-value-box')).toHaveTextContent('pallet')
+            })
+
+            window.dispatchEvent(
+                new CustomEvent('sitesense-open-review-item', {
+                    detail: { ticketCode: 'TCK-B7B116AA', tab: 'ai_queue' },
+                }),
+            )
+
+            await waitFor(() => {
+                expect(screen.getByTestId('proposed-value-box')).toHaveTextContent('safety_helmet')
+            })
+            expect(
+                screen.getByRole('button', { name: /Ticket TCK-B7B116AA · Clear focus/i }),
+            ).toBeInTheDocument()
+            await waitFor(() => {
+                expect(
+                    screen.getByText(/Source image could not be loaded on this server/i),
+                ).toBeInTheDocument()
+            })
+        } finally {
+            sessionStorage.removeItem('sitesense_access_token')
+            fetchSpy.mockRestore()
+        }
+    })
 })

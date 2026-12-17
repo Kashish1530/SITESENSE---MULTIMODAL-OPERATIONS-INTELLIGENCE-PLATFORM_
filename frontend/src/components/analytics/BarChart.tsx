@@ -14,6 +14,11 @@ type BarChartProps = {
     description?: string
     valueSuffix?: string
     emptyMessage?: string
+    /**
+     * Optional selection callback fired when a bar is clicked, so parents
+     * can filter/navigate to the records behind the selected bar.
+     */
+    onBarSelect?: (item: BarChartItem) => void
 }
 
 const DEFAULT_COLOR = '#3b82f6'
@@ -29,6 +34,7 @@ export default function BarChart({
     description,
     valueSuffix = '',
     emptyMessage = 'No data available for this period.',
+    onBarSelect,
 }: BarChartProps) {
     const chartId = useId()
     const [activeId, setActiveId] = useState<string | null>(null)
@@ -116,13 +122,15 @@ export default function BarChart({
                                         onMouseLeave={() => setActiveId(null)}
                                         onFocus={() => setActiveId(itemId)}
                                         onBlur={() => setActiveId(null)}
-                                        onClick={() =>
+                                        onClick={() => {
                                             setActiveId(isActive ? null : itemId)
-                                        }
+                                            onBarSelect?.(item)
+                                        }}
                                         onKeyDown={(event) => {
                                             if (event.key === 'Enter' || event.key === ' ') {
                                                 event.preventDefault()
                                                 setActiveId(isActive ? null : itemId)
+                                                onBarSelect?.(item)
                                             }
                                         }}
                                         className="cursor-pointer"
@@ -170,15 +178,17 @@ export default function BarChart({
                         </svg>
                     </div>
 
-                    {selectedItem && (
-                        <div className="mt-3 rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
-                            <span className="font-semibold text-slate-800">
-                                {selectedItem.label}
-                            </span>
-                            {' — '}
-                            {selectedItem.value}{valueSuffix} ({percentageOf(selectedItem.value)}% of total)
-                        </div>
-                    )}
+                    <div className="mt-3 flex min-h-[44px] items-center rounded-lg bg-white p-3 text-xs text-slate-600">
+                        {selectedItem ? (
+                            <p>
+                                <span className="font-semibold text-slate-800">
+                                    {selectedItem.label}
+                                </span>
+                                {' — '}
+                                {selectedItem.value}{valueSuffix} ({percentageOf(selectedItem.value)}% of total)
+                            </p>
+                        ) : null}
+                    </div>
                 </>
             )}
         </section>

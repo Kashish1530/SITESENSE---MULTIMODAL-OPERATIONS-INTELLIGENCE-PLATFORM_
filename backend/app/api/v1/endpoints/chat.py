@@ -129,7 +129,18 @@ def send_chat_message(
     db: Session = Depends(get_db),
 ) -> ChatQueryResponse:
     """Send user message and receive grounded AI assistant response."""
-    return ChatService.send_message(db, session_id, current_user, payload)
+    response = ChatService.send_message(db, session_id, current_user, payload)
+    from app.services.audit_service import AuditService
+    AuditService.record_event(
+        db,
+        "agent_run_completed",
+        actor=current_user,
+        target_type="agent_run",
+        target_id=response.audit_run_id,
+        details={"session_id": str(session_id), "route": response.route, "trace_id": response.trace_id, "tools_called": [x.get("tool") for x in response.tools_called if isinstance(x, dict)]},
+        commit=True,
+    )
+    return response
 
 
 @router.post(
@@ -175,6 +186,16 @@ def stream_chat_message(
                     user=worker_user,
                     payload=payload,
                     event_callback=ev_queue.put,
+                )
+                from app.services.audit_service import AuditService
+                AuditService.record_event(
+                    worker_db,
+                    "agent_run_completed",
+                    actor=worker_user,
+                    target_type="agent_run",
+                    target_id=response.audit_run_id,
+                    details={"session_id": str(session_id), "route": response.route, "trace_id": response.trace_id, "tools_called": [x.get("tool") for x in response.tools_called if isinstance(x, dict)]},
+                    commit=True,
                 )
                 ev_queue.put({"type": "citations", "citations": response.citations or []})
                 final_trace = finish_active_trace(status_code=200)
@@ -252,6 +273,27 @@ def upload_chat_attachment(
         session_id=session_id,
         owner_id=current_user.id,
     )
+    inline_preview_b64 = None
+    try:
+        saved_abs = storage_service.resolve_chat_attachment_path(res["path"])
+        inline_preview_b64 = storage_service.build_inline_preview_b64(
+            saved_abs, res.get("media_type")
+        )
+    except Exception:
+        inline_preview_b64 = None
+    media_meta = {
+        "source": "chat_messages",
+        "friendly_type": res["type"],
+        "sha256": res.get("sha256"),
+        "storage_backend": res.get("storage_backend") or "local",
+        "minio_bucket": res.get("minio_bucket") or storage_service.minio_bucket,
+        "minio_object_key": res.get("minio_key"),
+        "original_filename": res["filename"],
+        "chat_session_id": str(session_id) if session_id else None,
+        "attachment_id": str(res["id"]),
+    }
+    if inline_preview_b64:
+        media_meta["inline_preview_jpeg_b64"] = inline_preview_b64
     media_rec = Media(
         id=res["id"],
         inspection_id=None,
@@ -264,17 +306,7 @@ def upload_chat_attachment(
         filename=res["filename"],
         mime_type=res["mime_type"],
         file_size_bytes=res["file_size_bytes"],
-        metadata_json={
-            "source": "chat_messages",
-            "friendly_type": res["type"],
-            "sha256": res.get("sha256"),
-            "storage_backend": res.get("storage_backend") or "local",
-            "minio_bucket": res.get("minio_bucket") or storage_service.minio_bucket,
-            "minio_object_key": res.get("minio_key"),
-            "original_filename": res["filename"],
-            "chat_session_id": str(session_id) if session_id else None,
-            "attachment_id": str(res["id"]),
-        },
+        metadata_json=media_meta,
         is_annotated=False,
     )
     db.add(media_rec)

@@ -1,3 +1,4 @@
+
 # SiteSense Object Detection Annotation Guidelines
 
 ## 1. Overview

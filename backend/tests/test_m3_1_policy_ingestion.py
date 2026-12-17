@@ -191,7 +191,10 @@ def test_m3_1_policy_ingest_sets_admin_name(tmp_path, monkeypatch):
             company_id=comp.id,
             password_hash=hash_password("x"),
         )
-        db.add_all([comp, admin])
+        db.add(comp)
+        db.flush()
+        admin.company = comp
+        db.add(admin)
         db.commit()
 
         res = PolicyIngestionService.ingest(

@@ -521,7 +521,7 @@ class StorageService:
         target = self.resolve_safe_path(relative_path)
         if not target.exists() or not target.is_file():
             # Check MinIO and retrieve if present
-            if getattr(settings, "STORAGE_BACKEND", "local").lower() == "minio":
+            if getattr(settings, "STORAGE_BACKEND", "local").lower() == "minio" and self._get_minio_client() is not None:
                 try:
                     object_key = self._to_minio_key(relative_path)
                     target.parent.mkdir(parents=True, exist_ok=True)
@@ -813,7 +813,7 @@ class StorageService:
         """Resolve a chat attachment locally, retrieving it from MinIO if needed."""
         target = self.resolve_chat_attachment_path(relative_path)
         if not target.exists() or not target.is_file():
-            if getattr(settings, "STORAGE_BACKEND", "local").lower() == "minio":
+            if getattr(settings, "STORAGE_BACKEND", "local").lower() == "minio" and self._get_minio_client() is not None:
                 try:
                     object_key = self._to_minio_key(relative_path)
                     target.parent.mkdir(parents=True, exist_ok=True)
@@ -828,6 +828,74 @@ class StorageService:
                     logger.warning("Could not retrieve chat attachment '%s' from MinIO: %s", relative_path, exc)
             raise BadRequestError(message="Chat attachment file does not exist.")
         return target
+
+    @staticmethod
+    def build_inline_preview_b64(
+        file_path: Path | str,
+        media_type: Optional[str] = None,
+        *,
+        max_dim: int = 960,
+        quality: int = 76,
+    ) -> Optional[str]:
+        """Generate a compact JPEG base64 thumbnail for cross-host DB preview fallback."""
+        import base64
+        from io import BytesIO
+
+        path_obj = Path(file_path)
+        if not path_obj.is_file():
+            return None
+
+        ext = path_obj.suffix.lower()
+        effective_type = (media_type or "").strip().lower()
+        if not effective_type:
+            if ext in {".mp4", ".mov", ".avi", ".mkv", ".webm"}:
+                effective_type = "video"
+            elif ext in {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff"}:
+                effective_type = "image"
+
+        img: Optional[Image.Image] = None
+        try:
+            if effective_type == "image":
+                with Image.open(path_obj) as opened:
+                    try:
+                        img = ImageOps.exif_transpose(opened) if "ImageOps" in globals() else opened.copy()
+                    except Exception:
+                        img = opened.copy()
+                    if img is None:
+                        return None
+                    if img.mode != "RGB":
+                        img = img.convert("RGB")
+            elif effective_type == "video":
+                try:
+                    import cv2  # type: ignore
+
+                    cap = cv2.VideoCapture(str(path_obj))
+                    try:
+                        ok, frame = cap.read()
+                    finally:
+                        cap.release()
+                    if ok and frame is not None:
+                        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                        img = Image.fromarray(rgb)
+                except Exception:
+                    return None
+            else:
+                return None
+
+            if img is None:
+                return None
+
+            for attempt_dim, attempt_q in ((max_dim, quality), (640, 62), (420, 55)):
+                thumb = img.copy()
+                thumb.thumbnail((attempt_dim, attempt_dim), Image.Resampling.LANCZOS)
+                buf = BytesIO()
+                thumb.save(buf, format="JPEG", quality=attempt_q, optimize=True)
+                raw = buf.getvalue()
+                if len(raw) <= 220_000 or attempt_dim == 420:
+                    return base64.b64encode(raw).decode("ascii")
+        except Exception:
+            return None
+        return None
 
 
 # Singleton instance

@@ -55,8 +55,6 @@ class OllamaClient:
         self.base_url = (base_url or s.OLLAMA_BASE_URL).rstrip("/")
         self.model = model or s.OLLAMA_MODEL
         self.timeout = s.QA_REQUEST_TIMEOUT if timeout is None else timeout
-        self.model = model
-        self.timeout = timeout
 
     def check_connection(self) -> bool:
         """Check whether Ollama is running and the model is available."""

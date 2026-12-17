@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from datetime import date, datetime, time, timedelta
 from typing import Optional
 import uuid
 from fastapi import APIRouter, Depends, Query, status
@@ -17,7 +18,9 @@ from app.api.deps import (
 from app.config.settings import get_settings
 from app.core.exceptions import NotFoundError, UnauthorizedError
 from app.core.security import decode_token
-from app.models.inspections_media import Inspection
+from app.models.computer_vision import Detection
+from app.models.inspections_media import Inspection, Media
+from app.models.knowledge_compliance import Finding, Rule
 from app.models.system import Report
 from app.models.users_sites import User
 from app.schemas.common import PaginatedResponse
@@ -26,12 +29,86 @@ from app.schemas.reports import (
     PeriodReportGenerateRequest,
     ReportGenerateRequest,
     ReportResponse,
+    ReportChartValue,
+    SiteReportAnalyticsResponse,
 )
 from app.services.report_service import ReportService
 
 router = APIRouter()
 _PROJECT_ROOT = Path(__file__).resolve().parents[5]
 _resolve_download_user = get_download_user
+
+
+@router.get(
+    "/site-analytics",
+    response_model=SiteReportAnalyticsResponse,
+    summary="Site Report Chart Analytics",
+    description="Returns site and date scoped detection and finding aggregates for report charts.",
+)
+def get_site_report_analytics(
+    site_id: uuid.UUID = Query(...),
+    from_date: Optional[date] = Query(None),
+    to_date: Optional[date] = Query(None),
+    current_user: User = Depends(require_manager),
+    db: Session = Depends(get_db),
+) -> SiteReportAnalyticsResponse:
+    if from_date and to_date and from_date > to_date:
+        from app.core.exceptions import BadRequestError
+        raise BadRequestError(message="from_date must be on or before to_date.")
+    verify_site_access(site_id, current_user, db)
+    start_dt = datetime.combine(from_date, time.min) if from_date else None
+    end_dt = datetime.combine(to_date + timedelta(days=1), time.min) if to_date else None
+
+    detections_q = (
+        db.query(Detection)
+        .join(Media, Media.id == Detection.media_id)
+        .join(Inspection, Inspection.id == Media.inspection_id)
+        .filter(Inspection.site_id == site_id)
+    )
+    findings_q = (
+        db.query(Finding, Rule)
+        .join(Inspection, Inspection.id == Finding.inspection_id)
+        .outerjoin(Rule, Rule.id == Finding.rule_id)
+        .filter(Inspection.site_id == site_id)
+    )
+    if start_dt:
+        detections_q = detections_q.filter(Inspection.created_at >= start_dt)
+        findings_q = findings_q.filter(Inspection.created_at >= start_dt)
+    if end_dt:
+        detections_q = detections_q.filter(Inspection.created_at < end_dt)
+        findings_q = findings_q.filter(Inspection.created_at < end_dt)
+
+    detections = detections_q.all()
+    findings = findings_q.all()
+    category_counts: dict[str, int] = {}
+    confidence_counts = {"<0.50": 0, "0.50–0.74": 0, "0.75–0.89": 0, "≥0.90": 0}
+    for detection in detections:
+        label = str(detection.class_name or "unknown")
+        category_counts[label] = category_counts.get(label, 0) + 1
+        confidence = float(detection.confidence or 0.0)
+        band = "<0.50" if confidence < .5 else "0.50–0.74" if confidence < .75 else "0.75–0.89" if confidence < .9 else "≥0.90"
+        confidence_counts[band] += 1
+
+    outcome_counts: dict[str, int] = {}
+    severity_counts: dict[str, int] = {}
+    for finding, rule in findings:
+        outcome = str(finding.status or "unknown").lower()
+        severity = str((rule.severity if rule else None) or finding.severity or "unknown").lower()
+        outcome_counts[outcome] = outcome_counts.get(outcome, 0) + 1
+        severity_counts[severity] = severity_counts.get(severity, 0) + 1
+
+    chart = lambda values: [ReportChartValue(label=key, value=values[key]) for key in sorted(values)]
+    return SiteReportAnalyticsResponse(
+        site_id=site_id,
+        from_date=from_date.isoformat() if from_date else None,
+        to_date=to_date.isoformat() if to_date else None,
+        total_detections=len(detections),
+        total_findings=len(findings),
+        detections_by_category=chart(category_counts),
+        findings_by_outcome=chart(outcome_counts),
+        findings_by_severity=chart(severity_counts),
+        detections_by_confidence=[ReportChartValue(label=key, value=value) for key, value in confidence_counts.items()],
+    )
 
 
 def resolve_agent_report_path(filename: str) -> Optional[Path]:

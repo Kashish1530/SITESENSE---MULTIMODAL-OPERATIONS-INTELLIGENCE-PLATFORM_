@@ -7,14 +7,12 @@ import {
     BarChart3,
     Check,
     CheckCircle2,
-    CheckSquare,
     ClipboardList,
     Clock3,
     HardHat,
     ListTodo,
     ShieldCheck,
     Sparkles,
-    Users,
     X,
 } from 'lucide-react'
 import {
@@ -43,6 +41,7 @@ import type {
     InspectionRecord,
 } from '../../inspections/types'
 import MetricCard from './MetricCard'
+import { getRoleTheme } from '../../utils/roleTheme'
 import ScreenState from '../common/ScreenState'
 import { useUiState } from '../../contexts/UiStateContext'
 import { formatStandardDateTime } from '../../data/platformSettings'
@@ -104,13 +103,6 @@ type RecentInspectionRow = {
     status: 'Pass' | 'Fail' | 'Pending'
     sortTime: number
 }
-
-const employeeColors = [
-    'bg-blue-100 text-blue-700',
-    'bg-violet-100 text-violet-700',
-    'bg-emerald-100 text-emerald-700',
-    'bg-amber-100 text-amber-700',
-]
 
 const VIOLATION_COLORS = ['#ef4444', '#f97316', '#facc15', '#3b82f6', '#8b5cf6']
 
@@ -245,8 +237,6 @@ export default function ManagerDashboard({
     const [ruleNameMap, setRuleNameMap] = useState<Record<string, string>>({})
     const [liveMetrics, setLiveMetrics] = useState<BackendManagementDashboard | null>(null)
     const [liveMetricsError, setLiveMetricsError] = useState<string | null>(null)
-    const [startDate, setStartDate] = useState('')
-    const [endDate, setEndDate] = useState('')
 
     useEffect(() => {
         const onRefresh = () => setReloadTick(t => t + 1)
@@ -283,8 +273,6 @@ export default function ManagerDashboard({
         let cancelled = false
         getManagementDashboardApi({
             siteId: selectedSiteId,
-            fromDate: startDate || undefined,
-            toDate: endDate || undefined,
         })
             .then(data => {
                 if (!cancelled && data && typeof data.total === 'number') {
@@ -301,7 +289,7 @@ export default function ManagerDashboard({
         return () => {
             cancelled = true
         }
-    }, [hasToken, selectedSiteId, startDate, endDate, reloadTick])
+    }, [hasToken, selectedSiteId, reloadTick])
 
     useEffect(() => {
         if (!hasToken) return
@@ -458,15 +446,9 @@ export default function ManagerDashboard({
         () =>
             activeInspections.filter((i) => {
                 if (selectedSiteId !== 'all' && i.siteId !== selectedSiteId) return false
-                if (startDate || endDate) {
-                    const day = (i.createdAt || '').slice(0, 10)
-                    if (!day) return false
-                    if (startDate && day < startDate) return false
-                    if (endDate && day > endDate) return false
-                }
                 return true
             }),
-        [activeInspections, selectedSiteId, startDate, endDate],
+        [activeInspections, selectedSiteId],
     )
 
     const filteredInspectionIds = useMemo(
@@ -1095,40 +1077,16 @@ export default function ManagerDashboard({
                         ))}
                     </select>
 
-                    <input
-                        type="date"
-                        aria-label="From date"
-                        value={startDate}
-                        onChange={(e) => setStartDate(e.target.value)}
-                        className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 outline-none transition focus:border-blue-500"
-                    />
-                    <input
-                        type="date"
-                        aria-label="To date"
-                        value={endDate}
-                        onChange={(e) => setEndDate(e.target.value)}
-                        className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 outline-none transition focus:border-blue-500"
-                    />
-
-                    {(selectedSiteId !== 'all' || startDate || endDate) && (
+                    {selectedSiteId !== 'all' && (
                         <button
                             type="button"
-                            onClick={() => {
-                                setSelectedSiteId('all')
-                                setStartDate('')
-                                setEndDate('')
-                            }}
+                            onClick={() => setSelectedSiteId('all')}
                             className="inline-flex items-center gap-1 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100"
                         >
-                            Clear filters
+                            Clear filter
                             <X size={13} />
                         </button>
                     )}
-
-                    <div className="inline-flex items-center gap-2 rounded-xl border border-[#dce6f7] bg-[#f4f8ff] px-3.5 py-2 text-xs font-semibold text-slate-700">
-                        <Users size={15} className="text-blue-600" />
-                        {employees.length} assigned employees
-                    </div>
                 </div>
             </section>
 
@@ -1468,24 +1426,6 @@ export default function ManagerDashboard({
 
                         <button
                             type="button"
-                            onClick={() => setShowTicketsModal(true)}
-                            className="flex w-full items-center justify-between gap-3 rounded-xl border border-[#dce6f7] bg-[#f8fbff] px-4 py-3 text-left text-sm font-semibold text-slate-800 shadow-2xs transition hover:border-emerald-300 hover:bg-emerald-50/70"
-                        >
-                            <span className="flex items-center gap-3.5">
-                                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-100/80 text-emerald-600">
-                                    <CheckSquare size={18} />
-                                </span>
-                                <span>Approve Tickets</span>
-                            </span>
-                            {pendingApprovalsCount > 0 && (
-                                <span className="rounded-full bg-orange-100 px-2 py-0.5 text-xs font-bold text-orange-700">
-                                    {pendingApprovalsCount}
-                                </span>
-                            )}
-                        </button>
-
-                        <button
-                            type="button"
                             onClick={() => setShowSitePerfModal(true)}
                             className="flex w-full items-center gap-3.5 rounded-xl border border-[#dce6f7] bg-[#f8fbff] px-4 py-3 text-left text-sm font-semibold text-slate-800 shadow-2xs transition hover:border-blue-300 hover:bg-blue-50/80"
                         >
@@ -1532,14 +1472,13 @@ export default function ManagerDashboard({
                     </div>
 
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-                        {employees.map((employee, index) => (
+                        {employees.map((employee) => (
                             <div
                                 key={employee.id}
                                 className="flex items-center gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs transition hover:-translate-y-0.5 hover:shadow-md"
                             >
                                 <div
-                                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-sm font-bold ${employeeColors[index % employeeColors.length]
-                                        }`}
+                                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-sm font-bold ${getRoleTheme(employee.role).softClass}`}
                                 >
                                     {employee.name
                                         .split(' ')
@@ -1760,7 +1699,7 @@ export default function ManagerDashboard({
                                     </p>
                                     <p className="mt-1 text-xs text-slate-500">
                                         {remoteReviewCount > 0
-                                            ? `There are ${remoteReviewCount} flagged items in the Review Queue.`
+                                            ? `There are ${remoteReviewCount} flagged items awaiting reviewer verification.`
                                             : 'All remediation tickets are up to date.'}
                                     </p>
                                 </div>
@@ -1813,18 +1752,6 @@ export default function ManagerDashboard({
                         </div>
 
                         <div className="flex items-center justify-end gap-3 border-t border-slate-100 bg-slate-50/70 px-6 py-3.5">
-                            {onNavigate && (
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        setShowTicketsModal(false)
-                                        onNavigate('Review Queue')
-                                    }}
-                                    className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
-                                >
-                                    Open Approval Queue
-                                </button>
-                            )}
                             <button
                                 type="button"
                                 onClick={() => setShowTicketsModal(false)}

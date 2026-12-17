@@ -317,13 +317,14 @@ export default function LineChart({
                         </svg>
                     </div>
 
-                    {selectedPoint && (() => {
+                    <div className="mt-2 flex min-h-[92px] flex-col justify-center rounded-lg bg-white p-3">
+                    {selectedPoint ? (() => {
                         const pointTotal = selectedPoint.values.reduce<number>(
                             (sum, value) => sum + (value ?? 0),
                             0,
                         )
                         return (
-                        <div className="mt-2 rounded-lg bg-slate-50 p-3">
+                        <>
                             <p className="mb-2 text-xs font-semibold text-slate-700">
                                 {selectedPoint.label}
                             </p>
@@ -349,9 +350,10 @@ export default function LineChart({
                                     )
                                 })}
                             </div>
-                        </div>
+                        </>
                         )
-                    })()}
+                    })() : null}
+                    </div>
 
                     <div className="mt-5 flex flex-wrap gap-5">
                         {chartData.series.map(item => (

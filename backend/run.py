@@ -25,4 +25,6 @@ if __name__ == "__main__":
         reload_dirs=["app"] if settings.DEBUG else None,
         proxy_headers=True,
         forwarded_allow_ips="127.0.0.1,::1",
+        access_log=False,
+        log_level="warning",
     )

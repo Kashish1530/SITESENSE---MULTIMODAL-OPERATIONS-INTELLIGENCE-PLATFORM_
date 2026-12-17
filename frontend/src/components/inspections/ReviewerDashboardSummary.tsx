@@ -49,19 +49,19 @@ export function ReviewerKpiStrip({
       value: pendingTotal,
       label: 'Pending Reviews',
       icon: Layers,
-      iconBg: 'bg-indigo-100/80 text-indigo-600',
+      iconBg: 'bg-orange-100/80 text-orange-600',
     },
     {
       value: reviewedCount,
       label: 'Reviewed (This Month)',
       icon: CheckCircle2,
-      iconBg: 'bg-emerald-100/80 text-emerald-600',
+      iconBg: 'bg-amber-100/80 text-amber-600',
     },
     {
       value: accuracyLabel,
       label: 'Review Accuracy',
       icon: Target,
-      iconBg: 'bg-violet-100/80 text-violet-600',
+      iconBg: 'bg-orange-50 text-orange-700',
     },
     {
       value: avgReviewTime,
@@ -78,7 +78,7 @@ export function ReviewerKpiStrip({
         return (
           <div
             key={card.label}
-            className="flex items-center gap-4 rounded-2xl border border-amber-100/90 bg-white p-5 shadow-xs transition hover:-translate-y-0.5 hover:shadow-md"
+            className="flex items-center gap-4 rounded-2xl border border-orange-200/80 bg-white p-5 shadow-xs transition hover:-translate-y-0.5 hover:shadow-md"
           >
             <div
               className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl ${card.iconBg}`}
@@ -163,7 +163,7 @@ export function ReviewerBottomAnalytics({
   return (
     <section className="grid gap-6 lg:grid-cols-2">
       {/* Review Progress */}
-      <div className="flex flex-col justify-between rounded-2xl border border-amber-100/90 bg-white p-6 shadow-xs">
+      <div className="flex flex-col justify-between rounded-2xl border border-orange-200/80 bg-white p-6 shadow-xs">
         <div>
           <h3 className="text-base font-bold text-slate-900">
             Review Progress (This Month)
@@ -177,7 +177,7 @@ export function ReviewerBottomAnalytics({
           <div className="flex items-center gap-4">
             <div className="h-5 flex-1 overflow-hidden rounded-full bg-slate-100">
               <div
-                className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-green-500 transition-all duration-300"
+                className="h-full rounded-full bg-gradient-to-r from-orange-500 to-amber-600 transition-all duration-300"
                 style={{ width: `${Math.min(100, Math.max(progressPct, totalWorkload > 0 ? 4 : 0))}%` }}
               />
             </div>
@@ -197,7 +197,7 @@ export function ReviewerBottomAnalytics({
       </div>
 
       {/* Review by Type */}
-      <div className="rounded-2xl border border-amber-100/90 bg-white p-6 shadow-xs">
+      <div className="rounded-2xl border border-orange-200/80 bg-white p-6 shadow-xs">
         <h3 className="text-base font-bold text-slate-900">Review by Type</h3>
         <div className="mt-4 flex flex-wrap items-center justify-between gap-6">
           <div className="relative flex h-32 w-32 shrink-0 items-center justify-center">

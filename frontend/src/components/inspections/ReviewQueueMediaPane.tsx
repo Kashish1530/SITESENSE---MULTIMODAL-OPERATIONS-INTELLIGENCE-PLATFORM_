@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Eye, FileText, Film, Image as ImageIcon, Maximize2, ScanSearch } from 'lucide-react'
 import type { BackendReviewQueueItem } from '../../api/client'
-import { useAuthenticatedMediaSrc } from '../../utils/authenticatedMedia'
+import { useAuthenticatedMediaState } from '../../utils/authenticatedMedia'
 import type { LightboxImage } from '../common/ImageLightboxModal'
 import { inferLightboxMediaType } from '../common/ImageLightboxModal'
 
@@ -41,11 +41,29 @@ export default function ReviewQueueMediaPane({
     }, [item.id])
 
     const sourceUrl = item.media_url || fallbackUrl || ''
-    const activeRawUrl =
+    const primaryRawUrl =
         viewMode === 'annotated' && item.annotated_media_url
             ? item.annotated_media_url
             : sourceUrl
-    const resolvedSrc = useAuthenticatedMediaSrc(activeRawUrl)
+    const primaryMedia = useAuthenticatedMediaState(primaryRawUrl)
+    const fallbackCandidateUrl =
+        !primaryMedia.loading && !primaryMedia.src
+            ? viewMode === 'source'
+                ? (fallbackUrl && fallbackUrl !== primaryRawUrl
+                    ? fallbackUrl
+                    : item.annotated_media_url || '')
+                : sourceUrl
+            : ''
+    const fallbackMedia = useAuthenticatedMediaState(fallbackCandidateUrl)
+    const activeRawUrl =
+        fallbackMedia.src && fallbackCandidateUrl ? fallbackCandidateUrl : primaryRawUrl
+    const resolvedSrc = primaryMedia.src || fallbackMedia.src
+    const isMediaLoading =
+        primaryMedia.loading || (Boolean(fallbackCandidateUrl) && fallbackMedia.loading)
+    const mediaError =
+        !resolvedSrc && !isMediaLoading
+            ? fallbackMedia.error || primaryMedia.error
+            : null
 
     const filename =
         item.media_filename ||
@@ -196,11 +214,15 @@ export default function ReviewQueueMediaPane({
                             {filename}
                         </p>
                         <p className="text-[11px] text-slate-500">
-                            {item.media_url
+                            {isMediaLoading
                                 ? 'Loading authenticated media preview or document snippet...'
-                                : 'No image thumbnail attached; review extracted metadata on the right.'}
+                                : mediaError
+                                  ? 'Source image could not be loaded on this server. Ensure shared MinIO is running or re-upload from this host.'
+                                  : item.media_url
+                                    ? 'Loading authenticated media preview or document snippet...'
+                                    : 'No image thumbnail attached; review extracted metadata on the right.'}
                         </p>
-                        {activeRawUrl && (
+                        {activeRawUrl && (!isImage || !mediaError) && (
                             <button
                                 type="button"
                                 onClick={openLightbox}

@@ -11,6 +11,11 @@ type PieChartProps = {
     title?: string
     description?: string
     emptyMessage?: string
+    /**
+     * Optional selection callback fired when a segment (or its legend row)
+     * is clicked, so parents can filter/navigate to the selected slice.
+     */
+    onSegmentSelect?: (item: PieChartItem) => void
 }
 
 type PieChartSegment = PieChartItem & {
@@ -57,6 +62,7 @@ export default function PieChart({
     title,
     description,
     emptyMessage = 'No data available for this period.',
+    onSegmentSelect,
 }: PieChartProps) {
     const chartId = useId()
     const [activeItemKey, setActiveItemKey] = useState<string | null>(null)
@@ -130,9 +136,17 @@ export default function PieChart({
                                     onMouseLeave={() => setActiveItemKey(null)}
                                     onFocus={() => setActiveItemKey(segment.key)}
                                     onBlur={() => setActiveItemKey(null)}
-                                    onClick={() =>
+                                    onClick={() => {
                                         setActiveItemKey(activeItemKey === segment.key ? null : segment.key)
-                                    }
+                                        onSegmentSelect?.(segment)
+                                    }}
+                                    onKeyDown={event => {
+                                        if (event.key === 'Enter' || event.key === ' ') {
+                                            event.preventDefault()
+                                            setActiveItemKey(activeItemKey === segment.key ? null : segment.key)
+                                            onSegmentSelect?.(segment)
+                                        }
+                                    }}
                                     className="cursor-pointer transition-opacity duration-200 focus:outline-none"
                                 />
                             )
@@ -148,9 +162,10 @@ export default function PieChart({
                                 onMouseLeave={() => setActiveItemKey(null)}
                                 onFocus={() => setActiveItemKey(item.key)}
                                 onBlur={() => setActiveItemKey(null)}
-                                onClick={() =>
+                                onClick={() => {
                                     setActiveItemKey(activeItemKey === item.key ? null : item.key)
-                                }
+                                    onSegmentSelect?.(item)
+                                }}
                                 className="flex w-full items-center justify-between gap-3 rounded-lg px-2 py-1.5 text-left transition hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-blue-500"
                             >
                                 <span className="flex min-w-0 items-center gap-2">
@@ -172,13 +187,15 @@ export default function PieChart({
                 </div>
             )}
 
-            {activeItem && (
-                <div className="mt-4 rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
-                    <span className="font-semibold text-slate-800">{activeItem.label}</span>
-                    {' — '}
-                    {activeItem.value} records ({(activeItem.percentage * 100).toFixed(1)}%)
-                </div>
-            )}
+            <div className="mt-4 flex min-h-[44px] items-center rounded-lg bg-white p-3 text-xs text-slate-600">
+                {activeItem ? (
+                    <p>
+                        <span className="font-semibold text-slate-800">{activeItem.label}</span>
+                        {' — '}
+                        {activeItem.value} records ({(activeItem.percentage * 100).toFixed(1)}%)
+                    </p>
+                ) : null}
+            </div>
         </section>
     )
 }

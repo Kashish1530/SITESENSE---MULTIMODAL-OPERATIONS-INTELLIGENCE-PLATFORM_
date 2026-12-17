@@ -920,7 +920,7 @@ class MultiSiteMigrationService:
                 description="Workers in active operational zones must wear certified safety helmets.",
                 rule_type="required_object",
                 parameters={"required_class": "safety_helmet"},
-                policy_ref="OSHA 1926.100(a)",
+                policy_ref="PPE-001 · Head Protection",
                 severity="critical",
                 is_active=True,
             )

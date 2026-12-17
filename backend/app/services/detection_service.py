@@ -575,7 +575,7 @@ class DetectionService:
         db: Session,
         name: str,
         rule_type: str = "required_object",
-        policy_ref: str = "OSHA Standard 1926",
+        policy_ref: str = "Company Safety Policy",
         severity: str = "high",
         parameters: Optional[Dict[str, Any]] = None,
     ) -> Rule:
@@ -618,7 +618,7 @@ class DetectionService:
 
         # 1. Hardhat rule check
         rule_ppe1 = rule_map.get("Hardhat Mandate on Active Site") or cls._get_or_create_rule(
-            db, "Hardhat Mandate on Active Site", "required_object", "OSHA 1926.100(a)", "critical"
+            db, "Hardhat Mandate on Active Site", "required_object", "PPE-001 · Head Protection", "critical"
         )
 
         if persons:
@@ -666,7 +666,7 @@ class DetectionService:
 
         # 2. Fire and Spill hazard detection
         rule_hazard = rule_map.get("Hazard Elimination & Fire Safety") or cls._get_or_create_rule(
-            db, "Hazard Elimination & Fire Safety", "forbidden_object", "OSHA 1926.24", "critical"
+            db, "Hazard Elimination & Fire Safety", "forbidden_object", "SAF-002 · Fire & Hazard Safety", "critical"
         )
 
         if fires:
@@ -1064,6 +1064,12 @@ class DetectionService:
                     media.annotated_path = rel_annotated
                     media.is_annotated = True
                     storage_service.upload_local_file(annotated_abs_path, rel_annotated, content_type="image/jpeg")
+                    ann_preview_b64 = storage_service.build_inline_preview_b64(annotated_abs_path, "image")
+                    if ann_preview_b64:
+                        merged_meta = dict(media.metadata_json) if isinstance(media.metadata_json, dict) else {}
+                        merged_meta["annotated_path"] = rel_annotated
+                        merged_meta["annotated_preview_jpeg_b64"] = ann_preview_b64
+                        media.metadata_json = merged_meta
                     annotated_url = f"{settings.API_V1_PREFIX}/media/{media.id}/annotated"
         finally:
             if prep.get("cleanup_required") and infer_path != abs_media_path:

@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 import os
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from app.api.deps import get_accessible_site_ids
 from app.core.exceptions import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 from app.models.agent_review import Review, Ticket
@@ -153,12 +153,16 @@ class ReviewService:
         )
 
         items: List[ReviewQueueItem] = []
-        site_cache: Dict[uuid.UUID, str] = {}
+        site_cache: Dict[uuid.UUID, str] = {
+            s_id: (s_name or "")
+            for s_id, s_name in db.query(Site.id, Site.name).all()
+        }
 
         # 1. Low-confidence / pending-review document extractions
         if normalized_type in (None, "extraction"):
             extractions = (
                 db.query(Extraction)
+                .options(joinedload(Extraction.media).joinedload(Media.inspection))
                 .filter(Extraction.status == "pending_review")
                 .order_by(Extraction.confidence.asc(), Extraction.created_at.desc())
                 .all()
@@ -197,33 +201,69 @@ class ReviewService:
                 )
 
             # 1b. Low-confidence / flagged OCR entities (ocr_entities.verification_status == 'needs_review')
-            reviewed_ocr_ids = {
-                row[0]
-                for row in db.query(Review.item_id)
-                .filter(Review.item_type == "extraction")
-                .all()
-            }
-            ocr_rows = (
-                db.query(SiteTextEntity, SiteTextReport)
-                .join(SiteTextReport, SiteTextEntity.report_id == SiteTextReport.report_id)
-                .filter(SiteTextEntity.verification_status == "needs_review")
-                .order_by(SiteTextReport.timestamp.desc(), SiteTextEntity.confidence.asc())
-                .all()
-            )
+            if permitted_site_ids is not None and not permitted_site_ids:
+                ocr_rows = []
+            else:
+                reviewed_ocr_ids = {
+                    row[0]
+                    for row in db.query(Review.item_id)
+                    .filter(Review.item_type == "extraction")
+                    .all()
+                }
+                ocr_query = (
+                    db.query(SiteTextEntity, SiteTextReport)
+                    .join(SiteTextReport, SiteTextEntity.report_id == SiteTextReport.report_id)
+                    .filter(SiteTextEntity.verification_status == "needs_review")
+                )
+                if reviewed_ocr_ids:
+                    ocr_query = ocr_query.filter(SiteTextEntity.entity_id.notin_(reviewed_ocr_ids))
+                if site_id is not None:
+                    ocr_query = ocr_query.filter(SiteTextReport.site_id == str(site_id))
+                elif permitted_site_ids is not None:
+                    ocr_query = ocr_query.filter(
+                        SiteTextReport.site_id.in_([str(s) for s in permitted_site_ids])
+                    )
+                ocr_rows = (
+                    ocr_query.order_by(SiteTextReport.timestamp.desc(), SiteTextEntity.confidence.asc())
+                    .limit(max(200, offset + limit))
+                    .all()
+                )
+
+            ocr_insp_uuids: List[uuid.UUID] = []
+            for _ent, rep in ocr_rows:
+                if rep.inspection_id:
+                    try:
+                        ocr_insp_uuids.append(uuid.UUID(str(rep.inspection_id)))
+                    except (ValueError, TypeError):
+                        pass
+            unique_ocr_insp_uuids = list(dict.fromkeys(ocr_insp_uuids))
+            insp_by_id: Dict[uuid.UUID, Inspection] = {}
+            media_by_insp_and_name: Dict[Tuple[uuid.UUID, str], Media] = {}
+            first_media_by_insp: Dict[uuid.UUID, Media] = {}
+            if unique_ocr_insp_uuids:
+                for insp_obj in db.query(Inspection).filter(Inspection.id.in_(unique_ocr_insp_uuids)).all():
+                    insp_by_id[insp_obj.id] = insp_obj
+                for m_obj in (
+                    db.query(Media)
+                    .filter(Media.inspection_id.in_(unique_ocr_insp_uuids))
+                    .order_by(Media.created_at.desc())
+                    .all()
+                ):
+                    if m_obj.inspection_id is not None:
+                        first_media_by_insp.setdefault(m_obj.inspection_id, m_obj)
+                        if m_obj.filename:
+                            media_by_insp_and_name.setdefault(
+                                (m_obj.inspection_id, m_obj.filename), m_obj
+                            )
+
             for ent, report in ocr_rows:
-                if ent.entity_id in reviewed_ocr_ids:
-                    continue
                 insp_uuid: Optional[uuid.UUID] = None
                 if report.inspection_id:
                     try:
                         insp_uuid = uuid.UUID(str(report.inspection_id))
                     except (ValueError, TypeError):
                         insp_uuid = None
-                insp_obj = (
-                    db.query(Inspection).filter(Inspection.id == insp_uuid).first()
-                    if insp_uuid is not None
-                    else None
-                )
+                insp_obj = insp_by_id.get(insp_uuid) if insp_uuid is not None else None
                 resolved_site_uuid: Optional[uuid.UUID] = insp_obj.site_id if insp_obj else None
                 if resolved_site_uuid is None and report.site_id:
                     try:
@@ -239,21 +279,9 @@ class ReviewService:
                 matched_media: Optional[Media] = None
                 if insp_uuid is not None:
                     if report.media_name:
-                        matched_media = (
-                            db.query(Media)
-                            .filter(
-                                Media.inspection_id == insp_uuid,
-                                Media.filename == report.media_name,
-                            )
-                            .first()
-                        )
+                        matched_media = media_by_insp_and_name.get((insp_uuid, report.media_name))
                     if matched_media is None:
-                        matched_media = (
-                            db.query(Media)
-                            .filter(Media.inspection_id == insp_uuid)
-                            .order_by(Media.created_at.desc())
-                            .first()
-                        )
+                        matched_media = first_media_by_insp.get(insp_uuid)
                 media_ctx = cls._build_media_context(
                     db, matched_media, site_cache, fallback_inspection=insp_obj
                 )
@@ -305,6 +333,7 @@ class ReviewService:
             else:
                 det_query = (
                     db.query(Detection)
+                    .options(joinedload(Detection.media).joinedload(Media.inspection))
                     .outerjoin(Media, Detection.media_id == Media.id)
                     .outerjoin(Inspection, Media.inspection_id == Inspection.id)
                     .filter(Detection.confidence < 0.65)
@@ -320,6 +349,7 @@ class ReviewService:
                     det_query = det_query.filter(Detection.id.notin_(reviewed_detection_ids))
                 raw_detections = (
                     det_query.order_by(Detection.created_at.desc(), Detection.confidence.asc())
+                    .limit(max(250, offset + limit))
                     .all()
                 )
                 approved_chat_dets = []
@@ -474,17 +504,33 @@ class ReviewService:
                     "evidence": f.evidence_ids,
                 }
                 if is_chat_hr_finding and linked_ticket is not None:
+                    from app.services.ticket_service import TicketService
+
                     tck_code = f"TCK-{str(linked_ticket.id)[:8].upper()}"
                     finding_payload["chat_ticket_id"] = str(linked_ticket.id)
                     finding_payload["ticket_code"] = tck_code
                     finding_payload["ticket_title"] = linked_ticket.title
                     finding_payload["ticket_description"] = linked_ticket.description
                     finding_payload["ticket_priority"] = linked_ticket.priority
+                    dispatched_to, _, _ = TicketService.resolve_dispatched_recipients(
+                        db, linked_ticket, True
+                    )
+                    finding_payload["dispatched_to"] = dispatched_to
                     if linked_ticket.approver is not None:
                         finding_payload["approved_by"] = (
                             getattr(linked_ticket.approver, "full_name", None)
                             or getattr(linked_ticket.approver, "email", None)
                         )
+                finding_title = (
+                    f"[{finding_payload['ticket_code']}] Compliance Finding Pending Verification"
+                    if is_chat_hr_finding and finding_payload.get("ticket_code")
+                    else "Compliance Finding Pending Verification"
+                )
+                finding_reason = (
+                    "Approved from Intelligence Chat for human review verification"
+                    if is_chat_hr_finding
+                    else "Evaluation outcome uncertain; requires human sign-off"
+                )
                 items.append(
                     ReviewQueueItem(
                         id=f.id,
@@ -499,11 +545,11 @@ class ReviewService:
                         annotated_media_url=media_ctx.get("annotated_media_url"),
                         field_label="Compliance Status",
                         proposed_value=f.status,
-                        title="Compliance Finding Pending Verification",
+                        title=finding_title,
                         description=f.reasoning or "Rule evaluation flagged for human compliance verification",
                         severity=f.severity,
                         original_payload=finding_payload,
-                        flagged_reason="Evaluation outcome uncertain; requires human sign-off",
+                        flagged_reason=finding_reason,
                         created_at=f.created_at,
                     )
                 )
@@ -764,6 +810,10 @@ class ReviewService:
         reviewer_label = getattr(reviewer, "full_name", None) or getattr(reviewer, "name", None) or reviewer.email
         note_suffix = f" ({reviewer_notes.strip()})" if reviewer_notes and reviewer_notes.strip() else ""
         findings = db.query(Finding).filter(Finding.inspection_id == inspection_id).all()
+        if not findings:
+            return
+        if action == "accepted" and not any((f.status or "").lower() == "review" for f in findings):
+            return
         sibling_dets = (
             db.query(Detection).filter(Detection.media_id == det.media_id).all()
             if det.media_id is not None
@@ -910,6 +960,16 @@ class ReviewService:
             )
             db.add(review)
             db.flush()
+            from app.services.audit_service import AuditService
+            AuditService.record_event(
+                db,
+                "review_decision_submitted",
+                actor=current_user,
+                site_id=resolved_site_id,
+                target_type=item_type,
+                target_id=payload.item_id,
+                details={"action": action, "review_id": str(review.id)},
+            )
 
             resolved_hr_ticket = cls._resolve_linked_human_review_ticket(
                 db,

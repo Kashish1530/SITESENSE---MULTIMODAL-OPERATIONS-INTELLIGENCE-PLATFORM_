@@ -488,9 +488,9 @@ describe('App integration', () => {
     })
 
     it('preserves active Upload page selected files and state when switching between tabs', () => {
-        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-admin-upload')
+        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-supervisor-upload')
         vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
-        sessionStorage.setItem('sitesense_demo_session', admin.id)
+        sessionStorage.setItem('sitesense_demo_session', supervisor.id)
 
         const { container } = render(<App />)
 
@@ -532,5 +532,28 @@ describe('App integration', () => {
 
         expect(screen.getByTestId('active-page')).toHaveTextContent('Overview')
         expect(screen.getByTestId('manager-dashboard')).toBeInTheDocument()
+    })
+
+    it('does not allow a manager to navigate to Review Queue because it is excluded from manager navigation', () => {
+        sessionStorage.setItem('sitesense_demo_session', manager.id)
+
+        render(<App />)
+
+        fireEvent.click(screen.getByRole('button', { name: 'Review Queue' }))
+
+        expect(screen.getByTestId('active-page')).toHaveTextContent('Overview')
+        expect(screen.getByTestId('manager-dashboard')).toBeInTheDocument()
+    })
+
+    it('does not allow an admin to navigate to Upload, Review Queue, or Agent Trace', () => {
+        sessionStorage.setItem('sitesense_demo_session', admin.id)
+
+        render(<App />)
+
+        for (const blockedPage of ['Upload', 'Review Queue', 'Agent Trace']) {
+            fireEvent.click(screen.getByRole('button', { name: blockedPage }))
+            expect(screen.getByTestId('active-page')).toHaveTextContent('Overview')
+            expect(screen.getByTestId('admin-dashboard')).toBeInTheDocument()
+        }
     })
 })

@@ -130,7 +130,7 @@ def main() -> int:
         backend_env.pop("VIRTUAL_ENV", None)
 
     backend_cmd = [backend_python, "run.py"]
-    frontend_cmd = [npm_exe, "run", "dev", "--", "--host", "0.0.0.0"]
+    frontend_cmd = [npm_exe, "run", "dev", "--", "--host", "0.0.0.0", "--clearScreen", "false", "--logLevel", "warn"]
 
     print("Starting SiteSense Backend (http://localhost:8000) and Frontend (http://localhost:5173)...")
     print(f"Using Python: {backend_python}")

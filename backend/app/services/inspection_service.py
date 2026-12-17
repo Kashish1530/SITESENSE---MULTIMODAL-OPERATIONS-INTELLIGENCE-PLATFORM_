@@ -46,6 +46,15 @@ class InspectionService:
     ) -> Tuple[List[InspectionListItem], int]:
         """List inspections with optional filters, scoped to user role permissions."""
         query = db.query(Inspection, Site.name.label("site_name")).join(Site, Site.id == Inspection.site_id).filter(Inspection.is_active.is_(True))
+        # Intelligence Chat creates synthetic inspection rows to anchor chat
+        # attachments and agent findings. Keep those out of the actual
+        # inspection workflow and its report selector.
+        query = query.filter(
+            or_(
+                Inspection.summary.is_(None),
+                ~Inspection.summary.ilike("Chat Session %"),
+            )
+        )
 
         user_role = (current_user.role or "").lower()
         if user_role == "super_admin":
@@ -663,6 +672,33 @@ class InspectionService:
             )
         except Exception:
             pass
+
+        if (current_user.role or "").strip().lower() in (
+            "admin",
+            "super_admin",
+            "manager",
+            "supervisor",
+        ):
+            try:
+                has_dets = (
+                    db.query(Detection.id)
+                    .join(Media, Media.id == Detection.media_id)
+                    .filter(Media.inspection_id == inspection.id)
+                    .first()
+                    is not None
+                )
+                if has_dets:
+                    from app.schemas.detection_report import DetectionAgentReportRunRequest
+                    from app.services.detection_report_service import DetectionReportService
+
+                    DetectionReportService.generate_agent_reports_for_inspection(
+                        db,
+                        inspection.id,
+                        current_user,
+                        DetectionAgentReportRunRequest(export_pdf=True, force=False),
+                    )
+            except Exception:
+                db.rollback()
 
         return InspectionListItem(
             id=inspection.id,

@@ -131,7 +131,7 @@ def test_two_sites_store_and_isolate_all_site_owned_records(monkeypatch):
             description="Mandatory helmet check",
             rule_type="required_object",
             parameters={"required": "safety_helmet"},
-            policy_ref="OSHA 1926.100",
+            policy_ref="PPE-001 · Head Protection",
             severity="high",
         )
         if rule.id is None:
@@ -368,7 +368,7 @@ def _create_legacy_single_site_db(db_path: str, site_label: str) -> str:
             {"id": user_id, "email": f"{site_label.lower()}_{uuid.uuid4().hex[:4]}@legacy.io", "name": f"{site_label} User"},
         )
         conn.execute(
-            text("INSERT INTO rules VALUES (:id, 'Legacy Clear Walkway', 'clear_zone', 'OSHA 1910.22', 'high')"),
+            text("INSERT INTO rules VALUES (:id, 'Legacy Clear Walkway', 'clear_zone', 'WHP-004 Walkway Clearance', 'high')"),
             {"id": rule_id},
         )
         conn.execute(

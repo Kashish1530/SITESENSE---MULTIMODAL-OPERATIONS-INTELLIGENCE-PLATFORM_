@@ -1,4 +1,5 @@
 import uuid
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -112,7 +113,7 @@ def _seed_report_data(
             description="Workers must wear a safety helmet.",
             rule_type="required_object",
             parameters=rule_parameters or {},
-            policy_ref="OSHA 1926.100(a)",
+            policy_ref="PPE-001 · Head Protection",
             severity="critical",
             is_active=True,
         )
@@ -128,8 +129,12 @@ def _seed_report_data(
                     status=finding_status,
                     severity=finding_severity,
                     reasoning=(
-                        "2 of 3 detected worker(s) observed without mandatory "
-                        "safety helmet."
+                        "Evidence is inconclusive; manual review is required."
+                        if finding_status == "review"
+                        else (
+                            "2 of 3 detected worker(s) observed without mandatory "
+                            "safety helmet."
+                        )
                     ),
                     evidence_ids=[str(detection.id)],
                 )
@@ -173,7 +178,7 @@ def test_complete_report_includes_observation_compliance_policy_and_recommendati
     assert "person" in body["observation"]
     assert "87.0%" in body["observation"]
     assert body["compliance"]["status"] == "fail"
-    assert body["compliance"]["policy_reference"] == "OSHA 1926.100(a)"
+    assert body["compliance"]["policy_reference"] == "PPE-001 · Head Protection"
     assert (
         body["compliance"]["interpretation"]
         == "2 of 3 detected worker(s) observed without mandatory safety helmet."
@@ -381,3 +386,82 @@ def test_field_user_with_site_assignment_can_read_report(client: TestClient):
 
     assert response.status_code == 200, response.text
     assert response.json()["report_status"] == "complete"
+
+
+def test_m3_12_detection_report_quality_evaluation_covers_all_evidence_classes(
+    client: TestClient, tmp_path
+):
+    """Score actual API reports for compliant, failed, ambiguous, and insufficient evidence."""
+    from app.schemas.detection_report import DetectionReportResponse
+
+    cases = [
+        ("compliant", {"finding_status": "pass"}, "pass", "complete"),
+        ("non_compliant", {"finding_status": "fail"}, "fail", "complete"),
+        ("ambiguous", {"finding_status": "review"}, "review", "complete"),
+        (
+            "insufficient_evidence",
+            {"finding_status": "fail", "media_type": "doc"},
+            "fail",
+            "missing_evidence",
+        ),
+    ]
+    category_results = {}
+
+    for category, seed_kwargs, expected_compliance, expected_report_status in cases:
+        data = _seed_report_data(**seed_kwargs)
+        response = client.get(
+            (
+                f"{BASE}/inspections/{data['inspection_id']}/detections/"
+                f"{data['detection_id']}/report"
+            ),
+            headers=_login(client, data["manager_email"]),
+        )
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        parsed = DetectionReportResponse.model_validate(payload)
+
+        observation_supported = (
+            "Detected person" in parsed.observation
+            and "87.0%" in parsed.observation
+        )
+        evidence_linked = (
+            str(parsed.detection_id) == str(data["detection_id"])
+            and parsed.evidence is not None
+            and str(parsed.evidence.media_id) == str(data["media_id"])
+        )
+        citation_correct = parsed.policy_reference == "PPE-001 · Head Protection"
+        compliance_correct = (
+            parsed.compliance.status == expected_compliance
+            if parsed.compliance is not None
+            else expected_report_status == "missing_finding"
+        )
+        uncertain_state_explicit = (
+            parsed.report_status == expected_report_status
+            and (
+                expected_report_status == "complete"
+                or bool(parsed.message)
+            )
+        )
+
+        category_results[category] = {
+            "schema_valid": True,
+            "observation_supported": observation_supported,
+            "evidence_linked": evidence_linked,
+            "policy_citation_correct": citation_correct,
+            "compliance_state_correct": compliance_correct,
+            "uncertain_state_explicit": uncertain_state_explicit,
+        }
+        assert all(category_results[category].values()), category_results[category]
+
+    evaluation = {
+        "categories": category_results,
+        "category_count": len(category_results),
+        "passed_categories": sum(
+            all(result.values()) for result in category_results.values()
+        ),
+    }
+    output_path = tmp_path / "detection_report_quality_evaluation.json"
+    output_path.write_text(json.dumps(evaluation, indent=2), encoding="utf-8")
+    saved = json.loads(output_path.read_text(encoding="utf-8"))
+    assert saved["category_count"] == 4
+    assert saved["passed_categories"] == 4

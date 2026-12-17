@@ -289,6 +289,9 @@ class Media(Base):
         rel_dir = os.path.dirname(self.path).replace("\\", "/")
         ext = ".mp4" if (self.type or "").lower() == "video" else ".jpg"
         candidate = f"{rel_dir}/annotated_{self.id}{ext}" if rel_dir else f"annotated_{self.id}{ext}"
+        if isinstance(self.metadata_json, dict) and self.metadata_json.get("annotated_preview_jpeg_b64"):
+            stored_ann = self.metadata_json.get("annotated_path")
+            return str(stored_ann) if stored_ann else candidate
         try:
             abs_p = storage_service.resolve_safe_path(candidate)
             if abs_p.exists() and abs_p.is_file():

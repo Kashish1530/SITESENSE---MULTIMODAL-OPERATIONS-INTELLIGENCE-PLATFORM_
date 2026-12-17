@@ -535,8 +535,23 @@ class PlatformService:
         return row
 
     @staticmethod
-    def _record_audit(*_args: Any, **_kwargs: Any) -> None:
-        return None
+    def _record_audit(db: Session, **event: Any) -> None:
+        """Persist platform and organization setting changes in audit_events."""
+        from app.services.audit_service import AuditService
+
+        actor = event.get("actor")
+        AuditService.record_event(
+            db,
+            str(event.get("action") or "platform_change"),
+            actor=actor,
+            target_type=event.get("target_type") or event.get("entity_type"),
+            target_id=event.get("target_id"),
+            details={
+                "category": event.get("category"),
+                "target_name": event.get("target_name"),
+                **(event.get("details") if isinstance(event.get("details"), dict) else {}),
+            },
+        )
 
     # ------------------------------------------------------------------
     # Authentication

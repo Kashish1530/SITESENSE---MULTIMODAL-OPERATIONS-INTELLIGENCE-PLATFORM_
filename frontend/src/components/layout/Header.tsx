@@ -287,7 +287,9 @@ export default function Header({
             ? 'Field Supervisor Dashboard'
             : isReviewer && activePage === 'Review Queue'
                 ? 'Compliance Review Queue'
-                : activePage
+                : isAdmin && activePage === 'Sites & Zones'
+                    ? 'Sites'
+                    : activePage
     const headerSubtitle = isFieldSupervisor
         ? 'Capture site data, upload inspections and track processing status'
         : isAdmin
@@ -412,11 +414,14 @@ export default function Header({
             return { page: isFieldSupervisor ? 'My Tasks' : 'Inspections' }
         }
         if (typeLow === 'task_submitted_review') {
-            return { page: isFieldSupervisor ? 'My Tasks' : 'Review Queue' }
+            return { page: isFieldSupervisor ? 'My Tasks' : isManager || isAdmin ? 'Inspections' : 'Review Queue' }
         }
         if (typeLow.includes('ticket') || textLow.includes('tck-') || textLow.includes('approval required')) {
             if (isManager) {
                 return { page: 'Overview', openTicketApprovals: true }
+            }
+            if (isAdmin) {
+                return { page: 'Inspections' }
             }
             if (isFieldSupervisor) {
                 return { page: 'My Tasks' }
@@ -424,12 +429,12 @@ export default function Header({
             return { page: 'Review Queue' }
         }
         if (typeLow.includes('review') || textLow.includes('review queue') || textLow.includes('human review')) {
-            return { page: isFieldSupervisor ? 'My Tasks' : 'Review Queue' }
+            return { page: isFieldSupervisor ? 'My Tasks' : isManager || isAdmin ? 'Inspections' : 'Review Queue' }
         }
         if (typeLow.includes('inspection') || textLow.includes('inspection')) {
             return { page: 'Inspections' }
         }
-        return { page: isFieldSupervisor ? 'My Tasks' : 'Review Queue' }
+        return { page: isFieldSupervisor ? 'My Tasks' : isManager || isAdmin ? 'Overview' : 'Review Queue' }
     }
 
     const handleNotificationClick = async (n: BackendNotification) => {
@@ -445,10 +450,17 @@ export default function Header({
         const typeLow = (n.notification_type || '').toLowerCase()
         const inspMatch = (n.message || '').match(/Inspection\s+([0-9a-f]{6,36})/i)
         const inspPrefix = inspMatch ? inspMatch[1].toLowerCase() : null
+        const ticketMatch = `${n.title || ''} ${n.message || ''}`.match(/\b(TCK-[A-Z0-9]+)\b/i)
+        const ticketCode = ticketMatch ? ticketMatch[1].toUpperCase() : null
         if (typeLow === 'review_needed' || typeLow === 'task_submitted_review' || typeLow.includes('review')) {
             try {
                 if (inspPrefix) {
                     sessionStorage.setItem('sitesense_review_focus_insp', inspPrefix)
+                }
+                if (ticketCode) {
+                    sessionStorage.setItem('sitesense_review_focus_ticket', ticketCode)
+                } else {
+                    sessionStorage.removeItem('sitesense_review_focus_ticket')
                 }
                 sessionStorage.setItem(
                     'sitesense_review_focus_tab',
@@ -459,6 +471,7 @@ export default function Header({
                 new CustomEvent('sitesense-open-review-item', {
                     detail: {
                         inspectionPrefix: inspPrefix,
+                        ticketCode,
                         tab: typeLow === 'task_submitted_review' ? 'inspections' : 'ai_queue',
                     },
                 }),

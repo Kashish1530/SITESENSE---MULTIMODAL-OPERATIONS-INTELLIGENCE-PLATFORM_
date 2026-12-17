@@ -353,3 +353,134 @@ def test_human_review_ticket_dispatches_only_to_same_site_reviewer(client):
         assert forbidden_res.status_code == 403
     finally:
         db.close()
+
+
+def test_chat_ticket_media_download_falls_back_to_inline_preview_when_disk_missing(client, tmp_path):
+    """Reviewer can view a chat-originated ticket image via DB inline preview fallback even when disk/MinIO lack the file."""
+    from PIL import Image
+    from app.models.computer_vision import Detection
+    from app.models.inspections_media import Inspection, Media
+    from app.models.users_sites import Company, Site, User
+    from app.schemas.chat import ChatSessionResponse
+    from app.services.chat_service import ChatService
+    from app.services.storage_service import StorageService
+
+    sample_png = tmp_path / "chat_evidence.png"
+    Image.new("RGB", (120, 90), color=(240, 120, 40)).save(sample_png, format="PNG")
+    inline_b64 = StorageService.build_inline_preview_b64(sample_png, "image")
+    ann_b64 = StorageService.build_inline_preview_b64(sample_png, "image")
+    assert inline_b64 and ann_b64
+
+    db = SessionLocal()
+    suffix = uuid.uuid4().hex[:8]
+    try:
+        company = Company(name=f"Preview Co {suffix}", code=f"PREV-{suffix}")
+        other_company = Company(name=f"Other Co {suffix}", code=f"OTHR-{suffix}")
+        db.add_all([company, other_company])
+        db.flush()
+
+        site = Site(
+            name=f"Preview Site {suffix}",
+            type="construction",
+            city="Pune",
+            company_id=company.id,
+        )
+        db.add(site)
+        db.flush()
+
+        field_user = User(
+            email=f"field-prev-{suffix}@sitesense.io",
+            full_name="Field User",
+            role="field",
+            company_id=company.id,
+            site_id=site.id,
+            password_hash=hash_password("Pass@2026"),
+        )
+        reviewer = User(
+            email=f"rev-prev-{suffix}@sitesense.io",
+            full_name="Preview Reviewer",
+            role="reviewer",
+            company_id=company.id,
+            site_id=site.id,
+            password_hash=hash_password("Pass@2026"),
+        )
+        outsider = User(
+            email=f"out-prev-{suffix}@sitesense.io",
+            full_name="Outsider Reviewer",
+            role="reviewer",
+            company_id=other_company.id,
+            password_hash=hash_password("Pass@2026"),
+        )
+        db.add_all([field_user, reviewer, outsider])
+        db.flush()
+
+        inspection = Inspection(site_id=site.id, user_id=field_user.id, status="processing", summary=f"Chat Session Preview {suffix}")
+        db.add(inspection)
+        db.flush()
+
+        media = Media(
+            inspection_id=inspection.id,
+            site_id=site.id,
+            uploaded_by=field_user.id,
+            source="chat_messages",
+            type="image",
+            path=f"chat/remote-host-{suffix}/missing_evidence.png",
+            filename="missing_evidence.png",
+            mime_type="image/png",
+            file_size_bytes=2048,
+            metadata_json={
+                "source": "chat_messages",
+                "inline_preview_jpeg_b64": inline_b64,
+                "annotated_path": f"chat/remote-host-{suffix}/annotated_missing.jpg",
+                "annotated_preview_jpeg_b64": ann_b64,
+            },
+        )
+        db.add(media)
+        db.flush()
+
+        low_det = Detection(
+            media_id=media.id,
+            site_id=site.id,
+            class_name="safety_helmet",
+            confidence=0.49,
+            zone="General Site Area",
+            bounding_box=[10, 15, 60, 75],
+        )
+        db.add(low_det)
+        db.commit()
+
+        session_obj = ChatSessionResponse(id=uuid.uuid4(), user_id=field_user.id, site_id=site.id, title="Preview Chat")
+        proposed = ChatService._propose_human_review_ticket_for_low_confidence(
+            db,
+            user=field_user,
+            session_obj=session_obj,
+            chat_inspection_id=inspection.id,
+            media_ids=[media.id],
+        )
+        assert proposed is not None
+
+        approve_res = client.post(
+            f"/api/v1/tickets/{proposed['ticket_id']}/approve",
+            headers=_auth_header(field_user),
+            json={"approved": True},
+        )
+        assert approve_res.status_code == 200
+
+        q_res = client.get("/api/v1/reviews/queue?item_type=detection&limit=100", headers=_auth_header(reviewer))
+        assert q_res.status_code == 200
+        matched = next(i for i in q_res.json()["items"] if i["id"] == str(low_det.id))
+        assert matched["media_url"] == f"/api/v1/media/{media.id}/download"
+        assert matched["annotated_media_url"] == f"/api/v1/media/{media.id}/annotated"
+
+        dl_res = client.get(matched["media_url"], headers=_auth_header(reviewer))
+        assert dl_res.status_code == 200
+        assert dl_res.headers["content-type"].startswith("image/jpeg")
+        assert len(dl_res.content) > 100
+
+        ann_res = client.get(matched["annotated_media_url"], headers=_auth_header(reviewer))
+        assert ann_res.status_code == 200
+        assert ann_res.headers["content-type"].startswith("image/jpeg")
+
+        assert client.get(matched["media_url"], headers=_auth_header(outsider)).status_code == 403
+    finally:
+        db.close()

@@ -1,10 +1,4 @@
-"""On-demand per-detection report assembly.
-
-The report is derived from persisted Detection, Media, Finding, and Rule rows.
-Nothing is written and no per-detection report table exists. A detection is
-linked to its compliance interpretation through ``Finding.evidence_ids``, which
-stores detection id strings.
-"""
+"""Build and retrieve persisted, evidence-linked per-detection reports."""
 
 from datetime import datetime, timezone
 from pathlib import Path
@@ -77,7 +71,9 @@ class DetectionReportService:
 
         detection, media = row
 
+        linked_findings = cls._linked_findings(db, inspection_id, detection)
         finding, rule = cls._resolve_finding(db, inspection_id, detection)
+        conflicting_findings = cls._conflicting_findings(linked_findings)
 
         compliance = cls._build_compliance(finding, rule)
         recommendation, recommendation_source = cls._build_recommendation(
@@ -85,7 +81,24 @@ class DetectionReportService:
         )
 
         evidence = cls._build_evidence(media, detection)
-        report_status, message = cls._resolve_status(finding, evidence)
+        report_status, message = cls._resolve_status(
+            finding, evidence, has_conflict=bool(conflicting_findings)
+        )
+        if conflicting_findings:
+            conflict_summary = "; ".join(
+                f"{item['status']} ({item['rule_name'] or 'unnamed rule'})"
+                for item in conflicting_findings
+            )
+            compliance = DetectionReportCompliance(
+                status="review",
+                interpretation=f"Conflicting linked findings require human review: {conflict_summary}.",
+                conflicting_findings=conflicting_findings,
+            )
+            recommendation = (
+                "Do not act on a pass or fail conclusion until a reviewer resolves "
+                "the conflicting findings."
+            )
+            recommendation_source = "system_default"
 
         stored_report = (
             db.query(Report)
@@ -93,6 +106,9 @@ class DetectionReportService:
             .order_by(Report.created_at.desc())
             .first()
         )
+        if conflicting_findings:
+            # A previous report must not mask newly conflicting evidence.
+            stored_report = None
         trace_meta: Dict[str, Any] = (
             dict(stored_report.agent_run_trace)
             if stored_report is not None and isinstance(stored_report.agent_run_trace, dict)
@@ -103,6 +119,8 @@ class DetectionReportService:
             if stored_report is not None and stored_report.policy_reference
             else (compliance.policy_reference if compliance else None)
         )
+        if conflicting_findings:
+            stored_policy_ref = None
 
         return DetectionReportResponse(
             detection_id=detection.id,
@@ -110,6 +128,8 @@ class DetectionReportService:
             site_id=inspection.site_id,
             media_id=detection.media_id,
             report_id=stored_report.id if stored_report is not None else None,
+            generation_status=(str(stored_report.status).lower() if stored_report is not None else "not_generated"),
+            generation_error=(stored_report.summary if stored_report is not None and str(stored_report.status).lower() in {"failed", "uncertain"} else None),
             class_name=detection.class_name,
             confidence=detection.confidence,
             zone=detection.zone,
@@ -186,14 +206,56 @@ class DetectionReportService:
 
         req = payload or DetectionAgentReportRunRequest()
         ctx = ToolContext.from_user(current_user, session_site_id=inspection.site_id)
-        res = run_detection_report_for_detection(
-            detection_id,
-            tool_context=ctx,
-            export_pdf=req.export_pdf,
-            min_confidence=req.min_confidence,
-            only_violations=req.only_violations,
-            force=req.force,
-            db=db,
+        try:
+            res = run_detection_report_for_detection(
+                detection_id,
+                tool_context=ctx,
+                export_pdf=req.export_pdf,
+                min_confidence=req.min_confidence,
+                only_violations=req.only_violations,
+                force=req.force,
+                db=db,
+            )
+        except Exception as exc:
+            # Persist a bounded error state so callers can inspect and retry it.
+            db.rollback()
+            res = {
+                "success": False,
+                "eligible": True,
+                "status": "failed",
+                "error": f"{type(exc).__name__}: {str(exc)[:1000]}",
+            }
+        if not res.get("success") and res.get("eligible"):
+            state = str(res.get("status") or "failed").lower()
+            if state not in {"failed", "uncertain"}:
+                state = "failed"
+            try:
+                failed_row = Report(
+                    format="json",
+                    file_path="",
+                    status=state,
+                    summary=str(res.get("error") or res.get("reason") or "Report generation did not complete.")[:4000],
+                    evidence=cls._build_evidence(media=row[1], detection=row[0]).model_dump(mode="json"),
+                    agent_run_trace={"trace_id": res.get("trace_id"), "agent_run_id": res.get("agent_run_id"), "tools_used": res.get("tools_used") or [], "sources_used": res.get("sources_used") or []},
+                    detection_id=detection_id,
+                    inspection_id=inspection_id,
+                    site_id=inspection.site_id,
+                    generated_by=current_user.id,
+                )
+                db.add(failed_row)
+                db.commit()
+            except Exception:
+                db.rollback()
+        from app.services.audit_service import AuditService
+        AuditService.record_event(
+            db,
+            "detection_report_generation_" + str(res.get("status") or "unknown"),
+            actor=current_user,
+            site_id=inspection.site_id,
+            target_type="detection",
+            target_id=detection_id,
+            details={"inspection_id": str(inspection_id), "report_id": res.get("report_id"), "trace_id": res.get("trace_id"), "tools_used": res.get("tools_used") or [], "reason": str(res.get("reason") or res.get("error") or "")[:1000]},
+            commit=True,
         )
         full_report = (
             cls.get_detection_report(db, inspection_id, detection_id, current_user)
@@ -253,6 +315,53 @@ class DetectionReportService:
             force=req.force,
             db=db,
         )
+        from app.services.audit_service import AuditService
+        for item in batch.get("items") or []:
+            try:
+                item_detection_id = uuid.UUID(str(item.get("detection_id")))
+            except (ValueError, TypeError):
+                continue
+            item_status = str(item.get("status") or "failed").lower()
+            if item.get("eligible") and not item.get("success") and item_status in {"failed", "uncertain"}:
+                existing_failure = (
+                    db.query(Report)
+                    .filter(Report.detection_id == item_detection_id, Report.status.in_(["failed", "uncertain"]))
+                    .order_by(Report.created_at.desc())
+                    .first()
+                )
+                if existing_failure is None or req.force:
+                    det_media = (
+                        db.query(Detection, Media)
+                        .join(Media, Media.id == Detection.media_id)
+                        .filter(Detection.id == item_detection_id, Media.inspection_id == inspection_id)
+                        .first()
+                    )
+                    if det_media:
+                        failed_report = Report(
+                            format="json",
+                            file_path="",
+                            status=item_status,
+                            summary=str(item.get("error") or item.get("reason") or "Report generation did not complete.")[:4000],
+                            evidence=cls._build_evidence(det_media[1], det_media[0]).model_dump(mode="json"),
+                            agent_run_trace={"trace_id": item.get("trace_id"), "agent_run_id": item.get("agent_run_id"), "tools_used": item.get("tools_used") or [], "sources_used": item.get("sources_used") or []},
+                            detection_id=item_detection_id,
+                            inspection_id=inspection_id,
+                            site_id=inspection.site_id,
+                            generated_by=current_user.id,
+                        )
+                        db.add(failed_report)
+                        db.flush()
+                        item["report_id"] = str(failed_report.id)
+            AuditService.record_event(
+                db,
+                "detection_report_generation_" + item_status,
+                actor=current_user,
+                site_id=inspection.site_id,
+                target_type="detection",
+                target_id=item_detection_id,
+                details={"inspection_id": str(inspection_id), "report_id": item.get("report_id"), "trace_id": item.get("trace_id"), "tools_used": item.get("tools_used") or [], "reason": str(item.get("reason") or item.get("error") or "")[:1000]},
+            )
+        db.commit()
         items = [
             DetectionAgentReportItem(
                 detection_id=uuid.UUID(str(item["detection_id"])),
@@ -285,19 +394,13 @@ class DetectionReportService:
         )
 
     @classmethod
-    def _resolve_finding(
+    def _linked_findings(
         cls,
         db: Session,
         inspection_id: uuid.UUID,
         detection: Detection,
-    ) -> tuple[Optional[Finding], Optional[Rule]]:
-        """Return the strongest finding that references this detection id.
-
-        Findings are scoped to the inspection. ``evidence_ids`` is a JSON list
-        of free-form strings, so membership is checked in Python rather than
-        with a JSON operator that would behave differently across Postgres and
-        SQLite test databases.
-        """
+    ) -> List[Finding]:
+        """Return all findings in this inspection linked to this detection."""
         detection_key = str(detection.id)
         candidates: List[Finding] = []
         for finding in (
@@ -306,11 +409,45 @@ class DetectionReportService:
             .all()
         ):
             evidence_ids = finding.evidence_ids or []
-            normalized = {
-                str(value).strip() for value in evidence_ids if value
-            }
+            normalized = {str(value).strip() for value in evidence_ids if value}
             if detection_key in normalized:
                 candidates.append(finding)
+        return candidates
+
+    @staticmethod
+    def _conflicting_findings(findings: List[Finding]) -> List[Dict[str, str]]:
+        """Describe status conflicts instead of resolving contradictory evidence silently."""
+        statuses = {
+            str(item.status or "").strip().lower()
+            for item in findings
+            if str(item.status or "").strip()
+        }
+        if len(statuses) <= 1:
+            return []
+        return [
+            {
+                "finding_id": str(item.id),
+                "status": str(item.status or "unknown"),
+                "rule_name": str(item.rule.name if item.rule else ""),
+            }
+            for item in findings
+        ]
+
+    @classmethod
+    def _resolve_finding(
+        cls,
+        db: Session,
+        inspection_id: uuid.UUID,
+        detection: Detection,
+    ) -> tuple[Optional[Finding], Optional[Rule]]:
+        """Return the strongest linked finding for non-conflicting report context.
+
+        Findings are scoped to the inspection. ``evidence_ids`` is a JSON list
+        of free-form strings, so membership is checked in Python rather than
+        with a JSON operator that would behave differently across Postgres and
+        SQLite test databases.
+        """
+        candidates = cls._linked_findings(db, inspection_id, detection)
 
         if not candidates:
             return None, None
@@ -449,7 +586,13 @@ class DetectionReportService:
         cls,
         finding: Optional[Finding],
         evidence: DetectionReportEvidence,
+        has_conflict: bool = False,
     ) -> tuple[str, Optional[str]]:
+        if has_conflict:
+            return (
+                "uncertain",
+                "Conflicting linked findings were found. A human reviewer must resolve them before this detection can be classified.",
+            )
         if not finding:
             return (
                 "missing_finding",

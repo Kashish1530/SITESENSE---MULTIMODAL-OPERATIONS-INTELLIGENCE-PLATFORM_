@@ -23,10 +23,12 @@ from typing import Any, Dict, FrozenSet, Iterable, Optional, Set
 # an unrestricted (all-sites) scope; a site-partial caller could otherwise use
 # hand-written SQL to read another site's rows.
 DB_ROLES: Set[str] = {"admin", "super_admin", "supervisor", "manager"}
-ALL_SITES_ROLES: Set[str] = {"admin", "super_admin", "supervisor", "manager"}
-REPORT_ROLES: Set[str] = {"admin", "manager"}
-TICKET_ROLES: Set[str] = {"admin", "manager"}
-REVIEW_ROLES: Set[str] = {"admin", "manager", "reviewer"}
+# Managers are scoped strictly to their explicitly accessible/owned sites so one
+# manager cannot inspect or mutate another manager's sites in the same company.
+ALL_SITES_ROLES: Set[str] = {"admin", "super_admin", "supervisor"}
+REPORT_ROLES: Set[str] = {"admin", "super_admin", "supervisor", "manager"}
+TICKET_ROLES: Set[str] = {"admin", "super_admin", "manager"}
+REVIEW_ROLES: Set[str] = {"admin", "super_admin", "supervisor", "manager", "reviewer"}
 
 
 @dataclass(frozen=True)
@@ -246,12 +248,8 @@ TOOL_POLICIES: Dict[str, ToolPolicy] = {
     # policy, and the function never accepts caller identity from arguments.
     "commentary": ToolPolicy(),
     "generate_report": ToolPolicy(allowed_roles=frozenset(REPORT_ROLES)),
-    "generate_detection_report": ToolPolicy(
-        allowed_roles=frozenset(REPORT_ROLES | {"supervisor", "super_admin"})
-    ),
-    "generate_period_report": ToolPolicy(
-        allowed_roles=frozenset(REPORT_ROLES | {"supervisor", "super_admin"})
-    ),
+    "generate_detection_report": ToolPolicy(allowed_roles=frozenset(REPORT_ROLES)),
+    "generate_period_report": ToolPolicy(allowed_roles=frozenset(REPORT_ROLES)),
     "raise_ticket": ToolPolicy(allowed_roles=frozenset(TICKET_ROLES)),
     "review_extractions": ToolPolicy(allowed_roles=frozenset(REVIEW_ROLES)),
     "summarize_cross_site": ToolPolicy(allowed_roles=frozenset(DB_ROLES)),

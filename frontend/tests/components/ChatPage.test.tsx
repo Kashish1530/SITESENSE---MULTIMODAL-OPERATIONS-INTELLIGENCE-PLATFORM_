@@ -493,74 +493,11 @@ describe('ChatPage Chat History sidebar', () => {
         expect(deleteAttempts).toBe(2)
     })
 
-    it('renders a single header Agent Trace button (icon-only on mobile) that opens the trace viewer', async () => {
-        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+    it('omits the header Agent Trace button for a clean chat header', async () => {
+        render(<ChatPage currentUser={admin} />)
 
-        const runSummary = {
-            id: 'run-411-abc',
-            question: 'Did Site 7 pass the walkway clearance rule?',
-            route: 'hybrid',
-            status: 'completed',
-            output: 'Site 7 failed walkway clearance [Walkway_Policy.pdf, Page 4].',
-            total_tokens: 420,
-            estimated_cost_usd: 0.0012,
-            latency_ms: 1450.0,
-            started_at: new Date().toISOString(),
-            tool_count: 2,
-            tool_calls: [
-                {
-                    id: 'tc-1',
-                    tool_name: 'search_policies',
-                    arguments: { query: 'walkway clearance' },
-                    result: { found: true, count: 1 },
-                    status: 'success',
-                    latency_ms: 210.0,
-                },
-                {
-                    id: 'tc-2',
-                    tool_name: 'analyse_media',
-                    arguments: { site_id: 'Site 7' },
-                    result: { found: true, count: 1, annotated_output_paths: [{ annotated_output_path: 'uploads/site7/annotated_1.jpg' }] },
-                    status: 'success',
-                    latency_ms: 380.0,
-                },
-            ],
-        }
-
-        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-            const url = String(input)
-            if (url.includes('/chat/sessions')) {
-                return new Response(JSON.stringify({ items: [], total: 0, limit: 25, offset: 0 }), {
-                    status: 200,
-                    headers: { 'Content-Type': 'application/json' },
-                })
-            }
-            if (url.endsWith('/chat/agent-runs/run-411-abc')) {
-                return new Response(JSON.stringify(runSummary), {
-                    status: 200,
-                    headers: { 'Content-Type': 'application/json' },
-                })
-            }
-            if (url.includes('/chat/agent-runs')) {
-                return new Response(
-                    JSON.stringify({ items: [runSummary], total: 1, limit: 30, offset: 0 }),
-                    { status: 200, headers: { 'Content-Type': 'application/json' } },
-                )
-            }
-            return new Response(JSON.stringify({}), { status: 404 })
-        })
-
-        const onOpenAgentTrace = vi.fn()
-        render(<ChatPage currentUser={admin} onOpenAgentTrace={onOpenAgentTrace} />)
-
-        // Exactly one Agent Trace button (header); label hidden on mobile
-        // (icon-only) so the header stays clean, aria-label keeps the name.
-        const headerButton = screen.getByRole('button', { name: 'Agent Trace' })
-        expect(headerButton.querySelector('span')?.className).toContain('max-sm:hidden')
+        expect(screen.queryByRole('button', { name: /Agent Trace/i })).not.toBeInTheDocument()
         expect(screen.queryByRole('region', { name: 'Agent trace details' })).not.toBeInTheDocument()
-
-        fireEvent.click(headerButton)
-        expect(onOpenAgentTrace).toHaveBeenCalledTimes(1)
     })
 
     it('shows icon-only Add Media and Camera buttons on mobile (labels hidden below sm)', async () => {
@@ -704,9 +641,8 @@ describe('ChatPage Chat History sidebar', () => {
         controllerRef!.close()
 
         expect(await screen.findByText(/Safety helmets are mandatory\./i)).toBeInTheDocument()
-        // Single header Agent Trace button remains the only trace entry point;
-        // no per-answer trace toggles clutter the completed answer.
-        expect(screen.getAllByRole('button', { name: /Agent Trace/i })).toHaveLength(1)
+        // No Agent Trace button clutter in the chat header or on completed answers.
+        expect(screen.queryByRole('button', { name: /Agent Trace/i })).not.toBeInTheDocument()
     })
 
     it('submits a question with an attached image, streams an answer citing policy and visual content, shows inline thumbnails, and opens clickable citation', async () => {
@@ -964,9 +900,8 @@ describe('ChatPage Chat History sidebar', () => {
         fireEvent.click(await screen.findByRole('button', { name: /^site 7 walkway check/i }))
         expect(await screen.findByText('Site 7 had one pallet obstruction in Zone B.')).toBeInTheDocument()
 
-        // Exactly one Agent Trace button in the whole chat (the header one);
-        // answers themselves carry no trace toggle/chip clutter.
-        expect(screen.getAllByRole('button', { name: /Agent Trace/i })).toHaveLength(1)
+        // Clean chat header & answers without Agent Trace clutter.
+        expect(screen.queryByRole('button', { name: /Agent Trace/i })).not.toBeInTheDocument()
         expect(
             screen.queryByRole('region', { name: 'Agent trace details' }),
         ).not.toBeInTheDocument()
@@ -1338,5 +1273,124 @@ describe('ChatPage mobile history second sidebar', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Close chat history' }))
         expect(rail?.className).toContain('max-xl:-translate-x-full')
+    })
+})
+
+describe('ChatPage Gemini UX: centered title, user copy/edit, and assistant retry/copy', () => {
+    it('replaces SiteSense Assistant header with active centered chat title and supports copy, edit, and retry', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'test-token')
+        const writeTextSpy = vi.fn().mockResolvedValue(undefined)
+        Object.defineProperty(navigator, 'clipboard', {
+            value: { writeText: writeTextSpy },
+            configurable: true,
+        })
+
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+            const url = typeof input === 'string' ? input : input.toString()
+            const method = (init?.method || 'GET').toUpperCase()
+            if (url.includes('/messages/stream') && method === 'POST') {
+                const body = JSON.parse(String(init?.body || '{}'))
+                const reply = `Regenerated for: ${body.content}`
+                const ssePayload = [
+                    `event: done\ndata: ${JSON.stringify({
+                        type: 'done',
+                        session_id: 'sess-gemini-1',
+                        assistant_message: {
+                            id: `a-${Math.random()}`,
+                            role: 'assistant',
+                            content: reply,
+                            created_at: '2026-12-16T10:01:00Z',
+                        },
+                        citations: [],
+                    })}\n\n`,
+                ].join('')
+                return new Response(ssePayload, {
+                    status: 200,
+                    headers: { 'Content-Type': 'text/event-stream' },
+                })
+            }
+            if (url.includes('/chat/sessions/sess-gemini-1/messages') && method === 'GET') {
+                return new Response(
+                    JSON.stringify({
+                        items: [
+                            {
+                                id: 'u-1',
+                                session_id: 'sess-gemini-1',
+                                role: 'user',
+                                content: 'Initial safety query',
+                                created_at: '2026-12-16T10:00:00Z',
+                            },
+                            {
+                                id: 'a-1',
+                                session_id: 'sess-gemini-1',
+                                role: 'assistant',
+                                content: 'Initial assistant compliance response',
+                                created_at: '2026-12-16T10:00:02Z',
+                            },
+                        ],
+                        total: 2,
+                        limit: 100,
+                        offset: 0,
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } },
+                )
+            }
+            if (url.includes('/chat/sessions') && method === 'GET') {
+                return new Response(
+                    JSON.stringify({
+                        items: [
+                            {
+                                id: 'sess-gemini-1',
+                                title: 'Discussed Earlier',
+                                created_at: '2026-12-16T10:00:00Z',
+                                updated_at: '2026-12-16T10:00:00Z',
+                            },
+                        ],
+                        total: 1,
+                        limit: 50,
+                        offset: 0,
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } },
+                )
+            }
+            return new Response(JSON.stringify([]), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+            })
+        })
+
+        render(<ChatPage currentUser={admin} />)
+
+        expect(screen.queryByRole('heading', { name: 'SiteSense Assistant' })).not.toBeInTheDocument()
+        expect(screen.getByRole('heading', { name: 'New conversation' })).toBeInTheDocument()
+
+        const sessionBtn = await screen.findByText('Discussed Earlier')
+        fireEvent.click(sessionBtn)
+
+        expect(await screen.findByText('Initial assistant compliance response')).toBeInTheDocument()
+        expect(screen.getByRole('heading', { name: 'Discussed Earlier' })).toBeInTheDocument()
+
+        // User copy button
+        fireEvent.click(screen.getByRole('button', { name: 'Copy message' }))
+        expect(writeTextSpy).toHaveBeenCalledWith('Initial safety query')
+
+        // Assistant copy button
+        fireEvent.click(screen.getByRole('button', { name: 'Copy response' }))
+        expect(writeTextSpy).toHaveBeenCalledWith('Initial assistant compliance response')
+
+        // Assistant retry button
+        fireEvent.click(screen.getByRole('button', { name: 'Retry response' }))
+        expect(await screen.findByText('Regenerated for: Initial safety query')).toBeInTheDocument()
+
+        // User edit + resend
+        fireEvent.click(screen.getByRole('button', { name: 'Edit message' }))
+        const editBox = screen.getByLabelText('Edit user prompt')
+        fireEvent.change(editBox, { target: { value: 'Edited safety query' } })
+        const editSendBtns = screen.getAllByRole('button', { name: 'Send' })
+        fireEvent.click(editSendBtns[0])
+        expect(await screen.findByText('Regenerated for: Edited safety query')).toBeInTheDocument()
+
+        fetchSpy.mockRestore()
+        sessionStorage.removeItem('sitesense_access_token')
     })
 })

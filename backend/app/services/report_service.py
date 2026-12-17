@@ -100,11 +100,20 @@ class ReportService:
         by_source: Dict[str, int] = {}
         annotated_count = 0
         evidence_images: List[Dict[str, Any]] = []
+        media_inventory: List[Dict[str, Any]] = []
+        video_evidence: List[Dict[str, Any]] = []
         for m in media_items:
             mtype = str(m.type or "doc").lower()
             by_type[mtype] = by_type.get(mtype, 0) + 1
             msrc = str(getattr(m, "source", None) or "inspections")
             by_source[msrc] = by_source.get(msrc, 0) + 1
+            media_inventory.append({
+                "media_id": str(m.id),
+                "filename": m.filename or Path(str(m.path or "media")).name,
+                "type": mtype,
+                "source": msrc,
+                "uploaded_at": m.created_at.isoformat() if m.created_at else None,
+            })
             m_meta = dict(m.metadata_json) if isinstance(m.metadata_json, dict) else {}
             ann = m.annotated_path or m_meta.get("annotated_path")
             if ann:
@@ -118,12 +127,31 @@ class ReportService:
                     "is_annotated": bool(ann),
                     "caption": f"Uploaded {m.filename or 'site photo'}" + (" (YOLO Annotated)" if ann else ""),
                 })
+            elif mtype == "video":
+                linked_video_detections = [d for d in detections if d.media_id == m.id]
+                video_evidence.append({
+                    "media_id": str(m.id),
+                    "filename": m.filename or Path(str(m.path or "video")).name,
+                    "uploaded_at": m.created_at.isoformat() if m.created_at else None,
+                    "detections": [
+                        {
+                            "class_name": d.class_name or "object",
+                            "confidence": round(float(d.confidence or 0.0), 3),
+                            "timestamp_seconds": d.timestamp_seconds,
+                            "frame_no": d.frame_no,
+                            "summary": d.summary,
+                        }
+                        for d in linked_video_detections
+                    ],
+                })
 
         media_overview = {
             "total_media": len(media_items),
             "by_type": by_type,
             "by_source": by_source,
             "annotated_count": annotated_count,
+            "items": media_inventory,
+            "video_evidence": video_evidence,
         }
 
         document_extractions = [
@@ -268,6 +296,9 @@ class ReportService:
         if not inspection:
             raise NotFoundError(message=f"Inspection '{payload.inspection_id}' not found.")
 
+        if str(inspection.summary or "").strip().lower().startswith("chat session "):
+            raise NotFoundError(message="Chat attachments are not inspection records and cannot generate inspection reports.")
+
         verify_site_access(inspection.site_id, current_user, db)
 
         from app.services.job_service import JobService
@@ -344,7 +375,11 @@ class ReportService:
             if rule_ids
             else {}
         )
-        media_items = list(inspection.media_items or [])
+        media_items = [
+            media
+            for media in (inspection.media_items or [])
+            if str(media.source or "inspections").strip().lower() in {"inspection", "inspections"}
+        ]
         media_ids = [m.id for m in media_items]
         detections = (
             db.query(Detection)
@@ -517,6 +552,37 @@ class ReportService:
         )
         db.commit()
         db.refresh(report)
+
+        if (current_user.role or "").strip().lower() in (
+            "admin",
+            "super_admin",
+            "manager",
+            "supervisor",
+        ):
+            try:
+                has_dets = (
+                    db.query(Detection.id)
+                    .join(Media, Media.id == Detection.media_id)
+                    .filter(Media.inspection_id == inspection.id)
+                    .first()
+                    is not None
+                )
+                if has_dets:
+                    from app.schemas.detection_report import DetectionAgentReportRunRequest
+                    from app.services.detection_report_service import DetectionReportService
+
+                    DetectionReportService.generate_agent_reports_for_inspection(
+                        db,
+                        inspection.id,
+                        current_user,
+                        DetectionAgentReportRunRequest(
+                            export_pdf=(target_format == "pdf"),
+                            force=False,
+                        ),
+                    )
+            except Exception:
+                db.rollback()
+
         return ReportResponse.model_validate(report)
 
     @classmethod
@@ -548,6 +614,27 @@ class ReportService:
             site_rows = site_q.all()
             site_ids = [s.id for s in site_rows]
 
+        target_user: Optional[User] = None
+        if payload.user_id is not None:
+            target_user = db.query(User).filter(User.id == payload.user_id).first()
+            if not target_user:
+                raise NotFoundError(message=f"User '{payload.user_id}' not found.")
+            if role != "super_admin":
+                caller_company = _resolve_user_company_id(db, current_user)
+                target_company = _resolve_user_company_id(db, target_user)
+                if caller_company is None or target_company != caller_company:
+                    raise ForbiddenError(
+                        message="Access denied: target user belongs to another company.",
+                        detail={"target_user_id": str(payload.user_id)},
+                    )
+                if role == "manager":
+                    team_ids = set(get_manager_team_user_ids(db, current_user))
+                    if target_user.id != current_user.id and target_user.id not in team_ids:
+                        raise ForbiddenError(
+                            message="Access denied: managers can only generate period reports for their direct reports or themselves.",
+                            detail={"target_user_id": str(payload.user_id)},
+                        )
+
         from app.services.job_service import JobService
 
         rep_job = None
@@ -577,6 +664,7 @@ class ReportService:
                 date_range_label=date_range_label,
                 site_rows=site_rows,
                 site_ids=site_ids,
+                target_user=target_user,
                 rep_job=rep_job,
             )
         except Exception as exc:
@@ -605,6 +693,7 @@ class ReportService:
         date_range_label: str,
         site_rows: List[Site],
         site_ids: List[uuid.UUID],
+        target_user: Optional[User] = None,
         rep_job: Optional[Any] = None,
     ) -> ReportResponse:
         if payload.site_id is not None and site_rows:
@@ -627,47 +716,59 @@ class ReportService:
         tickets: List[Ticket] = []
 
         if site_ids:
-            inspections = (
+            insp_query = (
                 db.query(Inspection)
                 .filter(
                     Inspection.site_id.in_(site_ids),
                     Inspection.is_active.is_(True),
                     Inspection.created_at >= start_dt,
+                    or_(
+                        Inspection.summary.is_(None),
+                        ~Inspection.summary.ilike("Chat Session %"),
+                    ),
                 )
-                .order_by(Inspection.created_at.desc())
-                .all()
             )
+            if target_user is not None:
+                insp_query = insp_query.filter(
+                    or_(
+                        Inspection.user_id == target_user.id,
+                        Inspection.assigned_to_user_id == target_user.id,
+                    )
+                )
+            inspections = insp_query.order_by(Inspection.created_at.desc()).all()
             insp_ids = [i.id for i in inspections]
 
-            finding_conds = [Finding.site_id.in_(site_ids)]
-            if insp_ids:
-                finding_conds.append(Finding.inspection_id.in_(insp_ids))
             findings = (
                 db.query(Finding)
-                .filter(or_(*finding_conds), Finding.created_at >= start_dt)
+                .filter(Finding.inspection_id.in_(insp_ids), Finding.created_at >= start_dt)
                 .order_by(Finding.created_at.desc())
                 .all()
+                if insp_ids
+                else []
             )
 
-            media_conds = [Media.site_id.in_(site_ids)]
-            if insp_ids:
-                media_conds.append(Media.inspection_id.in_(insp_ids))
             media_items = (
                 db.query(Media)
-                .filter(Media.is_active.is_(True), or_(*media_conds), Media.created_at >= start_dt)
+                .filter(
+                    Media.is_active.is_(True),
+                    Media.inspection_id.in_(insp_ids),
+                    Media.source.in_(["inspection", "inspections"]),
+                    Media.created_at >= start_dt,
+                )
                 .order_by(Media.created_at.desc())
                 .all()
+                if insp_ids
+                else []
             )
             media_ids = [m.id for m in media_items]
 
-            det_conds = [Detection.site_id.in_(site_ids)]
-            if media_ids:
-                det_conds.append(Detection.media_id.in_(media_ids))
             detections = (
                 db.query(Detection)
-                .filter(or_(*det_conds), Detection.created_at >= start_dt)
+                .filter(Detection.media_id.in_(media_ids), Detection.created_at >= start_dt)
                 .order_by(Detection.serial_no.asc(), Detection.created_at.asc())
                 .all()
+                if media_ids
+                else []
             )
 
             if media_ids:
@@ -699,11 +800,19 @@ class ReportService:
             else {}
         )
 
-        inspector_name = (
-            getattr(current_user, "full_name", None)
-            or f"{getattr(current_user, 'first_name', '')} {getattr(current_user, 'last_name', '')}".strip()
-            or current_user.email
-        )
+        if target_user is not None:
+            inspector_name = (
+                getattr(target_user, "full_name", None)
+                or f"{getattr(target_user, 'first_name', '')} {getattr(target_user, 'last_name', '')}".strip()
+                or target_user.name
+                or target_user.email
+            )
+        else:
+            inspector_name = (
+                getattr(current_user, "full_name", None)
+                or f"{getattr(current_user, 'first_name', '')} {getattr(current_user, 'last_name', '')}".strip()
+                or current_user.email
+            )
         report_uuid = uuid.uuid4()
         report_code = f"PER-{payload.period.upper()}-{str(report_uuid)[:8].upper()}"
 
@@ -751,6 +860,8 @@ class ReportService:
                         "date_range": date_range_label,
                         "site_id": str(payload.site_id) if payload.site_id else None,
                         "site_name": site_name,
+                        "user_id": str(target_user.id) if target_user is not None else None,
+                        "inspector_name": inspector_name,
                         "inspections_count": len(inspections),
                         "summary": compiled["summary_text"],
                         "findings": compiled["findings_detail"],
@@ -818,6 +929,8 @@ class ReportService:
             "period": payload.period,
             "period_label": period_label,
             "date_range": date_range_label,
+            "user_id": str(target_user.id) if target_user is not None else None,
+            "inspector_name": inspector_name if target_user is not None else None,
             "inspections": len(inspections),
             "findings": compiled["total_findings"],
             "passed": compiled["passed_findings"],

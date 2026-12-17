@@ -960,6 +960,16 @@ class ReviewService:
             )
             db.add(review)
             db.flush()
+            from app.services.audit_service import AuditService
+            AuditService.record_event(
+                db,
+                "review_decision_submitted",
+                actor=current_user,
+                site_id=resolved_site_id,
+                target_type=item_type,
+                target_id=payload.item_id,
+                details={"action": action, "review_id": str(review.id)},
+            )
 
             resolved_hr_ticket = cls._resolve_linked_human_review_ticket(
                 db,

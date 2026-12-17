@@ -1,11 +1,7 @@
-"""M4.11 agent audit-trail tests, updated for the merged schema.
+"""M4.11 complete audit persistence and reconstruction tests.
 
-Legacy ``agent_runs``/``agent_tool_calls`` writes were consolidated into
-single ``chat_messages`` rows: ``log_agent_run_to_neon`` now inserts one
-chat turn (tool names/results as JSON arrays), and the
-``/api/v1/chat/agent-runs`` endpoints reconstruct the audit view from
-that row via ``ChatService``. Per-call arguments/status/latency are no
-longer persisted, so reconstruction exposes tool names and results only.
+Structured per-tool records and run-level usage are stored in one chat row.
+Legacy rows remain readable with defaults for fields they never stored.
 """
 
 from __future__ import annotations
@@ -32,6 +28,37 @@ from app.models.users_sites import Company, User
 from app.schemas.chat import ChatSessionCreate
 from app.services.chat_service import ChatService
 from agentic.core import SiteSenseAgent
+
+
+def test_chat_message_reconstructs_legacy_and_detailed_tool_records():
+    legacy = ChatMessage(
+        id=uuid.uuid4(),
+        tool_name=["search_policies"],
+        result=[{"found": True}],
+    ).iter_tool_calls()
+    assert legacy[0]["tool_name"] == "search_policies"
+    assert legacy[0]["arguments"] == {}
+    assert legacy[0]["result"] == {"found": True}
+
+    detailed = ChatMessage(
+        id=uuid.uuid4(),
+        tool_name=["analyse_media"],
+        result=[
+            {
+                "id": "call-1",
+                "step_index": 1,
+                "tool_name": "analyse_media",
+                "arguments": {"site_id": "Site 7"},
+                "result": {"count": 2},
+                "status": "success",
+                "latency_ms": 25.5,
+            }
+        ],
+    ).iter_tool_calls()
+    assert detailed[0]["arguments"] == {"site_id": "Site 7"}
+    assert detailed[0]["result"] == {"count": 2}
+    assert detailed[0]["status"] == "success"
+    assert detailed[0]["latency_ms"] == 25.5
 
 
 class _FakeSqlCursor:
@@ -141,8 +168,12 @@ def test_log_agent_run_persists_route_metrics_and_ordered_tool_calls(monkeypatch
 
     json_params = [p for p in run_params if isinstance(p, str) and p.startswith("[")]
     assert json.dumps(["analyse_media"]) in json_params
-    tool_results = [json.loads(p) for p in json_params if p != json.dumps(["analyse_media"])]
-    assert tool_results and tool_results[0][0]["count"] == 1
+    tool_records = [json.loads(p) for p in json_params if p != json.dumps(["analyse_media"])]
+    assert tool_records and tool_records[0][0]["tool_name"] == "analyse_media"
+    assert tool_records[0][0]["arguments"] == {"site_id": "Site 7", "date_filter": "Tuesday"}
+    assert tool_records[0][0]["result"]["detections"][0]["class_name"] == "forklift"
+    assert tool_records[0][0]["status"] == "success"
+    assert isinstance(tool_records[0][0]["latency_ms"], float)
 
 
 def test_agent_audit_trail_api_reconstructs_past_run_and_enforces_rbac(monkeypatch):
@@ -194,8 +225,24 @@ def test_agent_audit_trail_api_reconstructs_past_run_and_enforces_rbac(monkeypat
             total_latency_ms=1320.5,
             tool_name=["search_policies", "analyse_media"],
             result=[
-                {"found": True, "count": 1, "results": [{"source_file": "Forklift_Policy.pdf", "page_number": 10}]},
-                {"success": True, "found": True, "count": 1, "detections": [{"class_name": "forklift"}]},
+                {
+                    "id": str(uuid.uuid4()),
+                    "step_index": 1,
+                    "tool_name": "search_policies",
+                    "arguments": {"query": "forklift parking policy"},
+                    "result": {"found": True, "count": 1, "results": [{"source_file": "Forklift_Policy.pdf", "page_number": 10}]},
+                    "status": "success",
+                    "latency_ms": 80.5,
+                },
+                {
+                    "id": str(uuid.uuid4()),
+                    "step_index": 2,
+                    "tool_name": "analyse_media",
+                    "arguments": {"site_id": "Site 7", "class_name": "forklift"},
+                    "result": {"success": True, "found": True, "count": 1, "detections": [{"class_name": "forklift"}]},
+                    "status": "success",
+                    "latency_ms": 120.0,
+                },
             ],
         )
         db.add(run)
@@ -246,8 +293,10 @@ def test_agent_audit_trail_api_reconstructs_past_run_and_enforces_rbac(monkeypat
         assert "Forklift_Policy.pdf" in rec["output"]
         assert rec["tool_count"] == 2
         assert [t["tool_name"] for t in rec["tool_calls"]] == ["search_policies", "analyse_media"]
-        # Arguments are not persisted on consolidated rows.
-        assert rec["tool_calls"][0]["arguments"] == {}
+        assert rec["tool_calls"][0]["arguments"] == {"query": "forklift parking policy"}
+        assert rec["tool_calls"][0]["latency_ms"] == 80.5
+        assert rec["tool_calls"][0]["status"] == "success"
+        assert rec["tool_calls"][1]["arguments"] == {"site_id": "Site 7", "class_name": "forklift"}
         assert rec["tool_calls"][1]["result"]["detections"][0]["class_name"] == "forklift"
 
         # Other employee is forbidden from inspecting field_user's audit run

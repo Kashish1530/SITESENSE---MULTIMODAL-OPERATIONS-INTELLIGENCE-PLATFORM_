@@ -209,6 +209,7 @@ class MultimodalVQA:
         policy_clauses: List[Dict[str, Any]],
         include_policy: bool,
         obstacle_classification: Optional[Dict[str, Any]] = None,
+        user_role: Optional[str] = None,
     ) -> str:
         from agentic.guardrails import sanitize_untrusted_content
 
@@ -243,7 +244,7 @@ class MultimodalVQA:
 
         from genai.prompts.prompt_manager import prompt_manager
 
-        return prompt_manager.render_prompt(
+        rendered = prompt_manager.render_prompt(
             "multimodal_vqa",
             question=question.strip(),
             visual_summary=image_meta.get("visual_summary") or "",
@@ -251,6 +252,9 @@ class MultimodalVQA:
             ocr_block=ocr_block,
             policy_block=policy_block,
         )
+        if user_role:
+            return f"{rendered}\n\n{prompt_manager.get_role_prompt(user_role)}"
+        return rendered
 
     @staticmethod
     def _stream_gemini_vision(
@@ -416,6 +420,12 @@ class MultimodalVQA:
 
         s = _get_settings()
 
+        # Test isolation: never call live cloud/local vision models from .env keys
+        # during pytest (non-deterministic + burns free quota). Opt in with
+        # SITESENSE_ALLOW_LIVE_LLM_IN_TESTS=1; injected vlm_fn above still works.
+        if os.getenv("PYTEST_CURRENT_TEST") and os.getenv("SITESENSE_ALLOW_LIVE_LLM_IN_TESTS") != "1":
+            return None, "local_cv_policy_fallback"
+
         # 1. Google Gemini Vision (if GEMINI_API_KEY configured)
         gemini_key = s.GEMINI_API_KEY or os.getenv("GEMINI_API_KEY")
         if gemini_key and token_callback is not None:
@@ -578,6 +588,7 @@ class MultimodalVQA:
         policy_clauses: List[Dict[str, Any]],
         include_policy: bool,
         obstacle_classification: Optional[Dict[str, Any]] = None,
+        user_role: Optional[str] = None,
     ) -> str:
         """Synthesize grounded multimodal response referencing both image content and policy clauses."""
         if visual_detections:
@@ -649,6 +660,7 @@ class MultimodalVQA:
         vlm_fn: Optional[Callable[[str, str, str], str]] = None,
         tool_context: Optional[Any] = None,
         token_callback: Optional[Callable[[str], None]] = None,
+        user_role: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Answer a visual question about an image, optionally combining retrieved policy text."""
         if not question or not question.strip():
@@ -696,6 +708,7 @@ class MultimodalVQA:
         else:
             clauses = list(policy_clauses or [])
 
+        resolved_role = user_role or (getattr(tool_context, "role", None) if tool_context is not None else None)
         prompt = self._build_vqa_prompt(
             question=question,
             image_meta=image_meta,
@@ -704,6 +717,7 @@ class MultimodalVQA:
             policy_clauses=clauses,
             include_policy=include_policy,
             obstacle_classification=obstacle_classification,
+            user_role=resolved_role,
         )
 
         vlm_answer, provider = self._call_vision_model(

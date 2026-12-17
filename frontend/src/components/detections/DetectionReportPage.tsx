@@ -1,15 +1,18 @@
 import { useEffect, useMemo, useState } from 'react'
 
 import {
+  API_BASE_URL,
   ApiException,
   generateDetectionAgentReportApi,
   generateInspectionDetectionReportsApi,
   getDetectionReportApi,
   getInspectionDetailApi,
   getInspectionsApi,
+  getStoredAccessToken,
   type BackendDetectionItem,
   type BackendInspectionDetail,
   type BackendInspectionItem,
+  type DetectionAgentReportItem,
   type DetectionReport,
 } from '../../api/client'
 import {
@@ -86,11 +89,13 @@ function DetectionList({
   mediaNames,
   selectedId,
   onSelect,
+  batchStatuses,
 }: {
   detections: BackendDetectionItem[]
   mediaNames: Map<string, string>
   selectedId: string | null
   onSelect: (detection: BackendDetectionItem) => void
+  batchStatuses?: Record<string, DetectionAgentReportItem>
 }) {
   if (detections.length === 0) {
     return (
@@ -104,6 +109,15 @@ function DetectionList({
     <ul className="space-y-2">
       {detections.map(detection => {
         const selected = detection.id === selectedId
+        const batchItem = batchStatuses?.[detection.id]
+        const badgeTone =
+          batchItem?.status === 'generated' || batchItem?.status === 'skipped_existing'
+            ? 'bg-emerald-100 text-emerald-800'
+            : batchItem?.status === 'uncertain' || batchItem?.status === 'failed'
+              ? 'bg-amber-100 text-amber-800'
+              : batchItem
+                ? 'bg-slate-100 text-slate-600'
+                : ''
         return (
           <li key={detection.id}>
             <button
@@ -120,9 +134,18 @@ function DetectionList({
                 <span className="font-medium text-slate-800">
                   {humanizeClass(detection.class_name)}
                 </span>
-                <span className="text-xs font-semibold text-slate-600">
-                  {formatConfidence(detection.confidence)}
-                </span>
+                <div className="flex items-center gap-1.5">
+                  {batchItem && (
+                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${badgeTone}`}>
+                      {batchItem.status === 'skipped_existing'
+                        ? 'generated'
+                        : batchItem.status.replace('_', ' ')}
+                    </span>
+                  )}
+                  <span className="text-xs font-semibold text-slate-600">
+                    {formatConfidence(detection.confidence)}
+                  </span>
+                </div>
               </div>
               <p className="mt-1 text-xs text-slate-500">
                 {detection.zone || 'Zone unavailable'}
@@ -159,6 +182,9 @@ function ReportPanel({
   generating?: boolean
   onGenerateAgentReport?: () => void
 }) {
+  const [downloadingPdf, setDownloadingPdf] = useState(false)
+  const [downloadError, setDownloadError] = useState('')
+
   if (loading) {
     return (
       <div
@@ -200,6 +226,40 @@ function ReportPanel({
   const status = getReportStatusMeta(report.report_status)
   const complianceTone = getComplianceTone(report.compliance)
   const evidence = report.evidence
+  const resolvedPolicyRef =
+    report.policy_reference || report.compliance?.policy_reference || null
+
+  const handleDownloadPdf = async () => {
+    if (!report.download_url || downloadingPdf) return
+    setDownloadingPdf(true)
+    setDownloadError('')
+    try {
+      const apiOrigin = API_BASE_URL.replace(/\/api\/v1\/?$/, '')
+      const url = report.download_url.startsWith('http')
+        ? report.download_url
+        : `${apiOrigin}${report.download_url.startsWith('/') ? '' : '/'}${report.download_url}`
+      const token = getStoredAccessToken()
+      const resp = await fetch(url, {
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      })
+      if (!resp.ok) {
+        throw new Error(`PDF download failed (${resp.status})`)
+      }
+      const pdfBlob = await resp.blob()
+      const blobUrl = URL.createObjectURL(pdfBlob)
+      const anchor = document.createElement('a')
+      anchor.href = blobUrl
+      anchor.download = `Detection_Report_${report.detection_id.slice(0, 8)}.pdf`
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
+    } catch (err: any) {
+      setDownloadError(err?.message || 'Unable to download detection PDF.')
+    } finally {
+      setDownloadingPdf(false)
+    }
+  }
 
   return (
     <div className="space-y-4" data-testid="detection-report">
@@ -215,6 +275,16 @@ function ReportPanel({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {report.download_url && (
+              <button
+                type="button"
+                onClick={handleDownloadPdf}
+                disabled={downloadingPdf}
+                className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+              >
+                {downloadingPdf ? 'Downloading…' : 'Download PDF'}
+              </button>
+            )}
             {onGenerateAgentReport && (
               <button
                 type="button"
@@ -234,6 +304,11 @@ function ReportPanel({
             </span>
           </div>
         </div>
+        {downloadError && (
+          <p className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs text-rose-700">
+            {downloadError}
+          </p>
+        )}
         <p className="mt-3 text-sm text-slate-600">{status.description}</p>
         {report.message && (
           <p className="mt-2 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700">
@@ -308,7 +383,7 @@ function ReportPanel({
 
       <Section title="Policy reference">
         <p>
-          {report.compliance?.policy_reference ||
+          {resolvedPolicyRef ||
             'No policy reference is available without a linked finding.'}
         </p>
       </Section>
@@ -362,8 +437,17 @@ function ReportPanel({
           </div>
         </dl>
       </Section>
-      {(report.report_id || report.agent_run_id || (report.tools_used && report.tools_used.length > 0)) && (
+      {(report.report_id ||
+        report.agent_run_id ||
+        report.trace_id ||
+        report.generation_error ||
+        (report.tools_used && report.tools_used.length > 0)) && (
         <Section title="Agent Report Record & Trace">
+          {report.generation_error && (
+            <p className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+              {report.generation_error}
+            </p>
+          )}
           <dl className="grid gap-2 text-xs text-slate-600 sm:grid-cols-2">
             {report.report_id && (
               <div>
@@ -377,16 +461,22 @@ function ReportPanel({
                 <dd className="font-mono">{report.site_id}</dd>
               </div>
             )}
-            {report.policy_reference && (
+            {resolvedPolicyRef && (
               <div>
                 <dt className="font-semibold text-slate-700">Policy Reference</dt>
-                <dd>{report.policy_reference}</dd>
+                <dd>{resolvedPolicyRef}</dd>
               </div>
             )}
             {report.agent_run_id && (
               <div>
                 <dt className="font-semibold text-slate-700">Agent Run ID</dt>
                 <dd className="font-mono">{report.agent_run_id}</dd>
+              </div>
+            )}
+            {report.trace_id && (
+              <div>
+                <dt className="font-semibold text-slate-700">Trace ID</dt>
+                <dd className="font-mono">{report.trace_id}</dd>
               </div>
             )}
           </dl>
@@ -441,6 +531,7 @@ export default function DetectionReportPage({
   const [reportRetry, setReportRetry] = useState(0)
   const [agentGenerating, setAgentGenerating] = useState(false)
   const [batchStatus, setBatchStatus] = useState('')
+  const [batchStatuses, setBatchStatuses] = useState<Record<string, DetectionAgentReportItem>>({})
 
   useEffect(() => {
     let active = true
@@ -483,6 +574,8 @@ export default function DetectionReportPage({
     setSelectedDetectionId(null)
     setReport(null)
     setReportError('')
+    setBatchStatus('')
+    setBatchStatuses({})
 
     getInspectionDetailApi(selectedInspectionId)
       .then(result => {
@@ -611,10 +704,22 @@ export default function DetectionReportPage({
                 setBatchStatus('')
                 generateInspectionDetectionReportsApi(selectedInspectionId)
                   .then(res => {
+                    const nextMap: Record<string, DetectionAgentReportItem> = {}
+                    for (const item of res.items || []) {
+                      nextMap[item.detection_id] = item
+                    }
+                    setBatchStatuses(nextMap)
                     setBatchStatus(
-                      `Generated ${res.generated_count}/${res.eligible_count} eligible detection report(s).`,
+                      `Generated ${res.generated_count}/${res.eligible_count} eligible detection report(s)` +
+                        (res.skipped_count ? ` · ${res.skipped_count} skipped` : '') +
+                        (res.failed_count ? ` · ${res.failed_count} failed` : '') +
+                        '.',
                     )
-                    if (selectedDetectionId) setReportRetry(v => v + 1)
+                    if (!selectedDetectionId && res.items && res.items.length > 0) {
+                      setSelectedDetectionId(res.items[0].detection_id)
+                    } else if (selectedDetectionId) {
+                      setReportRetry(v => v + 1)
+                    }
                   })
                   .catch(err => setBatchStatus(describeError(err, 'Batch generation failed.')))
                   .finally(() => setAgentGenerating(false))
@@ -691,6 +796,7 @@ export default function DetectionReportPage({
               detections={detections}
               mediaNames={mediaNames}
               selectedId={selectedDetectionId}
+              batchStatuses={batchStatuses}
               onSelect={detection => {
                 setSelectedDetectionId(detection.id)
               }}
@@ -711,6 +817,7 @@ export default function DetectionReportPage({
               setAgentGenerating(true)
               generateDetectionAgentReportApi(selectedInspectionId, selectedDetectionId)
                 .then(res => {
+                  setBatchStatuses(prev => ({ ...prev, [res.detection_id]: res }))
                   if (res.report) setReport(res.report)
                   else setReportRetry(v => v + 1)
                 })

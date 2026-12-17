@@ -63,6 +63,8 @@ def _run_tool_step(
             elif isinstance(res, dict) and "result" in res:
                 ok = bool(res.get("success", True))
                 payload = res.get("result") if ok else res.get("error")
+                if isinstance(payload, dict) and payload.get("success") is False:
+                    ok = False
             else:
                 ok = True
                 payload = res
@@ -186,6 +188,61 @@ def run_detection_report_for_detection(
             }
 
         finding, rule = DetectionReportService._resolve_finding(sess, inspection.id, detection)
+        linked_findings = DetectionReportService._linked_findings(
+            sess, inspection.id, detection
+        )
+        conflicting_findings = DetectionReportService._conflicting_findings(
+            linked_findings
+        )
+
+        if conflicting_findings:
+            conflict_detail = "; ".join(
+                f"{item['status']} ({item['rule_name'] or 'unnamed rule'})"
+                for item in conflicting_findings
+            )
+            reason = f"Conflicting linked findings require human review: {conflict_detail}."
+            with ensure_root_trace(
+                "agent.run",
+                service="agent",
+                attributes={
+                    "workflow": "detection_report",
+                    "detection_id": str(detection.id),
+                    "inspection_id": str(inspection.id),
+                    "site_id": str(site.id),
+                },
+            ) as (active_trace, _created_root):
+                trace_id = active_trace.trace_id if active_trace is not None else str(uuid.uuid4().hex)
+                with trace_span(
+                    "guardrail",
+                    "agent.detection_report_conflict",
+                    {
+                        "detection_id": str(detection.id),
+                        "reason": reason,
+                        "finding_count": len(conflicting_findings),
+                    },
+                ) as conflict_span:
+                    if conflict_span is not None:
+                        conflict_span.status = "error"
+                        conflict_span.error = reason
+                trace_spans = active_trace.get_spans() if active_trace is not None else []
+            return {
+                "success": False,
+                "eligible": True,
+                "uncertain": True,
+                "status": "uncertain",
+                "reason": reason,
+                "detection_id": str(detection.id),
+                "inspection_id": str(inspection.id),
+                "site_id": str(site.id),
+                "trace_id": trace_id,
+                "trace_spans": trace_spans,
+                "tools_used": [],
+                "sources_used": [
+                    f"finding:{item['finding_id']} ({item['status']})"
+                    for item in conflicting_findings
+                ],
+            }
+
         elig = evaluate_detection_eligibility(
             detection,
             media,
@@ -194,14 +251,35 @@ def run_detection_report_for_detection(
             only_violations=only_violations,
         )
         if not elig["eligible"]:
+            reason = elig["reason"]
+            with ensure_root_trace(
+                "agent.run",
+                service="agent",
+                attributes={
+                    "workflow": "detection_report",
+                    "detection_id": str(detection.id),
+                    "inspection_id": str(inspection.id),
+                    "site_id": str(site.id),
+                },
+            ) as (active_trace, _created_root):
+                trace_id = active_trace.trace_id if active_trace is not None else str(uuid.uuid4().hex)
+                with trace_span(
+                    "guardrail",
+                    "agent.detection_report_ineligible",
+                    {"detection_id": str(detection.id), "reason": reason},
+                ) as eligibility_span:
+                    if eligibility_span is not None:
+                        eligibility_span.status = "error"
+                        eligibility_span.error = reason
             return {
                 "success": False,
                 "eligible": False,
                 "status": "skipped_ineligible",
-                "reason": elig["reason"],
+                "reason": reason,
                 "detection_id": str(detection.id),
                 "inspection_id": str(inspection.id),
                 "site_id": str(site.id),
+                "trace_id": trace_id,
             }
 
         if not force:
@@ -211,7 +289,9 @@ def run_detection_report_for_detection(
                 .order_by(Report.created_at.desc())
                 .first()
             )
-            if existing is not None:
+            # Only a completed artifact is reusable. Failed/uncertain rows are
+            # retained for status visibility but must remain retryable.
+            if existing is not None and str(existing.status or "").lower() == "completed":
                 trace_meta = existing.agent_run_trace if isinstance(existing.agent_run_trace, dict) else {}
                 return {
                     "success": True,
@@ -261,6 +341,7 @@ def run_detection_report_for_detection(
                     media_args = {
                         "site_id": str(site.id),
                         "inspection_id": str(inspection.id),
+                        "media_id": str(media.id),
                         "class_name": detection.class_name,
                     }
                     step1 = _run_tool_step(
@@ -270,6 +351,31 @@ def run_detection_report_for_detection(
                         fn=lambda: registry.execute("analyse_media", media_args),
                     )
                     tool_trace.append(step1)
+                    visual_result = step1.get("result")
+                    if step1.get("status") != "success" or not isinstance(visual_result, dict):
+                        reason = "Visual evidence analysis returned an error or malformed result."
+                        with trace_span(
+                            "guardrail",
+                            "agent.detection_report_invalid_visual_result",
+                            {"reason": reason, "step_status": step1.get("status", "unknown")},
+                        ) as failure_span:
+                            if failure_span is not None:
+                                failure_span.status = "error"
+                                failure_span.error = reason
+                        return {
+                            "success": False,
+                            "eligible": True,
+                            "status": "failed",
+                            "reason": reason,
+                            "detection_id": str(detection.id),
+                            "inspection_id": str(inspection.id),
+                            "site_id": str(site.id),
+                            "trace_id": trace_id,
+                            "tools_used": [t["tool"] for t in tool_trace],
+                            "sources_used": sources_used,
+                            "tool_trace": tool_trace,
+                            "trace_spans": active_trace.get_spans() if active_trace is not None else [],
+                        }
                     evidence_ctx: Dict[str, Any] = {
                         "media_id": str(media.id),
                         "media_path": media.path,
@@ -279,8 +385,8 @@ def run_detection_report_for_detection(
                         "bbox": list(detection.bbox or []),
                         "confidence": detection.confidence,
                     }
-                    if isinstance(step1.get("result"), dict):
-                        for det_item in step1["result"].get("detections") or []:
+                    if isinstance(visual_result, dict):
+                        for det_item in visual_result.get("detections") or []:
                             if str(det_item.get("detection_id") or "") == str(detection.id):
                                 evidence_ctx.update({k: v for k, v in det_item.items() if v is not None})
                                 break
@@ -304,17 +410,39 @@ def run_detection_report_for_detection(
                     policy_passages: List[str] = []
                     policy_citations: List[str] = []
                     pol_result = step2.get("result")
-                    if isinstance(pol_result, dict) and pol_result.get("found"):
-                        for hit in (pol_result.get("results") or [])[:3]:
-                            src_file = hit.get("source_file") or hit.get("document_title") or hit.get("policy_code") or "Policy"
-                            page_no = hit.get("page_number", 1)
+                    policy_result_malformed = (
+                        step2.get("status") == "success"
+                        and (
+                            not isinstance(pol_result, dict)
+                            or not isinstance(pol_result.get("found"), bool)
+                        )
+                    )
+                    if isinstance(pol_result, dict) and pol_result.get("found") is True:
+                        policy_hits = pol_result.get("results")
+                        if not isinstance(policy_hits, list):
+                            policy_result_malformed = True
+                            policy_hits = []
+                        for hit in policy_hits[:3]:
+                            if not isinstance(hit, dict):
+                                policy_result_malformed = True
+                                continue
+                            src_file = (
+                                hit.get("source_file")
+                                or hit.get("document_title")
+                                or hit.get("policy_code")
+                            )
+                            page_no = hit.get("page_number")
                             heading = hit.get("section_heading") or ""
+                            snippet = str(
+                                hit.get("summary") or hit.get("content") or hit.get("text") or ""
+                            ).strip()
+                            if not src_file or page_no is None or not snippet:
+                                policy_result_malformed = True
+                                continue
                             cite = f"{src_file}, Page {page_no}"
                             policy_citations.append(cite)
                             sources_used.append(f"policy:{cite}")
-                            snippet = str(hit.get("summary") or hit.get("content") or hit.get("text") or "").strip()
-                            if snippet:
-                                policy_passages.append(f"[{cite}] {heading}: {snippet[:300]}".strip())
+                            policy_passages.append(f"[{cite}] {heading}: {snippet[:300]}".strip())
 
                     rule_ref = getattr(rule, "policy_ref", None) if rule is not None else None
                     if rule_ref:
@@ -325,9 +453,42 @@ def run_detection_report_for_detection(
                         ref_parts.append(str(rule_ref))
                     if policy_citations:
                         ref_parts.extend(policy_citations[:2])
-                    resolved_policy_ref = " | ".join(dict.fromkeys(ref_parts)) if ref_parts else (
-                        f"Site Safety Standard ({str(detection.class_name or 'object').replace('_', ' ').title()})"
-                    )
+                    resolved_policy_ref = " | ".join(dict.fromkeys(ref_parts)) if ref_parts else None
+                    policy_context_usable = bool(policy_passages and policy_citations)
+                    if not policy_context_usable and not rule_ref:
+                        reason = (
+                            "Policy retrieval returned malformed results. Compliance remains uncertain pending policy review."
+                            if policy_result_malformed
+                            else "Policy retrieval returned no usable governing clause, and no linked rule reference is available. Compliance remains uncertain pending policy review."
+                        )
+                        with trace_span(
+                            "guardrail",
+                            "agent.detection_report_policy_unavailable",
+                            {
+                                "detection_id": str(detection.id),
+                                "reason": reason,
+                                "policy_tool_status": step2.get("status", "unknown"),
+                                "malformed_result": policy_result_malformed,
+                            },
+                        ) as policy_span:
+                            if policy_span is not None:
+                                policy_span.status = "error"
+                                policy_span.error = reason
+                        return {
+                            "success": False,
+                            "eligible": True,
+                            "uncertain": True,
+                            "status": "uncertain",
+                            "reason": reason,
+                            "detection_id": str(detection.id),
+                            "inspection_id": str(inspection.id),
+                            "site_id": str(site.id),
+                            "trace_id": trace_id,
+                            "tools_used": [t["tool"] for t in tool_trace],
+                            "sources_used": list(dict.fromkeys(sources_used)),
+                            "tool_trace": tool_trace,
+                            "trace_spans": active_trace.get_spans() if active_trace is not None else [],
+                        }
                     policy_context_text = "\n".join(policy_passages) or (
                         str(finding.reasoning or "") if finding is not None else ""
                     )
@@ -363,17 +524,47 @@ def run_detection_report_for_detection(
                     gen_res = step3.get("result") if isinstance(step3.get("result"), dict) else {}
 
                     if not gen_res.get("success"):
+                        reason = gen_res.get("error") or gen_res.get("reason") or "Detection report generation failed."
                         return {
                             "success": False,
                             "eligible": bool(gen_res.get("eligible", False)),
-                            "status": "failed",
+                            "uncertain": bool(gen_res.get("uncertain")),
+                            "status": "uncertain" if gen_res.get("uncertain") else "failed",
                             "detection_id": str(detection.id),
                             "inspection_id": str(inspection.id),
                             "site_id": str(site.id),
                             "trace_id": trace_id,
                             "tools_used": [t["tool"] for t in tool_trace],
                             "sources_used": sources_dedup,
-                            "error": gen_res.get("error") or "Detection report generation failed.",
+                            "error": reason,
+                            "reason": reason,
+                            "tool_trace": tool_trace,
+                            "trace_spans": active_trace.get_spans() if active_trace is not None else [],
+                        }
+
+                    if not all(gen_res.get(key) for key in ("report_id", "evidence", "summary", "observation", "recommendation")):
+                        reason = "Detection report tool returned malformed output; no complete report can be trusted."
+                        with trace_span(
+                            "guardrail",
+                            "agent.detection_report_invalid_output",
+                            {"detection_id": str(detection.id), "reason": reason},
+                        ) as output_span:
+                            if output_span is not None:
+                                output_span.status = "error"
+                                output_span.error = reason
+                        return {
+                            "success": False,
+                            "eligible": True,
+                            "status": "failed",
+                            "reason": reason,
+                            "detection_id": str(detection.id),
+                            "inspection_id": str(inspection.id),
+                            "site_id": str(site.id),
+                            "trace_id": trace_id,
+                            "tools_used": [t["tool"] for t in tool_trace],
+                            "sources_used": sources_dedup,
+                            "tool_trace": tool_trace,
+                            "trace_spans": active_trace.get_spans() if active_trace is not None else [],
                         }
 
                     final_sources = list(dict.fromkeys(gen_res.get("sources_used") or sources_dedup))
@@ -400,37 +591,38 @@ def run_detection_report_for_detection(
                                 except (ValueError, TypeError):
                                     uid_val = None
                             tool_lat_ms = round(sum(float(t.get("latency_ms") or 0.0) for t in tool_trace), 2)
-                            audit_msg = ChatMessage(
-                                id=audit_uuid,
-                                user_message=prompt_label,
-                                assistant_response=str(gen_res.get("summary") or ""),
-                                route="hybrid",
-                                started_at=started_dt,
-                                completed_at=completed_dt,
-                                total_tokens=0,
-                                prompt_tokens=0,
-                                completion_tokens=0,
-                                agent_tool_calls_latency_ms=tool_lat_ms,
-                                total_latency_ms=round(elapsed * 1000.0, 2),
-                                token_source="deterministic_workflow",
-                                cost_usd=0.0,
-                                cost_source="deterministic_workflow",
-                                tool_name=[t["tool"] for t in tool_trace],
-                                result=[
-                                    {
-                                        "step": t["step"],
-                                        "tool": t["tool"],
-                                        "status": t["status"],
-                                        "sources": final_sources,
-                                    }
-                                    for t in tool_trace
-                                ],
-                                user_id=uid_val,
-                                site_id=site.id,
-                                attached_media_id=media.id,
-                            )
-                            sess.add(audit_msg)
-                            sess.flush()
+                            with sess.begin_nested():
+                                audit_msg = ChatMessage(
+                                    id=audit_uuid,
+                                    user_message=prompt_label,
+                                    assistant_response=str(gen_res.get("summary") or ""),
+                                    route="hybrid",
+                                    started_at=started_dt,
+                                    completed_at=completed_dt,
+                                    total_tokens=0,
+                                    prompt_tokens=0,
+                                    completion_tokens=0,
+                                    agent_tool_calls_latency_ms=tool_lat_ms,
+                                    total_latency_ms=round(elapsed * 1000.0, 2),
+                                    token_source="deterministic_workflow",
+                                    cost_usd=0.0,
+                                    cost_source="deterministic_workflow",
+                                    tool_name=[t["tool"] for t in tool_trace],
+                                    result=[
+                                        {
+                                            "step": t["step"],
+                                            "tool": t["tool"],
+                                            "status": t["status"],
+                                            "sources": final_sources,
+                                        }
+                                        for t in tool_trace
+                                    ],
+                                    user_id=uid_val,
+                                    site_id=site.id,
+                                    attached_media_id=media.id,
+                                )
+                                sess.add(audit_msg)
+                                sess.flush()
                             agent_run_id = str(audit_uuid)
                         except Exception:
                             agent_run_id = log_agent_run_to_neon(
@@ -586,6 +778,7 @@ def run_inspection_detection_reports_workflow(
         eligible_count = 0
         generated_count = 0
         skipped_count = 0
+        uncertain_count = 0
         failed_count = 0
 
         for det in det_rows:
@@ -616,6 +809,8 @@ def run_inspection_detection_reports_workflow(
                 generated_count += 1
             elif st in ("skipped_ineligible", "skipped_existing"):
                 skipped_count += 1
+            elif st == "uncertain":
+                uncertain_count += 1
             else:
                 failed_count += 1
             items.append(res)
@@ -628,6 +823,7 @@ def run_inspection_detection_reports_workflow(
             "eligible_count": eligible_count,
             "generated_count": generated_count,
             "skipped_count": skipped_count,
+            "uncertain_count": uncertain_count,
             "failed_count": failed_count,
             "items": items,
         }

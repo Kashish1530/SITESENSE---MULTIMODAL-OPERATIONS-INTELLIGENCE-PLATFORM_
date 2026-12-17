@@ -565,6 +565,16 @@ class TicketService:
             if dispatched_recipients and ticket.assigned_to is None:
                 ticket.assigned_to = dispatched_recipients[0].id
 
+        from app.services.audit_service import AuditService
+        AuditService.record_event(
+            db,
+            "ticket_approved" if approved else "ticket_rejected",
+            actor=approver,
+            site_id=ticket.site_id,
+            target_type="ticket",
+            target_id=ticket.id,
+            details={"status": ticket.status, "inspection_id": str(ticket.inspection_id) if ticket.inspection_id else None},
+        )
         db.commit()
         db.refresh(ticket)
 

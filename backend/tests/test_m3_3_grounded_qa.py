@@ -15,6 +15,31 @@ from genai.qa.grounded_qa import GroundedPolicyQA, validate_grounded_citations
 from genai.qa.prompt_templates import NO_MATCH_REFUSAL_MESSAGE
 
 
+def test_ollama_client_uses_configured_defaults_and_explicit_overrides(monkeypatch):
+    from genai.qa.grounded_qa import OllamaClient
+
+    class _Settings:
+        OLLAMA_BASE_URL = "http://ollama.test:11434/"
+        OLLAMA_MODEL = "configured-model"
+        QA_REQUEST_TIMEOUT = 37
+
+    monkeypatch.setattr("genai.qa.grounded_qa._get_settings", lambda: _Settings())
+
+    default_client = OllamaClient()
+    assert default_client.base_url == "http://ollama.test:11434"
+    assert default_client.model == "configured-model"
+    assert default_client.timeout == 37
+
+    override_client = OllamaClient(
+        base_url="http://override.test:11435/",
+        model="override-model",
+        timeout=12,
+    )
+    assert override_client.base_url == "http://override.test:11435"
+    assert override_client.model == "override-model"
+    assert override_client.timeout == 12
+
+
 def test_validate_grounded_citations_strips_hallucinated_pages_and_links():
     retrieved = [
         {

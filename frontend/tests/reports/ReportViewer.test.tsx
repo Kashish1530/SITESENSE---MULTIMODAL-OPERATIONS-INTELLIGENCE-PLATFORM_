@@ -521,4 +521,73 @@ describe('ReportViewer', () => {
             expect(screen.getByRole('status')).toHaveTextContent(/exported pdf/i)
         })
     })
+
+    it('filters inspections by user ID and submits user_id when generating a period report', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+        const targetInspectorId = INSPECTIONS[0].assignedToUserId
+        const targetInspector = DEMO_USERS.find(u => u.id === targetInspectorId)!
+        const targetInspectorUuid = 'eda9f6c2-d87a-48d4-9a56-4b7ca7ea48a7'
+        const customUsers = DEMO_USERS.map(u =>
+            u.id === targetInspectorId ? { ...u, id: targetInspectorUuid } : u,
+        )
+        const customInspections = INSPECTIONS.map(i =>
+            i.assignedToUserId === targetInspectorId
+                ? { ...i, assignedToUserId: targetInspectorUuid }
+                : i,
+        )
+        const targetCount = customInspections.filter(
+            i => i.assignedToUserId === targetInspectorUuid,
+        ).length
+
+        let capturedPeriodBody: any = null
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+            const url = String(input)
+            if (url.includes('/sites')) {
+                return new Response(JSON.stringify([{ id: 'site-1', name: 'KS Buildtech', type: 'warehouse' }]), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+            if (url.includes('/reports/generate-period')) {
+                capturedPeriodBody = JSON.parse(String(init?.body || '{}'))
+                return new Response(
+                    JSON.stringify({
+                        id: 'per-rep-1',
+                        format: 'pdf',
+                        summary: 'User report',
+                        metrics: { inspections: targetCount, inspector_name: targetInspector.name },
+                    }),
+                    { status: 201, headers: { 'Content-Type': 'application/json' } },
+                )
+            }
+            if (url.includes('/reports/per-rep-1/download')) {
+                return new Response('%PDF-1.4', { status: 200, headers: { 'Content-Type': 'application/pdf' } })
+            }
+            return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        })
+
+        render(
+            <ReportViewer
+                currentUser={admin}
+                users={customUsers}
+                inspections={customInspections}
+                findings={INSPECTION_FINDINGS}
+                evidence={INSPECTION_EVIDENCE}
+                correctiveActions={CORRECTIVE_ACTIONS}
+            />,
+        )
+
+        const filterInput = screen.getByLabelText(/Filter reports/i)
+        fireEvent.change(filterInput, { target: { value: targetInspectorUuid } })
+
+        const selector = screen.getByRole('combobox', { name: /select inspection/i })
+        expect(within(selector).getAllByRole('option')).toHaveLength(targetCount)
+
+        fireEvent.click(screen.getByRole('button', { name: /Generate & Download PDF/i }))
+        await waitFor(() => {
+            expect(capturedPeriodBody).not.toBeNull()
+            expect(capturedPeriodBody.user_id).toBe(targetInspectorUuid)
+            expect(capturedPeriodBody.period).toBe('7d')
+        })
+    })
 })

@@ -29,7 +29,6 @@ from app.services.site_service import SiteService
 from app.services.storage_service import storage_service
 
 router = APIRouter()
-require_pdf_viewer = RoleChecker(["admin", "super_admin", "supervisor"])
 
 
 def _scope_policy_query(db: Session, query, current_user: User):
@@ -271,7 +270,7 @@ def list_policies(
     "/documents/{doc_id}/file",
     response_class=FileResponse,
     summary="Stream Uploaded Document PDF",
-    description="Streams the physical PDF for an uploaded document stored in the `document` table. Restricted to Supervisors and Administrators.",
+    description="Streams the physical PDF for an uploaded document stored in the `document` table, scoped to the caller's company.",
 )
 def get_uploaded_document_file(
     doc_id: str,
@@ -315,7 +314,7 @@ def get_uploaded_document_file(
 @router.get(
     "/documents/{doc_id}/content",
     summary="Get Uploaded Document Chunk Content",
-    description="Returns extracted chunks for an uploaded document in `document` / `document_chunks`. Restricted to Supervisors and Administrators.",
+    description="Returns extracted chunks for an uploaded document in `document` / `document_chunks`, scoped to the caller's company.",
 )
 def get_uploaded_document_content(
     doc_id: str,
@@ -631,7 +630,7 @@ def upload_policy(
     "/{policy_id}/file",
     response_class=FileResponse,
     summary="Download or stream policy document PDF",
-    description="Streams the uploaded policy PDF file for in-browser PDF viewing. Restricted to Supervisors and Administrators.",
+    description="Streams the uploaded policy PDF file for in-browser PDF viewing, scoped to the caller's company.",
 )
 def get_policy_file(
     policy_id: uuid.UUID,

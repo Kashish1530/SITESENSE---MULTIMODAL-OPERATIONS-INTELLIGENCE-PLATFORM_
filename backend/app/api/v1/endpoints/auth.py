@@ -103,6 +103,9 @@ def logout(
     """Revoke refresh token on logout when provided."""
     if payload and payload.refresh_token:
         AuthService.revoke_refresh_token(db, payload.refresh_token)
+    from app.core.tracing import log_flow_step
+
+    log_flow_step("LOGOUT", "User logged out (session token revoked)")
     return LogoutResponse(
         success=True,
         message="Session terminated and refresh token revoked successfully.",

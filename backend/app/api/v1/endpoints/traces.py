@@ -31,28 +31,55 @@ def record_ui_event(
     payload: UiEventTracePayload,
     current_user: User = Depends(get_current_user),
 ) -> None:
-    """Emit structured UI navigation trace in terminal and active trace span."""
-    tab_clean = payload.tab_name.strip()
+    """Emit structured UI navigation/interaction trace in terminal and active trace span."""
+    tab_clean = " ".join(payload.tab_name.strip().split())[:120]
+    event_clean = (payload.event_type or "nav_click").strip().lower()
+    details = payload.details if isinstance(payload.details, dict) else {}
+    page_ctx = str(details.get("page") or "").strip() or None
+    extra_ctx = {
+        k: v
+        for k, v in details.items()
+        if k not in ("page",) and v is not None and str(v).strip() != ""
+    }
     with trace_span(
         "ui",
-        f"ui.{payload.event_type}.{tab_clean.lower().replace(' ', '_')}",
-        {"tab_name": tab_clean, "portal": payload.portal, "user_id": str(current_user.id)},
+        f"ui.{event_clean}.{tab_clean.lower().replace(' ', '_')[:48]}",
+        {"tab_name": tab_clean, "portal": payload.portal, "user_id": str(current_user.id), **details},
     ):
-        if "intelligence chat" in tab_clean.lower():
+        if event_clean == "logout":
             log_flow_step(
-                "UI_NAV",
-                f"User clicked : {tab_clean}",
+                "LOGOUT",
+                f"User logged out : {current_user.name}",
                 user=current_user.name,
                 role=current_user.role,
                 portal=payload.portal,
             )
+        elif event_clean == "nav_click":
+            if "intelligence chat" in tab_clean.lower():
+                log_flow_step(
+                    "UI_NAV",
+                    f"User clicked : {tab_clean}",
+                    user=current_user.name,
+                    role=current_user.role,
+                    portal=payload.portal,
+                )
+            else:
+                log_flow_step(
+                    "UI_NAV",
+                    f"User clicked on tab in nav bar : {tab_clean}",
+                    user=current_user.name,
+                    role=current_user.role,
+                    portal=payload.portal,
+                )
         else:
             log_flow_step(
-                "UI_NAV",
-                f"User clicked on tab in nav bar : {tab_clean}",
+                "UI_CLICK",
+                f"User clicked button : {tab_clean}",
+                page=page_ctx,
                 user=current_user.name,
                 role=current_user.role,
                 portal=payload.portal,
+                **extra_ctx,
             )
 
 

@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.security import hash_password
 from app.db.session import SessionLocal, engine
 from app.models.platform import PlatformCompanyRequest, PlatformSetting
+from app.models.system import AuditEvent
 from app.models.users_sites import Company, User
 from app.services.platform_service import (
     SEED_SUPER_ADMIN_EMAIL,
@@ -193,6 +194,15 @@ def test_platform_superadmin_syncs_to_db_and_admin_endpoints(client: TestClient)
             assert plat_sync["company_admin_invitation_validity_days"] == 12
             assert plat_sync["dashboard_density"] == "Compact"
             assert plat_sync["notifications"]["companyRequests"] is False
+            audit_count = (
+                session.query(AuditEvent)
+                .filter(
+                    AuditEvent.action == "platform_settings_updated",
+                    AuditEvent.target_id == "PLATFORM-SETTINGS",
+                )
+                .count()
+            )
+            assert audit_count >= 1
         finally:
             # Restore prior singleton platform settings cleanly
             client.put(

@@ -2,17 +2,65 @@ import logging
 import uuid
 from typing import Any, Dict, List
 
+from fastapi.encoders import jsonable_encoder
+
 from app.config.settings import get_settings
 from app.db.session import SessionLocal
 from app.models.base import ist_now
 from app.models.inspections_media import Inspection, Job, Media
 from app.models.users_sites import User
+from app.api.deps import verify_site_access
 from app.services.detection_service import DetectionService
 from app.services.ocr_service import OCRService
 from app.services.storage_service import storage_service
 from app.workers.celery_app import celery_app
 
 logger = logging.getLogger("app.workers.image_tasks")
+
+
+def _validate_media_batch_scope(db, job: Job, user: User, media_ids: List[str]) -> None:
+    """Reject malformed or cross-site batches before a worker touches any media."""
+    if not media_ids:
+        return
+
+    if not job.inspection_id:
+        raise ValueError("Media batch job must be linked to an inspection.")
+
+    inspection = db.query(Inspection).filter(Inspection.id == job.inspection_id).first()
+    if not inspection:
+        raise ValueError(f"Inspection {job.inspection_id} for job {job.id} not found.")
+    if job.site_id is not None and job.site_id != inspection.site_id:
+        raise ValueError(
+            f"Job {job.id} site does not match its inspection site."
+        )
+
+    try:
+        requested_ids = [uuid.UUID(media_id) for media_id in media_ids]
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise ValueError("Media batch contains an invalid media ID.") from exc
+    if len(requested_ids) != len(set(requested_ids)):
+        raise ValueError("Media batch contains duplicate media IDs.")
+
+    rows = db.query(Media).filter(Media.id.in_(requested_ids)).all()
+    media_by_id = {media.id: media for media in rows}
+    missing_ids = [media_id for media_id in requested_ids if media_id not in media_by_id]
+    if missing_ids:
+        raise ValueError(f"Media batch contains unknown media ID {missing_ids[0]}.")
+
+    for media_id in requested_ids:
+        media = media_by_id[media_id]
+        if media.inspection_id != inspection.id:
+            raise ValueError(
+                f"Media {media.id} does not belong to job inspection {inspection.id}."
+            )
+        if media.site_id is not None and media.site_id != inspection.site_id:
+            raise ValueError(
+                f"Media {media.id} site does not match its inspection site."
+            )
+
+    # The worker uses the initiating caller's identity for downstream CV and
+    # document operations, so enforce the same site boundary at the queue edge.
+    verify_site_access(inspection.site_id, user, db)
 
 
 def run_single_media_pipeline(
@@ -123,7 +171,7 @@ def run_single_image_pipeline(db, media_id: uuid.UUID, current_user: User) -> Di
 
     raw_dets = det_res.get("detections") or []
     serialized_dets = [
-        d.model_dump() if hasattr(d, "model_dump") else dict(d)
+        jsonable_encoder(d.model_dump(mode="json") if hasattr(d, "model_dump") else dict(d))
         for d in raw_dets
     ]
     detection_summary = {
@@ -192,6 +240,10 @@ def process_image_batch_task(self, job_id: str, media_ids: List[str], user_id: s
         user = db.query(User).filter(User.id == user_uuid).first()
         if not job or not user:
             raise ValueError(f"Job ({job_id}) or User ({user_id}) not found")
+
+        # Validate the entire batch before processing any item. This prevents a
+        # malformed queue message from mixing media belonging to other sites.
+        _validate_media_batch_scope(db, job, user, media_ids)
 
         total = len(media_ids)
         job.status = "processing"
@@ -283,6 +335,7 @@ def process_image_batch_task(self, job_id: str, media_ids: List[str], user_id: s
             "items": results,
             "errors": errors,
         }
+        payload = jsonable_encoder(payload)
 
         job = db.query(Job).filter(Job.id == job_uuid).first()
         if job:

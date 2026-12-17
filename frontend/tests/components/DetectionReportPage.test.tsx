@@ -19,6 +19,8 @@ const apiMocks = vi.hoisted(() => ({
   getInspectionsApi: vi.fn(),
   getInspectionDetailApi: vi.fn(),
   getDetectionReportApi: vi.fn(),
+  generateInspectionDetectionReportsApi: vi.fn(),
+  generateDetectionAgentReportApi: vi.fn(),
   fetchAnnotatedMediaBlobApi: vi.fn(),
   fetchMediaBlobApi: vi.fn(),
 }))
@@ -30,6 +32,8 @@ vi.mock('../../src/api/client', async importOriginal => {
     getInspectionsApi: apiMocks.getInspectionsApi,
     getInspectionDetailApi: apiMocks.getInspectionDetailApi,
     getDetectionReportApi: apiMocks.getDetectionReportApi,
+    generateInspectionDetectionReportsApi: apiMocks.generateInspectionDetectionReportsApi,
+    generateDetectionAgentReportApi: apiMocks.generateDetectionAgentReportApi,
     fetchAnnotatedMediaBlobApi: apiMocks.fetchAnnotatedMediaBlobApi,
     fetchMediaBlobApi: apiMocks.fetchMediaBlobApi,
   }
@@ -442,5 +446,53 @@ describe('DetectionReportPage', () => {
     expect(
       screen.getByRole('button', { name: 'Retry detections' }),
     ).toBeInTheDocument()
+  })
+
+  it('displays agent policy_reference fallback, Download PDF button, and batch status badges', async () => {
+    apiMocks.getDetectionReportApi.mockResolvedValue({
+      ...report,
+      report_id: 'rep-agent-1',
+      site_id: 'site-1',
+      policy_reference: 'Site_Safety_Policy.pdf, Page 3',
+      agent_run_id: 'run-123',
+      trace_id: 'trace-123',
+      tools_used: ['analyse_media', 'search_policies', 'generate_detection_report'],
+      sources_used: ['media:media-1', 'policy:Site_Safety_Policy.pdf, Page 3'],
+      download_url: '/api/v1/reports/files/DET-123.pdf',
+      compliance: {
+        ...report.compliance!,
+        policy_reference: null,
+      },
+    })
+    apiMocks.generateInspectionDetectionReportsApi.mockResolvedValue({
+      inspection_id: 'insp-1',
+      site_id: 'site-1',
+      total_detections: 1,
+      eligible_count: 1,
+      generated_count: 1,
+      skipped_count: 0,
+      failed_count: 0,
+      items: [
+        {
+          detection_id: 'det-1',
+          inspection_id: 'insp-1',
+          site_id: 'site-1',
+          eligible: true,
+          status: 'generated',
+          report_id: 'rep-agent-1',
+          policy_reference: 'Site_Safety_Policy.pdf, Page 3',
+          tools_used: ['analyse_media', 'search_policies', 'generate_detection_report'],
+          sources_used: ['media:media-1'],
+        },
+      ],
+    })
+
+    render(<DetectionReportPage />)
+    fireEvent.click(await screen.findByRole('button', { name: /Generate all eligible reports/i }))
+
+    expect(await screen.findByText(/Generated 1\/1 eligible detection report/i)).toBeInTheDocument()
+    expect(await screen.findAllByText('Site_Safety_Policy.pdf, Page 3')).toHaveLength(2)
+    expect(screen.getByRole('button', { name: /Download PDF/i })).toBeInTheDocument()
+    expect(screen.getByText('trace-123')).toBeInTheDocument()
   })
 })

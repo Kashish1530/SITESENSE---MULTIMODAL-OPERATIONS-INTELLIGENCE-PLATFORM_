@@ -215,6 +215,23 @@ class Notification(Base):
     user: Mapped["User"] = relationship("User")
 
 
+class AuditEvent(Base):
+    """Durable actor/action history for security and compliance review."""
+
+    __tablename__ = "audit_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    action: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    target_type: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    target_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, index=True)
+    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(Uuid(as_uuid=True), ForeignKey("sites.site_id", ondelete="SET NULL"), nullable=True, index=True)
+    company_id: Mapped[Optional[uuid.UUID]] = mapped_column(Uuid(as_uuid=True), ForeignKey("companies.company_id", ondelete="SET NULL"), nullable=True, index=True)
+    actor_id: Mapped[Optional[uuid.UUID]] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.user_id", ondelete="SET NULL"), nullable=True, index=True)
+    actor_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, nullable=False, index=True)
+    details: Mapped[Dict[str, Any]] = mapped_column(JSONVariant, default=dict, nullable=False)
+
+
 class RequestTraceRecord(Base):
     """Persisted end-to-end request traces across API, agent, tools, models, and storage."""
 

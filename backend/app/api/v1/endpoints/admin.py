@@ -21,10 +21,28 @@ from app.schemas.auth import (
     PasswordResetRequestResponse,
 )
 from app.schemas.common import PaginatedResponse
+from app.schemas.audit import AuditEventResponse
 from app.services.admin_service import AdminService
 from app.services.auth_service import AuthService
 
 router = APIRouter()
+
+
+@router.get("/audit-events", response_model=PaginatedResponse[AuditEventResponse], summary="Query System Audit Events")
+def list_audit_events(
+    action: Optional[str] = Query(None, max_length=100),
+    site_id: Optional[uuid.UUID] = Query(None),
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    current_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> PaginatedResponse[AuditEventResponse]:
+    from app.services.audit_service import AuditService
+
+    items, total = AuditService.list_events(
+        db, current_user, action=action, site_id=site_id, limit=limit, offset=offset
+    )
+    return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
 
 
 @router.get(

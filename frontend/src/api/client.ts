@@ -1636,6 +1636,7 @@ export type ReportPeriodCode = '1d' | '7d' | '15d' | '30d' | '90d'
 export async function generatePeriodReportApi(payload: {
   period: ReportPeriodCode
   siteId?: string | null
+  userId?: string | null
   format?: 'pdf' | 'json'
   summary?: string
 }): Promise<any> {
@@ -1644,6 +1645,7 @@ export async function generatePeriodReportApi(payload: {
     body: JSON.stringify({
       period: payload.period,
       site_id: payload.siteId || undefined,
+      user_id: payload.userId?.trim() || undefined,
       format: payload.format || 'pdf',
       summary: payload.summary,
     }),
@@ -2863,6 +2865,7 @@ export function reportUiEventApi(
   tabName: string,
   portal: 'standard' | 'super_admin' = 'standard',
   eventType = 'nav_click',
+  details?: Record<string, any>,
 ): void {
   try {
     const isTestEnv =
@@ -2883,6 +2886,7 @@ export function reportUiEventApi(
         event_type: eventType,
         tab_name: tabName.trim(),
         portal,
+        ...(details ? { details } : {}),
       }),
       keepalive: true,
     }).catch(() => {})

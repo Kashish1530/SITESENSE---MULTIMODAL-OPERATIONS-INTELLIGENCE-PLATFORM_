@@ -38,12 +38,16 @@ export function getVisibleReportInspections(
     inspections: InspectionRecord[],
 ): ReportInspection[] {
     if (!currentUser) return []
+    const reportableInspections = inspections.filter(inspection => {
+        const summary = `${inspection.title || ''} ${inspection.description || ''}`.trim()
+        return !/^chat session(?:\s|$)/i.test(summary)
+    })
     if (currentUser.role === 'admin') {
-        return inspections
+        return reportableInspections
     }
 
     if (currentUser.role === 'supervisor') {
-        return inspections.filter(
+        return reportableInspections.filter(
             inspection => inspection.siteId === currentUser.siteId,
         )
     }
@@ -53,7 +57,7 @@ export function getVisibleReportInspections(
             .filter(user => user.managerId === currentUser.id)
             .map(user => user.id)
 
-        return inspections.filter(
+        return reportableInspections.filter(
             inspection =>
                 teamIds.includes(inspection.assignedToUserId) ||
                 inspection.assignedToUserId === currentUser.id,

@@ -457,11 +457,16 @@ def query_database(sql: Optional[str] = None, question: Optional[str] = None) ->
             if span is not None:
                 span.set_attribute("row_count", len(rows))
         db_ms = round((time.perf_counter() - db_t0) * 1000.0, 2)
+        sample_preview = None
+        if rows:
+            first_row = {k: str(v)[:40] for k, v in list(rows[0].items())[:4]}
+            sample_preview = str(first_row)[:120]
         log_flow_step(
             "DB_QUERY",
             f"Database query run : {generated_sql[:140]}",
             rows=len(rows),
             latency_ms=db_ms,
+            sample=sample_preview,
         )
 
         # Format and cap rows to prevent overflowing model context window

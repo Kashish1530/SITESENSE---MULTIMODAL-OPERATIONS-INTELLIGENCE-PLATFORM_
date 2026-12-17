@@ -499,5 +499,8 @@ describe('Header', () => {
         expect(screen.queryByText('Approval Required: TCK-4541CC49')).not.toBeInTheDocument()
         expect(screen.queryByText('Inspection Completed')).not.toBeInTheDocument()
         expect(screen.getByText(/all caught up/i)).toBeInTheDocument()
+        expect(
+            screen.getByRole('button', { name: 'Notifications' }).querySelectorAll('svg'),
+        ).toHaveLength(1)
     })
 })

@@ -681,14 +681,14 @@ export default function Header({
                         aria-expanded={notificationsOpen}
                     >
                         <span
-                            key={unreadCount}
+                            key={`bell-${unreadCount}`}
                             className={`inline-flex origin-top group-hover:[animation:bell-ring_0.6s_ease-in-out] ${unreadCount > 0 ? 'bell-ring' : ''}`}
                         >
                             <Bell size={19} />
                         </span>
                         {unreadCount > 0 && (
                             <span
-                                key={unreadCount}
+                                key={`badge-${unreadCount}`}
                                 className="bell-badge-pop absolute right-1 top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white"
                             >
                                 {unreadCount > 9 ? '9+' : unreadCount}

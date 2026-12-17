@@ -410,6 +410,12 @@ export default function Header({
         const typeLow = (n.notification_type || '').toLowerCase()
         const textLow = `${n.title || ''} ${n.message || ''}`.toLowerCase()
 
+        if (typeLow === 'password_reset_request') {
+            return { page: 'Password Resets' }
+        }
+        if (typeLow === 'password_reset_approved') {
+            return { page: isFieldSupervisor ? 'My Dashboard' : 'Overview' }
+        }
         if (typeLow === 'task_assigned') {
             return { page: isFieldSupervisor ? 'My Tasks' : 'Inspections' }
         }

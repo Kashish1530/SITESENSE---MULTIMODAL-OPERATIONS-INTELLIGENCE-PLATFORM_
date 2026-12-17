@@ -294,6 +294,13 @@ def _seed_period_report_world(db, tmp_path):
         "site_a_id": str(site_a.id),
         "site_b_id": str(site_b.id),
         "chat_inspection_id": str(chat_inspection.id),
+        "user_ids": {
+            "admin": str(admin_a.id),
+            "manager": str(manager_a.id),
+            "supervisor": str(sup_a.id),
+            "field": str(field_a.id),
+            "other_admin": str(admin_b.id),
+        },
         "emails": {
             "admin": "rep.admin@apex.test",
             "manager": "rep.manager@apex.test",
@@ -461,3 +468,29 @@ def test_period_pdf_report_rbac_windows_and_combined_sections(tmp_path, monkeypa
         co_report_id = r_co_wide.json()["id"]
         assert client.get(f"/api/v1/reports/{co_report_id}/download", headers=other_h).status_code == 403
         assert client.get(f"/api/v1/reports/{co_report_id}/download", headers=fld_h).status_code == 403
+
+        # 6. Filtering period report by user_id returns only that user's inspections & isolates cross-company users
+        r_sup_only = client.post(
+            "/api/v1/reports/generate-period",
+            headers=admin_h,
+            json={"period": "7d", "user_id": seeded["user_ids"]["supervisor"], "format": "json"},
+        )
+        assert r_sup_only.status_code == 201, r_sup_only.text
+        assert r_sup_only.json()["metrics"]["inspections"] == 1
+        assert r_sup_only.json()["metrics"]["user_id"] == seeded["user_ids"]["supervisor"]
+        assert "Priya Supervisor" in (r_sup_only.json()["metrics"].get("inspector_name") or "")
+
+        r_field_empty = client.post(
+            "/api/v1/reports/generate-period",
+            headers=admin_h,
+            json={"period": "7d", "user_id": seeded["user_ids"]["field"], "format": "json"},
+        )
+        assert r_field_empty.status_code == 201, r_field_empty.text
+        assert r_field_empty.json()["metrics"]["inspections"] == 0
+
+        r_cross_user = client.post(
+            "/api/v1/reports/generate-period",
+            headers=admin_h,
+            json={"period": "7d", "user_id": seeded["user_ids"]["other_admin"], "format": "json"},
+        )
+        assert r_cross_user.status_code == 403

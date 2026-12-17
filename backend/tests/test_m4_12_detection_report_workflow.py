@@ -806,3 +806,86 @@ def test_agent_generate_period_report_supports_specific_date_week_and_month(
     )
     assert any(t["tool"] == "generate_period_report" for t in out["tools_called"])
     assert "December 2026" in out["answer"]
+
+
+def test_real_analyse_media_sqlite_and_auto_per_detection_on_report_generate(
+    client: TestClient, tmp_path: Path, monkeypatch
+):
+    """4.12: Unmocked analyse_media works on SQLite & generating an inspection report auto-triggers per-detection reports."""
+    from agentic.tools import registry
+    from agentic.tools.generate_report import generate_detection_report, generate_period_report
+    from agentic.security import ToolContext, set_tool_context, reset_tool_context
+
+    def _fake_search_policies(query, clause_id=None, policy_type=None):
+        return {
+            "found": True,
+            "count": 1,
+            "results": [
+                {
+                    "source_file": "Site_PPE_Standard.pdf",
+                    "document_title": "Site PPE Standard",
+                    "page_number": 2,
+                    "section_heading": "PPE-002 Helmet Compliance",
+                    "summary": "Workers must wear certified helmets.",
+                    "source_type": "policy",
+                }
+            ],
+        }
+
+    monkeypatch.setattr("agentic.tools.search_policies.search_policies", _fake_search_policies)
+    monkeypatch.setitem(registry._tools, "search_policies", _fake_search_policies)
+
+    data = _seed_detection_workflow_fixture(tmp_path)
+    headers = _login(client, data["manager_email"])
+
+    # Generating an inspection compliance report should also run 4.12 for every eligible detection
+    gen_resp = client.post(
+        "/api/v1/reports/generate",
+        headers=headers,
+        json={"inspection_id": str(data["inspection_id"]), "format": "json"},
+    )
+    assert gen_resp.status_code == 201, gen_resp.text
+
+    det_report_resp = client.get(
+        f"{BASE}/inspections/{data['inspection_id']}/detections/{data['det_helmet_id']}/report",
+        headers=headers,
+    )
+    assert det_report_resp.status_code == 200, det_report_resp.text
+    det_body = det_report_resp.json()
+    assert det_body["report_id"] is not None
+    assert det_body["generation_status"] == "completed"
+    assert det_body["tools_used"] == ["analyse_media", "search_policies", "generate_detection_report"]
+
+    # Registered tool generate_detection_report(inspection_id=...) + generate_period_report(user_id=...)
+    ctx = ToolContext.create(
+        str(data["manager_id"]),
+        "admin",
+        site_ids=[str(data["site_id"])],
+        company_id=str(data["company_id"]),
+    )
+    tok = set_tool_context(ctx)
+    try:
+        batch_tool_res = generate_detection_report(
+            inspection_id=str(data["inspection_id"]),
+            export_pdf=False,
+        )
+        assert batch_tool_res["success"] is True
+        assert batch_tool_res["eligible_count"] == 2
+
+        user_rep = generate_period_report(
+            period="this week",
+            user_id=str(data["manager_id"]),
+            export_pdf=False,
+        )
+        assert user_rep["success"] is True
+        assert user_rep["user_id"] == str(data["manager_id"])
+        assert user_rep["metrics"]["inspections"] >= 1
+
+        missing_user = generate_period_report(
+            period="this week",
+            user_id=str(uuid.uuid4()),
+            export_pdf=False,
+        )
+        assert missing_user["success"] is False
+    finally:
+        reset_tool_context(tok)

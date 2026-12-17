@@ -1234,13 +1234,17 @@ def generate_detection_report_impl(
 
 @registry.register(
     name="generate_detection_report",
-    description="Generate and persist a detection-level compliance report linked to detection_id, inspection_id, site_id, visual evidence, and governing policy reference (Feature 4.12).",
+    description="Generate and persist a detection-level compliance report linked to detection_id, inspection_id, site_id, visual evidence, and governing policy reference (Feature 4.12). Can process a single detection_id or all eligible detections for an inspection_id.",
     parameters={
         "type": "object",
         "properties": {
             "detection_id": {
                 "type": "string",
                 "description": "UUID of the eligible detection to generate a stored report for."
+            },
+            "inspection_id": {
+                "type": "string",
+                "description": "Optional inspection UUID to generate per-detection reports for every eligible detection in that inspection."
             },
             "policy_reference": {
                 "type": "string",
@@ -1260,17 +1264,33 @@ def generate_detection_report_impl(
                 "description": "Whether to render and save a PDF report file (default True)."
             }
         },
-        "required": ["detection_id"]
     },
 )
 def generate_detection_report(
-    detection_id: str,
+    detection_id: Optional[str] = None,
+    inspection_id: Optional[str] = None,
     policy_reference: Optional[str] = None,
     policy_context: Optional[str] = None,
     sources_used: Optional[List[str]] = None,
     export_pdf: bool = True,
 ) -> Dict[str, Any]:
-    """Generate and persist a compliance report for one eligible detection."""
+    """Generate and persist a compliance report for one eligible detection or an entire inspection."""
+    if inspection_id and not detection_id:
+        from agentic.detection_report_workflow import run_inspection_detection_reports_workflow
+
+        return run_inspection_detection_reports_workflow(
+            inspection_id,
+            export_pdf=export_pdf,
+        )
+    if not detection_id:
+        return {"success": False, "eligible": False, "error": "Either detection_id or inspection_id is required."}
+    if policy_reference is None and policy_context is None and sources_used is None:
+        from agentic.detection_report_workflow import run_detection_report_for_detection
+
+        return run_detection_report_for_detection(
+            detection_id,
+            export_pdf=export_pdf,
+        )
     return generate_detection_report_impl(
         detection_id=detection_id,
         policy_reference=policy_reference,
@@ -1435,6 +1455,10 @@ def resolve_report_date_range(
                 "type": "string",
                 "description": "Optional site UUID or site name to filter the report to one site.",
             },
+            "user_id": {
+                "type": "string",
+                "description": "Optional field inspector / user UUID, name, or email to filter the report to inspections for that user.",
+            },
             "export_pdf": {
                 "type": "boolean",
                 "description": "Whether to render and save a PDF deliverable (default True).",
@@ -1448,6 +1472,7 @@ def generate_period_report(
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     site_id: Optional[str] = None,
+    user_id: Optional[str] = None,
     export_pdf: bool = True,
 ) -> Dict[str, Any]:
     """Generate and persist a compliance PDF/JSON report for a date, week, month, or period."""
@@ -1521,6 +1546,35 @@ def generate_period_report(
             start_dt = window["start_dt"]
             end_dt = window["end_dt"]
 
+            target_user: Optional[User] = None
+            if user_id:
+                raw_user = str(user_id).strip()
+                user_q = sess.query(User)
+                if ctx and ctx.company_id and not ctx.is_super_admin:
+                    try:
+                        user_q = user_q.filter(User.company_id == uuid.UUID(str(ctx.company_id)))
+                    except (ValueError, TypeError):
+                        return {"success": False, "error": "Invalid company context."}
+                try:
+                    target_uid = uuid.UUID(raw_user)
+                    target_user = user_q.filter(User.id == target_uid).first()
+                except (ValueError, TypeError):
+                    target_user = (
+                        user_q.filter(
+                            or_(
+                                User.name.ilike(f"%{raw_user}%"),
+                                User.email.ilike(f"%{raw_user}%"),
+                            )
+                        )
+                        .order_by(User.created_at.desc())
+                        .first()
+                    )
+                if target_user is None:
+                    return {
+                        "success": False,
+                        "error": f"User '{user_id}' not found or outside your authorized company scope.",
+                    }
+
             inspections: List[Inspection] = []
             findings: List[Finding] = []
             media_items: List[Media] = []
@@ -1529,49 +1583,79 @@ def generate_period_report(
             tickets: List[Ticket] = []
 
             if site_ids:
-                inspections = (
-                    sess.query(Inspection)
-                    .filter(
-                        Inspection.site_id.in_(site_ids),
-                        Inspection.is_active.is_(True),
-                        Inspection.created_at >= start_dt,
-                        Inspection.created_at <= end_dt,
-                    )
-                    .order_by(Inspection.created_at.desc())
-                    .all()
+                insp_q = sess.query(Inspection).filter(
+                    Inspection.site_id.in_(site_ids),
+                    Inspection.is_active.is_(True),
+                    Inspection.created_at >= start_dt,
+                    Inspection.created_at <= end_dt,
                 )
+                if target_user is not None:
+                    insp_q = insp_q.filter(
+                        or_(
+                            Inspection.user_id == target_user.id,
+                            Inspection.assigned_to_user_id == target_user.id,
+                        )
+                    )
+                inspections = insp_q.order_by(Inspection.created_at.desc()).all()
                 insp_ids = [i.id for i in inspections]
 
-                finding_conds = [Finding.site_id.in_(site_ids)]
-                if insp_ids:
-                    finding_conds.append(Finding.inspection_id.in_(insp_ids))
-                findings = (
-                    sess.query(Finding)
-                    .filter(or_(*finding_conds), Finding.created_at >= start_dt, Finding.created_at <= end_dt)
-                    .order_by(Finding.created_at.desc())
-                    .all()
-                )
+                if target_user is not None:
+                    findings = (
+                        sess.query(Finding)
+                        .filter(Finding.inspection_id.in_(insp_ids), Finding.created_at >= start_dt, Finding.created_at <= end_dt)
+                        .order_by(Finding.created_at.desc())
+                        .all()
+                        if insp_ids
+                        else []
+                    )
+                    media_items = (
+                        sess.query(Media)
+                        .filter(Media.is_active.is_(True), Media.inspection_id.in_(insp_ids), Media.created_at >= start_dt, Media.created_at <= end_dt)
+                        .order_by(Media.created_at.desc())
+                        .all()
+                        if insp_ids
+                        else []
+                    )
+                    media_ids = [m.id for m in media_items]
+                    detections = (
+                        sess.query(Detection)
+                        .filter(Detection.media_id.in_(media_ids), Detection.created_at >= start_dt, Detection.created_at <= end_dt)
+                        .order_by(Detection.created_at.asc())
+                        .all()
+                        if media_ids
+                        else []
+                    )
+                else:
+                    finding_conds = [Finding.site_id.in_(site_ids)]
+                    if insp_ids:
+                        finding_conds.append(Finding.inspection_id.in_(insp_ids))
+                    findings = (
+                        sess.query(Finding)
+                        .filter(or_(*finding_conds), Finding.created_at >= start_dt, Finding.created_at <= end_dt)
+                        .order_by(Finding.created_at.desc())
+                        .all()
+                    )
 
-                media_conds = [Media.site_id.in_(site_ids)]
-                if insp_ids:
-                    media_conds.append(Media.inspection_id.in_(insp_ids))
-                media_items = (
-                    sess.query(Media)
-                    .filter(Media.is_active.is_(True), or_(*media_conds), Media.created_at >= start_dt, Media.created_at <= end_dt)
-                    .order_by(Media.created_at.desc())
-                    .all()
-                )
-                media_ids = [m.id for m in media_items]
+                    media_conds = [Media.site_id.in_(site_ids)]
+                    if insp_ids:
+                        media_conds.append(Media.inspection_id.in_(insp_ids))
+                    media_items = (
+                        sess.query(Media)
+                        .filter(Media.is_active.is_(True), or_(*media_conds), Media.created_at >= start_dt, Media.created_at <= end_dt)
+                        .order_by(Media.created_at.desc())
+                        .all()
+                    )
+                    media_ids = [m.id for m in media_items]
 
-                det_conds = [Detection.site_id.in_(site_ids)]
-                if media_ids:
-                    det_conds.append(Detection.media_id.in_(media_ids))
-                detections = (
-                    sess.query(Detection)
-                    .filter(or_(*det_conds), Detection.created_at >= start_dt, Detection.created_at <= end_dt)
-                    .order_by(Detection.created_at.asc())
-                    .all()
-                )
+                    det_conds = [Detection.site_id.in_(site_ids)]
+                    if media_ids:
+                        det_conds.append(Detection.media_id.in_(media_ids))
+                    detections = (
+                        sess.query(Detection)
+                        .filter(or_(*det_conds), Detection.created_at >= start_dt, Detection.created_at <= end_dt)
+                        .order_by(Detection.created_at.asc())
+                        .all()
+                    )
 
                 if media_ids:
                     extractions = (
@@ -1612,12 +1696,19 @@ def generate_period_report(
 
             inspector_name = "SiteSense Agent"
             generated_by_uuid: Optional[uuid.UUID] = None
-            if ctx and ctx.user_id:
+            if target_user is not None:
+                inspector_name = target_user.name or target_user.email
+            elif ctx and ctx.user_id:
                 try:
                     generated_by_uuid = uuid.UUID(str(ctx.user_id))
                     u = sess.query(User).filter(User.id == generated_by_uuid).first()
                     if u:
                         inspector_name = u.name or u.email
+                except (ValueError, TypeError):
+                    generated_by_uuid = None
+            if generated_by_uuid is None and ctx and ctx.user_id:
+                try:
+                    generated_by_uuid = uuid.UUID(str(ctx.user_id))
                 except (ValueError, TypeError):
                     generated_by_uuid = None
 
@@ -1699,6 +1790,8 @@ def generate_period_report(
                 "date_range": window["date_range_label"],
                 "site": site_name,
                 "site_id": str(resolved_site_uuid) if resolved_site_uuid else None,
+                "user_id": str(target_user.id) if target_user is not None else None,
+                "inspector_name": inspector_name,
                 "download_url": download_url,
                 "pdf_path": pdf_path_str,
                 "document_location": download_url or file_path_val,

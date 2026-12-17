@@ -673,6 +673,33 @@ class InspectionService:
         except Exception:
             pass
 
+        if (current_user.role or "").strip().lower() in (
+            "admin",
+            "super_admin",
+            "manager",
+            "supervisor",
+        ):
+            try:
+                has_dets = (
+                    db.query(Detection.id)
+                    .join(Media, Media.id == Detection.media_id)
+                    .filter(Media.inspection_id == inspection.id)
+                    .first()
+                    is not None
+                )
+                if has_dets:
+                    from app.schemas.detection_report import DetectionAgentReportRunRequest
+                    from app.services.detection_report_service import DetectionReportService
+
+                    DetectionReportService.generate_agent_reports_for_inspection(
+                        db,
+                        inspection.id,
+                        current_user,
+                        DetectionAgentReportRunRequest(export_pdf=True, force=False),
+                    )
+            except Exception:
+                db.rollback()
+
         return InspectionListItem(
             id=inspection.id,
             site_id=inspection.site_id,

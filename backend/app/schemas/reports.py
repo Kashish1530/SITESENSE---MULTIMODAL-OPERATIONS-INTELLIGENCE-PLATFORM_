@@ -48,6 +48,10 @@ class PeriodReportGenerateRequest(BaseModel):
     site_id: Optional[uuid.UUID] = Field(
         default=None, description="Optional site filter; omit for all accessible sites in company"
     )
+    user_id: Optional[uuid.UUID] = Field(
+        default=None,
+        description="Optional field inspector/user UUID filter to compile reports for one user",
+    )
     format: str = Field(default="pdf", description="Target format: pdf | json")
     summary: Optional[str] = Field(default=None, description="Optional narrative summary override")
 

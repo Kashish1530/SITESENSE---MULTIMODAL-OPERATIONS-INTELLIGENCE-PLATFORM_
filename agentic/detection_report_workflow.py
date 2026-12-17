@@ -341,6 +341,7 @@ def run_detection_report_for_detection(
                     media_args = {
                         "site_id": str(site.id),
                         "inspection_id": str(inspection.id),
+                        "media_id": str(media.id),
                         "class_name": detection.class_name,
                     }
                     step1 = _run_tool_step(
@@ -590,37 +591,38 @@ def run_detection_report_for_detection(
                                 except (ValueError, TypeError):
                                     uid_val = None
                             tool_lat_ms = round(sum(float(t.get("latency_ms") or 0.0) for t in tool_trace), 2)
-                            audit_msg = ChatMessage(
-                                id=audit_uuid,
-                                user_message=prompt_label,
-                                assistant_response=str(gen_res.get("summary") or ""),
-                                route="hybrid",
-                                started_at=started_dt,
-                                completed_at=completed_dt,
-                                total_tokens=0,
-                                prompt_tokens=0,
-                                completion_tokens=0,
-                                agent_tool_calls_latency_ms=tool_lat_ms,
-                                total_latency_ms=round(elapsed * 1000.0, 2),
-                                token_source="deterministic_workflow",
-                                cost_usd=0.0,
-                                cost_source="deterministic_workflow",
-                                tool_name=[t["tool"] for t in tool_trace],
-                                result=[
-                                    {
-                                        "step": t["step"],
-                                        "tool": t["tool"],
-                                        "status": t["status"],
-                                        "sources": final_sources,
-                                    }
-                                    for t in tool_trace
-                                ],
-                                user_id=uid_val,
-                                site_id=site.id,
-                                attached_media_id=media.id,
-                            )
-                            sess.add(audit_msg)
-                            sess.flush()
+                            with sess.begin_nested():
+                                audit_msg = ChatMessage(
+                                    id=audit_uuid,
+                                    user_message=prompt_label,
+                                    assistant_response=str(gen_res.get("summary") or ""),
+                                    route="hybrid",
+                                    started_at=started_dt,
+                                    completed_at=completed_dt,
+                                    total_tokens=0,
+                                    prompt_tokens=0,
+                                    completion_tokens=0,
+                                    agent_tool_calls_latency_ms=tool_lat_ms,
+                                    total_latency_ms=round(elapsed * 1000.0, 2),
+                                    token_source="deterministic_workflow",
+                                    cost_usd=0.0,
+                                    cost_source="deterministic_workflow",
+                                    tool_name=[t["tool"] for t in tool_trace],
+                                    result=[
+                                        {
+                                            "step": t["step"],
+                                            "tool": t["tool"],
+                                            "status": t["status"],
+                                            "sources": final_sources,
+                                        }
+                                        for t in tool_trace
+                                    ],
+                                    user_id=uid_val,
+                                    site_id=site.id,
+                                    attached_media_id=media.id,
+                                )
+                                sess.add(audit_msg)
+                                sess.flush()
                             agent_run_id = str(audit_uuid)
                         except Exception:
                             agent_run_id = log_agent_run_to_neon(

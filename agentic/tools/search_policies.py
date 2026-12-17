@@ -207,7 +207,8 @@ def search_policies(query: str, clause_id: Optional[str] = None, policy_type: Op
         source_type = r.get("source_type") or r.get("document_type") or "policy"
         doc_title = sanitize_untrusted_content(str(r.get("document_title") or r.get("source_file") or "Policy Document"), source="policy_metadata")
         source_doc = r.get("source_file") or doc_title
-        page = r.get("page_number", 1)
+        raw_page = r.get("page_number")
+        page = raw_page if raw_page is not None else 1
         raw_text = r.get("text", "")
         text = sanitize_untrusted_content(str(raw_text or ""), source=f"document:{source_doc}")
         chunk = r.get("chunk_id", "")

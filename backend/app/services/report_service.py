@@ -552,6 +552,37 @@ class ReportService:
         )
         db.commit()
         db.refresh(report)
+
+        if (current_user.role or "").strip().lower() in (
+            "admin",
+            "super_admin",
+            "manager",
+            "supervisor",
+        ):
+            try:
+                has_dets = (
+                    db.query(Detection.id)
+                    .join(Media, Media.id == Detection.media_id)
+                    .filter(Media.inspection_id == inspection.id)
+                    .first()
+                    is not None
+                )
+                if has_dets:
+                    from app.schemas.detection_report import DetectionAgentReportRunRequest
+                    from app.services.detection_report_service import DetectionReportService
+
+                    DetectionReportService.generate_agent_reports_for_inspection(
+                        db,
+                        inspection.id,
+                        current_user,
+                        DetectionAgentReportRunRequest(
+                            export_pdf=(target_format == "pdf"),
+                            force=False,
+                        ),
+                    )
+            except Exception:
+                db.rollback()
+
         return ReportResponse.model_validate(report)
 
     @classmethod
@@ -583,6 +614,27 @@ class ReportService:
             site_rows = site_q.all()
             site_ids = [s.id for s in site_rows]
 
+        target_user: Optional[User] = None
+        if payload.user_id is not None:
+            target_user = db.query(User).filter(User.id == payload.user_id).first()
+            if not target_user:
+                raise NotFoundError(message=f"User '{payload.user_id}' not found.")
+            if role != "super_admin":
+                caller_company = _resolve_user_company_id(db, current_user)
+                target_company = _resolve_user_company_id(db, target_user)
+                if caller_company is None or target_company != caller_company:
+                    raise ForbiddenError(
+                        message="Access denied: target user belongs to another company.",
+                        detail={"target_user_id": str(payload.user_id)},
+                    )
+                if role == "manager":
+                    team_ids = set(get_manager_team_user_ids(db, current_user))
+                    if target_user.id != current_user.id and target_user.id not in team_ids:
+                        raise ForbiddenError(
+                            message="Access denied: managers can only generate period reports for their direct reports or themselves.",
+                            detail={"target_user_id": str(payload.user_id)},
+                        )
+
         from app.services.job_service import JobService
 
         rep_job = None
@@ -612,6 +664,7 @@ class ReportService:
                 date_range_label=date_range_label,
                 site_rows=site_rows,
                 site_ids=site_ids,
+                target_user=target_user,
                 rep_job=rep_job,
             )
         except Exception as exc:
@@ -640,6 +693,7 @@ class ReportService:
         date_range_label: str,
         site_rows: List[Site],
         site_ids: List[uuid.UUID],
+        target_user: Optional[User] = None,
         rep_job: Optional[Any] = None,
     ) -> ReportResponse:
         if payload.site_id is not None and site_rows:
@@ -662,7 +716,7 @@ class ReportService:
         tickets: List[Ticket] = []
 
         if site_ids:
-            inspections = (
+            insp_query = (
                 db.query(Inspection)
                 .filter(
                     Inspection.site_id.in_(site_ids),
@@ -673,9 +727,15 @@ class ReportService:
                         ~Inspection.summary.ilike("Chat Session %"),
                     ),
                 )
-                .order_by(Inspection.created_at.desc())
-                .all()
             )
+            if target_user is not None:
+                insp_query = insp_query.filter(
+                    or_(
+                        Inspection.user_id == target_user.id,
+                        Inspection.assigned_to_user_id == target_user.id,
+                    )
+                )
+            inspections = insp_query.order_by(Inspection.created_at.desc()).all()
             insp_ids = [i.id for i in inspections]
 
             findings = (
@@ -740,11 +800,19 @@ class ReportService:
             else {}
         )
 
-        inspector_name = (
-            getattr(current_user, "full_name", None)
-            or f"{getattr(current_user, 'first_name', '')} {getattr(current_user, 'last_name', '')}".strip()
-            or current_user.email
-        )
+        if target_user is not None:
+            inspector_name = (
+                getattr(target_user, "full_name", None)
+                or f"{getattr(target_user, 'first_name', '')} {getattr(target_user, 'last_name', '')}".strip()
+                or target_user.name
+                or target_user.email
+            )
+        else:
+            inspector_name = (
+                getattr(current_user, "full_name", None)
+                or f"{getattr(current_user, 'first_name', '')} {getattr(current_user, 'last_name', '')}".strip()
+                or current_user.email
+            )
         report_uuid = uuid.uuid4()
         report_code = f"PER-{payload.period.upper()}-{str(report_uuid)[:8].upper()}"
 
@@ -792,6 +860,8 @@ class ReportService:
                         "date_range": date_range_label,
                         "site_id": str(payload.site_id) if payload.site_id else None,
                         "site_name": site_name,
+                        "user_id": str(target_user.id) if target_user is not None else None,
+                        "inspector_name": inspector_name,
                         "inspections_count": len(inspections),
                         "summary": compiled["summary_text"],
                         "findings": compiled["findings_detail"],
@@ -859,6 +929,8 @@ class ReportService:
             "period": payload.period,
             "period_label": period_label,
             "date_range": date_range_label,
+            "user_id": str(target_user.id) if target_user is not None else None,
+            "inspector_name": inspector_name if target_user is not None else None,
             "inspections": len(inspections),
             "findings": compiled["total_findings"],
             "passed": compiled["passed_findings"],

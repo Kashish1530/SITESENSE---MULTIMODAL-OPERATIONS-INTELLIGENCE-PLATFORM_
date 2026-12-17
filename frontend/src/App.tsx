@@ -777,6 +777,7 @@ function AppContent() {
             passRate: item.pass_rate ?? null,
             assignedToUserId: item.assigned_to_user_id || item.user_id || effectiveUser.id,
             assignedByUserId: item.assigned_by_user_id || item.user_id || effectiveUser.id,
+            createdByUserId: item.user_id || undefined,
             createdAt: item.created_at || new Date().toISOString(),
             scheduledAt: item.created_at || new Date().toISOString(),
             submittedAt:

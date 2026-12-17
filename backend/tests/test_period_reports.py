@@ -414,10 +414,10 @@ def test_period_pdf_report_rbac_windows_and_combined_sections(tmp_path, monkeypa
         doc.close()
         assert "Last 24 Hours (1 Day)" in full_pdf_text
         assert "Mandatory Hardhat Rule" in full_pdf_text
-        assert "6. DETECTIONS SUMMARY & MEDIA INVENTORY" in full_pdf_text
-        assert "7. REMEDIATION TICKETS" in full_pdf_text
+        assert "05. AI Detection Analytics" in full_pdf_text
+        assert "07. Corrective Action Tracking" in full_pdf_text
         assert "Issue Hardhat in Loading Bay A" in full_pdf_text
-        assert "5. EVIDENCE PHOTOGRAPHS & ANNOTATED FRAMES" in full_pdf_text
+        assert "08. Visual Evidence Register" in full_pdf_text
 
         # 4. All supported windows (1 week, 15 days, 1 month, 3 months) work for Manager/Admin
         monthly_report_id = None
@@ -449,7 +449,7 @@ def test_period_pdf_report_rbac_windows_and_combined_sections(tmp_path, monkeypa
         monthly_text = "\n".join(page.get_text("text") for page in monthly_pdf)
         monthly_pdf.close()
         assert "old_walkthrough.mp4" in monthly_text
-        assert "Video evidence old_walkthrough.mp4" in monthly_text
+        assert "08. Visual Evidence Register" in monthly_text
 
         # 5. Cross-tenant isolation: Other company Admin gets 403 on Company A site or report
         r_cross = client.post(

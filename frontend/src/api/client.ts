@@ -732,10 +732,14 @@ export interface DetectionReport {
   site_id?: string | null
   media_id: string
   report_id?: string | null
+  generation_status?: string | null
+  generation_error?: string | null
   class_name: string
   confidence: number
   zone?: string | null
   frame_no?: number | null
+  track_id?: number | null
+  timestamp_seconds?: number | null
   bbox: number[]
   model_version?: string | null
   created_at: string
@@ -753,6 +757,7 @@ export interface DetectionReport {
   sources_used?: string[]
   download_url?: string | null
   stored_summary?: string | null
+  agent_run_trace?: Record<string, any> | null
   generated_at: string
 }
 

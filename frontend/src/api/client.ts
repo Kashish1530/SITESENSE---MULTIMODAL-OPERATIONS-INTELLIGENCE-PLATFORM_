@@ -786,6 +786,7 @@ export interface InspectionDetectionAgentReportBatchResponse {
   eligible_count: number
   generated_count: number
   skipped_count: number
+  uncertain_count?: number
   failed_count: number
   items: DetectionAgentReportItem[]
 }

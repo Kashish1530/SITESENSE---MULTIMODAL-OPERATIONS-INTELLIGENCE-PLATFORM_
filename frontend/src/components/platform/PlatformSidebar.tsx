@@ -31,6 +31,11 @@ const pageIcons = {
   'Platform Settings': Settings2,
 }
 
+// Display-only rename; the page identifier stays 'Password Resets'.
+const pageLabels: Record<string, string> = {
+  'Password Resets': 'Password request',
+}
+
 function PlatformSkylineIllustration() {
   return (
     <svg
@@ -133,7 +138,7 @@ export default function PlatformSidebar({
                   }`}
                 >
                   <Icon size={18} className="shrink-0" />
-                  <span className="truncate">{page}</span>
+                  <span className="truncate">{pageLabels[page] ?? page}</span>
                 </button>
               )
             })}

@@ -61,6 +61,7 @@ const adminDisplayLabels: Record<string, string> = {
     'Sites & Zones': 'Sites',
     'Policies & Knowledge': 'Policies & Rules',
     'Report Viewer': 'Reports',
+    'Password Resets': 'Password request',
 }
 
 const managerDisplayLabels: Record<string, string> = {

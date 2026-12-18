@@ -732,10 +732,13 @@ export interface DetectionReport {
   site_id?: string | null
   media_id: string
   report_id?: string | null
+  generation_status?: string
   class_name: string
   confidence: number
   zone?: string | null
   frame_no?: number | null
+  track_id?: number | null
+  timestamp_seconds?: number | null
   bbox: number[]
   model_version?: string | null
   created_at: string
@@ -754,6 +757,7 @@ export interface DetectionReport {
   download_url?: string | null
   stored_summary?: string | null
   generation_error?: string | null
+  agent_run_trace?: Record<string, unknown> | null
   generated_at: string
 }
 
@@ -782,6 +786,7 @@ export interface InspectionDetectionAgentReportBatchResponse {
   eligible_count: number
   generated_count: number
   skipped_count: number
+  uncertain_count?: number
   failed_count: number
   items: DetectionAgentReportItem[]
 }

@@ -29,6 +29,26 @@ type PillGeometry = {
     height: number
 }
 
+/** Subscribes to a CSS media query; false when matchMedia is unavailable (e.g. jsdom). */
+function useMediaQuery(query: string): boolean {
+    const [matches, setMatches] = useState(() =>
+        typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+            ? window.matchMedia(query).matches
+            : false,
+    )
+
+    useEffect(() => {
+        if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+        const mediaQuery = window.matchMedia(query)
+        const onChange = () => setMatches(mediaQuery.matches)
+        onChange()
+        mediaQuery.addEventListener?.('change', onChange)
+        return () => mediaQuery.removeEventListener?.('change', onChange)
+    }, [query])
+
+    return matches
+}
+
 /**
  * Pill-shaped tab bar shared by pages that switch views in place
  * (see docs/tab-pill-guide.md). By default the active button paints its
@@ -48,6 +68,10 @@ export default function TabPill<T extends string = string>({
     glide = false,
 }: TabPillProps<T>) {
     const isSmall = size === 'sm'
+    const isMobile = useMediaQuery('(max-width: 639px)')
+    // The gliding segmented control is a desktop affordance; on phones fall
+    // back to the plain outlined pill tabs.
+    const glideActive = glide && !isMobile
     const listRef = useRef<HTMLDivElement>(null)
     const [geometry, setGeometry] = useState<PillGeometry | null>(null)
     const [animate, setAnimate] = useState(false)
@@ -77,16 +101,16 @@ export default function TabPill<T extends string = string>({
     // Measure before paint so the pill starts on the active tab, then
     // enable the glide transition for subsequent tab changes.
     useLayoutEffect(() => {
-        if (!glide) return
+        if (!glideActive) return
         measure()
         frameRef.current = window.requestAnimationFrame(() => setAnimate(true))
         return () => {
             if (frameRef.current != null) window.cancelAnimationFrame(frameRef.current)
         }
-    }, [measure, activeTab, tabsKey, size])
+    }, [measure, activeTab, tabsKey, size, glideActive])
 
     useEffect(() => {
-        if (!glide) return
+        if (!glideActive) return
         // Refs are attached by now even when they were not during the
         // child's layout effect, so measure once here as well.
         measure()
@@ -101,7 +125,7 @@ export default function TabPill<T extends string = string>({
             observer?.disconnect()
             window.removeEventListener('resize', measure)
         }
-    }, [measure, activeTab, tabsKey, size])
+    }, [measure, activeTab, tabsKey, size, glideActive])
 
     return (
         <div
@@ -109,12 +133,12 @@ export default function TabPill<T extends string = string>({
             aria-label={ariaLabel}
             ref={listRef}
             className={
-                glide
+                glideActive
                     ? `relative inline-flex max-w-full flex-nowrap gap-1 overflow-x-auto rounded-full border border-slate-900 bg-white p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${className}`
                     : `relative flex flex-wrap gap-2 ${bare ? '' : 'border-b border-slate-200 pb-3'} ${className}`
             }
         >
-            {glide && geometry ? (
+            {glideActive && geometry ? (
                 <span
                     aria-hidden="true"
                     data-testid="tabpill-active-pill"
@@ -142,14 +166,14 @@ export default function TabPill<T extends string = string>({
                         data-tab-id={tab.id}
                         aria-selected={isActive}
                         onClick={() => onChange(tab.id)}
-                        className={`${glide ? 'relative z-10 shrink-0 whitespace-nowrap ' : ''}inline-flex items-center gap-1.5 rounded-full font-semibold transition ${
+                        className={`${glideActive ? 'relative z-10 shrink-0 whitespace-nowrap ' : ''}inline-flex items-center gap-1.5 rounded-full font-semibold transition ${
                             isSmall ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-sm'
                         } ${
                             isActive
-                                ? glide
+                                ? glideActive
                                     ? 'border border-transparent text-white'
                                     : 'bg-slate-900 text-white shadow-xs'
-                                : glide
+                                : glideActive
                                   ? 'border border-transparent text-slate-700 hover:text-slate-950'
                                   : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                         }`}

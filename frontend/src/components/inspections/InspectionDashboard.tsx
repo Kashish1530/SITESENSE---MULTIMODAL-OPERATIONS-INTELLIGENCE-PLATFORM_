@@ -1418,7 +1418,10 @@ function InspectionDashboard({
                         title={performanceChart.title}
                         description={performanceChart.description}
                         emptyMessage="No performance data available yet."
-                        stackedLabels={performanceChart.title === 'Site Performance'}
+                        stackedLabels={
+                            performanceChart.title === 'Site Performance' ||
+                            performanceChart.title === 'My Inspection Results'
+                        }
                         onBarSelect={
                             performanceChart.title === 'Site Performance'
                                 ? item => {

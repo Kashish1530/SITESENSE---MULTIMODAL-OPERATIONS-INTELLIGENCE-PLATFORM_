@@ -84,7 +84,8 @@ export default function ReportViewer({
     )
 
     const roleLow = (currentUser.role || '').toLowerCase()
-    const canGenerateReports = ['admin', 'manager', 'supervisor'].includes(roleLow)
+    const canGenerateReports = ['admin', 'manager'].includes(roleLow)
+    const canDownloadReports = ['admin', 'manager', 'reviewer'].includes(roleLow)
     const canCompanyAggregate = roleLow === 'admin'
 
     // Report Configuration State
@@ -1593,7 +1594,7 @@ export default function ReportViewer({
                         }
                         onRefresh={loadReportHistory}
                         onStatusMessage={setExportStatus}
-                        canDownload={canGenerateReports}
+                        canDownload={canDownloadReports}
                     />
                 </>
             )}

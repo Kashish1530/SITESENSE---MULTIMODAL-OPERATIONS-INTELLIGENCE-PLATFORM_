@@ -44,7 +44,6 @@ export const ROLE_CONFIGS: RoleConfig[] = [
             'Policies & Knowledge',
             'Review Queue',
             'Intelligence Chat',
-            'Report Viewer',
             'Agent Trace',
             'Sites & Zones',
         ],

@@ -1042,6 +1042,7 @@ class ReportService:
         *,
         current_user: Optional[User] = None,
         inspection_id: Optional[uuid.UUID] = None,
+        detection_id: Optional[uuid.UUID] = None,
         site_id: Optional[uuid.UUID] = None,
         q: Optional[str] = None,
         report_kind: Optional[str] = None,
@@ -1053,6 +1054,8 @@ class ReportService:
         offset: int = 0,
     ) -> Tuple[List[ReportResponse], int]:
         """List generated reports scoped to permitted sites for non-privileged users."""
+        if site_id is not None and current_user is not None:
+            verify_site_access(site_id, current_user, db)
         query = db.query(Report)
         joined_insp = False
         if current_user is not None and (current_user.role or "").lower() != "super_admin":
@@ -1130,6 +1133,8 @@ class ReportService:
             query = query.filter(func.coalesce(Report.site_id, Inspection.site_id) == site_id)
         if inspection_id:
             query = query.filter(Report.inspection_id == inspection_id)
+        if detection_id:
+            query = query.filter(Report.detection_id == detection_id)
         if format:
             query = query.filter(Report.format.ilike(format.strip()))
         if status:

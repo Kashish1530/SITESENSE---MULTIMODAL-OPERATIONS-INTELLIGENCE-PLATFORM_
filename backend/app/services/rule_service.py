@@ -3,6 +3,7 @@ import uuid
 from sqlalchemy.orm import Session
 from app.core.exceptions import ConflictError, NotFoundError
 from app.models.knowledge_compliance import Rule
+from app.models.users_sites import User
 from app.schemas.rules import RuleCreate, RuleResponse, RuleUpdate
 
 
@@ -56,6 +57,24 @@ class RuleService:
         )
         db.add(rule)
         db.flush()
+        actor = db.query(User).filter(User.id == actor_user_id).first() if actor_user_id else None
+        from app.services.audit_service import AuditService
+
+        AuditService.record_event(
+            db,
+            "rule_created",
+            actor=actor,
+            target_type="rule",
+            target_id=rule.id,
+            details={
+                "name": rule.name,
+                "rule_type": rule.rule_type,
+                "policy_ref": rule.policy_ref,
+                "severity": rule.severity,
+                "is_active": rule.is_active,
+            },
+            commit=False,
+        )
         db.commit()
         db.refresh(rule)
         return RuleResponse.model_validate(rule)
@@ -90,6 +109,25 @@ class RuleService:
         if payload.policy_id is not None:
             rule.policy_id = payload.policy_id
 
+        actor = db.query(User).filter(User.id == actor_user_id).first() if actor_user_id else None
+        from app.services.audit_service import AuditService
+
+        AuditService.record_event(
+            db,
+            "rule_updated",
+            actor=actor,
+            target_type="rule",
+            target_id=rule.id,
+            details={
+                "name": rule.name,
+                "rule_type": rule.rule_type,
+                "policy_ref": rule.policy_ref,
+                "severity": rule.severity,
+                "is_active": rule.is_active,
+                "updated_fields": sorted(payload.model_fields_set),
+            },
+            commit=False,
+        )
         db.commit()
         db.refresh(rule)
         return RuleResponse.model_validate(rule)

@@ -666,6 +666,8 @@ class ChatSummaryService:
                     timeout=45.0,
                 )
                 if targets:
+                    from genai.prompts.prompt_manager import prompt_manager
+
                     response, _target = call_chat_completion(
                         targets,
                         temperature=0.25,
@@ -673,16 +675,7 @@ class ChatSummaryService:
                         messages=[
                             {
                                 "role": "system",
-                                "content": (
-                                    "You are building a user's long-term conversational memory for SiteSense "
-                                    "from 5 consecutive chat sessions encoded in TOON format. Write ONE cohesive "
-                                    "warm plain-text paragraph of 3 to 5 natural sentences. STRICTLY DO NOT use "
-                                    "Markdown tables, pipes, bold text, headings, bullet points, or numbered labels. "
-                                    "Start immediately with the exact words 'In previous Session the user has discussed about ' "
-                                    "and weave together recurring sites, frequent safety/compliance interests, key visual "
-                                    "findings, unresolved follow-ups, and preferred conversational tone so future replies "
-                                    "feel continuous, warm, and naturally personalized. Do not invent facts."
-                                ),
+                                "content": prompt_manager.get_prompt("user_long_term_memory"),
                             },
                             {
                                 "role": "user",

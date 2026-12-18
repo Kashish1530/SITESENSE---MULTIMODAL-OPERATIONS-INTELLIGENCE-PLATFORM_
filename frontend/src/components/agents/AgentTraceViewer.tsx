@@ -10,6 +10,12 @@ import {
   type AgentRunSummary,
   type AgentToolCallItem,
 } from '../../api/agentRuns'
+import {
+  getCostLatencyOverviewApi,
+  getDriftMonitoringApi,
+  type CostLatencyOverview,
+  type DriftMonitoringOverview,
+} from '../../api/observability'
 import { useUiState } from '../../contexts/UiStateContext'
 import ScreenState from '../common/ScreenState'
 
@@ -79,6 +85,8 @@ export default function AgentTraceViewer({ currentUser, initialRunId }: AgentTra
   const [unauthorized, setUnauthorized] = useState(false)
 
   const [stats, setStats] = useState<AgentRunStats | null>(null)
+  const [costLatency, setCostLatency] = useState<CostLatencyOverview | null>(null)
+  const [driftReport, setDriftReport] = useState<DriftMonitoringOverview | null>(null)
 
   const [selectedRun, setSelectedRun] = useState<AgentRunDetail | null>(null)
   const [toolCalls, setToolCalls] = useState<AgentToolCallItem[]>([])
@@ -129,6 +137,24 @@ export default function AgentTraceViewer({ currentUser, initialRunId }: AgentTra
         // the trace list. Errors are surfaced by the list itself when relevant.
         if (!cancelled) setStats(null)
       })
+    if (typeof getCostLatencyOverviewApi === 'function') {
+      Promise.resolve(getCostLatencyOverviewApi(30))
+        .then(value => {
+          if (!cancelled) setCostLatency(value)
+        })
+        .catch(() => {
+          if (!cancelled) setCostLatency(null)
+        })
+    }
+    if (typeof getDriftMonitoringApi === 'function') {
+      Promise.resolve(getDriftMonitoringApi(30))
+        .then(value => {
+          if (!cancelled) setDriftReport(value)
+        })
+        .catch(() => {
+          if (!cancelled) setDriftReport(null)
+        })
+    }
     return () => {
       cancelled = true
     }
@@ -275,6 +301,105 @@ export default function AgentTraceViewer({ currentUser, initialRunId }: AgentTra
               Cost: {stats.cost_available ? formatNumber(stats.cost_total) : 'unavailable'}
             </p>
           </div>
+        </div>
+      )}
+
+      {costLatency && (
+        <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">Cost, Latency & 10x Projection</h2>
+              <p className="text-xs text-slate-500">
+                Daily spend, cost per inspection & question, monthly projection, and per-endpoint p50/p95 latency.
+              </p>
+            </div>
+            <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700">
+              {costLatency.total_requests_traced} traced requests
+            </span>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-lg bg-slate-50 p-3">
+              <p className="text-[11px] font-medium uppercase text-slate-500">Cost / Agent Question</p>
+              <p className="mt-1 text-lg font-semibold text-slate-900">
+                ${costLatency.cost_per_agent_question_usd.toFixed(4)}
+              </p>
+            </div>
+            <div className="rounded-lg bg-slate-50 p-3">
+              <p className="text-[11px] font-medium uppercase text-slate-500">Cost / Inspection</p>
+              <p className="mt-1 text-lg font-semibold text-slate-900">
+                ${costLatency.cost_per_inspection_usd.toFixed(4)}
+              </p>
+            </div>
+            <div className="rounded-lg bg-slate-50 p-3">
+              <p className="text-[11px] font-medium uppercase text-slate-500">Projected Monthly</p>
+              <p className="mt-1 text-lg font-semibold text-slate-900">
+                ${costLatency.projection.projected_monthly_cost_usd.toFixed(2)}
+              </p>
+            </div>
+            <div className="rounded-lg bg-slate-50 p-3">
+              <p className="text-[11px] font-medium uppercase text-slate-500">10x Monthly Projection</p>
+              <p className="mt-1 text-lg font-semibold text-indigo-700">
+                ${costLatency.projection.projected_monthly_cost_10x_usd.toFixed(2)}
+              </p>
+            </div>
+          </div>
+          {costLatency.endpoint_latencies.length > 0 && (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 text-slate-500">
+                    <th className="py-1.5 pr-3">Endpoint</th>
+                    <th className="py-1.5 pr-3">Count</th>
+                    <th className="py-1.5 pr-3">p50 (ms)</th>
+                    <th className="py-1.5 pr-3">p95 (ms)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {costLatency.endpoint_latencies.slice(0, 6).map(ep => (
+                    <tr key={`${ep.method}:${ep.path}`}>
+                      <td className="py-1.5 pr-3 font-mono text-slate-800">{ep.method} {ep.path}</td>
+                      <td className="py-1.5 pr-3 text-slate-600">{ep.request_count}</td>
+                      <td className="py-1.5 pr-3 text-slate-700">{ep.p50_latency_ms.toFixed(1)}</td>
+                      <td className="py-1.5 pr-3 font-medium text-slate-900">{ep.p95_latency_ms.toFixed(1)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {driftReport && (
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">Distribution & Drift Monitor</h2>
+              <p className="text-xs text-slate-500">
+                Tracks daily detection volume, confidence distribution, and refusal rate anomalies.
+              </p>
+            </div>
+            <span
+              className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+                driftReport.anomalous_days_count > 0
+                  ? 'bg-rose-50 text-rose-700 ring-1 ring-rose-200'
+                  : 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
+              }`}
+            >
+              {driftReport.anomalous_days_count > 0
+                ? `${driftReport.anomalous_days_count} anomalous day(s) flagged`
+                : 'Distributions healthy'}
+            </span>
+          </div>
+          {driftReport.anomalous_days.length > 0 && (
+            <ul className="mt-3 space-y-1.5 text-xs text-rose-700">
+              {driftReport.anomalous_days.map(day => (
+                <li key={day.date} className="rounded-lg bg-rose-50 px-3 py-2">
+                  <span className="font-semibold">{day.date}:</span> {day.anomaly_reasons.join('; ')}
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
 

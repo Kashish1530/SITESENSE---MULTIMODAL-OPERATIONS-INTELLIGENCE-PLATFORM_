@@ -158,6 +158,70 @@ class DetectionReportService:
         )
 
     @classmethod
+    def _resolve_inspection_id_for_detection(
+        cls,
+        db: Session,
+        detection_id: uuid.UUID,
+        current_user: User,
+    ) -> uuid.UUID:
+        """Resolve the inspection ID owning a detection while enforcing site access."""
+        row = (
+            db.query(Detection, Media)
+            .join(Media, Media.id == Detection.media_id)
+            .filter(Detection.id == detection_id)
+            .first()
+        )
+        if not row:
+            raise NotFoundError(message=f"Detection '{detection_id}' not found.")
+        detection, media = row
+        effective_site_id = detection.site_id or media.site_id
+        if media.inspection_id is None:
+            if effective_site_id is not None:
+                verify_site_access(effective_site_id, current_user, db)
+            raise NotFoundError(
+                message=f"Detection '{detection_id}' is not linked to an inspection."
+            )
+        return media.inspection_id
+
+    @classmethod
+    def get_detection_report_by_id(
+        cls,
+        db: Session,
+        detection_id: uuid.UUID,
+        current_user: User,
+    ) -> DetectionReportResponse:
+        """Fetch a per-detection report directly by detection_id."""
+        inspection_id = cls._resolve_inspection_id_for_detection(
+            db, detection_id, current_user
+        )
+        return cls.get_detection_report(
+            db=db,
+            inspection_id=inspection_id,
+            detection_id=detection_id,
+            current_user=current_user,
+        )
+
+    @classmethod
+    def generate_agent_report_for_detection_by_id(
+        cls,
+        db: Session,
+        detection_id: uuid.UUID,
+        current_user: User,
+        payload: Optional[DetectionAgentReportRunRequest] = None,
+    ) -> DetectionAgentReportItem:
+        """Trigger or retry per-detection report generation directly by detection_id."""
+        inspection_id = cls._resolve_inspection_id_for_detection(
+            db, detection_id, current_user
+        )
+        return cls.generate_agent_report_for_detection(
+            db=db,
+            inspection_id=inspection_id,
+            detection_id=detection_id,
+            current_user=current_user,
+            payload=payload,
+        )
+
+    @classmethod
     def _ensure_agent_workflow_loaded(cls) -> None:
         repo_root = str(Path(__file__).resolve().parents[3])
         if repo_root not in sys.path:

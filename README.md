@@ -1,168 +1,195 @@
 # SiteSense — Multimodal Operations Intelligence Platform
 
-SiteSense is an end-to-end multimodal operations and safety intelligence platform for warehouses, construction sites, and industrial facilities. It combines **Computer Vision (YOLO detection & spatial zone tracking)**, **OCR & site text intelligence**, **GenAI policy retrieval**, and an **Agentic AI assistant** inside a role-based web application.
+SiteSense is an end-to-end multimodal operations and safety intelligence platform for warehouses, construction sites, and industrial facilities. It combines **Computer Vision (YOLO detection, spatial zones, tracking)**, **OCR & site text intelligence**, **GenAI policy retrieval**, **Agentic workflows**, **RBAC REST APIs**, and **Observability & Evaluation harnesses** in one unified platform.
 
 ---
 
-## Key Capabilities
-
-- **Computer Vision & Spatial Zones (`models/`, `src/`, `backend/`)**:
-  - Safety object detection (`best_3.pt` / `best_2.pt` via Ultralytics YOLO) on uploaded images and videos.
-  - Persistent multi-object tracking, polygon clear-zone intrusion monitoring, counting lines, and dynamic machinery danger-zone evaluation (`src/zone_engine.py`, `src/annotator.py`).
-- **OCR & Site Text Intelligence (`src/ocr_module/`)**:
-  - Text extraction from safety signage, equipment plates, carton labels, and inspection tags (PaddleOCR / EasyOCR + QR/barcode decoding), with structured persistence and translation support.
-- **Policy Knowledge & GenAI (`genai/`)**:
-  - PDF policy ingestion, chunking, embeddings, hybrid retrieval, and grounded Q&A with source citations.
-- **Agentic Intelligence Chat & Reporting (`agentic/`)**:
-  - ReAct agent loop (`SiteSenseAgent`) with query routing, guardrails, database querying, media analysis, ticket raising, and PDF inspection report generation (`/reports/`).
-- **FastAPI Backend & RBAC (`backend/`)**:
-  - Versioned `/api/v1` REST API with JWT access/refresh token rotation, role-based access control (`admin`, `manager`, `field`, `reviewer`), SQLAlchemy 2.0 + Alembic migrations, and MinIO / local media storage.
-- **React + Vite Web Dashboard (`frontend/`)**:
-  - Role-scoped dashboards, inspection & evidence uploader, lightbox media viewer (images, videos, documents), interactive zone drawing editor, human review queue, policy manager, and Intelligence Chat.
-
----
-
-## Project Structure
+## 1. Architecture Overview
 
 ```text
-.
-├── start.py                 # Single-command launcher for FastAPI backend (:8000) & Vite frontend (:5173)
-├── backend/                 # FastAPI app, SQLAlchemy models, Alembic migrations, workers, & API tests
-│   ├── app/
-│   ├── alembic/
-│   ├── tests/
-│   ├── .env.example
-│   └── run.py
-├── frontend/                # React 19 + TypeScript + Tailwind + Vite 8 web UI
-│   ├── src/
-│   ├── tests/
-│   ├── vite.config.ts
-│   └── package.json
-├── agentic/                 # ReAct agent, tool registry, router, guardrails, memory, compliance engine
-├── genai/                   # Policy ingestion, chunking, embeddings, retrieval, QA & summarization
-├── src/                     # Shared CV tracking, ZoneEngine, VisualAnnotator, and ocr_module package
-├── models/                  # Trained YOLO weights (e.g., best_3.pt, best.pt)
-├── config/                  # Zone configuration schemas and sample site camera/zone JSONs
-├── training/                # YOLO training and evaluation scripts
-├── reports/                 # Model evaluation reports and summaries
-├── evals/                   # Golden evaluation datasets
-├── data/                    # Datasets, sample videos, and mock detection feeds
-├── docs/                    # Architecture, output, testing, and zone contract documentation
-├── scripts/                 # Demo video generation and alert verification utilities
-├── tests/                   # Root CV / zone / API unit tests
-├── legacy/                  # Standalone archived SQL scripts (database_sql/) & vision_service/
-├── requirements.txt         # Unified Python dependencies
-└── requirements-dev.txt     # Python development dependencies
++-----------------------------------------------------------------------------------+
+|                        React 19 + Vite + Nginx Frontend (:5173)                   |
+|   Dashboards | Upload | Zone Editor | Review Queue | Intelligence Chat | Traces   |
++-----------------------------------------+-----------------------------------------+
+                                          | REST + SSE (/api/v1/*)
+                                          v
++-----------------------------------------------------------------------------------+
+|                         FastAPI Backend API (:8000)                               |
+|  Auth/RBAC (JWT) | Middleware Tracing (X-Trace-ID) | Rate Limits | Audit Events   |
++--------+--------------------+----------------------+---------------------+--------+
+         |                    |                      |                     |
+         v                    v                      v                     v
++----------------+   +------------------+   +-----------------+   +-----------------+
+| Celery Worker  |   |   GenAI / RAG    |   |  Agentic Core   |   |  Observability  |
+| - YOLO best_2  |   | - Chunking/Embed |   | - Tool Registry |   | - E2E Traces    |
+|   & best_3.pt  |   | - Hybrid Search  |   | - Query Router  |   | - Cost & p50/p95|
+| - Video Track  |   | - Cross-Encoder  |   | - Guardrails    |   | - Drift Monitor |
+| - PaddleOCR    |   | - Grounded QA    |   | - Approval Gate |   | - Golden Evals  |
+| - PII FaceBlur |   | - PDF Reports    |   | - Short/LongMem |   | - CI Reg Gate   |
++--------+-------+   +--------+---------+   +--------+--------+   +--------+--------+
+         |                    |                      |                     |
+         +--------------------+----------------------+---------------------+
+                                          |
+        +---------------------------------+---------------------------------+
+        v                                 v                                 v
++-------------------+         +-----------------------+         +-------------------+
+| PostgreSQL 16 +   |         |    Redis 7 Broker     |         |   MinIO S3 Store  |
+| pgvector (DB+Vec) |         |  Celery & RateLimits  |         |  Evidence & Docs  |
++-------------------+         +-----------------------+         +-------------------+
 ```
 
----
-
-## Tech Stack
-
-- **Frontend:** React 19, TypeScript, Vite 8, Tailwind CSS v4, Three.js, Lucide Icons, Vitest + Testing Library
-- **Backend:** Python, FastAPI, Uvicorn, SQLAlchemy 2.0, Alembic, Pydantic v2, Celery + Redis, MinIO, PyJWT, bcrypt
-- **AI / CV / OCR:** Ultralytics YOLO, OpenCV, Shapely, PaddleOCR / EasyOCR, PyMuPDF (`fitz`) / `pypdf`, Groq LLM API
-- **Database:** PostgreSQL (e.g., Neon Serverless with `pgvector`) or SQLite for local development
+For CV/zone math details see [docs/architecture.md](docs/architecture.md).
 
 ---
 
-## Getting Started
+## 2. Clean-Clone Setup & Deployment
 
-### 1. Prerequisites
-- **Python 3.11+**
-- **Node.js 18+ & npm**
-- *(Optional)* PostgreSQL / Neon DB, MinIO, Redis, and Groq/Gemini API keys depending on enabled features.
+### Option A: Single-Command Full-Stack Container Deployment (Docker Compose)
 
-### 2. Backend Setup
-Create and activate a virtual environment, then install Python dependencies:
+Brings up **PostgreSQL + pgvector (`db`)**, **Redis (`redis`)**, **MinIO (`minio`)**, **FastAPI API (`api`)**, **GPU-enabled Celery Vision/OCR Worker (`worker`)**, and **Nginx Frontend (`frontend`)** in one command:
 
+```bash
+git clone <YOUR_REPO_URL> SITESENSE
+cd SITESENSE
+docker compose up -d --build
+```
+
+- **Frontend UI:** http://localhost:5173
+- **Swagger / OpenAPI Docs:** http://localhost:8000/docs
+- **Health Check:** http://localhost:8000/api/v1/health
+- **MinIO Console:** http://localhost:9001
+
+> **GPU Note:** The `worker` service in [docker-compose.yml](docker-compose.yml) declares NVIDIA GPU reservation (`capabilities: [gpu]`) for PyTorch/YOLO inference. On CPU-only hosts without NVIDIA Container Toolkit, comment out the `deploy.resources.reservations.devices` block in `docker-compose.yml`.
+
+---
+
+### Option B: Local Python + Node Development Setup
+
+#### 1. Prerequisites
+- Python **3.12** (or 3.11+)
+- Node.js **18+** & npm
+- Redis (or `docker compose -f backend/docker-compose.yml up -d redis`)
+
+#### 2. Install Dependencies
 ```powershell
+git clone <YOUR_REPO_URL> SITESENSE
+cd SITESENSE
+
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
 pip install -r backend/requirements.txt
-```
 
-Configure backend environment variables by copying [backend/.env.example](backend/.env.example) to `backend/.env` and updating values as needed (`DATABASE_URL`, `SECRET_KEY`, MinIO credentials, LLM API keys, etc.).
-
-### 3. Frontend Setup
-```powershell
 cd frontend
-npm install
+npm ci
 cd ..
 ```
 
----
+#### 3. Environment Variables & Secrets
+Copy [backend/.env.example](backend/.env.example) to `backend/.env` and set your environment values (`DATABASE_URL`, `SECRET_KEY`, `REDIS_URL`, `GROQ_API_KEY`, etc.).
+- **Security invariant:** Never commit `.env` files or API keys. See [docs/configuration.md](docs/configuration.md) for every tunable threshold, model path, chunk size, and retention setting.
 
-## Running the Application
-
-Start the local Redis dependency before the backend. Redis binds to host loopback only and is not exposed through the ngrok tunnel:
-
+#### 4. Migrate Schema & Seed Demo Data (Immediate Demo Readiness)
+Populate sites, RBAC users, safety policies + chunks, rules, trained YOLO weights verification, and multiple completed inspections with detections, findings, and reports:
 ```powershell
-docker compose -f backend/docker-compose.yml up -d redis
+.\.venv\Scripts\python.exe backend/scripts/seed_demo.py
 ```
 
-Set `REDIS_URL=redis://localhost:6379/0` in `backend/.env` (the local value in `backend/.env.example`). Login limits are shared through Redis: 60 attempts per IP and 10 per normalized account per 60-second window. Non-local deployments must explicitly provide a reachable shared Redis URL; login fails closed with HTTP 503 if Redis cannot be reached.
+Default seeded demo credentials (`password`: `SiteSense@2026`):
+- **Admin:** `admin@sitesense.io`
+- **Manager:** `manager@sitesense.io`
+- **Field Supervisor:** `field1@sitesense.io`
+- **Reviewer:** `reviewer1@sitesense.io`
 
-Start both the **Backend (`http://localhost:8000`)** and **Frontend (`http://localhost:5173`)** with one command from the repository root:
-
+#### 5. Launch App
 ```powershell
 python start.py
 ```
 
-- **Web App:** http://localhost:5173
-- **Backend API Base:** http://localhost:8000/api/v1
+---
+
+## 3. API Documentation
+
+Interactive API docs and OpenAPI JSON are automatically served by the FastAPI backend:
 - **Swagger UI:** http://localhost:8000/docs
-- **Health Check:** http://localhost:8000/api/v1/health
+- **ReDoc UI:** http://localhost:8000/redoc
+- **OpenAPI Schema:** `GET /api/v1/openapi.json`
 
-### Demo Accounts (Seeded DB)
-See [backend/README.md](backend/README.md) for full auth/RBAC documentation. Default seeded accounts use password `SiteSense@2026`:
-- `admin@sitesense.io` (`admin`)
-- `manager@sitesense.io` (`manager`)
-- `field1@sitesense.io` (`field`)
-- `reviewer1@sitesense.io` (`reviewer`)
+Core endpoint groups (all errors follow `{ "error": { "code", "message", "detail" } }`):
+- **Auth & Quotas:** `POST /api/v1/auth/login`, `/refresh`, `/logout`, `GET /api/v1/auth/me`, `/quotas`
+- **Sites & Zones:** `GET/POST/PUT/DELETE /api/v1/sites`, `GET/POST/PUT/DELETE /api/v1/zones`
+- **Media & Async Jobs:** `POST /api/v1/media/upload`, `/batch-upload`, `GET /api/v1/media/{id}/download`, `/annotated`, `GET /api/v1/jobs/{job_id}`
+- **Inspections, Detections, Findings & Reviews:** `GET/POST /api/v1/inspections`, `GET /api/v1/detections`, `GET /api/v1/findings`, `GET /api/v1/reviews/queue`, `POST /api/v1/reviews`
+- **Policies & Rules:** `GET/POST /api/v1/policies`, `/ask`, `GET/POST/PUT /api/v1/rules`
+- **Agent Chat & Reports:** `POST /api/v1/chat/sessions`, `/messages`, `/messages/stream` (SSE), `POST /api/v1/reports/generate-advanced`, `GET /api/v1/reports/site-analytics`, `GET/POST /api/v1/detections/{id}/report`
+- **Observability & Admin:** `GET /api/v1/agent-runs`, `GET /api/v1/traces`, `/traces/observability/cost-latency`, `/traces/observability/drift`, `GET /api/v1/admin/audit-events`, `POST /api/v1/admin/privacy/purge`
 
 ---
 
-## Sharing Online with `ngrok`
+## 4. Operational Guides
 
-The Vite dev server in [frontend/vite.config.ts](frontend/vite.config.ts) is configured with `allowedHosts: true` and proxies `/api` and `/reports` to `http://localhost:8000`. With `VITE_API_BASE_URL=/api/v1` set in `frontend/.env.local`, you only need a single tunnel:
-
-1. Start the app locally:
+### How to Retrain the Vision Model
+1. Prepare labelled YOLO-format training/validation images matching the 16 canonical classes in [config/classes.yaml](config/classes.yaml).
+2. Inspect and balance dataset splits:
    ```powershell
-   python start.py
+   .\.venv\Scripts\python.exe scripts/validate_data.py
+   .\.venv\Scripts\python.exe scripts/split_dataset.py
    ```
-2. In a second terminal, expose the frontend port:
+3. Run training (`training/train_baseline.py` or `training/train_strong_aug.py`) and evaluate against the golden vision benchmark:
    ```powershell
-   ngrok http 5173
+   .\.venv\Scripts\python.exe training/train_strong_aug.py
+   .\.venv\Scripts\python.exe evals/run_evals.py --weights backend/app/weights/best_3.pt --gate --baseline evals/baseline_metrics.json
    ```
-3. Share the generated `https://....ngrok-free.app` URL.
+4. Place updated `.pt` weights in `backend/app/weights/` and point `YOLO_MODEL_PATH` / `YOLO_SECONDARY_MODEL_PATH` in `backend/.env` to the new file (no Python code edits required).
 
-The tunnel exposes Vite on port 5173 only; do not tunnel Redis. Ngrok appends the observed visitor IP to forwarded headers, and Vite appends its upstream peer. The backend trusts forwarded headers only from loopback, so Uvicorn resolves the visitor address into `request.client.host` without trusting an arbitrary client-supplied address.
+### How to Add a Compliance Rule
+- **Via Web UI:** Sign in as `Admin` -> **Admin Settings / Rules** -> **Add Rule**.
+- **Via REST API:**
+  ```bash
+  curl -X POST http://localhost:8000/api/v1/rules \
+    -H "Authorization: Bearer <ADMIN_JWT>" \
+    -H "Content-Type: application/json" \
+    -d '{
+      "name": "High-Visibility Vest in Loading Bay",
+      "description": "Workers must wear high-visibility vests when forklifts operate nearby.",
+      "rule_type": "required_object",
+      "parameters": {"required_class": "safety_vest", "recommendation": "Issue vest immediately."},
+      "policy_ref": "PPE-002 · High-Visibility Vests",
+      "severity": "high",
+      "is_active": true
+    }'
+  ```
+- **Rule Persistence:** Automatically recorded in `rules` and audited in `audit_events` (`rule_created`).
+
+### How to Add a Site & Spatial Zones
+- **Via Web UI:** Sign in as `Admin` -> **Sites & Zones** -> **Add Site**, then open the interactive canvas under **Zone Configuration** to draw restricted polygons (`zone_type: "polygon"`) or counting lines (`zone_type: "counting_line"`).
+- **Via REST API:**
+  ```bash
+  curl -X POST http://localhost:8000/api/v1/sites \
+    -H "Authorization: Bearer <ADMIN_JWT>" \
+    -H "Content-Type: application/json" \
+    -d '{
+      "name": "East Distribution Annex",
+      "type": "warehouse",
+      "city": "Atlanta",
+      "state": "Georgia",
+      "country": "United States"
+    }'
+  ```
+  Then configure spatial polygons on `POST /api/v1/zones` referencing the returned `site_id`.
 
 ---
 
-## Running Tests
+## 5. Evaluation, Security & Runbook Links
 
-### Backend Tests
-```powershell
-cd backend
-..\.venv\Scripts\python.exe -m pytest -q
-```
-
-### Frontend Typecheck & Unit Tests
-```powershell
-cd frontend
-npx tsc --noEmit
-npm run test:run
-```
-
----
-
-## Additional Documentation
-- [Backend Architecture & API Reference](backend/README.md)
-- [Frontend Notes](frontend/README.md)
-- [System Architecture](docs/architecture.md)
-- [Zone Contract Spec](docs/zone_contract_spec.md)
-- [Output Spec](docs/output_spec.md)
-- [Testing Report](docs/testing_report.md)
+- **Runbook of Failure Modes & Recovery:** [docs/runbook.md](docs/runbook.md)
+- **PII Handling, Redaction & Retention Policy:** [docs/pii_policy.md](docs/pii_policy.md)
+- **Secrets & Environment Config Reference:** [docs/configuration.md](docs/configuration.md)
+- **Run Automated Evaluation & CI Regression Gate:**
+  ```powershell
+  .\.venv\Scripts\python.exe evals/run_evals.py --offline --gate --baseline evals/baseline_metrics.json
+  ```
+- **Run Backend & Frontend Tests:**
+  ```powershell
+  .\.venv\Scripts\python.exe -m pytest backend/tests -q
+  cd frontend && npm run test:run && npm run build
+  ```

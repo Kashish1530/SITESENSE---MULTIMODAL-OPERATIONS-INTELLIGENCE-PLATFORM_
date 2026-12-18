@@ -604,4 +604,72 @@ describe('UploadPage component', () => {
         expect(createSpy).not.toHaveBeenCalled()
         expect(batchSpy).not.toHaveBeenCalled()
     })
+
+    it('accepts multi-format files (photo, video, PDF, DOCX) and passes GPS & capture metadata in one batch', async () => {
+        const siteUuid = '11111111-1111-4111-8111-111111111111'
+        const inspUuid = '22222222-2222-4222-8222-222222222222'
+        const scopedAdmin = {
+            ...adminUser,
+            siteId: siteUuid,
+            siteIds: [siteUuid],
+        }
+        vi.spyOn(apiClient, 'getStoredAccessToken').mockReturnValue('fake-jwt-token')
+        vi.spyOn(apiClient, 'getZonesApi').mockResolvedValue([] as any)
+        const createSpy = vi.spyOn(apiClient, 'createInspectionApi').mockResolvedValue({
+            id: inspUuid,
+            site_id: siteUuid,
+        } as any)
+        const batchSpy = vi.spyOn(apiClient, 'batchUploadMediaApi').mockResolvedValue({
+            uploaded: [
+                { id: 'm1', type: 'image', filename: 'site.jpg' },
+                { id: 'm2', type: 'video', filename: 'clip.mov' },
+                { id: 'm3', type: 'doc', filename: 'audit.pdf' },
+                { id: 'm4', type: 'doc', filename: 'notes.docx' },
+            ],
+            total_uploaded: 4,
+            errors: [],
+            flagged: [],
+            status: 'completed',
+        } as any)
+
+        const { container } = render(
+            <UploadPage
+                currentUser={scopedAdmin}
+                inspections={[{ ...INSPECTIONS[0], id: inspUuid, siteId: siteUuid }]}
+                evidence={[]}
+                onInspect={vi.fn()}
+                onNavigate={vi.fn()}
+            />,
+        )
+
+        fireEvent.change(screen.getByLabelText('GPS Latitude'), { target: { value: '19.0760' } })
+        fireEvent.change(screen.getByLabelText('GPS Longitude'), { target: { value: '72.8777' } })
+
+        const fileInput = container.querySelector('input[type="file"][multiple]') as HTMLInputElement
+        fireEvent.change(fileInput, {
+            target: {
+                files: [
+                    new File(['img'], 'site.jpg', { type: 'image/jpeg' }),
+                    new File(['vid'], 'clip.mov', { type: 'video/quicktime' }),
+                    new File(['%PDF-1.4'], 'audit.pdf', { type: 'application/pdf' }),
+                    new File(['docx'], 'notes.docx', {
+                        type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                    }),
+                ],
+            },
+        })
+
+        fireEvent.click(await screen.findByRole('button', { name: /Upload & Process 4 File\(s\)/i }))
+        await vi.waitFor(() => expect(batchSpy).toHaveBeenCalled())
+
+        expect(createSpy).not.toHaveBeenCalled()
+        expect(batchSpy.mock.calls[0][1]).toHaveLength(4)
+        expect(batchSpy.mock.calls[0][3]).toEqual(
+            expect.objectContaining({
+                gpsLatitude: 19.076,
+                gpsLongitude: 72.8777,
+                capturedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+            }),
+        )
+    })
 })

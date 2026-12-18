@@ -4,36 +4,39 @@ import uuid
 
 from app.core.security import create_access_token
 from app.db.session import SessionLocal
-from app.models import Site, User
+from app.models import Company, Site, User
 from app.workers import image_tasks
 
 
 def _admin_headers() -> tuple[dict[str, str], str]:
     with SessionLocal() as db:
-        admin = db.query(User).filter(User.role == "admin").first()
-        if not admin:
-            admin = User(
-                id=uuid.uuid4(),
-                email="m13-admin@example.com",
-                full_name="M13 Admin",
-                hashed_password="x",
-                role="admin",
-                is_active=True,
-            )
-            db.add(admin)
-            db.flush()
+        suffix = uuid.uuid4().hex[:6]
+        company = Company(
+            id=uuid.uuid4(),
+            name=f"M13 Co {suffix}",
+            code=f"M13{suffix.upper()}",
+        )
+        db.add(company)
+        db.flush()
 
-        site = db.query(Site).first()
-        if not site:
-            site = Site(
-                id=uuid.uuid4(),
-                name="M13 Test Site",
-                type="warehouse",
-                location="Zone A",
-            )
-            db.add(site)
-            db.flush()
-
+        admin = User(
+            id=uuid.uuid4(),
+            email=f"m13-admin-{suffix}@example.com",
+            name="M13 Admin",
+            password_hash="x",
+            role="admin",
+            company_id=company.id,
+            is_active=True,
+        )
+        site = Site(
+            id=uuid.uuid4(),
+            name=f"M13 Test Site {suffix}",
+            type="warehouse",
+            location="Zone A",
+            company_id=company.id,
+            active=True,
+        )
+        db.add_all([admin, site])
         db.commit()
         token = create_access_token(str(admin.id), admin.email, admin.role)
         return {"Authorization": f"Bearer {token}"}, str(site.id)

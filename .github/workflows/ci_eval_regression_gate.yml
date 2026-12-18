@@ -1,0 +1,41 @@
+name: SiteSense CI Evaluation Regression Gate
+
+on:
+  pull_request:
+    branches: [main, master, harsh, harsh-updated, harsh_updated]
+  push:
+    branches: [main, master, harsh, harsh-updated, harsh_updated]
+
+jobs:
+  eval-regression-gate:
+    name: M7 Evaluation & Prompt Regression Gate
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Validate golden test sets (M7.1)
+        run: python evals/validate_golden_sets.py
+
+      - name: Run automated eval harness with CI regression gate (M7.2 / M7.3)
+        run: |
+          python evals/run_evals.py --offline --gate --tolerance 3.0 --baseline evals/baseline_metrics.json --output reports/evals/ci_eval_report.json
+
+      - name: Run strict router/retrieval/vision harness gate
+        run: python -m evals.run_all --strict --router-threshold 80 --retrieval-threshold 60
+
+      - name: Run M7 evaluation & regression gate tests
+        run: |
+          pytest backend/tests/test_m7_1_golden_sets.py backend/tests/test_m7_2_eval_harness.py backend/tests/test_m7_3_regression_gate.py backend/tests/test_evaluation_harness.py -v

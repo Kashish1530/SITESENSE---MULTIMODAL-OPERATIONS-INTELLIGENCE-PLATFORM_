@@ -593,6 +593,8 @@ def summarize_session_with_toon(
                 timeout=30.0,
             )
             if targets:
+                from genai.prompts.prompt_manager import prompt_manager
+
                 resp, target = call_chat_completion(
                     targets,
                     temperature=0.2,
@@ -600,17 +602,7 @@ def summarize_session_with_toon(
                     messages=[
                         {
                             "role": "system",
-                            "content": (
-                                "You are writing a short-term session memory for SiteSense from compact TOON conversation turns. "
-                                "Write ONE cohesive plain-text paragraph of 2 to 5 complete natural sentences ending with proper punctuation. "
-                                "STRICTLY DO NOT use Markdown tables, pipes, bold text, headings, bullet points, or section labels "
-                                "(no 'User Goals', 'Sites', 'Findings', 'Decisions', or 'Element | Details'). "
-                                "Start immediately with the exact words 'The user has discussed about ' and seamlessly capture ALL key parts "
-                                "that occurred across the session: what the user asked or uploaded, computer-vision detections (when present), "
-                                "violations/findings/remediation tickets proposed or submitted, RAG policy citations, database query outcomes, "
-                                "risk level and safety actions, pending follow-ups, and communication tone so a future assistant understands "
-                                "the entire session at a glance. Do not invent facts."
-                            ),
+                            "content": prompt_manager.get_prompt("session_summary"),
                         },
                         {
                             "role": "user",

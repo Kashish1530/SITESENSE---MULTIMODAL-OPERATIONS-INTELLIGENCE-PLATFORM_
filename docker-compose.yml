@@ -1,0 +1,164 @@
+# SiteSense Single-Command Full-Stack Deployment (Feature 8.3)
+# Brings up API, GPU-capable Vision/OCR Worker, PostgreSQL + pgvector (Database & Vector Store),
+# Redis, MinIO Object Storage, and Nginx Frontend with one command:
+#   docker compose up -d --build
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: sitesense-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-sitesense}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sitesense_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-sitesense}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sitesense} -d ${POSTGRES_DB:-sitesense}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    container_name: sitesense-redis
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  minio:
+    image: alpine/minio:latest-release
+    container_name: sitesense-minio
+    restart: unless-stopped
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-minioadmin}
+    volumes:
+      - minio_data:/data
+    command: server /data --console-address ":9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: sitesense-api
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_started
+    env_file:
+      - backend/.env.example
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      SECRET_KEY: ${SECRET_KEY:-sitesense-development-secret-key-change-in-production-use}
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-sitesense}:${POSTGRES_PASSWORD:-sitesense_dev_password}@db:5432/${POSTGRES_DB:-sitesense}
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      STORAGE_BACKEND: ${STORAGE_BACKEND:-minio}
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      MEDIA_STORAGE_PATH: /app/media_storage
+    ports:
+      - "8000:8000"
+    volumes:
+      - media_storage:/app/media_storage
+      - reports_data:/app/reports
+      - vector_store:/app/vector_store
+    command: >
+      sh -c "alembic upgrade head &&
+      python -c 'from app.db.session import SessionLocal; from scripts.seed_demo import run_demo_seed; s=SessionLocal(); print(run_demo_seed(s)); s.close()' &&
+      uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: sitesense-worker
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_started
+    env_file:
+      - backend/.env.example
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      SECRET_KEY: ${SECRET_KEY:-sitesense-development-secret-key-change-in-production-use}
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-sitesense}:${POSTGRES_PASSWORD:-sitesense_dev_password}@db:5432/${POSTGRES_DB:-sitesense}
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      STORAGE_BACKEND: ${STORAGE_BACKEND:-minio}
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      NVIDIA_VISIBLE_DEVICES: ${NVIDIA_VISIBLE_DEVICES:-all}
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      MEDIA_STORAGE_PATH: /app/media_storage
+    volumes:
+      - media_storage:/app/media_storage
+      - reports_data:/app/reports
+      - vector_store:/app/vector_store
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "--loglevel=info", "--concurrency=2"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args:
+        VITE_API_BASE_URL: /api/v1
+    container_name: sitesense-frontend
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "5173:80"
+
+volumes:
+  postgres_data:
+  minio_data:
+  media_storage:
+  reports_data:
+  vector_store:

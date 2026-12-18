@@ -465,3 +465,23 @@ def test_m3_12_detection_report_quality_evaluation_covers_all_evidence_classes(
     saved = json.loads(output_path.read_text(encoding="utf-8"))
     assert saved["category_count"] == 4
     assert saved["passed_categories"] == 4
+
+
+def test_m3_12_standalone_labelled_evaluation_report(tmp_path):
+    """Verify standalone 3.12 evaluator scores all 4 categories across 12 labelled cases."""
+    from genai.evaluation.evaluate_detection_reports import run_detection_report_quality_evaluation
+
+    eval_out = tmp_path / "detection_report_quality_evaluation.json"
+    report = run_detection_report_quality_evaluation(output_path=eval_out, save_report=True)
+    assert report["total_cases"] == 12
+    assert report["passed_cases"] == 12
+    assert report["overall_pass_rate_pct"] == 100.0
+    assert set(report["categories"].keys()) == {
+        "compliant",
+        "non_compliant",
+        "ambiguous",
+        "insufficient_evidence",
+    }
+    for metrics in report["metrics"].values():
+        assert metrics == 100.0
+    assert eval_out.exists()

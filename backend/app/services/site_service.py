@@ -223,6 +223,23 @@ class SiteService:
         )
         db.add(site)
         db.flush()
+        from app.services.audit_service import AuditService
+
+        AuditService.record_event(
+            db,
+            "site_created",
+            actor=resolved_actor,
+            site_id=site.id,
+            company_id=site.company_id,
+            target_type="site",
+            target_id=site.id,
+            details={
+                "name": site.name,
+                "type": site.type,
+                "active": site.active,
+            },
+            commit=False,
+        )
         db.commit()
         db.refresh(site)
         return SiteResponse.model_validate(site)
@@ -285,6 +302,23 @@ class SiteService:
         if payload.metadata_json is not None:
             site.metadata_json = payload.metadata_json
 
+        from app.services.audit_service import AuditService
+
+        AuditService.record_event(
+            db,
+            "site_updated",
+            actor=resolved_actor,
+            site_id=site.id,
+            company_id=site.company_id,
+            target_type="site",
+            target_id=site.id,
+            details={
+                "name": site.name,
+                "active": site.active,
+                "updated_fields": sorted(payload.model_fields_set),
+            },
+            commit=False,
+        )
         db.commit()
         db.refresh(site)
         return SiteResponse.model_validate(site)
@@ -325,6 +359,22 @@ class SiteService:
             db.execute(text("UPDATE document_chunks SET is_active = false WHERE doc_id::text = ANY(:ids)"), {"ids": doc_ids})
         db.query(ZoneConfig).filter(ZoneConfig.site_id == site_id).update(
             {ZoneConfig.is_active: False}, synchronize_session=False
+        )
+        from app.services.audit_service import AuditService
+
+        AuditService.record_event(
+            db,
+            "site_deleted",
+            actor=current_user,
+            site_id=site.id,
+            company_id=site.company_id,
+            target_type="site",
+            target_id=site.id,
+            details={
+                "name": site.name,
+                "active": False,
+            },
+            commit=False,
         )
         db.commit()
         return {

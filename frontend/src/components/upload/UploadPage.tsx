@@ -10,6 +10,7 @@ import {
     FileUp,
     Film,
     Loader2,
+    MapPin,
     Maximize2,
     RefreshCw,
     Sparkles,
@@ -440,6 +441,9 @@ export default function UploadPage({
     const [cameraSource, setCameraSource] = useState<string>(CAMERA_SOURCES[0])
     const [siteCameraIds, setSiteCameraIds] = useState<string[]>([])
     const [selectedCameraId, setSelectedCameraId] = useState<string>('')
+    const [gpsLatitude, setGpsLatitude] = useState<string>('')
+    const [gpsLongitude, setGpsLongitude] = useState<string>('')
+    const [gpsStatusMessage, setGpsStatusMessage] = useState<string>('')
     const [description, setDescription] = useState<string>(
         'Routine multimodal verification of clear zones, worker PPE compliance, and delivery notes.'
     )
@@ -725,8 +729,18 @@ export default function UploadPage({
                         {
                             deviceType: cameraSource,
                             cameraId: selectedCameraId || undefined,
+                            gpsLatitude:
+                                gpsLatitude.trim() !== '' && Number.isFinite(Number(gpsLatitude))
+                                    ? Number(gpsLatitude)
+                                    : undefined,
+                            gpsLongitude:
+                                gpsLongitude.trim() !== '' && Number.isFinite(Number(gpsLongitude))
+                                    ? Number(gpsLongitude)
+                                    : undefined,
                             capturedAt: inspectionDate
-                                ? `${inspectionDate}T00:00:00Z`
+                                ? inspectionDate === new Date().toISOString().slice(0, 10)
+                                    ? new Date().toISOString()
+                                    : `${inspectionDate}T${new Date().toISOString().slice(11)}`
                                 : new Date().toISOString(),
                         },
                     )
@@ -1294,6 +1308,63 @@ export default function UploadPage({
                                 </div>
                             )}
 
+                            {/* Optional GPS Coordinates */}
+                            <div>
+                                <div className="flex items-center justify-between">
+                                    <label className="block text-xs font-semibold text-slate-700">
+                                        GPS Coordinates (Optional · Auto-filled from EXIF if available)
+                                    </label>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            if (!navigator?.geolocation) {
+                                                setGpsStatusMessage('Geolocation not supported in this browser.')
+                                                return
+                                            }
+                                            setGpsStatusMessage('Fetching device GPS…')
+                                            navigator.geolocation.getCurrentPosition(
+                                                pos => {
+                                                    setGpsLatitude(pos.coords.latitude.toFixed(6))
+                                                    setGpsLongitude(pos.coords.longitude.toFixed(6))
+                                                    setGpsStatusMessage('GPS coordinates captured.')
+                                                },
+                                                () => {
+                                                    setGpsStatusMessage('Unable to fetch GPS; EXIF GPS will be used if present.')
+                                                },
+                                                { enableHighAccuracy: true, timeout: 6000 },
+                                            )
+                                        }}
+                                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                                    >
+                                        <MapPin size={12} />
+                                        Use Current GPS
+                                    </button>
+                                </div>
+                                <div className="mt-1 grid grid-cols-2 gap-2">
+                                    <input
+                                        type="number"
+                                        step="any"
+                                        aria-label="GPS Latitude"
+                                        value={gpsLatitude}
+                                        onChange={e => setGpsLatitude(e.target.value)}
+                                        placeholder="Latitude (e.g. 19.0760)"
+                                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-800 shadow-xs focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                                    />
+                                    <input
+                                        type="number"
+                                        step="any"
+                                        aria-label="GPS Longitude"
+                                        value={gpsLongitude}
+                                        onChange={e => setGpsLongitude(e.target.value)}
+                                        placeholder="Longitude (e.g. 72.8777)"
+                                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-800 shadow-xs focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                                    />
+                                </div>
+                                {gpsStatusMessage && (
+                                    <p className="mt-1 text-[11px] text-slate-500">{gpsStatusMessage}</p>
+                                )}
+                            </div>
+
                             {/* Description */}
                             <div>
                                 <label className="block text-xs font-semibold text-slate-700">
@@ -1377,7 +1448,7 @@ export default function UploadPage({
                                 Drag and drop files here to upload
                             </p>
                             <p className="mt-1 text-xs text-slate-500">
-                                Supports Photos (JPEG, PNG, WebP), Videos (MP4, MOV, WebM), Documents (PDF) & Excel Spreadsheets (.XLSX, .CSV)
+                                Supports Photos (JPEG, PNG, WebP), Videos (MP4, MOV, WebM), Documents (PDF, DOCX) & Excel Spreadsheets (.XLSX, .CSV)
                             </p>
 
                             <div className="mt-4 flex w-full flex-col items-stretch justify-center gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">

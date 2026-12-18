@@ -67,13 +67,20 @@ def get_site_report_analytics(
         db.query(Detection)
         .join(Media, Media.id == Detection.media_id)
         .join(Inspection, Inspection.id == Media.inspection_id)
-        .filter(Inspection.site_id == site_id)
+        .filter(
+            Inspection.site_id == site_id,
+            Inspection.is_active.is_(True),
+            Media.is_active.is_(True),
+        )
     )
     findings_q = (
         db.query(Finding, Rule)
         .join(Inspection, Inspection.id == Finding.inspection_id)
         .outerjoin(Rule, Rule.id == Finding.rule_id)
-        .filter(Inspection.site_id == site_id)
+        .filter(
+            Inspection.site_id == site_id,
+            Inspection.is_active.is_(True),
+        )
     )
     if start_dt:
         detections_q = detections_q.filter(Inspection.created_at >= start_dt)
@@ -155,6 +162,7 @@ def resolve_stored_report_path(stored_path: str) -> Optional[Path]:
 )
 def list_reports(
     inspection_id: Optional[uuid.UUID] = Query(None, description="Filter by inspection ID"),
+    detection_id: Optional[uuid.UUID] = Query(None, description="Filter by detection ID"),
     site_id: Optional[uuid.UUID] = Query(None, description="Filter by site ID"),
     q: Optional[str] = Query(None, description="Search by summary or file name"),
     report_kind: Optional[str] = Query(None, description="Filter by report kind"),
@@ -172,6 +180,7 @@ def list_reports(
         db,
         current_user=current_user,
         inspection_id=inspection_id,
+        detection_id=detection_id,
         site_id=site_id,
         q=q,
         report_kind=report_kind,

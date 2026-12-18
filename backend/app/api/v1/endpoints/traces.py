@@ -3,12 +3,14 @@ import uuid
 from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
-from app.api.deps import get_current_user, get_db
+from app.api.deps import get_current_user, get_db, require_manager
 from app.core.exceptions import NotFoundError
 from app.core.tracing import log_flow_step, trace_span
 from app.models.users_sites import User
 from app.schemas.common import PaginatedResponse
+from app.schemas.observability import CostLatencyOverviewResponse, DriftMonitoringResponse
 from app.schemas.traces import RequestTraceDetail, RequestTraceSummary
+from app.services.observability_service import ObservabilityService
 from app.services.trace_service import TraceService
 
 router = APIRouter()
@@ -111,6 +113,52 @@ def list_request_traces(
         offset=offset,
     )
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
+
+
+@router.get(
+    "/observability/cost-latency",
+    response_model=CostLatencyOverviewResponse,
+    summary="Cost & Endpoint Latency Overview (Feature 7.5)",
+    description="Returns per-endpoint p50/p95 latencies, daily spend, cost per inspection & agent question, and 1x/10x projected monthly cost.",
+)
+def get_cost_latency_overview(
+    site_id: Optional[uuid.UUID] = Query(None, description="Optional site filter"),
+    window_days: int = Query(30, ge=1, le=365),
+    stated_daily_questions: Optional[float] = Query(None, ge=0.0, description="Stated daily agent questions for monthly projection"),
+    stated_daily_inspections: Optional[float] = Query(None, ge=0.0, description="Stated daily inspections for monthly projection"),
+    current_user: User = Depends(require_manager),
+    db: Session = Depends(get_db),
+) -> CostLatencyOverviewResponse:
+    return ObservabilityService.get_cost_and_latency(
+        db=db,
+        current_user=current_user,
+        site_id=site_id,
+        window_days=window_days,
+        stated_daily_questions=stated_daily_questions,
+        stated_daily_inspections=stated_daily_inspections,
+    )
+
+
+@router.get(
+    "/observability/drift",
+    response_model=DriftMonitoringResponse,
+    summary="Input/Output Drift Monitoring (Feature 7.6)",
+    description="Tracks daily detection counts, confidence distributions, and refusal rates and flags anomalous days for review.",
+)
+def get_drift_monitoring(
+    site_id: Optional[uuid.UUID] = Query(None, description="Optional site filter"),
+    window_days: int = Query(30, ge=1, le=365),
+    z_threshold: float = Query(2.5, ge=1.0, le=6.0),
+    current_user: User = Depends(require_manager),
+    db: Session = Depends(get_db),
+) -> DriftMonitoringResponse:
+    return ObservabilityService.get_drift_report(
+        db=db,
+        current_user=current_user,
+        site_id=site_id,
+        window_days=window_days,
+        z_threshold=z_threshold,
+    )
 
 
 @router.get(

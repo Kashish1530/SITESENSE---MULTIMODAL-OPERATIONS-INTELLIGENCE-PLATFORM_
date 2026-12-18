@@ -175,6 +175,15 @@ class Settings(BaseSettings):
     DOCUMENT_RETENTION_DAYS: int = Field(
         default=30, ge=1, description="Retention window in days for uploaded document chunks before automated cleanup"
     )
+    PII_REDACT_FACES: bool = Field(
+        default=True, description="Automatically detect and blur human faces on persisted annotated visual evidence"
+    )
+    PII_REDACT_DOCUMENTS: bool = Field(
+        default=True, description="Redact personal names, emails, phones, and IDs from OCR and extracted document text"
+    )
+    PII_RETENTION_DAYS: int = Field(
+        default=90, ge=1, description="Maximum retention window (days) before personal/media records are anonymized or purged"
+    )
 
     # Logging
     LOG_LEVEL: str = Field(default="INFO", description="Application logging level")

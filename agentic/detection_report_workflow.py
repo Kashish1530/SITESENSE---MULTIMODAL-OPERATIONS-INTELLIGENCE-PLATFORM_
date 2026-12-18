@@ -21,6 +21,7 @@ _BACKEND_DIR = str(_ROOT_DIR / "backend")
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
+from agentic.guardrails import scan_untrusted_content
 from agentic.security import (
     ToolContext,
     authorization_error,
@@ -400,19 +401,59 @@ def run_detection_report_for_detection(
                             "tool_trace": tool_trace,
                             "trace_spans": active_trace.get_spans() if active_trace is not None else [],
                         }
+                    blocked_injections: List[Dict[str, str]] = []
+
+                    def _scan_field(value: Any, *, source: str) -> Any:
+                        if not isinstance(value, str) or not value.strip():
+                            return value
+                        is_clean, reason, sanitized = scan_untrusted_content(value, source=source)
+                        if not is_clean:
+                            blocked_injections.append({"source": source, "reason": reason})
+                            with trace_span(
+                                "guardrail",
+                                "agent.detection_report_injection_blocked",
+                                {
+                                    "detection_id": str(detection.id),
+                                    "source": source,
+                                    "reason": reason,
+                                },
+                            ) as inj_span:
+                                if inj_span is not None:
+                                    inj_span.status = "error"
+                                    inj_span.error = reason
+                        return sanitized
+
                     evidence_ctx: Dict[str, Any] = {
                         "media_id": str(media.id),
                         "media_path": media.path,
                         "annotated_path": media.annotated_path,
-                        "filename": media.filename,
-                        "zone": detection.zone,
+                        "filename": _scan_field(media.filename, source="media_filename"),
+                        "zone": _scan_field(detection.zone, source="detection_zone"),
                         "bbox": list(detection.bbox or []),
                         "confidence": detection.confidence,
                     }
+                    m_meta_raw = media.metadata_json if isinstance(media.metadata_json, dict) else {}
+                    for meta_key in ("ocr_text", "caption", "notes", "summary", "text"):
+                        if isinstance(m_meta_raw.get(meta_key), str) and m_meta_raw.get(meta_key).strip():
+                            evidence_ctx[meta_key] = _scan_field(
+                                m_meta_raw.get(meta_key), source=f"media_metadata.{meta_key}"
+                            )
+                    d_meta_raw = detection.metadata_json if isinstance(detection.metadata_json, dict) else {}
+                    for det_meta_key in ("ocr_text", "notes", "summary"):
+                        if isinstance(d_meta_raw.get(det_meta_key), str) and d_meta_raw.get(det_meta_key).strip():
+                            evidence_ctx[det_meta_key] = _scan_field(
+                                d_meta_raw.get(det_meta_key), source=f"detection_metadata.{det_meta_key}"
+                            )
                     if isinstance(visual_result, dict):
                         for det_item in visual_result.get("detections") or []:
                             if str(det_item.get("detection_id") or "") == str(detection.id):
-                                evidence_ctx.update({k: v for k, v in det_item.items() if v is not None})
+                                for k, v in det_item.items():
+                                    if v is not None:
+                                        evidence_ctx[k] = (
+                                            _scan_field(v, source=f"analyse_media.{k}")
+                                            if isinstance(v, str)
+                                            else v
+                                        )
                                 break
                     sources_used.append(
                         f"media:{media.id} ({media.filename or media.path or 'evidence'})"
@@ -468,10 +509,13 @@ def run_detection_report_for_detection(
                                 or hit.get("policy_code")
                             )
                             page_no = hit.get("page_number")
-                            heading = hit.get("section_heading") or ""
-                            snippet = str(
+                            heading = _scan_field(
+                                str(hit.get("section_heading") or ""), source="policy_heading"
+                            )
+                            raw_snippet = str(
                                 hit.get("summary") or hit.get("content") or hit.get("text") or ""
                             ).strip()
+                            snippet = _scan_field(raw_snippet, source="policy_document")
                             if not src_file or page_no is None or not snippet:
                                 policy_result_malformed = True
                                 continue
@@ -526,7 +570,9 @@ def run_detection_report_for_detection(
                             "trace_spans": active_trace.get_spans() if active_trace is not None else [],
                         }
                     policy_context_text = "\n".join(policy_passages) or (
-                        str(finding.reasoning or "") if finding is not None else ""
+                        _scan_field(str(finding.reasoning or ""), source="finding_reasoning")
+                        if finding is not None
+                        else ""
                     )
 
                     tools_used = [t["tool"] for t in tool_trace] + ["generate_detection_report"]
@@ -715,6 +761,7 @@ def run_detection_report_for_detection(
                                 }
                                 for t in tool_trace
                             ],
+                            "blocked_injections": blocked_injections,
                             "spans": span_summaries,
                         })
                         stored_report.agent_run_trace = updated_trace
@@ -743,6 +790,7 @@ def run_detection_report_for_detection(
                         "trace_id": trace_id,
                         "tools_used": [t["tool"] for t in tool_trace],
                         "sources_used": final_sources,
+                        "blocked_injections": blocked_injections,
                         "tool_trace": tool_trace,
                         "trace_spans": span_summaries,
                     }

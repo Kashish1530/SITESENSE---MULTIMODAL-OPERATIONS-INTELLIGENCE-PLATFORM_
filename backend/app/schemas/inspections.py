@@ -23,6 +23,7 @@ class DetectionItem(BaseModel):
     reviewer_name: Optional[str] = None
     reviewer_notes: Optional[str] = None
     reviewed_at: Optional[str] = None
+    media_metadata: Optional[Dict[str, Any]] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -42,11 +43,18 @@ class ExtractionItem(BaseModel):
 class MediaItem(BaseModel):
     id: uuid.UUID
     inspection_id: Optional[uuid.UUID] = None
+    site_id: Optional[uuid.UUID] = None
+    uploaded_by: Optional[uuid.UUID] = None
     type: str
     path: str
     filename: Optional[str] = None
     is_annotated: bool = False
     annotated_path: Optional[str] = None
+    quality_flag: Optional[str] = None
+    quality_reason: Optional[str] = None
+    device_type: Optional[str] = None
+    captured_at: Optional[str] = None
+    gps: Optional[Dict[str, Any]] = None
     obstacle_classification: Optional[Dict[str, Any]] = None
     detection_json_path: Optional[str] = None
     classification_json_path: Optional[str] = None
@@ -59,12 +67,14 @@ class FindingItem(BaseModel):
     id: uuid.UUID
     inspection_id: Optional[uuid.UUID] = None
     site_id: Optional[uuid.UUID] = None
+    media_id: Optional[uuid.UUID] = None
     rule_id: uuid.UUID
     rule_name: Optional[str] = None
     status: str = Field(..., description="pass | fail | review")
     evidence_ids: List[str] = Field(default_factory=list)
     reasoning: Optional[str] = None
     severity: Optional[str] = "medium"
+    media_metadata: Optional[Dict[str, Any]] = None
 
     model_config = ConfigDict(from_attributes=True)
 

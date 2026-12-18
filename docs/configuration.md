@@ -57,6 +57,9 @@ Changing any tunable value (for example `CHUNK_SIZE`, `YOLO_CONFIDENCE_THRESHOLD
 | `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY` | `minioadmin` (dev only) | MinIO credentials (must be overridden in prod/staging) |
 | `MAX_UPLOAD_SIZE_MB` | `100` | Maximum single uploaded file size (MB) |
 | `DOCUMENT_RETENTION_DAYS` | `30` | Retention period (days) before uploaded `document_chunks` expire |
+| `PII_REDACT_FACES` | `True` | Automatically detect and blur human faces on persisted annotated visual evidence |
+| `PII_REDACT_DOCUMENTS` | `True` | Redact personal names, emails, phones, and national IDs in OCR/document outputs |
+| `PII_RETENTION_DAYS` | `90` | Maximum retention days before personal capture metadata is anonymized/deactivated |
 | `PREPROCESS_IMAGE_MAX_DIMENSION` | `2048` | Max long edge (px) for normalized images |
 | `PREPROCESS_IMAGE_MIN_DIMENSION` | `640` | Min short edge (px) for OCR image upscaling |
 | `PREPROCESS_VIDEO_SAMPLE_FPS` | `1.0` | Video frame sampling rate (frames per second) |

@@ -15,10 +15,11 @@ router = APIRouter()
     "",
     response_model=PaginatedResponse[FindingResponse],
     summary="List Compliance Findings",
-    description="Returns compliance evaluation outcomes with optional filters for inspection ID, status, and severity.",
+    description="Returns compliance evaluation outcomes with optional filters for inspection ID, site ID, status, and severity.",
 )
 def list_findings(
     inspection_id: Optional[uuid.UUID] = Query(None, description="Filter by inspection ID"),
+    site_id: Optional[uuid.UUID] = Query(None, description="Filter by site ID"),
     status: Optional[str] = Query(None, description="Filter by status (pass, fail, review)"),
     severity: Optional[str] = Query(None, description="Filter by severity (low, medium, high, critical)"),
     limit: int = Query(50, ge=1, le=100),
@@ -31,6 +32,7 @@ def list_findings(
         db,
         current_user=current_user,
         inspection_id=inspection_id,
+        site_id=site_id,
         status=status,
         severity=severity,
         limit=limit,

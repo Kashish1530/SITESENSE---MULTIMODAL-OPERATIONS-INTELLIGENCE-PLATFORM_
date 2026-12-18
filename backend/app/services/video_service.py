@@ -1060,10 +1060,18 @@ class VideoService:
                                 else None
                             )
                             det_ts = round(float(b_ts), 2)
+                            vid_provenance = DetectionService.build_media_provenance(
+                                media, site_id=media.site_id or inspection.site_id
+                            )
                             det_meta = {
                                 "source": "video_tracking",
                                 "file_name": media.filename,
                                 "class_id": trk_obj.get("class_id"),
+                                "site_id": vid_provenance["site_id"],
+                                "uploaded_by": vid_provenance["uploaded_by"],
+                                "captured_at": vid_provenance["captured_at"],
+                                "device_type": vid_provenance["device_type"],
+                                "gps": vid_provenance["gps"],
                             }
                             det_rec = Detection(
                                 media_id=media.id,

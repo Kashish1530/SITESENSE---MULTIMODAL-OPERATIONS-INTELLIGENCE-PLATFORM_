@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
+from app.config.settings import get_settings
 from app.core.tracing import trace_span
 from app.models.inspections_media import Inspection, Media
 from app.models.site_text_intelligence import (
@@ -154,6 +155,14 @@ class OCRService:
             is_translated = translation["is_translated"]
             detected_lang = translation["detected_lang"]
 
+            pii_counts: Dict[str, Any] = {"total": 0}
+            if get_settings().PII_REDACT_DOCUMENTS:
+                from app.services.pii_service import PIIService
+
+                raw_full_text, pii_counts = PIIService.redact_pii_text(raw_full_text)
+                if translated_text:
+                    translated_text, _ = PIIService.redact_pii_text(translated_text)
+
             # 2. Build Site Intelligence JSON report (include translated text if non-English)
             media_label = media.filename or os.path.basename(annotated_image_path)
             with trace_span("ocr", "ocr.site_intelligence"):
@@ -167,6 +176,7 @@ class OCRService:
             if ocr_span is not None:
                 ocr_span.set_attribute("is_translated", bool(is_translated))
                 ocr_span.set_attribute("detected_language", detected_lang)
+                ocr_span.set_attribute("pii_redactions", int(pii_counts.get("total", 0)))
         intel_report.inspection_id = str(media.inspection_id)
 
         report_json = intel_report.model_dump(mode="json")
@@ -176,6 +186,8 @@ class OCRService:
         report_json["translated_text"] = translated_text
         report_json["is_translated"] = is_translated
         report_json["detected_language"] = detected_lang
+        report_json["pii_redacted"] = bool(get_settings().PII_REDACT_DOCUMENTS)
+        report_json["pii_redaction_counts"] = pii_counts
 
         # 3. Save JSON file locally and upload to MinIO if available
         json_filename = f"ocr_{media.id}.json"

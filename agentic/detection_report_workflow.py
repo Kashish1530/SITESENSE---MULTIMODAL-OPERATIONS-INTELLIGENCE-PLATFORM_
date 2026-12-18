@@ -102,6 +102,8 @@ def run_detection_report_for_detection(
     force: bool = True,
     log_run: bool = True,
     db: Any = None,
+    policy_cache: Optional[Dict[str, Dict[str, Any]]] = None,
+    media_cache: Optional[Dict[tuple, Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Execute one dedicated agent run for a single eligible detection and persist its report."""
     from agentic.core import log_agent_run_to_neon
@@ -344,16 +346,38 @@ def run_detection_report_for_detection(
                         "media_id": str(media.id),
                         "class_name": detection.class_name,
                     }
-                    step1 = _run_tool_step(
-                        tool_name="analyse_media",
-                        arguments=media_args,
-                        step_num=1,
-                        fn=lambda: registry.execute("analyse_media", media_args),
-                    )
+                    media_cache_key = (str(media.id), str(detection.class_name or ""))
+                    if media_cache is not None and media_cache_key in media_cache:
+                        cached_step1 = dict(media_cache[media_cache_key])
+                        cached_step1["step"] = 1
+                        cached_step1["arguments"] = media_args
+                        step1 = cached_step1
+                    else:
+                        step1 = _run_tool_step(
+                            tool_name="analyse_media",
+                            arguments=media_args,
+                            step_num=1,
+                            fn=lambda: registry.execute("analyse_media", media_args),
+                        )
+                        if (
+                            media_cache is not None
+                            and step1.get("status") == "success"
+                            and isinstance(step1.get("result"), dict)
+                        ):
+                            media_cache[media_cache_key] = dict(step1)
                     tool_trace.append(step1)
                     visual_result = step1.get("result")
                     if step1.get("status") != "success" or not isinstance(visual_result, dict):
-                        reason = "Visual evidence analysis returned an error or malformed result."
+                        err_detail = (
+                            str(visual_result.get("error")).strip()
+                            if isinstance(visual_result, dict) and visual_result.get("error")
+                            else ""
+                        )
+                        reason = (
+                            f"Visual evidence analysis returned an error or malformed result: {err_detail}"
+                            if err_detail
+                            else "Visual evidence analysis returned an error or malformed result."
+                        )
                         with trace_span(
                             "guardrail",
                             "agent.detection_report_invalid_visual_result",
@@ -399,12 +423,24 @@ def run_detection_report_for_detection(
                     # Step 2: Retrieve policy context & citations
                     policy_query = _build_policy_query(detection, rule=rule)
                     pol_args = {"query": policy_query}
-                    step2 = _run_tool_step(
-                        tool_name="search_policies",
-                        arguments=pol_args,
-                        step_num=2,
-                        fn=lambda: registry.execute("search_policies", pol_args),
-                    )
+                    if policy_cache is not None and policy_query in policy_cache:
+                        cached_step2 = dict(policy_cache[policy_query])
+                        cached_step2["step"] = 2
+                        cached_step2["arguments"] = pol_args
+                        step2 = cached_step2
+                    else:
+                        step2 = _run_tool_step(
+                            tool_name="search_policies",
+                            arguments=pol_args,
+                            step_num=2,
+                            fn=lambda: registry.execute("search_policies", pol_args),
+                        )
+                        if (
+                            policy_cache is not None
+                            and step2.get("status") == "success"
+                            and isinstance(step2.get("result"), dict)
+                        ):
+                            policy_cache[policy_query] = dict(step2)
                     tool_trace.append(step2)
 
                     policy_passages: List[str] = []
@@ -734,6 +770,8 @@ def run_inspection_detection_reports_workflow(
     force: bool = True,
     log_run: bool = True,
     db: Any = None,
+    policy_cache: Optional[Dict[str, Dict[str, Any]]] = None,
+    media_cache: Optional[Dict[tuple, Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Trigger an independent agent report run for every eligible detection in an inspection."""
     from app.db.session import SessionLocal
@@ -780,6 +818,8 @@ def run_inspection_detection_reports_workflow(
         skipped_count = 0
         uncertain_count = 0
         failed_count = 0
+        batch_policy_cache: Dict[str, Dict[str, Any]] = {}
+        batch_media_cache: Dict[tuple, Dict[str, Any]] = {}
 
         for det in det_rows:
             res = run_detection_report_for_detection(
@@ -795,6 +835,8 @@ def run_inspection_detection_reports_workflow(
                 force=force,
                 log_run=log_run,
                 db=sess,
+                policy_cache=batch_policy_cache,
+                media_cache=batch_media_cache,
             )
             if res.get("authorization_denied"):
                 return {

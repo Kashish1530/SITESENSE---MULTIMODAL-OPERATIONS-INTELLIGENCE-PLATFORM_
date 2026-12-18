@@ -302,7 +302,7 @@ describe('ReportViewer (Download-Only Reporting Interface)', () => {
         })
     })
 
-    it('restricts persisted history download buttons to Admin, Manager, and Supervisor only', async () => {
+    it('restricts persisted history download buttons to Admin, Manager, and Reviewer only', async () => {
         sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
         vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
             const url = String(input)
@@ -330,7 +330,7 @@ describe('ReportViewer (Download-Only Reporting Interface)', () => {
             return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } })
         })
 
-        renderViewer(reviewer)
+        renderViewer(supervisor)
 
         expect(await screen.findByText('Persisted compliance deliverable')).toBeInTheDocument()
         expect(screen.getByText('Restricted')).toBeInTheDocument()

@@ -219,7 +219,7 @@ class Settings(BaseSettings):
         default=1200.0, ge=1.0, description="Maximum wall-clock seconds allowed for processing a single video"
     )
     VIDEO_MAX_CONSECUTIVE_DECODE_ERRORS: int = Field(
-        default=10, ge=1, description="Maximum consecutive frame decode failures before treating stream as ended/corrupt"
+        default=30, ge=1, description="Maximum consecutive frame decode failures before attempting seek recovery or ending stream"
     )
     VIDEO_MAX_DECODE_ERROR_RATIO: float = Field(
         default=0.25, ge=0.0, le=1.0, description="Maximum fraction of dropped/corrupt frames allowed before failing video processing"

@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 
-afterEach(cleanup)
+afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+})
 import { ClipboardCheck } from 'lucide-react'
 import TabPill from '../../src/components/common/TabPill'
 
@@ -45,6 +48,24 @@ describe('TabPill', () => {
         expect(screen.getByRole('tab', { name: 'Inspection Report' })).not.toHaveClass('bg-slate-900')
         // Glide renders as one segmented bordered container around the tabs.
         expect(screen.getByRole('tablist')).toHaveClass('rounded-full', 'border', 'p-1')
+    })
+
+    it('falls back to outlined pill tabs on mobile even when glide is enabled', () => {
+        vi.stubGlobal(
+            'matchMedia',
+            vi.fn().mockImplementation((query: string) => ({
+                matches: true,
+                media: query,
+                addEventListener: vi.fn(),
+                removeEventListener: vi.fn(),
+            })),
+        )
+
+        render(<TabPill tabs={tabs} activeTab="inspection" onChange={vi.fn()} glide />)
+
+        expect(screen.queryByTestId('tabpill-active-pill')).not.toBeInTheDocument()
+        expect(screen.getByRole('tab', { name: 'Inspection Report' })).toHaveClass('bg-slate-900')
+        expect(screen.getByRole('tablist')).not.toHaveClass('rounded-full')
     })
 
     it('supports the small bare variant used by filter strips', () => {

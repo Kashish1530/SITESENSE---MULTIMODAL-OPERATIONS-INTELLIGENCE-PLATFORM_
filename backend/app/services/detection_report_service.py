@@ -402,10 +402,10 @@ class DetectionReportService:
     ) -> List[Finding]:
         """Return findings explicitly linked to this detection or its source media.
 
-        Some rule evaluators attach a finding to the specific worker/hazard that
-        triggered it, while the report may be opened for another detection in
-        the same image. ``media_id`` is the authoritative shared evidence scope
-        in that case.
+        A shared media record can contain multiple unrelated objects and
+        findings. Link only findings that explicitly name this detection or
+        its media in ``evidence_ids``; matching every finding on the same media
+        can attribute unrelated hazards to a detection.
         """
         detection_key = str(detection.id)
         candidates: List[Finding] = []
@@ -419,7 +419,6 @@ class DetectionReportService:
             if (
                 detection_key in normalized
                 or str(detection.media_id) in normalized
-                or finding.media_id == detection.media_id
             ):
                 candidates.append(finding)
         return candidates

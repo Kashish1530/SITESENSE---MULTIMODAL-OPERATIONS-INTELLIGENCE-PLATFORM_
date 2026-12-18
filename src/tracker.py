@@ -4,15 +4,26 @@ from ultralytics import YOLO
 from typing import List, Dict, Set, Optional
 
 class ByteTrackEngine:
-    def __init__(self, model_weights: str = "models/best.pt"):
+    def __init__(
+        self,
+        model_weights: str = "models/best.pt",
+        conf: float = 0.25,
+        iou: float = 0.45,
+        tracker_cfg: str = "bytetrack.yaml",
+    ):
         """
         model_weights: Trained YOLO model path (e.g. 'models/best.pt')
         """
         self.model = YOLO(model_weights)
+        self.conf = conf
+        self.iou = iou
+        self.tracker_cfg = tracker_cfg
+        self.frames_processed: int = 0
         self.track_history: Dict[int, List[List[int]]] = {}
         # Persistent unique track registry across entire video session (Feature 2.3)
         self.unique_tracks_by_class: Dict[int, Set[int]] = {}
         self.all_unique_tracks: Set[int] = set()
+        self.unique_person_tracks: Set[int] = set()
 
     def process_frame(self, frame: np.ndarray) -> List[Dict]:
         """
@@ -20,13 +31,14 @@ class ByteTrackEngine:
         Returns tracked objects with persistent track IDs.
         Uses exact 16-class taxonomy directly from trained model.
         """
+        self.frames_processed += 1
         with torch.inference_mode():
             results = self.model.track(
                 frame,
                 persist=True,
-                tracker="bytetrack.yaml",
-                conf=0.25,
-                iou=0.45,
+                tracker=self.tracker_cfg,
+                conf=self.conf,
+                iou=self.iou,
                 verbose=False
             )
             
@@ -53,6 +65,8 @@ class ByteTrackEngine:
                     self.unique_tracks_by_class[class_id].add(track_id)
 
                     class_name = self.model.names.get(class_id, str(class_id))
+                    if class_id == 0 or str(class_name).strip().lower() == "person":
+                        self.unique_person_tracks.add(track_id)
                     tracked_objects.append({
                         "track_id": track_id,
                         "class_id": class_id,
@@ -69,7 +83,9 @@ class ByteTrackEngine:
         return self.process_frame(frame)
 
     def get_unique_person_count(self) -> int:
-        """Returns the distinct number of unique individuals tracked (class_id=0)."""
+        """Returns the distinct number of unique individuals tracked."""
+        if self.unique_person_tracks:
+            return len(self.unique_person_tracks)
         return len(self.unique_tracks_by_class.get(0, set()))
 
     def get_unique_counts_by_class(self) -> Dict[int, int]:
@@ -82,7 +98,9 @@ class ByteTrackEngine:
 
     def reset(self):
         """Resets tracking state for a new video feed."""
+        self.frames_processed = 0
         self.track_history.clear()
         self.unique_tracks_by_class.clear()
         self.all_unique_tracks.clear()
+        self.unique_person_tracks.clear()
 

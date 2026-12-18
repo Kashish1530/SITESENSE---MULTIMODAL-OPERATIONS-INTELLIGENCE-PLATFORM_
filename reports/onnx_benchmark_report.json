@@ -1,0 +1,123 @@
+{
+  "generated_at_utc": "2026-12-18T12:59:30Z",
+  "command": "'C:\\Users\\Desktop\\SITESENSE---MULTIMODAL-OPERATIONS-INTELLIGENCE-PLATFORM_\\venv\\Scripts\\python.exe' 'scripts\\benchmark_onnx.py' --skip-export",
+  "hardware": {
+    "os": "Windows-10-10.0.19045-SP0",
+    "python": "3.12.1",
+    "cpu_model": "Intel(R) Core(TM) i5-9400F CPU @ 2.90GHz",
+    "logical_cores": 6,
+    "device_tested": "cpu",
+    "torch_version": "2.15.0+cpu",
+    "cuda_available": false,
+    "onnxruntime_version": "1.32.0",
+    "onnxruntime_providers": [
+      "AzureExecutionProvider",
+      "CPUExecutionProvider"
+    ]
+  },
+  "export": {
+    "weights_path": "C:\\Users\\Desktop\\SITESENSE---MULTIMODAL-OPERATIONS-INTELLIGENCE-PLATFORM_\\backend\\app\\weights\\best_2.pt",
+    "onnx_path": "C:\\Users\\Desktop\\SITESENSE---MULTIMODAL-OPERATIONS-INTELLIGENCE-PLATFORM_\\backend\\app\\weights\\best_2.onnx",
+    "pt_size_mb": 21.46,
+    "onnx_size_mb": 42.7,
+    "imgsz": 640,
+    "opset": 17,
+    "simplified": true,
+    "export_time_sec": 0.0
+  },
+  "benchmark_config": {
+    "image_dir": "C:\\Users\\Desktop\\SITESENSE---MULTIMODAL-OPERATIONS-INTELLIGENCE-PLATFORM_\\data\\processed\\test\\images",
+    "num_images": 50,
+    "warmup": 5,
+    "imgsz": 640,
+    "conf": 0.25,
+    "iou": 0.6
+  },
+  "latency": {
+    "pytorch": {
+      "count": 50,
+      "p50_ms": 107.354,
+      "p95_ms": 147.955,
+      "p99_ms": 164.947,
+      "mean_ms": 109.869,
+      "min_ms": 77.909,
+      "max_ms": 178.697,
+      "fps": 9.1
+    },
+    "onnx_runtime": {
+      "count": 50,
+      "p50_ms": 96.528,
+      "p95_ms": 148.326,
+      "p99_ms": 171.142,
+      "mean_ms": 105.45,
+      "min_ms": 91.125,
+      "max_ms": 186.616,
+      "fps": 9.48
+    },
+    "speedup": {
+      "p50_x": 1.112,
+      "p95_x": 0.997,
+      "fps_x": 1.042
+    }
+  },
+  "detection_parity": {
+    "pytorch_detections": 67,
+    "onnx_detections": 58,
+    "detection_count_diff": -9,
+    "matched_detections": 52,
+    "match_rate_vs_pytorch": 0.7761,
+    "mean_matched_iou": 0.9861,
+    "mean_abs_conf_delta": 0.04542,
+    "pytorch_mean_conf": 0.5804,
+    "onnx_mean_conf": 0.6544
+  },
+  "validation_accuracy": {
+    "split": "test",
+    "pytorch": {
+      "precision": 0.9107,
+      "recall": 0.7876,
+      "mAP50": 0.8006,
+      "mAP50_95": 0.6214
+    },
+    "onnx_runtime": {
+      "precision": 0.8835,
+      "recall": 0.7912,
+      "mAP50": 0.7912,
+      "mAP50_95": 0.6062
+    },
+    "delta_onnx_minus_pt": {
+      "precision": -0.0272,
+      "recall": 0.0036,
+      "mAP50": -0.0094,
+      "mAP50_95": -0.0152
+    }
+  },
+  "capacity_40_sites_per_day": {
+    "pytorch": {
+      "sites_per_day": 40,
+      "frames_per_site": 300,
+      "total_daily_frames": 12000,
+      "per_site_time_p50_sec": 32.21,
+      "per_site_time_p95_sec": 44.39,
+      "total_40_sites_p50_hours": 0.358,
+      "total_40_sites_p95_hours": 0.493,
+      "max_sites_8h_shift_single_worker_p95": 648,
+      "max_sites_24h_day_single_worker_p95": 1946,
+      "fits_8h_shift_single_worker": true,
+      "fits_24h_day_single_worker": true
+    },
+    "onnx_runtime": {
+      "sites_per_day": 40,
+      "frames_per_site": 300,
+      "total_daily_frames": 12000,
+      "per_site_time_p50_sec": 28.96,
+      "per_site_time_p95_sec": 44.5,
+      "total_40_sites_p50_hours": 0.322,
+      "total_40_sites_p95_hours": 0.494,
+      "max_sites_8h_shift_single_worker_p95": 647,
+      "max_sites_24h_day_single_worker_p95": 1941,
+      "fits_8h_shift_single_worker": true,
+      "fits_24h_day_single_worker": true
+    }
+  }
+}

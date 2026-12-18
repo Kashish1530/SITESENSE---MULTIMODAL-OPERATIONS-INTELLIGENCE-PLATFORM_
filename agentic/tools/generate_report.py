@@ -11,6 +11,7 @@ Exportable as PDF via PyMuPDF.
 """
 
 import io
+import json
 import os
 from pathlib import Path
 import textwrap
@@ -92,6 +93,25 @@ def _resolve_evidence_image_bytes(entry: Dict[str, Any]) -> Optional[bytes]:
         except Exception:
             return None
 
+    preview_b64 = (
+        entry.get("_preview_b64")
+        or entry.get("annotated_preview_jpeg_b64")
+        or entry.get("inline_preview_jpeg_b64")
+    )
+    if isinstance(preview_b64, str) and preview_b64.strip():
+        try:
+            import base64
+
+            b64_clean = preview_b64.split(",", 1)[1] if "," in preview_b64 else preview_b64
+            decoded = base64.b64decode(b64_clean)
+            with Image.open(io.BytesIO(decoded)) as img:
+                norm = ImageOps.exif_transpose(img).convert("RGB")
+                out = io.BytesIO()
+                norm.save(out, format="JPEG", quality=88)
+                return out.getvalue()
+        except Exception:
+            pass
+
     candidate_paths: List[Path] = []
     for key in ("local_path", "annotated_path", "media_path", "file_path", "path"):
         val = entry.get(key)
@@ -123,6 +143,46 @@ def _resolve_evidence_image_bytes(entry: Dict[str, Any]) -> Optional[bytes]:
                     return out.getvalue()
         except Exception:
             continue
+
+    # MinIO fallback when local disk copy is absent (try both prefixed & raw object keys)
+    try:
+        from app.services.storage_service import storage_service
+
+        minio_client = storage_service._get_minio_client()
+        if minio_client is not None:
+            tried_keys: set[str] = set()
+            for key in (
+                "annotated_storage_key",
+                "annotated_path",
+                "storage_key",
+                "media_path",
+                "file_path",
+                "path",
+            ):
+                val = entry.get(key)
+                if not val:
+                    continue
+                val_str = str(val).strip()
+                clean_raw = val_str.replace("\\", "/").lstrip("/")
+                for obj_key in (storage_service._to_minio_key(val_str), clean_raw):
+                    if not obj_key or obj_key in tried_keys:
+                        continue
+                    tried_keys.add(obj_key)
+                    try:
+                        resp = minio_client.get_object(storage_service.minio_bucket, obj_key)
+                        data = resp.read()
+                        resp.close()
+                        resp.release_conn()
+                        if data:
+                            with Image.open(io.BytesIO(data)) as img:
+                                norm = ImageOps.exif_transpose(img).convert("RGB")
+                                out = io.BytesIO()
+                                norm.save(out, format="JPEG", quality=88)
+                                return out.getvalue()
+                    except Exception:
+                        continue
+    except Exception:
+        pass
     return None
 
 
@@ -587,12 +647,17 @@ def generate_report(inspection_id: str, export_pdf: bool = True) -> Dict[str, An
             cur.execute(
                 """
                 SELECT m.media_id::text AS media_id,
-                       COALESCE(m.metadata->>'filename', 'evidence.jpg') AS filename,
+                       COALESCE(NULLIF(m.file_name, ''), m.metadata->>'filename', 'evidence.jpg') AS filename,
                        m.file_path AS media_path,
-                       COALESCE(m.annotated_path, m.metadata->>'annotated_path') AS annotated_path,
+                       m.metadata->>'annotated_path' AS annotated_path,
+                       COALESCE(
+                           NULLIF(m.metadata->>'annotated_preview_jpeg_b64', ''),
+                           m.metadata->>'inline_preview_jpeg_b64'
+                       ) AS preview_b64,
                        m.media_type
                 FROM media m
                 WHERE m.inspection_id::text = %s
+                  AND m.is_active IS TRUE
                   AND LOWER(COALESCE(m.media_type, 'image')) IN ('image', 'photo')
                 ORDER BY m.created_at ASC;
                 """,
@@ -606,6 +671,7 @@ def generate_report(inspection_id: str, export_pdf: bool = True) -> Dict[str, An
                     "annotated_path": row.get("annotated_path"),
                     "is_annotated": bool(row.get("annotated_path")),
                     "caption": "Inspection photographic evidence",
+                    **({"_preview_b64": row["preview_b64"]} if row.get("preview_b64") else {}),
                 }
                 for row in (cur.fetchall() or [])
             ]
@@ -672,10 +738,12 @@ def generate_report(inspection_id: str, export_pdf: bool = True) -> Dict[str, An
                 insp_date_str = raw_insp_created.strftime("%d-%m-%Y %H:%M:%S")
             else:
                 insp_date_str = str(raw_insp_created)[:19]
+            resolved_site_id_str = str(insp["site_id"]) if insp.get("site_id") else None
             report_payload: Dict[str, Any] = {
                 "success": True,
                 "report_id": report_id,
                 "inspection_id": resolved_inspection_id,
+                "site_id": resolved_site_id_str,
                 "site": insp["site_name"],
                 "location": insp["location"] or "N/A",
                 "inspector": insp["inspector"] or "Certified Lead Auditor",
@@ -700,12 +768,34 @@ def generate_report(inspection_id: str, export_pdf: bool = True) -> Dict[str, An
                         f"Agent-generated inspection report {report_id} for {insp['site_name']}. "
                         f"{passed}/{total} checks passed ({failed} failed, pass rate: {pass_rate})."
                     )
+                    gen_by_uuid = None
+                    if ctx and ctx.user_id:
+                        try:
+                            gen_by_uuid = str(uuid.UUID(str(ctx.user_id)))
+                        except (ValueError, TypeError):
+                            gen_by_uuid = None
+                    ev_meta_json = json.dumps({
+                        "file_size_bytes": file_bytes,
+                        "download_url": download_url,
+                        "evidence_count": len(evidence_images),
+                        "findings_count": total,
+                    })
                     cur.execute(
                         """
-                        INSERT INTO reports (reports_id, inspection_id, format, file_path, file_size_bytes, summary, created_at, updated_at)
-                        VALUES (%s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+                        INSERT INTO reports (reports_id, inspection_id, site_id, report_type, file_path, status, summary, evidence, generated_by, created_at)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, CURRENT_TIMESTAMP);
                         """,
-                        (str(uuid.uuid4()), resolved_inspection_id, "pdf", pdf_path_str, file_bytes, rep_summary_text),
+                        (
+                            str(uuid.uuid4()),
+                            resolved_inspection_id,
+                            resolved_site_id_str,
+                            "pdf",
+                            pdf_path_str,
+                            "completed",
+                            rep_summary_text,
+                            ev_meta_json,
+                            gen_by_uuid,
+                        ),
                     )
                     conn.commit()
                 except Exception:
@@ -1074,6 +1164,7 @@ def generate_detection_report_impl(
                 }
 
             extra_ev = dict(evidence_context) if isinstance(evidence_context, dict) else {}
+            m_meta = media.metadata_json if isinstance(media.metadata_json, dict) else {}
             evidence_payload: Dict[str, Any] = {
                 "detection_id": str(detection.id),
                 "media_id": str(media.id),
@@ -1089,6 +1180,9 @@ def generate_detection_report_impl(
                 "timestamp_seconds": detection.timestamp_seconds,
                 "track_id": detection.track_id,
             }
+            preview_b64 = m_meta.get("annotated_preview_jpeg_b64") or m_meta.get("inline_preview_jpeg_b64")
+            if preview_b64:
+                evidence_payload["_preview_b64"] = str(preview_b64)
             for k, v in extra_ev.items():
                 if k not in evidence_payload and v is not None:
                     evidence_payload[k] = v

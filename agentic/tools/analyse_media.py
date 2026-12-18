@@ -486,8 +486,8 @@ def _execute_analyse_media(
                         r.policy_ref,
                         f.status,
                         f.severity,
-                        f.reasoning,
-                        f.evidence_ids,
+                        f.description AS reasoning,
+                        f.evidence_reference AS evidence_ids,
                         f.created_at
                     FROM findings f
                     JOIN rules r ON f.rule_id = r.rules_id

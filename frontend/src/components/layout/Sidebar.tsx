@@ -20,8 +20,10 @@ import {
     PanelLeftOpen,
     X,
 } from 'lucide-react'
+import { useRef } from 'react'
 import type { DemoUser } from '../../data/users'
 import { getRoleConfig } from '../../data/roles'
+import SlidingNavPill from './SlidingNavPill'
 
 type SidebarProps = {
     collapsed: boolean
@@ -197,6 +199,16 @@ export default function Sidebar({
     const isFieldSupervisor = currentUser.role === 'employee'
     const roleLabel = isFieldSupervisor ? 'Field Supervisor' : roleConfig.name || currentUser.role
     const companyName = currentUser.companyName?.trim() || null
+    const navListRef = useRef<HTMLDivElement>(null)
+    // Painted once by the sliding pill behind the nav list (SlidingNavPill);
+    // active buttons themselves stay transparent and only restyle text.
+    const activePillClass = isAdmin
+        ? 'bg-gradient-to-r from-indigo-500 via-violet-500 to-purple-500 shadow-md shadow-indigo-950/50'
+        : isReviewer
+          ? 'bg-gradient-to-r from-orange-500 to-amber-600 shadow-md shadow-orange-950/40'
+          : isManager
+            ? 'bg-gradient-to-r from-blue-600 to-blue-500 shadow-md shadow-blue-950/50'
+            : 'bg-gradient-to-r from-emerald-500 to-green-500 shadow-md shadow-emerald-950/40'
 
     const renderNavButton = (item: string) => {
         const Icon =
@@ -214,14 +226,6 @@ export default function Sidebar({
         const active = activePage === item
         const isChat = item === 'Intelligence Chat'
 
-        const activeButtonClass = isAdmin
-            ? 'bg-gradient-to-r from-indigo-500 via-violet-500 to-purple-500 text-white shadow-md shadow-indigo-950/50 font-semibold'
-            : isReviewer
-              ? 'bg-gradient-to-r from-orange-500 to-amber-600 text-white shadow-md shadow-orange-950/40 font-semibold'
-              : isManager
-                ? 'bg-gradient-to-r from-blue-600 to-blue-500 text-white shadow-md shadow-blue-950/50 font-semibold'
-                : 'bg-gradient-to-r from-emerald-500 to-green-500 text-white shadow-md shadow-emerald-950/40 font-semibold'
-
         const inactiveButtonClass = isAdmin || isReviewer
             ? 'text-indigo-100/80 hover:bg-white/10 hover:text-white'
             : isManager
@@ -231,14 +235,17 @@ export default function Sidebar({
         return (
             <button
                 key={item}
+                type="button"
+                data-nav-key={item}
+                aria-current={active ? 'page' : undefined}
                 onClick={() => {
                     onNavigate(item)
                     onMobileClose()
                 }}
                 aria-label={item}
                 title={collapsed ? displayLabel : undefined}
-                className={`flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-sm font-medium transition-all ${
-                    active ? activeButtonClass : inactiveButtonClass
+                className={`relative z-10 flex w-full items-center justify-between rounded-full px-3.5 py-2.5 text-left text-sm font-medium transition-colors ${
+                    active ? 'font-semibold text-white' : inactiveButtonClass
                 } ${collapsed ? 'lg:justify-center lg:px-2' : ''}`}
             >
                 <span className="flex min-w-0 items-center gap-3">
@@ -376,7 +383,15 @@ export default function Sidebar({
 
                 {/* Navigation Links (flat ungrouped list for all users) */}
                 <nav className="flex-1 overflow-y-auto px-3 py-4">
-                    <div className="space-y-1.5">
+                    <div className="relative space-y-1.5" ref={navListRef}>
+                        <SlidingNavPill
+                            listRef={navListRef}
+                            activeKey={activePage}
+                            className={activePillClass}
+                            bleedLeft={12}
+                            bleedRight={12}
+                            testId="sidebar-active-pill"
+                        />
                         {roleConfig.navigation.map(renderNavButton)}
                     </div>
                 </nav>

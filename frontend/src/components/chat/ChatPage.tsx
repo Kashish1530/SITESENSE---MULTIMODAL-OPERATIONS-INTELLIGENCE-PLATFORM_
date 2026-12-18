@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
+    Activity,
     BookOpen,
     Camera,
     Check,
@@ -63,6 +64,7 @@ import ImageLightboxModal, {
 } from '../common/ImageLightboxModal'
 import ScreenState from '../common/ScreenState'
 import { useUiState } from '../../contexts/UiStateContext'
+import AgentTraceViewer from './AgentTraceViewer'
 
 function toLightboxMediaType(type?: AttachmentType): LightboxMediaType {
     if (type === 'video') return 'video'
@@ -807,6 +809,20 @@ function ChatPage({
     })
     const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
     const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false)
+    const [traceDropdownOpen, setTraceDropdownOpen] = useState(false)
+    const traceDropdownRef = useRef<HTMLDivElement | null>(null)
+
+    useEffect(() => {
+        if (!traceDropdownOpen) return
+        const onPointerDown = (event: MouseEvent) => {
+            const el = traceDropdownRef.current
+            if (el && event.target instanceof Node && !el.contains(event.target)) {
+                setTraceDropdownOpen(false)
+            }
+        }
+        document.addEventListener('mousedown', onPointerDown)
+        return () => document.removeEventListener('mousedown', onPointerDown)
+    }, [traceDropdownOpen])
     const [isLoadingHistory, setIsLoadingHistory] = useState(false)
     const [historyOffline, setHistoryOffline] = useState(false)
     const [isLoadingSessionMessages, setIsLoadingSessionMessages] = useState(false)
@@ -1342,6 +1358,22 @@ function ChatPage({
             persistActiveSessionId(session.id)
 
             const loadedMessages = (res.items || []).map(mapBackendMessage)
+            // Persist each message's attachment metadata into sessionStorage
+            // so that when the user leaves and returns, attachments are restored
+            // without needing a DB change.
+            const attachmentCache: Record<string, ChatAttachment[]> = {}
+            loadedMessages.forEach(msg => {
+                if (msg.attachments && msg.attachments.length > 0) {
+                    attachmentCache[msg.id] = msg.attachments
+                }
+            })
+            if (loadedMessages.length > 0) {
+                sessionStorage.setItem(
+                    `sessionsense-chat-attachments-${session.id}`,
+                    JSON.stringify(attachmentCache),
+                )
+            }
+
             if (loadedMessages.length === 0) {
                 setMessages([
                     {
@@ -1352,7 +1384,15 @@ function ChatPage({
                     },
                 ])
             } else {
-                setMessages(loadedMessages)
+                // Restore any previously cached attachments for this session
+                const cached = JSON.parse(
+                    sessionStorage.getItem(`sessionsense-chat-attachments-${session.id}`) || '{}',
+                )
+                const restoredMessages = loadedMessages.map(msg => {
+                    const cachedAtts = cached[msg.id] || msg.attachments
+                    return { ...msg, attachments: cachedAtts || undefined }
+                })
+                setMessages(restoredMessages)
             }
 
         } catch (err) {
@@ -1905,18 +1945,65 @@ function ChatPage({
                             <X size={16} />
                         </button>
                     </div>
-                    <button
-                        type="button"
-                        onClick={() => {
-                            setMobileHistoryOpen(false)
-                            startNewChat()
-                        }}
-                        disabled={isStreaming}
-                        className="inline-flex w-fit items-center gap-2.5 rounded-full bg-[#D3E3FD] px-4 py-2.5 text-sm font-medium text-[#041E49] shadow-2xs transition hover:bg-[#C2D8FC] disabled:opacity-50"
-                    >
-                        <Plus size={17} />
-                        New conversation
-                    </button>
+                    <div className="relative" ref={traceDropdownRef}>
+                        <div className="flex items-center justify-between gap-2">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setMobileHistoryOpen(false)
+                                    startNewChat()
+                                }}
+                                disabled={isStreaming}
+                                className="inline-flex w-fit items-center gap-2.5 rounded-full bg-[#D3E3FD] px-4 py-2.5 text-sm font-medium text-[#041E49] shadow-2xs transition hover:bg-[#C2D8FC] disabled:opacity-50"
+                            >
+                                <Plus size={17} />
+                                New conversation
+                            </button>
+
+                            <button
+                                type="button"
+                                aria-label="Agent trace"
+                                title="Agent trace"
+                                aria-expanded={traceDropdownOpen}
+                                onClick={() => setTraceDropdownOpen((v) => !v)}
+                                className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border transition ${
+                                    traceDropdownOpen
+                                        ? 'border-blue-200 bg-blue-50 text-blue-700'
+                                        : 'border-slate-200 bg-white/80 text-slate-500 hover:bg-white hover:text-slate-800'
+                                }`}
+                            >
+                                <Activity size={16} />
+                            </button>
+                        </div>
+
+                        {traceDropdownOpen ? (
+                            <div className="absolute left-0 top-full z-20 mt-2 w-[min(22rem,calc(100vw-2rem))]">
+                                {(() => {
+                                    const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant' && !m.isStreamingMessage)
+                                    if (!lastAssistant) {
+                                        return (
+                                            <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-500 shadow-lg">
+                                                Agent trace will appear after an assistant reply.
+                                            </div>
+                                        )
+                                    }
+                                    const hasTrace = Boolean(lastAssistant.route || lastAssistant.toolsCalled?.length || lastAssistant.latencyMs != null || lastAssistant.estimatedCostUsd != null || lastAssistant.traceId || lastAssistant.traceSpans?.length)
+                                    if (!hasTrace) {
+                                        return (
+                                            <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-500 shadow-lg">
+                                                No trace data available for the latest answer.
+                                            </div>
+                                        )
+                                    }
+                                    return (
+                                        <div className="max-h-[60vh] overflow-auto rounded-lg shadow-lg">
+                                            <AgentTraceViewer message={lastAssistant} defaultOpen hideToggle className="mt-0" />
+                                        </div>
+                                    )
+                                })()}
+                            </div>
+                        ) : null}
+                    </div>
 
                     <div className="mt-5 flex min-h-0 flex-1 flex-col">
                         <div className="mb-2 flex items-center justify-between px-2">

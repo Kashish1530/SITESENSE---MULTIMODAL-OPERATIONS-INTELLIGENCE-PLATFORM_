@@ -155,19 +155,24 @@ describe('Sidebar', () => {
             name: 'Inspections',
         })
 
-        expect(inspectionsButton.className).toContain('from-indigo-500')
+        // The active background is the single sliding pill behind the list;
+        // the button itself only switches to white semibold text.
+        expect(screen.getByTestId('sidebar-active-pill').className).toContain(
+            'from-indigo-500',
+        )
         expect(inspectionsButton.className).toContain('text-white')
+        expect(inspectionsButton).toHaveAttribute('aria-current', 'page')
 
         cleanup()
         renderSidebar(manager, { activePage: 'Inspections' })
         expect(
-            screen.getByRole('button', { name: 'Inspections' }).className,
+            screen.getByTestId('sidebar-active-pill').className,
         ).toContain('from-blue-600')
 
         cleanup()
         renderSidebar(employee, { activePage: 'Inspections' })
         expect(
-            screen.getByRole('button', { name: 'Inspections' }).className,
+            screen.getByTestId('sidebar-active-pill').className,
         ).toContain('from-emerald-500')
     })
 

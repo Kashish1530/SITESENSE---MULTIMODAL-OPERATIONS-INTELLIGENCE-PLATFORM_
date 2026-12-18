@@ -34,6 +34,7 @@ import {
 import type { DemoSite, DemoUser } from '../../data/users'
 import type { InspectionRecord } from '../../inspections/types'
 import AddSiteModal from './AddSiteModal'
+import NumberOdometer from '../common/NumberOdometer'
 
 type AdminDashboardProps = {
   inspections: InspectionRecord[]
@@ -457,7 +458,7 @@ export default function AdminDashboard({
               </div>
               <div className="min-w-0">
                 <p className="text-3xl font-extrabold leading-none tracking-tight text-slate-900">
-                  {card.value}
+                  <NumberOdometer value={card.value} />
                 </p>
                 <p className="mt-1.5 text-xs font-semibold text-slate-600">
                   {card.label}

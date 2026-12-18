@@ -362,7 +362,7 @@ describe('6.13 site report + detection review workflow acceptance', () => {
         })
 
         // Attributed history still shows the saved correction after refresh
-        fireEvent.click(screen.getByRole('button', { name: /Attributed History/i }))
+        fireEvent.click(screen.getByRole('tab', { name: /Attributed History/i }))
         expect(await screen.findByText('safety_helmet')).toBeInTheDocument()
         expect(screen.getAllByText(reviewer.name).length).toBeGreaterThan(0)
     })

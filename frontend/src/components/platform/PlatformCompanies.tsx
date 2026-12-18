@@ -1,4 +1,6 @@
-import { ArrowLeft, Building2, Eye, EyeOff, Mail, Pencil, Plus, RefreshCw, Search, ShieldCheck, Trash2, Users } from 'lucide-react'
+import { ArrowLeft, Building2, Eye, EyeOff, Mail, Pencil, Plus, RefreshCw, ShieldCheck, Trash2, Users } from 'lucide-react'
+import SearchBar from '../common/SearchBar'
+import NumberOdometer from '../common/NumberOdometer'
 import { useState, type FormEvent } from 'react'
 import type { CompanyAdminInvitationDelivery } from '../../api/client'
 import type { PlatformAdmin } from '../../data/platformAdmin'
@@ -132,7 +134,7 @@ function CountCard({ label, value, icon: Icon }: { label: string; value: number;
     <article className="flex items-center justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
       <div>
         <p className="text-sm font-medium text-slate-500">{label}</p>
-        <p className="mt-2 text-2xl font-bold text-slate-900">{value}</p>
+        <p className="mt-2 text-2xl font-bold text-slate-900"><NumberOdometer value={value} /></p>
       </div>
       <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
         <Icon size={20} />
@@ -671,17 +673,14 @@ export default function PlatformCompanies({
 
           <section className="rounded-2xl border border-slate-200 bg-white shadow-sm">
             <div className="flex flex-col gap-3 border-b border-slate-100 p-4 sm:flex-row sm:items-center sm:justify-between">
-              <label className="relative block flex-1 sm:max-w-md">
-                <Search size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="search"
-                  aria-label="Search companies"
-                  value={search}
-                  onChange={e => setSearch(e.target.value)}
-                  placeholder="Search serial no, company, code, email, city, country..."
-                  className="w-full rounded-xl border border-slate-200 py-2 pl-10 pr-3.5 text-sm outline-none focus:border-blue-500"
-                />
-              </label>
+              <SearchBar
+                value={search}
+                onChange={setSearch}
+                placeholder="Search serial no, company, code, email, city, country..."
+                ariaLabel="Search companies"
+                collapsedClassName="w-full sm:w-64"
+                expandedClassName="w-full sm:w-96"
+              />
             </div>
 
             {filteredCompanies.length === 0 ? (

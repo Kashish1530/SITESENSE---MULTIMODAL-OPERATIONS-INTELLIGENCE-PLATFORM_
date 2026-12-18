@@ -9,6 +9,7 @@ import {
 } from '../../api/client'
 import type { PlatformAdmin } from '../../data/platformAdmin'
 import type { PlatformPage } from './platformNavigation'
+import OriginPopover from '../common/OriginPopover'
 
 type PlatformHeaderProps = {
   admin: PlatformAdmin
@@ -276,8 +277,11 @@ export default function PlatformHeader({
             </div>
           </button>
 
-          {profileOpen && (
-            <div className="absolute right-0 top-full z-50 mt-2 w-64 rounded-xl border border-slate-200 bg-white p-2 shadow-xl">
+          <OriginPopover
+            open={profileOpen}
+            anchorRef={profileBoxRef}
+            className="w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 bg-white p-2 shadow-xl"
+          >
               <div className="border-b border-slate-100 px-3 py-3">
                 <p className="truncate text-sm font-semibold text-slate-800">
                   {admin.name}
@@ -301,8 +305,7 @@ export default function PlatformHeader({
                 <LogOut size={17} />
                 Sign out
               </button>
-            </div>
-          )}
+          </OriginPopover>
         </div>
       </div>
     </header>

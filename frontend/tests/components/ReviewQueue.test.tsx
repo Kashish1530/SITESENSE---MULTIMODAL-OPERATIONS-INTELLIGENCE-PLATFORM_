@@ -200,11 +200,11 @@ describe('ReviewQueue (6.6 Human review queue)', () => {
         expect(
             screen.getByText('Source Media: warehouse_bay_7.jpg'),
         ).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: 'Annotated' })).toBeInTheDocument()
+        expect(screen.getByRole('tab', { name: 'Annotated' })).toBeInTheDocument()
 
         // Attributed History tab displays persisted correction & reviewer attribution
         fireEvent.click(
-            screen.getByRole('button', { name: /Attributed History/i }),
+            screen.getByRole('tab', { name: /Attributed History/i }),
         )
         expect(screen.getByText('Summit Freight Logistics')).toBeInTheDocument()
         expect(screen.getAllByText('Priya Nair').length).toBeGreaterThanOrEqual(1)

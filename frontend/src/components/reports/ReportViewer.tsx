@@ -47,6 +47,7 @@ import {
     getVisibleReportInspections,
 } from '../../reports/reportUtils'
 import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
+import TabPill from '../common/TabPill'
 import DetectionReportPage from '../detections/DetectionReportPage'
 import { useUiState } from '../../contexts/UiStateContext'
 import ReportHistoryPanel, { type HistoryQueryControls } from './ReportHistoryPanel'
@@ -810,25 +811,8 @@ export default function ReportViewer({
 
     return (
         <div className="space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
-                <div role="tablist" aria-label="Report views" className="flex flex-wrap gap-2">
-                    {reportTabs.map(tab => (
-                        <button
-                            key={tab.id}
-                            type="button"
-                            role="tab"
-                            aria-selected={activeReportTab === tab.id}
-                            onClick={() => setActiveReportTab(tab.id)}
-                            className={`rounded-lg px-4 py-2 text-sm font-semibold transition ${
-                                activeReportTab === tab.id
-                                    ? 'bg-slate-900 text-white shadow-xs'
-                                    : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                            }`}
-                        >
-                            {tab.label}
-                        </button>
-                    ))}
-                </div>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+                <TabPill tabs={reportTabs} activeTab={activeReportTab} onChange={setActiveReportTab} ariaLabel="Report views" />
                 <span className="text-xs text-slate-500">
                     Consolidated Company · Site · Inspection Deliverables
                 </span>

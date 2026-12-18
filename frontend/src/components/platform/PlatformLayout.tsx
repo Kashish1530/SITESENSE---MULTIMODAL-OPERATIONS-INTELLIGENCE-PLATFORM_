@@ -22,6 +22,7 @@ import {
   type CompanyAdminInvitationDelivery,
 } from '../../api/client'
 import PasswordResetRequestsPanel from '../common/PasswordResetRequestsPanel'
+import { useRubberBandScroll } from '../../hooks/useRubberBandScroll'
 import PlatformHeader from './PlatformHeader'
 import PlatformSidebar from './PlatformSidebar'
 import type { PlatformPage } from './platformNavigation'
@@ -140,6 +141,7 @@ export default function PlatformLayout({
   onChangeAdministratorStatus,
   onDeleteAdministrator,
 }: PlatformLayoutProps) {
+  const rubberBand = useRubberBandScroll()
   const [activePage, setActivePage] = useState<PlatformPage>('Dashboard')
   const [mobileOpen, setMobileOpen] = useState(false)
   const [localCompanies, setLocalCompanies] = useState<PlatformCompany[]>(() => INITIAL_PLATFORM_COMPANIES.map(company => ({ ...company })))
@@ -197,8 +199,8 @@ export default function PlatformLayout({
           onLogout={handleLogout}
           onMobileMenuToggle={() => setMobileOpen(open => !open)}
         />
-        <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
-          <div className="mx-auto w-full max-w-[1600px]">
+        <main ref={rubberBand.scrollRef} className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-6 lg:p-8">
+          <div style={rubberBand.style} className={`${rubberBand.className} mx-auto w-full max-w-[1600px]`}>
             {activePage === 'Dashboard' ? (
               <PlatformDashboard admin={admin} companies={companies} requests={requests} density={settings.dashboardDensity} isSynced={isSynced} />
             ) : activePage === 'Companies' ? (

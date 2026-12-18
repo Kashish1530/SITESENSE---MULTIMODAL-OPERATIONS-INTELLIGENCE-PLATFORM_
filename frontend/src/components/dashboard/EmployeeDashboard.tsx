@@ -35,6 +35,7 @@ import {
     type BackendNotification,
 } from '../../api/client'
 import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
+import NumberOdometer from '../common/NumberOdometer'
 import { useUiState } from '../../contexts/UiStateContext'
 import FieldAgentChatWidget from '../chat/FieldAgentChatWidget'
 import { formatStandardDateTime } from '../../data/platformSettings'
@@ -653,7 +654,7 @@ export default function EmployeeDashboard({
                             </div>
                             <div className="min-w-0">
                                 <p className="text-3xl font-extrabold leading-none tracking-tight text-slate-900">
-                                    {card.value}
+                                    <NumberOdometer value={card.value} />
                                 </p>
                                 <p className="mt-1.5 text-sm font-medium text-slate-600">
                                     {card.title}

@@ -212,8 +212,15 @@ def test_two_sites_store_and_isolate_all_site_owned_records(monkeypatch):
         assert len(reloaded_a.findings) >= 1 and all(f.site_id == site_a.id for f in reloaded_a.findings)
         assert len(reloaded_b.findings) >= 1 and all(f.site_id == site_b.id for f in reloaded_b.findings)
 
-        assert len(reloaded_a.reports) == 1 and reloaded_a.reports[0].site_id == site_a.id
-        assert len(reloaded_b.reports) == 1 and reloaded_b.reports[0].site_id == site_b.id
+        # Report generation may also persist per-detection agent reports for
+        # the same inspection. Validate ownership and the requested report,
+        # without assuming one report row per inspection.
+        assert reloaded_a.reports
+        assert all(report.site_id == site_a.id for report in reloaded_a.reports)
+        assert any(report.id == report_a.id for report in reloaded_a.reports)
+        assert reloaded_b.reports
+        assert all(report.site_id == site_b.id for report in reloaded_b.reports)
+        assert any(report.id == report_b.id for report in reloaded_b.reports)
 
         assert len(reloaded_a.reviews) == 1 and reloaded_a.reviews[0].site_id == site_a.id
         assert len(reloaded_b.reviews) == 1 and reloaded_b.reviews[0].site_id == site_b.id

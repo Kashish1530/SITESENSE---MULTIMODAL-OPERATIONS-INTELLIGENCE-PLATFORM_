@@ -400,7 +400,13 @@ class DetectionReportService:
         inspection_id: uuid.UUID,
         detection: Detection,
     ) -> List[Finding]:
-        """Return all findings in this inspection linked to this detection."""
+        """Return findings explicitly linked to this detection or its source media.
+
+        A shared media record can contain multiple unrelated objects and
+        findings. Link only findings that explicitly name this detection or
+        its media in ``evidence_ids``; matching every finding on the same media
+        can attribute unrelated hazards to a detection.
+        """
         detection_key = str(detection.id)
         candidates: List[Finding] = []
         for finding in (
@@ -410,7 +416,10 @@ class DetectionReportService:
         ):
             evidence_ids = finding.evidence_ids or []
             normalized = {str(value).strip() for value in evidence_ids if value}
-            if detection_key in normalized:
+            if (
+                detection_key in normalized
+                or str(detection.media_id) in normalized
+            ):
                 candidates.append(finding)
         return candidates
 

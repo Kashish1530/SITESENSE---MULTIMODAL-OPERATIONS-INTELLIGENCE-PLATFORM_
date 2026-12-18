@@ -696,9 +696,9 @@ export default function UploadPage({
                     return targetInspectionId
                 }
 
-                // Upload one file per request so XHR progress is true per-file
-                // progress (not a chunk aggregate copied to every file), and a
-                // failure on one file never blocks or discards the others.
+                // Submit all selected files in one multipart request. The
+                // server returns per-file uploaded, flagged, and error lists,
+                // so a bad item does not discard the rest of the batch.
                 const pendingJobs: string[] = []
                 const inspId = await ensureInspectionId()
                 const collectedAnalysis: UploadAnalysisItem[] = []
@@ -706,115 +706,103 @@ export default function UploadPage({
                 targetItems.forEach(ti => {
                     if (ti.previewUrl) previewByFilename.set(ti.name.toLowerCase(), ti.previewUrl)
                 })
-
-                for (let cIdx = 0; cIdx < targetItems.length; cIdx++) {
-                    const chunkItems = [targetItems[cIdx]]
-                    const chunkIds = new Set(chunkItems.map(i => i.id))
-                    const chunkFiles = chunkItems.map(i => i.file)
-
-                    const runChunk = () =>
-                        batchUploadMediaApi(
-                            inspId,
-                            chunkFiles,
-                            progress => {
-                                const filePct = Math.min(100, Math.max(0, Math.round(progress)))
-                                setSelectedFiles(prev =>
-                                    prev.map(it =>
-                                        chunkIds.has(it.id)
-                                            ? { ...it, progress: filePct, uploadStatus: 'uploading' }
-                                            : it,
-                                    ),
-                                )
-                                const overallPct = Math.min(
-                                    75,
-                                    Math.max(10, Math.round(((cIdx + progress / 100) / targetItems.length) * 75)),
-                                )
-                                setUploadProgress(overallPct)
-                            },
-                            {
-                                deviceType: cameraSource,
-                                cameraId: selectedCameraId || undefined,
-                                capturedAt: inspectionDate
-                                    ? `${inspectionDate}T00:00:00Z`
-                                    : new Date().toISOString(),
-                            },
-                        )
-
-                    let batchRes: any
-                    try {
-                        batchRes = await runChunk()
-                    } catch (uploadErr: any) {
-                        // Isolate the failing file: already-uploaded files stay
-                        // completed, remaining files continue, and this file
-                        // stays listed for Retry Failed.
-                        const chunkErrMsg = uploadErr?.message || 'Upload failed — check connection and retry.'
-                        chunkItems.forEach(ci => {
-                            failedReasonById.set(ci.id, chunkErrMsg)
-                            batchErrors.push({ filename: ci.name, error: chunkErrMsg })
-                        })
-                        setSelectedFiles(prev =>
-                            prev.map(it =>
-                                chunkIds.has(it.id)
-                                    ? { ...it, uploadStatus: 'failed', progress: 0, uploadError: chunkErrMsg }
-                                    : it,
-                            ),
-                        )
-                        continue
-                    }
+                const targetIds = new Set(targetItems.map(item => item.id))
+                try {
+                    const batchRes = await batchUploadMediaApi(
+                        inspId,
+                        targetItems.map(item => item.file),
+                        progress => {
+                            const batchPct = Math.min(100, Math.max(0, Math.round(progress)))
+                            setSelectedFiles(prev =>
+                                prev.map(it =>
+                                    targetIds.has(it.id)
+                                        ? { ...it, progress: batchPct, uploadStatus: 'uploading' }
+                                        : it,
+                                ),
+                            )
+                            setUploadProgress(Math.min(75, Math.max(10, Math.round(batchPct * 0.75))))
+                        },
+                        {
+                            deviceType: cameraSource,
+                            cameraId: selectedCameraId || undefined,
+                            capturedAt: inspectionDate
+                                ? `${inspectionDate}T00:00:00Z`
+                                : new Date().toISOString(),
+                        },
+                    )
 
                     uploadCompleted = true
                     const uploadedList = Array.isArray(batchRes?.uploaded) ? batchRes.uploaded : []
-                    const chunkErrList = Array.isArray(batchRes?.errors) ? batchRes.errors : []
-                    const chunkFlagList = Array.isArray(batchRes?.flagged) ? batchRes.flagged : []
-
-                    uploadedCount += uploadedList.length > 0 ? uploadedList.length : chunkFiles.length - chunkErrList.length - chunkFlagList.length
-                    batchErrors.push(...chunkErrList)
+                    const errorList = Array.isArray(batchRes?.errors) ? batchRes.errors : []
+                    const flaggedList = Array.isArray(batchRes?.flagged) ? batchRes.flagged : []
+                    const reportedTotal = Number(batchRes?.total_uploaded)
+                    uploadedCount += Number.isFinite(reportedTotal)
+                        ? reportedTotal
+                        : uploadedList.length || Math.max(0, targetItems.length - errorList.length)
+                    batchErrors.push(...errorList)
 
                     const errByName = new Map<string, string>()
-                    for (const be of chunkErrList) {
-                        if (be?.filename) errByName.set(String(be.filename).toLowerCase(), be.error || 'Upload failed')
+                    for (const item of errorList) {
+                        if (item?.filename) {
+                            errByName.set(String(item.filename).toLowerCase(), item.error || 'Upload failed')
+                        }
                     }
                     const flagByName = new Map<string, string>()
-                    for (const fl of chunkFlagList) {
-                        const rsn = `${fl.quality_flag || 'flagged'}: ${fl.quality_reason || 'flagged by quality gate'}`
-                        skippedDocs.push(`${fl.filename || 'media'} [${fl.quality_flag}]: ${fl.quality_reason || 'flagged by quality gate'}`)
-                        if (fl?.filename) flagByName.set(String(fl.filename).toLowerCase(), rsn)
+                    for (const item of flaggedList) {
+                        const reason = `${item.quality_flag || 'flagged'}: ${item.quality_reason || 'flagged by quality gate'}`
+                        skippedDocs.push(`${item.filename || 'media'} [${item.quality_flag}]: ${item.quality_reason || 'flagged by quality gate'}`)
+                        if (item?.filename) flagByName.set(String(item.filename).toLowerCase(), reason)
                     }
                     for (const item of uploadedList) {
-                        const c = item?.ocr_summary?.chunks_created
-                        if (typeof c === 'number') indexedChunksTotal += c
+                        const chunks = item?.ocr_summary?.chunks_created
+                        if (typeof chunks === 'number') indexedChunksTotal += chunks
                         if (item?.type === 'doc' && item?.ocr_summary && item.ocr_summary.ingested === false) {
                             skippedDocs.push(`${item.filename}: ${item.ocr_summary.reason || 'not ingested'}`)
                         }
                     }
 
-                    chunkItems.forEach(ci => {
-                        const lowName = ci.name.toLowerCase()
-                        if (errByName.has(lowName)) {
-                            failedReasonById.set(ci.id, errByName.get(lowName)!)
-                        } else if (flagByName.has(lowName)) {
-                            flaggedReasonById.set(ci.id, flagByName.get(lowName)!)
+                    for (const item of targetItems) {
+                        const filename = item.name.toLowerCase()
+                        if (errByName.has(filename)) {
+                            failedReasonById.set(item.id, errByName.get(filename)!)
+                        } else if (flagByName.has(filename)) {
+                            flaggedReasonById.set(item.id, flagByName.get(filename)!)
                         } else {
-                            succeededIds.add(ci.id)
+                            succeededIds.add(item.id)
                         }
-                    })
+                    }
 
                     setSelectedFiles(prev =>
-                        prev.map(it => {
-                            if (!chunkIds.has(it.id)) return it
-                            if (failedReasonById.has(it.id)) {
-                                return { ...it, uploadStatus: 'failed', progress: 0, uploadError: failedReasonById.get(it.id) }
+                        prev.map(item => {
+                            if (!targetIds.has(item.id)) return item
+                            if (failedReasonById.has(item.id)) {
+                                return { ...item, uploadStatus: 'failed', progress: 0, uploadError: failedReasonById.get(item.id) }
                             }
-                            if (flaggedReasonById.has(it.id)) {
-                                return { ...it, uploadStatus: 'flagged', progress: 100, uploadError: flaggedReasonById.get(it.id) }
+                            if (flaggedReasonById.has(item.id)) {
+                                return { ...item, uploadStatus: 'flagged', progress: 100, uploadError: flaggedReasonById.get(item.id) }
                             }
-                            return { ...it, uploadStatus: 'completed', progress: 100, uploadError: undefined }
+                            return { ...item, uploadStatus: 'completed', progress: 100, uploadError: undefined }
                         }),
                     )
 
                     if (batchRes?.job_id && batchRes?.status !== 'completed' && batchRes?.status !== 'flagged') {
                         pendingJobs.push(batchRes.job_id)
                     }
+                } catch (uploadErr: any) {
+                    // A request-level network error has no per-file response;
+                    // keep every item recoverable for retry as one batch.
+                    const message = uploadErr?.message || 'Upload failed — check connection and retry.'
+                    targetItems.forEach(item => {
+                        failedReasonById.set(item.id, message)
+                        batchErrors.push({ filename: item.name, error: message })
+                    })
+                    setSelectedFiles(prev =>
+                        prev.map(item =>
+                            targetIds.has(item.id)
+                                ? { ...item, uploadStatus: 'failed', progress: 0, uploadError: message }
+                                : item,
+                        ),
+                    )
                 }
 
                 // M1.3: Poll background job status (queued -> processing -> completed/failed)

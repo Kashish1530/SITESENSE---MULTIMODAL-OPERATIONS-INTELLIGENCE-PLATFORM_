@@ -75,11 +75,13 @@ function Section({
   children: React.ReactNode
 }) {
   return (
-    <section className="rounded-xl border border-slate-200 bg-white">
-      <div className="border-b border-slate-100 px-5 py-3">
-        <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
+    <section className="rounded-xl border border-slate-200 bg-white shadow-xs">
+      <div className="border-b border-slate-100 px-4 py-2.5">
+        <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-700">
+          {title}
+        </h3>
       </div>
-      <div className="p-5 text-sm text-slate-700">{children}</div>
+      <div className="p-4 text-sm text-slate-700">{children}</div>
     </section>
   )
 }
@@ -97,6 +99,20 @@ function DetectionList({
   onSelect: (detection: BackendDetectionItem) => void
   batchStatuses?: Record<string, DetectionAgentReportItem>
 }) {
+  const [filterText, setFilterText] = useState('')
+
+  const visibleDetections = useMemo(() => {
+    const q = filterText.trim().toLowerCase()
+    if (!q) return detections
+    return detections.filter(d => {
+      const cls = humanizeClass(d.class_name).toLowerCase()
+      const zone = (d.zone || '').toLowerCase()
+      const media = (mediaNames.get(d.media_id) || '').toLowerCase()
+      const st = (batchStatuses?.[d.id]?.status || '').toLowerCase()
+      return cls.includes(q) || zone.includes(q) || media.includes(q) || st.includes(q)
+    })
+  }, [detections, filterText, mediaNames, batchStatuses])
+
   if (detections.length === 0) {
     return (
       <div className="rounded-xl border border-dashed border-slate-300 bg-white px-4 py-8 text-center text-sm text-slate-500">
@@ -106,62 +122,81 @@ function DetectionList({
   }
 
   return (
-    <ul className="space-y-2">
-      {detections.map(detection => {
-        const selected = detection.id === selectedId
-        const batchItem = batchStatuses?.[detection.id]
-        const badgeTone =
-          batchItem?.status === 'generated' || batchItem?.status === 'skipped_existing'
-            ? 'bg-emerald-100 text-emerald-800'
-            : batchItem?.status === 'uncertain' || batchItem?.status === 'failed'
-              ? 'bg-amber-100 text-amber-800'
-              : batchItem
-                ? 'bg-slate-100 text-slate-600'
-                : ''
-        return (
-          <li key={detection.id}>
-            <button
-              type="button"
-              onClick={() => onSelect(detection)}
-              aria-pressed={selected}
-              className={`w-full rounded-lg border px-3 py-2 text-left transition ${
-                selected
-                  ? 'border-blue-500 bg-blue-50 ring-1 ring-blue-400'
-                  : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-medium text-slate-800">
-                  {humanizeClass(detection.class_name)}
-                </span>
-                <div className="flex items-center gap-1.5">
-                  {batchItem && (
-                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${badgeTone}`}>
-                      {batchItem.status === 'skipped_existing'
-                        ? 'generated'
-                        : batchItem.status.replace('_', ' ')}
-                    </span>
-                  )}
-                  <span className="text-xs font-semibold text-slate-600">
-                    {formatConfidence(detection.confidence)}
+    <div className="rounded-xl border border-slate-200 bg-white p-2 shadow-xs">
+      {detections.length > 5 && (
+        <div className="mb-2 px-1 pt-0.5">
+          <input
+            type="search"
+            value={filterText}
+            onChange={e => setFilterText(e.target.value)}
+            placeholder="Filter by class, zone, status…"
+            aria-label="Filter detections"
+            className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 placeholder:text-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none"
+          />
+        </div>
+      )}
+      <ul className="max-h-[560px] space-y-1.5 overflow-y-auto pr-1">
+        {visibleDetections.map(detection => {
+          const selected = detection.id === selectedId
+          const batchItem = batchStatuses?.[detection.id]
+          const badgeTone =
+            batchItem?.status === 'generated' || batchItem?.status === 'skipped_existing'
+              ? 'bg-emerald-100 text-emerald-800'
+              : batchItem?.status === 'uncertain' || batchItem?.status === 'failed'
+                ? 'bg-amber-100 text-amber-800'
+                : batchItem
+                  ? 'bg-slate-100 text-slate-600'
+                  : ''
+          return (
+            <li key={detection.id}>
+              <button
+                type="button"
+                onClick={() => onSelect(detection)}
+                aria-pressed={selected}
+                className={`w-full rounded-lg border px-3 py-2 text-left transition ${
+                  selected
+                    ? 'border-indigo-500 bg-indigo-50/70 ring-1 ring-indigo-400'
+                    : 'border-slate-200/80 bg-white hover:border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-sm font-semibold text-slate-800">
+                    {humanizeClass(detection.class_name)}
                   </span>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {batchItem && (
+                      <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold uppercase ${badgeTone}`}>
+                        {batchItem.status === 'skipped_existing'
+                          ? 'generated'
+                          : batchItem.status.replace('_', ' ')}
+                      </span>
+                    )}
+                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-700">
+                      {formatConfidence(detection.confidence)}
+                    </span>
+                  </div>
                 </div>
-              </div>
-              <p className="mt-1 text-xs text-slate-500">
-                {detection.zone || 'Zone unavailable'}
-                {detection.frame_no !== null &&
-                detection.frame_no !== undefined
-                  ? ` · Frame ${detection.frame_no}`
-                  : ''}
-              </p>
-              <p className="mt-1 truncate text-xs text-slate-400">
-                {mediaNames.get(detection.media_id) || 'Media unavailable'}
-              </p>
-            </button>
+                <p className="mt-1 truncate text-[11px] text-slate-500">
+                  {detection.zone || 'Zone unavailable'}
+                  {detection.frame_no !== null &&
+                  detection.frame_no !== undefined
+                    ? ` · Frame ${detection.frame_no}`
+                    : ''}
+                </p>
+                <p className="mt-0.5 truncate text-[11px] text-slate-400">
+                  {mediaNames.get(detection.media_id) || 'Media unavailable'}
+                </p>
+              </button>
+            </li>
+          )
+        })}
+        {visibleDetections.length === 0 && (
+          <li className="py-6 text-center text-xs text-slate-400">
+            No detections match your filter.
           </li>
-        )
-      })}
-    </ul>
+        )}
+      </ul>
+    </div>
   )
 }
 
@@ -261,15 +296,34 @@ function ReportPanel({
     }
   }
 
+  const hasStoredAgentReport =
+    Boolean(report.report_id) &&
+    (report.generation_status || '').toLowerCase() === 'completed'
+  const headerBadgeLabel =
+    hasStoredAgentReport && report.report_status === 'missing_finding'
+      ? 'Agent report ready'
+      : status.label
+  const headerBadgeTone =
+    hasStoredAgentReport && report.report_status === 'missing_finding'
+      ? STATUS_TONES.complete
+      : STATUS_TONES[status.tone]
+
   return (
-    <div className="space-y-4" data-testid="detection-report">
-      <div className="rounded-xl border border-slate-200 bg-white px-5 py-4">
+    <div className="space-y-3.5" data-testid="detection-report">
+      <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-semibold text-slate-900">
-              {humanizeClass(report.class_name)} detection report
-            </h2>
-            <p className="mt-1 text-xs text-slate-500">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-semibold text-slate-900">
+                {humanizeClass(report.class_name)} detection report
+              </h2>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${headerBadgeTone}`}
+              >
+                {headerBadgeLabel}
+              </span>
+            </div>
+            <p className="mt-0.5 text-xs text-slate-500">
               Detection {report.detection_id.slice(0, 8)} · Generated{' '}
               {formatDate(report.generated_at)}
             </p>
@@ -280,7 +334,7 @@ function ReportPanel({
                 type="button"
                 onClick={handleDownloadPdf}
                 disabled={downloadingPdf}
-                className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+                className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
               >
                 {downloadingPdf ? 'Downloading…' : 'Download PDF'}
               </button>
@@ -295,13 +349,15 @@ function ReportPanel({
                 {generating ? 'Running agent…' : report.report_id ? 'Regenerate agent report' : 'Generate agent report'}
               </button>
             )}
-            <span
-              className={`rounded-full px-3 py-1 text-xs font-semibold ${
-                STATUS_TONES[status.tone]
-              }`}
-            >
-              {status.label}
-            </span>
+            {onOpenReviewQueue && (
+              <button
+                type="button"
+                onClick={() => onOpenReviewQueue(report.detection_id)}
+                className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 transition hover:bg-amber-100"
+              >
+                Review this detection
+              </button>
+            )}
           </div>
         </div>
         {downloadError && (
@@ -309,134 +365,147 @@ function ReportPanel({
             {downloadError}
           </p>
         )}
-        <p className="mt-3 text-sm text-slate-600">{status.description}</p>
-        {report.message && (
-          <p className="mt-2 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700">
-            {report.message}
+        {(report.message || status.tone !== 'complete') && (
+          <p className="mt-2.5 rounded-lg border border-slate-200/80 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+            {report.message || status.description}
           </p>
         )}
-        {onOpenReviewQueue && (
-          <button
-            type="button"
-            onClick={() => onOpenReviewQueue(report.detection_id)}
-            className="mt-3 inline-flex items-center rounded-full bg-amber-500 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-amber-600"
-          >
-            Review this detection
-          </button>
-        )}
-      </div>
-
-      <Section title="Observation">
-        <p>{report.observation}</p>
-        <dl className="mt-3 grid gap-2 text-xs text-slate-500 sm:grid-cols-3">
-          <div>
-            <dt className="font-semibold text-slate-600">Confidence</dt>
-            <dd>{formatConfidence(report.confidence)}</dd>
+        <dl className="mt-3 grid grid-cols-2 gap-2 border-t border-slate-100 pt-3 text-xs sm:grid-cols-4">
+          <div className="rounded-lg bg-slate-50 px-2.5 py-1.5">
+            <dt className="text-[11px] font-medium text-slate-500">Confidence</dt>
+            <dd className="font-semibold text-slate-800">{formatConfidence(report.confidence)}</dd>
           </div>
-          <div>
-            <dt className="font-semibold text-slate-600">Zone</dt>
-            <dd>{report.zone || 'Not recorded'}</dd>
+          <div className="rounded-lg bg-slate-50 px-2.5 py-1.5">
+            <dt className="text-[11px] font-medium text-slate-500">Zone</dt>
+            <dd className="truncate font-semibold text-slate-800">{report.zone || 'Not recorded'}</dd>
           </div>
-          <div>
-            <dt className="font-semibold text-slate-600">Frame</dt>
-            <dd>
+          <div className="rounded-lg bg-slate-50 px-2.5 py-1.5">
+            <dt className="text-[11px] font-medium text-slate-500">Frame</dt>
+            <dd className="font-semibold text-slate-800">
               {report.frame_no !== null && report.frame_no !== undefined
                 ? report.frame_no
-                : 'Still image / not recorded'}
+                : 'Still image'}
             </dd>
           </div>
+          <div className="rounded-lg bg-slate-50 px-2.5 py-1.5">
+            <dt className="text-[11px] font-medium text-slate-500">Model</dt>
+            <dd className="truncate font-semibold text-slate-800">{report.model_version || 'Not recorded'}</dd>
+          </div>
         </dl>
-      </Section>
+      </div>
 
-      <Section title="Compliance interpretation">
-        {report.compliance ? (
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <span
-                className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
-                  COMPLIANCE_TONES[complianceTone]
-                }`}
-              >
-                {(report.compliance.status || 'unknown').toUpperCase()}
-              </span>
-              {report.compliance.severity && (
-                <span className="text-xs text-slate-500">
-                  Severity: {report.compliance.severity}
-                </span>
-              )}
+      <div className="grid gap-3.5 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,0.9fr)]">
+        <div className="space-y-3.5">
+          <Section title="Observation & Compliance">
+            <div className="space-y-3.5">
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                  Observation
+                </p>
+                <p className="mt-1 text-sm text-slate-700">{report.observation}</p>
+              </div>
+
+              <div className="border-t border-slate-100 pt-3">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                  Compliance interpretation
+                </p>
+                {report.compliance ? (
+                  <div className="mt-1.5 space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                          COMPLIANCE_TONES[complianceTone]
+                        }`}
+                      >
+                        {(report.compliance.status || 'unknown').toUpperCase()}
+                      </span>
+                      {report.compliance.severity && (
+                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                          Severity: {report.compliance.severity}
+                        </span>
+                      )}
+                      <span className="text-xs text-slate-500">
+                        Rule: {report.compliance.rule_name || 'Unnamed rule'}
+                      </span>
+                    </div>
+                    <p className="text-sm text-slate-700">
+                      {report.compliance.interpretation ||
+                        'No interpretation text was recorded for the linked finding.'}
+                    </p>
+                  </div>
+                ) : (
+                  <p className="mt-1.5 rounded-lg border border-dashed border-amber-300 bg-amber-50/70 px-3 py-2 text-xs text-amber-900">
+                    No compliance finding is linked to this detection. This is an
+                    explicit missing-report state, not a pass result.
+                  </p>
+                )}
+              </div>
+
+              <div className="border-t border-slate-100 pt-3">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                  Policy reference
+                </p>
+                <p className="mt-1 text-sm font-medium text-slate-800">
+                  {resolvedPolicyRef ||
+                    'No policy reference is available without a linked finding.'}
+                </p>
+              </div>
+
+              <div className="border-t border-slate-100 pt-3">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                  Recommendation
+                </p>
+                <p className="mt-1 text-sm text-slate-700">{report.recommendation}</p>
+                <p className="mt-1 text-[11px] text-slate-400">
+                  Source: {getRecommendationSourceLabel(report.recommendation_source)}
+                </p>
+              </div>
             </div>
-            <p>
-              {report.compliance.interpretation ||
-                'No interpretation text was recorded for the linked finding.'}
-            </p>
-            <p className="text-xs text-slate-500">
-              Rule: {report.compliance.rule_name || 'Unnamed rule'}
-            </p>
-          </div>
-        ) : (
-          <p className="rounded-lg border border-dashed border-amber-300 bg-amber-50 px-3 py-2 text-amber-900">
-            No compliance finding is linked to this detection. This is an
-            explicit missing-report state, not a pass result.
-          </p>
-        )}
-      </Section>
+          </Section>
+        </div>
 
-      <Section title="Policy reference">
-        <p>
-          {resolvedPolicyRef ||
-            'No policy reference is available without a linked finding.'}
-        </p>
-      </Section>
+        <div className="space-y-3.5">
+          <Section title="Evidence & Metadata">
+            <div className="space-y-3">
+              {evidence ? (
+                <DetectionEvidence
+                  mediaId={evidence.media_id}
+                  mediaType={evidence.media_type}
+                  annotatedAvailable={evidence.annotated_available}
+                  bbox={evidence.bbox}
+                  frameNo={evidence.frame_no}
+                  timestampSec={evidence.timestamp_sec}
+                  filename={evidence.filename}
+                />
+              ) : (
+                <p className="rounded-lg border border-dashed border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                  No evidence media is linked to this detection.
+                </p>
+              )}
 
-      <Section title="Recommendation">
-        <p>{report.recommendation}</p>
-        <p className="mt-2 text-xs text-slate-500">
-          Source: {getRecommendationSourceLabel(report.recommendation_source)}
-        </p>
-      </Section>
+              <dl className="grid gap-2 border-t border-slate-100 pt-3 text-xs text-slate-500 sm:grid-cols-2">
+                <div>
+                  <dt className="font-semibold text-slate-600">Media ID</dt>
+                  <dd className="break-all font-mono text-[11px]">{report.media_id}</dd>
+                </div>
+                <div>
+                  <dt className="font-semibold text-slate-600">Detection created</dt>
+                  <dd>{formatDate(report.created_at)}</dd>
+                </div>
+                <div className="sm:col-span-2">
+                  <dt className="font-semibold text-slate-600">Bounding box</dt>
+                  <dd className="font-mono text-[11px]">
+                    {report.bbox.length === 4
+                      ? `[${report.bbox.join(', ')}]`
+                      : 'Not recorded'}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+          </Section>
+        </div>
+      </div>
 
-      <Section title="Evidence">
-        {evidence ? (
-          <DetectionEvidence
-            mediaId={evidence.media_id}
-            mediaType={evidence.media_type}
-            annotatedAvailable={evidence.annotated_available}
-            bbox={evidence.bbox}
-            frameNo={evidence.frame_no}
-            timestampSec={evidence.timestamp_sec}
-            filename={evidence.filename}
-          />
-        ) : (
-          <p className="rounded-lg border border-dashed border-amber-300 bg-amber-50 px-3 py-2 text-amber-900">
-            No evidence media is linked to this detection.
-          </p>
-        )}
-      </Section>
-
-      <Section title="Report metadata">
-        <dl className="grid gap-2 text-xs text-slate-500 sm:grid-cols-2">
-          <div>
-            <dt className="font-semibold text-slate-600">Model version</dt>
-            <dd>{report.model_version || 'Not recorded'}</dd>
-          </div>
-          <div>
-            <dt className="font-semibold text-slate-600">Media ID</dt>
-            <dd className="break-all">{report.media_id}</dd>
-          </div>
-          <div>
-            <dt className="font-semibold text-slate-600">Detection created</dt>
-            <dd>{formatDate(report.created_at)}</dd>
-          </div>
-          <div>
-            <dt className="font-semibold text-slate-600">Bounding box</dt>
-            <dd>
-              {report.bbox.length === 4
-                ? `[${report.bbox.join(', ')}]`
-                : 'Not recorded'}
-            </dd>
-          </div>
-        </dl>
-      </Section>
       {(report.report_id ||
         report.agent_run_id ||
         report.trace_id ||
@@ -448,46 +517,53 @@ function ReportPanel({
               {report.generation_error}
             </p>
           )}
-          <dl className="grid gap-2 text-xs text-slate-600 sm:grid-cols-2">
+          <dl className="grid gap-2.5 text-xs text-slate-600 sm:grid-cols-2 lg:grid-cols-3">
             {report.report_id && (
               <div>
                 <dt className="font-semibold text-slate-700">Stored Report ID</dt>
-                <dd className="font-mono">{report.report_id}</dd>
+                <dd className="break-all font-mono text-[11px]">{report.report_id}</dd>
               </div>
             )}
             {report.site_id && (
               <div>
                 <dt className="font-semibold text-slate-700">Site ID</dt>
-                <dd className="font-mono">{report.site_id}</dd>
+                <dd className="break-all font-mono text-[11px]">{report.site_id}</dd>
               </div>
             )}
             {resolvedPolicyRef && (
               <div>
                 <dt className="font-semibold text-slate-700">Policy Reference</dt>
-                <dd>{resolvedPolicyRef}</dd>
+                <dd className="text-slate-800">{resolvedPolicyRef}</dd>
               </div>
             )}
             {report.agent_run_id && (
               <div>
                 <dt className="font-semibold text-slate-700">Agent Run ID</dt>
-                <dd className="font-mono">{report.agent_run_id}</dd>
+                <dd className="break-all font-mono text-[11px]">{report.agent_run_id}</dd>
               </div>
             )}
             {report.trace_id && (
               <div>
                 <dt className="font-semibold text-slate-700">Trace ID</dt>
-                <dd className="font-mono">{report.trace_id}</dd>
+                <dd className="break-all font-mono text-[11px]">{report.trace_id}</dd>
               </div>
             )}
           </dl>
           {report.tools_used && report.tools_used.length > 0 && (
-            <p className="mt-2 text-xs text-slate-600">
-              <span className="font-semibold text-slate-700">Tools Used:</span>{' '}
-              {report.tools_used.join(', ')}
-            </p>
+            <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="font-semibold text-slate-700">Tools Used:</span>
+              {report.tools_used.map(tool => (
+                <span
+                  key={tool}
+                  className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] text-slate-700"
+                >
+                  {tool}
+                </span>
+              ))}
+            </div>
           )}
           {report.sources_used && report.sources_used.length > 0 && (
-            <p className="mt-1 text-xs text-slate-600">
+            <p className="mt-2 text-xs text-slate-600">
               <span className="font-semibold text-slate-700">Sources Used:</span>{' '}
               {report.sources_used.join(' · ')}
             </p>
@@ -712,6 +788,7 @@ export default function DetectionReportPage({
                     setBatchStatus(
                       `Generated ${res.generated_count}/${res.eligible_count} eligible detection report(s)` +
                         (res.skipped_count ? ` · ${res.skipped_count} skipped` : '') +
+                        (res.uncertain_count ? ` · ${res.uncertain_count} uncertain` : '') +
                         (res.failed_count ? ` · ${res.failed_count} failed` : '') +
                         '.',
                     )
@@ -724,14 +801,22 @@ export default function DetectionReportPage({
                   .catch(err => setBatchStatus(describeError(err, 'Batch generation failed.')))
                   .finally(() => setAgentGenerating(false))
               }}
-              className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+              className="rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800 disabled:opacity-50"
             >
               {agentGenerating ? 'Generating…' : 'Generate all eligible reports'}
             </button>
           )}
         </div>
         {batchStatus && (
-          <p className="mt-2 text-xs text-slate-600">{batchStatus}</p>
+          <p
+            className={`mt-2.5 rounded-lg border px-3 py-1.5 text-xs font-medium ${
+              batchStatus.includes('failed') || batchStatus.includes('uncertain')
+                ? 'border-amber-200 bg-amber-50 text-amber-800'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+            }`}
+          >
+            {batchStatus}
+          </p>
         )}
       </div>
 

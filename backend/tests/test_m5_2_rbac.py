@@ -161,6 +161,16 @@ def test_four_role_rbac_and_site_scoping_enforced_at_api(client: TestClient, tmp
         res = getattr(client, method)(url, headers=rev_hdr)
         assert res.status_code == 403, f"Expected 403 for reviewer on {method.upper()} {url}, got {res.status_code}"
 
+    # Reviewers can read and download reports for their assigned sites.
+    assert client.get(f"/api/v1/reports/{ids['report_a']}", headers=rev_hdr).status_code == 200
+    # The fixture artifact is outside the configured download roots, so the
+    # authorized request reaches artifact lookup and returns 404 (not 403).
+    assert client.get(f"/api/v1/reports/{ids['report_a']}/download", headers=rev_hdr).status_code == 404
+    reviewer_reports = client.get("/api/v1/reports", headers=rev_hdr)
+    assert reviewer_reports.status_code == 200
+    reviewer_report_ids = {item["id"] for item in reviewer_reports.json()["items"]}
+    assert ids["report_a"] in reviewer_report_ids and ids["report_b"] not in reviewer_report_ids
+
     # 4. Manager can access manager endpoints, but is refused admin-only endpoints
     assert client.get("/api/v1/admin/stats", headers=mgr_hdr).status_code == 200
     assert client.get("/api/v1/rules", headers=mgr_hdr).status_code == 200
@@ -195,11 +205,10 @@ def test_four_role_rbac_and_site_scoping_enforced_at_api(client: TestClient, tmp
     f_ids = {item["id"] for item in list_f.json()["items"]}
     assert ids["finding_a"] in f_ids and ids["finding_b"] not in f_ids
 
-    assert client.get(f"/api/v1/reports/{ids['report_a']}", headers=field_hdr).status_code == 200
+    assert client.get(f"/api/v1/reports/{ids['report_a']}", headers=field_hdr).status_code == 403
     assert client.get(f"/api/v1/reports/{ids['report_b']}", headers=field_hdr).status_code == 403
+    assert client.get(f"/api/v1/reports/{ids['report_a']}/download", headers=field_hdr).status_code == 403
     assert client.get(f"/api/v1/reports/{ids['report_b']}/download", headers=field_hdr).status_code == 403
 
     list_r = client.get("/api/v1/reports", headers=field_hdr)
-    assert list_r.status_code == 200
-    r_ids = {item["id"] for item in list_r.json()["items"]}
-    assert ids["report_a"] in r_ids and ids["report_b"] not in r_ids
+    assert list_r.status_code == 403

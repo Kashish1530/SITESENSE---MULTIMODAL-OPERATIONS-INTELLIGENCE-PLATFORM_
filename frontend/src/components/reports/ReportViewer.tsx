@@ -1382,12 +1382,14 @@ export default function ReportViewer({
                                     <p className="text-[11px] text-slate-500">Evidence Files</p>
                                     <p className="mt-0.5 text-base font-bold text-slate-900">
                                         {previewSummary.evidence}
-                                        {(previewSummary.pending > 0 || previewSummary.failed > 0) && (
-                                            <span className="ml-1 text-[11px] font-medium text-amber-600">
-                                                ({previewSummary.failed} err)
-                                            </span>
-                                        )}
                                     </p>
+                                    {(previewSummary.pending > 0 || previewSummary.failed > 0) && (
+                                        <p className="mt-0.5 text-[10px] font-medium text-amber-700">
+                                            {previewSummary.failed > 0
+                                                ? `${previewSummary.failed} processing failure(s)`
+                                                : `${previewSummary.pending} processing item(s) pending`}
+                                        </p>
+                                    )}
                                 </div>
                             </div>
 

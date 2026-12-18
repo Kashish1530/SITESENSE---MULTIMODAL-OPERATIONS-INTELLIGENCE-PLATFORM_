@@ -400,7 +400,13 @@ class DetectionReportService:
         inspection_id: uuid.UUID,
         detection: Detection,
     ) -> List[Finding]:
-        """Return all findings in this inspection linked to this detection."""
+        """Return findings explicitly linked to this detection or its source media.
+
+        Some rule evaluators attach a finding to the specific worker/hazard that
+        triggered it, while the report may be opened for another detection in
+        the same image. ``media_id`` is the authoritative shared evidence scope
+        in that case.
+        """
         detection_key = str(detection.id)
         candidates: List[Finding] = []
         for finding in (
@@ -410,7 +416,11 @@ class DetectionReportService:
         ):
             evidence_ids = finding.evidence_ids or []
             normalized = {str(value).strip() for value in evidence_ids if value}
-            if detection_key in normalized:
+            if (
+                detection_key in normalized
+                or str(detection.media_id) in normalized
+                or finding.media_id == detection.media_id
+            ):
                 candidates.append(finding)
         return candidates
 

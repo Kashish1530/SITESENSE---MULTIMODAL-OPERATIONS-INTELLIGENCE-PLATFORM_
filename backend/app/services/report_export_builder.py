@@ -12,9 +12,6 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 import uuid
 
 import fitz  # PyMuPDF
-from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font, PatternFill
-from openpyxl.utils import get_column_letter
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
@@ -1935,6 +1932,9 @@ def build_structured_report_payload(
 
 
 def _style_worksheet(ws, headers: List[str], rows: List[List[Any]]) -> None:
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
     header_fill = PatternFill(start_color="0F294A", end_color="0F294A", fill_type="solid")
     header_font = Font(color="FFFFFF", bold=True, size=10)
     alt_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
@@ -1959,6 +1959,8 @@ def _style_worksheet(ws, headers: List[str], rows: List[List[Any]]) -> None:
 
 def export_payload_to_xlsx(payload: Dict[str, Any], output_path: Path) -> str:
     """Export hierarchical consolidated report payload into multi-worksheet Excel workbook."""
+    from openpyxl import Workbook
+
     output_path.parent.mkdir(parents=True, exist_ok=True)
     wb = Workbook()
     ws_summary = wb.active

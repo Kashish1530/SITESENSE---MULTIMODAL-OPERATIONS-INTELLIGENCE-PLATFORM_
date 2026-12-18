@@ -224,6 +224,32 @@ describe('Inspection chart selection navigation', () => {
 
     })
 
+    it('restores full overview totals after returning from a chart drill-down', () => {
+        renderDashboard(admin)
+
+        // Drill into one week from the trend chart (lands on All Inspections).
+        fireEvent.click(pickActiveWeek())
+        expect(screen.getByText(/Chart selection/)).toBeInTheDocument()
+
+        // Switching back to Overview must show the full, undrilled totals —
+        // the week selection filters only the table, not the charts/KPIs.
+        fireEvent.click(screen.getByRole('tab', { name: 'Overview' }))
+
+        const totalCard = screen.getByText('Total Inspections', { selector: 'p' }).parentElement
+        expect(totalCard).toHaveTextContent(String(INSPECTIONS.length))
+    })
+
+    it('restores full overview totals after a pie-slice drill-down', () => {
+        renderDashboard(admin)
+
+        fireEvent.click(screen.getByRole('button', { name: /^Completed:/ }))
+
+        fireEvent.click(screen.getByRole('tab', { name: 'Overview' }))
+
+        const totalCard = screen.getByText('Total Inspections', { selector: 'p' }).parentElement
+        expect(totalCard).toHaveTextContent(String(INSPECTIONS.length))
+    })
+
     it('keeps the dashboard usable without an open-report handler', () => {
         renderDashboard(admin)
 

@@ -19,6 +19,13 @@ type BarChartProps = {
      * can filter/navigate to the records behind the selected bar.
      */
     onBarSelect?: (item: BarChartItem) => void
+    /**
+     * Label-above-bar layout (segmented style): each label sits above its
+     * thin bar with the value at the top-right of the row, bars cycle a
+     * multi-colour palette on same-hue tinted tracks. Default keeps the
+     * side-label layout.
+     */
+    stackedLabels?: boolean
 }
 
 const DEFAULT_COLOR = '#3b82f6'
@@ -27,6 +34,9 @@ const LEFT_PADDING = 190
 const RIGHT_PADDING = 55
 const ROW_HEIGHT = 48
 const TOP_PADDING = 12
+const STACKED_PALETTE = ['#38b6e3', '#f25c8a', '#8b7cf6', '#2ecc9b', '#f5a623', '#f26d6d']
+const STACKED_ROW_HEIGHT = 46
+const STACKED_BAR_HEIGHT = 10
 
 export default function BarChart({
     data,
@@ -35,6 +45,7 @@ export default function BarChart({
     valueSuffix = '',
     emptyMessage = 'No data available for this period.',
     onBarSelect,
+    stackedLabels = false,
 }: BarChartProps) {
     const chartId = useId()
     const [activeId, setActiveId] = useState<string | null>(null)
@@ -62,12 +73,17 @@ export default function BarChart({
     const percentageOf = (value: number) =>
         totalValue > 0 ? ((value / totalValue) * 100).toFixed(1) : '0.0'
 
+    const rowHeight = stackedLabels ? STACKED_ROW_HEIGHT : ROW_HEIGHT
+
     const chartHeight = Math.max(
         100,
-        chartData.length * ROW_HEIGHT + TOP_PADDING * 2,
+        chartData.length * rowHeight + TOP_PADDING * 2,
     )
 
-    const availableWidth = CHART_WIDTH - LEFT_PADDING - RIGHT_PADDING
+    const availableWidth = stackedLabels
+        ? CHART_WIDTH
+        : CHART_WIDTH - LEFT_PADDING - RIGHT_PADDING
+    const barLeft = stackedLabels ? 0 : LEFT_PADDING
 
     return (
         <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -105,12 +121,17 @@ export default function BarChart({
                             </title>
 
                             {chartData.map((item, index) => {
-                                const y = TOP_PADDING + index * ROW_HEIGHT
+                                const y = TOP_PADDING + index * rowHeight
                                 const barWidth =
                                     (item.value / maxValue) * availableWidth
 
                                 const itemId = item.id
                                 const isActive = activeId === itemId
+                                const barColor = stackedLabels
+                                    ? STACKED_PALETTE[index % STACKED_PALETTE.length]
+                                    : (item.color ?? DEFAULT_COLOR)
+                                const barY = stackedLabels ? y + 18 : y
+                                const barHeight = stackedLabels ? STACKED_BAR_HEIGHT : 26
 
                                 return (
                                     <g
@@ -136,39 +157,57 @@ export default function BarChart({
                                         className="cursor-pointer"
                                     >
                                         <text
-                                            x={LEFT_PADDING - 12}
-                                            y={y + 19}
-                                            textAnchor="end"
-                                            className="fill-slate-600 text-xs"
+                                            x={stackedLabels ? 0 : LEFT_PADDING - 12}
+                                            y={stackedLabels ? y + 12 : y + 19}
+                                            textAnchor={stackedLabels ? 'start' : 'end'}
+                                            className={
+                                                stackedLabels
+                                                    ? 'fill-slate-700 text-xs font-medium'
+                                                    : 'fill-slate-600 text-xs'
+                                            }
                                         >
-                                            {item.label.length > 24
-                                                ? `${item.label.slice(0, 22)}…`
-                                                : item.label}
+                                            {stackedLabels
+                                                ? item.label
+                                                : item.label.length > 24
+                                                  ? `${item.label.slice(0, 22)}…`
+                                                  : item.label}
                                         </text>
 
                                         <rect
-                                            x={LEFT_PADDING}
-                                            y={y}
+                                            x={barLeft}
+                                            y={barY}
                                             width={availableWidth}
-                                            height={26}
-                                            rx={5}
-                                            fill="#f1f5f9"
+                                            height={barHeight}
+                                            rx={stackedLabels ? 2 : 5}
+                                            fill={barColor}
+                                            fillOpacity={stackedLabels ? 0.16 : 1}
+                                            opacity={stackedLabels ? 1 : undefined}
+                                            {...(stackedLabels ? {} : { fill: '#f1f5f9', fillOpacity: 1 })}
                                         />
 
                                         <rect
-                                            x={LEFT_PADDING}
-                                            y={y}
+                                            x={barLeft}
+                                            y={barY}
                                             width={Math.max(barWidth, item.value > 0 ? 2 : 0)}
-                                            height={26}
-                                            rx={5}
-                                            fill={item.color ?? DEFAULT_COLOR}
-                                            opacity={isActive ? 1 : 0.8}
+                                            height={barHeight}
+                                            rx={stackedLabels ? 2 : 5}
+                                            fill={barColor}
+                                            opacity={isActive ? 1 : stackedLabels ? 0.92 : 0.8}
                                         />
 
                                         <text
-                                            x={LEFT_PADDING + availableWidth + 8}
-                                            y={y + 18}
-                                            className="fill-slate-600 text-xs"
+                                            x={
+                                                stackedLabels
+                                                    ? CHART_WIDTH
+                                                    : LEFT_PADDING + availableWidth + 8
+                                            }
+                                            y={stackedLabels ? y + 12 : y + 18}
+                                            textAnchor={stackedLabels ? 'end' : undefined}
+                                            className={
+                                                stackedLabels
+                                                    ? 'fill-slate-700 text-xs font-medium'
+                                                    : 'fill-slate-600 text-xs'
+                                            }
                                         >
                                             {item.value}{valueSuffix}
                                         </text>

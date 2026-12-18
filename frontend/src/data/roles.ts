@@ -74,7 +74,6 @@ export const ROLE_CONFIGS: RoleConfig[] = [
             'Inspections',
             'Policies & Knowledge',
             'Intelligence Chat',
-            'Report Viewer',
             'Help & Support',
         ],
     },

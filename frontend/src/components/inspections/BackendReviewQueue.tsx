@@ -9,6 +9,7 @@ import {
 import type { BackendReviewQueueItem } from '../../api/client'
 import { DEMO_SITES, type DemoUser } from '../../data/users'
 import type { InspectionRecord } from '../../inspections/types'
+import TabPill from '../common/TabPill'
 
 type Props = {
     currentUser: DemoUser
@@ -561,24 +562,16 @@ export default function BackendReviewQueue({
                 </div>
             </div>
 
-            <div className="flex flex-wrap gap-2">
-                {TYPE_FILTERS.map(filter => (
-                    <button
-                        key={filter}
-                        type="button"
-                        onClick={() => setTypeFilter(filter)}
-                        aria-pressed={typeFilter === filter}
-                        className={`rounded-lg px-4 py-2 text-sm font-medium transition ${typeFilter === filter
-                            ? 'bg-slate-900 text-white'
-                            : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                            }`}
-                    >
-                        {filter === 'all'
-                            ? 'All'
-                            : TYPE_LABELS[filter] ?? filter}
-                    </button>
-                ))}
-            </div>
+            <TabPill
+                tabs={TYPE_FILTERS.map(filter => ({
+                    id: filter,
+                    label: filter === 'all' ? 'All' : TYPE_LABELS[filter] ?? filter,
+                }))}
+                activeTab={typeFilter}
+                onChange={setTypeFilter}
+                ariaLabel="Filter review items by type"
+                bare
+            />
 
             {notice && (
                 <div

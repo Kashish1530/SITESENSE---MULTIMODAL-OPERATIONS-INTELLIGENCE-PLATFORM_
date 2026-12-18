@@ -100,12 +100,12 @@ describe('PlatformSuperAdmins', () => {
     addAdmin()
     const row = screen.getByText('Taylor Admin').closest('tr')!
     fireEvent.click(within(row).getByRole('button', { name: 'Deactivate' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Active 1' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Active (1)' }))
     expect(screen.getByText('Owner Admin')).toBeInTheDocument()
     expect(screen.queryByText('Taylor Admin')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Inactive 1' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Inactive (1)' }))
     expect(screen.getByText('Taylor Admin')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'All 2' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'All (2)' }))
     expect(screen.getAllByRole('row')).toHaveLength(3)
   })
 

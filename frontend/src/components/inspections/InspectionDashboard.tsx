@@ -35,6 +35,8 @@ import { formatFileSize } from '../../inspections/uploadAdapter'
 
 import MetricCard from '../dashboard/MetricCard'
 import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
+import TabPill, { type TabPillItem } from '../common/TabPill'
+import SearchBar from '../common/SearchBar'
 import { useUiState } from '../../contexts/UiStateContext'
 import LineChart from '../analytics/LineChart'
 import PieChart from '../analytics/PieChart'
@@ -65,11 +67,11 @@ type Props = {
     onRefresh?: () => void
 }
 
-const tabs: InspectionTab[] = [
-    'Overview',
-    'All Inspections',
-    'Templates',
-    'Findings',
+const tabs: TabPillItem<InspectionTab>[] = [
+    { id: 'Overview', label: 'Overview' },
+    { id: 'All Inspections', label: 'All Inspections' },
+    { id: 'Templates', label: 'Templates' },
+    { id: 'Findings', label: 'Findings' },
 ]
 
 const statusColors: Record<string, string> = {
@@ -131,6 +133,9 @@ function InspectionDashboard({
     const [search, setSearch] = useState('')
     const [statusFilter, setStatusFilter] = useState('All')
     const [siteFilter, setSiteFilter] = useState('all')
+    // Drill-down set by clicking a Site Performance bar. Table-only: it
+    // must not narrow the Overview charts when switching back to them.
+    const [chartSiteFilter, setChartSiteFilter] = useState('all')
     const [startDate, setStartDate] = useState('')
     const [endDate, setEndDate] = useState('')
     const [selectedPeriod, setSelectedPeriod] = useState<{ weekKey: string; label: string } | null>(null)
@@ -500,21 +505,17 @@ function InspectionDashboard({
         )
         : []
 
-    // Single filtered set driving BOTH the charts/KPIs and the table, so
-    // chart totals always match table totals under the active filters.
-    const filteredInspections = useMemo(
+    // Two filtered sets, kept apart on purpose:
+    // - overviewInspections: only the manual Overview chart filters
+    //   (site select + date range). This drives the KPIs and every chart,
+    //   so a chart drill-down never empties the other slices/bars when
+    //   the user switches back to Overview.
+    // - filteredInspections (table): overview set further narrowed by
+    //   the table's own search/status plus chart drill-down selections
+    //   (pie status, line period, bar site).
+    const overviewInspections = useMemo(
         () =>
             visibleInspections.filter(inspection => {
-                const matchesSearch =
-                    inspection.title.toLowerCase().includes(search.toLowerCase()) ||
-                    inspection.id.toLowerCase().includes(search.toLowerCase())
-
-                const matchesStatus =
-                    statusFilter === 'All' || inspection.status === statusFilter
-
-                const matchesPeriod =
-                    !selectedPeriod || weeklyBucketKey(inspection.createdAt) === selectedPeriod.weekKey
-
                 const matchesSite =
                     siteFilter === 'all' || inspection.siteId === siteFilter
 
@@ -527,13 +528,34 @@ function InspectionDashboard({
                         (!endDate || day <= endDate)
                 }
 
-                return matchesSearch && matchesStatus && matchesPeriod && matchesSite && matchesDateRange
+                return matchesSite && matchesDateRange
             }),
-        [visibleInspections, search, statusFilter, selectedPeriod, siteFilter, startDate, endDate],
+        [visibleInspections, siteFilter, startDate, endDate],
+    )
+
+    const filteredInspections = useMemo(
+        () =>
+            overviewInspections.filter(inspection => {
+                const matchesSearch =
+                    inspection.title.toLowerCase().includes(search.toLowerCase()) ||
+                    inspection.id.toLowerCase().includes(search.toLowerCase())
+
+                const matchesStatus =
+                    statusFilter === 'All' || inspection.status === statusFilter
+
+                const matchesPeriod =
+                    !selectedPeriod || weeklyBucketKey(inspection.createdAt) === selectedPeriod.weekKey
+
+                const matchesChartSite =
+                    chartSiteFilter === 'all' || inspection.siteId === chartSiteFilter
+
+                return matchesSearch && matchesStatus && matchesPeriod && matchesChartSite
+            }),
+        [overviewInspections, search, statusFilter, selectedPeriod, chartSiteFilter],
     )
 
     const metrics = useMemo(() => {
-        const analyticsRecords = filteredInspections.map(inspection => ({
+        const analyticsRecords = overviewInspections.map(inspection => ({
             id: inspection.id,
             siteId: inspection.siteId,
             status: inspection.status,
@@ -543,10 +565,10 @@ function InspectionDashboard({
         }))
 
         return calculateInspectionMetrics(analyticsRecords)
-    }, [filteredInspections])
+    }, [overviewInspections])
 
     const weeklyTrend = useMemo(() => {
-        const analyticsRecords = filteredInspections.map(inspection => ({
+        const analyticsRecords = overviewInspections.map(inspection => ({
             id: inspection.id,
             siteId: inspection.siteId,
             status: inspection.status,
@@ -556,11 +578,11 @@ function InspectionDashboard({
         }))
 
         return calculateWeeklyInspectionTrend(analyticsRecords)
-    }, [filteredInspections])
+    }, [overviewInspections])
 
     const statusCounts = Object.keys(statusColors).map(status => ({
         label: status,
-        value: filteredInspections.filter(
+        value: overviewInspections.filter(
             inspection => inspection.status === status,
         ).length,
         color: statusColors[status],
@@ -583,6 +605,7 @@ function InspectionDashboard({
 
     const hasChartFilters =
         siteFilter !== 'all' ||
+        chartSiteFilter !== 'all' ||
         Boolean(startDate) ||
         Boolean(endDate) ||
         Boolean(search) ||
@@ -591,6 +614,7 @@ function InspectionDashboard({
 
     const clearChartFilters = () => {
         setSiteFilter('all')
+        setChartSiteFilter('all')
         setStartDate('')
         setEndDate('')
         setSearch('')
@@ -599,7 +623,7 @@ function InspectionDashboard({
     }
 
     const performanceChart = useMemo(() => {
-        const completedInspections = filteredInspections.filter(
+        const completedInspections = overviewInspections.filter(
             inspection => inspection.status === 'Completed',
         )
 
@@ -689,7 +713,7 @@ function InspectionDashboard({
                 },
             ],
         }
-    }, [filteredInspections, currentUser, users, metrics, remoteSites])
+    }, [overviewInspections, currentUser, users, metrics, remoteSites])
 
     const canManage = currentUser.role !== 'employee'
 
@@ -1258,21 +1282,7 @@ function InspectionDashboard({
                 </div>
             )}
 
-            <div className="flex gap-2 overflow-x-auto border-b border-slate-200">
-                {tabs.map(tab => (
-                    <button
-                        key={tab}
-                        type="button"
-                        onClick={() => setActiveTab(tab)}
-                        className={`whitespace-nowrap border-b-2 px-4 py-3 text-sm font-medium ${activeTab === tab
-                            ? 'border-blue-600 text-blue-600'
-                            : 'border-transparent text-slate-500 hover:text-slate-800'
-                            }`}
-                    >
-                        {tab}
-                    </button>
-                ))}
-            </div>
+            <TabPill tabs={tabs} activeTab={activeTab} onChange={setActiveTab} ariaLabel="Inspection views" glide />
 
             {activeTab === 'Overview' && (
                 <>
@@ -1315,7 +1325,7 @@ function InspectionDashboard({
                             </button>
                         )}
                         <span className="ml-auto text-xs text-slate-500">
-                            Showing {filteredInspections.length} of {visibleInspections.length} inspections
+                            Showing {overviewInspections.length} of {visibleInspections.length} inspections
                         </span>
                     </div>
 
@@ -1408,10 +1418,14 @@ function InspectionDashboard({
                         title={performanceChart.title}
                         description={performanceChart.description}
                         emptyMessage="No performance data available yet."
+                        stackedLabels={
+                            performanceChart.title === 'Site Performance' ||
+                            performanceChart.title === 'My Inspection Results'
+                        }
                         onBarSelect={
                             performanceChart.title === 'Site Performance'
                                 ? item => {
-                                      setSiteFilter(previous =>
+                                      setChartSiteFilter(previous =>
                                           previous === item.id ? 'all' : item.id,
                                       )
                                       setActiveTab('All Inspections')
@@ -1439,11 +1453,14 @@ function InspectionDashboard({
                         </div>
                     )}
                     <div className="flex flex-col gap-3 border-b border-slate-200 p-5 sm:flex-row">
-                        <input
+                        <SearchBar
                             value={search}
-                            onChange={event => setSearch(event.target.value)}
+                            onChange={setSearch}
                             placeholder="Search inspection name or ID..."
-                            className="min-w-0 flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-500"
+                            ariaLabel="Search inspections"
+                            className="min-w-0"
+                            collapsedClassName="w-full sm:w-72"
+                            expandedClassName="w-full sm:w-96 lg:w-[32rem]"
                         />
 
                         <select

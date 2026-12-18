@@ -14,11 +14,13 @@ import MyHistory from './components/inspections/MyHistory'
 import ReviewQueue from './components/inspections/ReviewQueue'
 import ChatPage from './components/chat/ChatPage'
 import SitesZonesPage from './components/zones/SitesZonesPage'
+import ZoneConfigurationPage from './components/zones/ZoneConfigurationPage'
 import Login from './components/auth/Login'
 import FirstLoginOnboarding from './components/auth/FirstLoginOnboarding'
 import AppLoadingScreen from './components/common/AppLoadingScreen'
 import ScreenState from './components/common/ScreenState'
 import HelpSupportPage from './components/common/HelpSupportPage'
+import PasswordResetRequestsPanel from './components/common/PasswordResetRequestsPanel'
 import { UiStateProvider } from './contexts/UiStateContext'
 import PlatformLogin from './components/auth/PlatformLogin'
 import PlatformLayout from './components/platform/PlatformLayout'
@@ -96,6 +98,9 @@ import {
   createAdminUserApi,
   deleteAdminUserApi,
   getAdminUsersApi,
+  getAdminPasswordResetRequestsApi,
+  approveAdminPasswordResetRequestApi,
+  rejectAdminPasswordResetRequestApi,
   getUsersDirectoryApi,
   updateAdminUserApi,
   mapBackendUserToRecord,
@@ -1517,6 +1522,12 @@ function AppContent() {
       return <SitesZonesPage currentUser={user} />
     }
     if (
+      activePage === 'Zone Editor' &&
+      user.role === 'admin'
+    ) {
+      return <ZoneConfigurationPage currentUser={user} />
+    }
+    if (
       activePage === 'Team' &&
       (currentUser?.role === 'admin' || currentUser?.role === 'manager') &&
       !previewUser
@@ -1536,6 +1547,24 @@ function AppContent() {
           onDeleteUser={getStoredAccessToken() ? handleDeleteOrganizationUser : undefined}
           onRefreshUsers={getStoredAccessToken() ? async () => { await syncUsersFromBackend() } : undefined}
         />
+      )
+    }
+    if (
+      activePage === 'Password Resets' &&
+      currentUser?.role === 'admin' &&
+      !previewUser
+    ) {
+      return (
+        <div className="space-y-6">
+          <PasswordResetRequestsPanel
+            title="Password Reset Approval Requests"
+            subtitle="Review and allow password reset requests submitted by team members before they can reset their password."
+            emptyMessage="No password reset requests from team members yet."
+            loadRequests={getAdminPasswordResetRequestsApi}
+            onApprove={approveAdminPasswordResetRequestApi}
+            onReject={rejectAdminPasswordResetRequestApi}
+          />
+        </div>
       )
     }
     if (activePage === 'Team' && user.role === 'supervisor') {

@@ -104,20 +104,20 @@ export default function DetectionEvidence({
       : null
 
   return (
-    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+    <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+        <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">
           Evidence
         </p>
         {state === 'ready' && (
-          <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-medium text-emerald-800">
             {source === 'annotated' ? 'Annotated' : 'Original media'}
           </span>
         )}
       </div>
 
-      <p className="mt-1 text-xs text-slate-500">
-        {filename || 'Linked media'} · Media {mediaId.slice(0, 8)}
+      <p className="mt-1 truncate text-xs text-slate-500" title={filename || mediaId}>
+        {filename || 'Linked media'} · {mediaId.slice(0, 8)}
         {frameNo !== null && frameNo !== undefined
           ? ` · Frame ${frameNo}`
           : ''}
@@ -126,11 +126,11 @@ export default function DetectionEvidence({
           : ''}
       </p>
 
-      <div className="mt-3">
+      <div className="mt-2.5">
         {state === 'loading' && (
           <div
             role="status"
-            className="flex min-h-40 items-center justify-center rounded-lg border border-dashed border-slate-300 bg-white px-4 py-6 text-sm text-slate-500"
+            className="flex min-h-32 items-center justify-center rounded-lg border border-dashed border-slate-300 bg-white px-4 py-5 text-xs text-slate-500"
           >
             Loading evidence…
           </div>
@@ -139,7 +139,7 @@ export default function DetectionEvidence({
         {state === 'unsupported' && (
           <div
             role="alert"
-            className="rounded-lg border border-dashed border-slate-300 bg-white px-4 py-6 text-sm text-slate-600"
+            className="rounded-lg border border-dashed border-slate-300 bg-white px-3.5 py-4 text-xs text-slate-600"
           >
             The linked media is a document, so there is no image or video
             frame to display.
@@ -149,16 +149,16 @@ export default function DetectionEvidence({
         {state === 'unavailable' && (
           <div
             role="alert"
-            className="flex flex-col items-start gap-3 rounded-lg border border-dashed border-amber-300 bg-amber-50 px-4 py-6 text-sm text-amber-900"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed border-amber-300 bg-amber-50/80 px-3.5 py-3 text-xs text-amber-900"
           >
-            <p>
+            <p className="min-w-0 flex-1">
               Evidence unavailable. Neither the annotated nor the original
               media file could be loaded.
             </p>
             <button
               type="button"
               onClick={retry}
-              className="rounded-md border border-amber-400 bg-white px-3 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+              className="shrink-0 rounded-md border border-amber-400 bg-white px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100"
             >
               Retry evidence
             </button>
@@ -166,7 +166,7 @@ export default function DetectionEvidence({
         )}
 
         {state === 'ready' && objectUrl && mediaType === 'image' && (
-          <div className="relative overflow-hidden rounded-lg border border-slate-200 bg-black">
+          <div className="relative overflow-hidden rounded-lg border border-slate-200 bg-slate-950">
             <img
               src={objectUrl}
               alt={
@@ -174,7 +174,7 @@ export default function DetectionEvidence({
                   ? 'Annotated detection evidence'
                   : 'Original detection evidence'
               }
-              className="block h-auto w-full"
+              className="mx-auto block max-h-72 w-full object-contain"
               onLoad={event => {
                 setNaturalSize({
                   width: event.currentTarget.naturalWidth,

@@ -31,6 +31,7 @@ import {
     getJobStatusApi,
     getSitesApi,
     getStoredAccessToken,
+    getZonesApi,
 } from '../../api/client'
 import { useAuthenticatedMediaSrc } from '../../utils/authenticatedMedia'
 import ImageLightboxModal, {
@@ -398,6 +399,33 @@ export default function UploadPage({
             setSelectedSiteId(activeSites[0].id)
         }
     }, [activeSites, selectedSiteId])
+
+    useEffect(() => {
+        const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+        if (!selectedSiteId || !uuidRe.test(selectedSiteId) || !getStoredAccessToken()) {
+            setSiteCameraIds([])
+            setSelectedCameraId('')
+            return
+        }
+        let cancelled = false
+        getZonesApi(selectedSiteId)
+            .then(res => {
+                if (cancelled) return
+                const cams = new Set<string>()
+                for (const item of [...(res?.zones || []), ...(res?.lines || [])]) {
+                    if (item?.camera_id) cams.add(String(item.camera_id))
+                }
+                const sorted = Array.from(cams).sort()
+                setSiteCameraIds(sorted)
+                setSelectedCameraId(prev => (prev && sorted.includes(prev) ? prev : ''))
+            })
+            .catch(() => {
+                if (!cancelled) setSiteCameraIds([])
+            })
+        return () => {
+            cancelled = true
+        }
+    }, [selectedSiteId])
     const availableZones = useMemo(() => {
         return ZONES_BY_SITE[selectedSiteId] || ZONES_BY_SITE.default
     }, [selectedSiteId])
@@ -410,6 +438,8 @@ export default function UploadPage({
         new Date().toISOString().slice(0, 10)
     )
     const [cameraSource, setCameraSource] = useState<string>(CAMERA_SOURCES[0])
+    const [siteCameraIds, setSiteCameraIds] = useState<string[]>([])
+    const [selectedCameraId, setSelectedCameraId] = useState<string>('')
     const [description, setDescription] = useState<string>(
         'Routine multimodal verification of clear zones, worker PPE compliance, and delivery notes.'
     )
@@ -703,6 +733,7 @@ export default function UploadPage({
                             },
                             {
                                 deviceType: cameraSource,
+                                cameraId: selectedCameraId || undefined,
                                 capturedAt: inspectionDate
                                     ? `${inspectionDate}T00:00:00Z`
                                     : new Date().toISOString(),
@@ -1253,6 +1284,27 @@ export default function UploadPage({
                                     ))}
                                 </select>
                             </div>
+
+                            {siteCameraIds.length > 0 && (
+                                <div>
+                                    <label className="block text-xs font-semibold text-slate-700">
+                                        Configured Camera (Zone Matching)
+                                    </label>
+                                    <select
+                                        aria-label="Configured Camera"
+                                        value={selectedCameraId}
+                                        onChange={e => setSelectedCameraId(e.target.value)}
+                                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 shadow-xs focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                                    >
+                                        <option value="">All site zones (default)</option>
+                                        {siteCameraIds.map(camId => (
+                                            <option key={camId} value={camId}>
+                                                {camId}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                            )}
 
                             {/* Description */}
                             <div>

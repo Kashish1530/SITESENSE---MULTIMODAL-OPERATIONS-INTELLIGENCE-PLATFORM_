@@ -64,7 +64,7 @@ export default function Login({ onLogin, onForgotPassword, error, isLoading = fa
                 : await forgotPasswordApi(trimmed)
             setResetNotice(
                 res?.message ||
-                    'If an account matches those details, password reset instructions have been sent.',
+                    'If an account matches those details, a password reset approval request has been submitted.',
             )
         } catch (err: any) {
             setResetError(err?.message || 'Unable to process password reset request right now.')
@@ -140,7 +140,7 @@ export default function Login({ onLogin, onForgotPassword, error, isLoading = fa
                         </h2>
                         <p className="mt-1.5 text-sm text-slate-600">
                             {forgotMode
-                                ? 'Enter your registered email or Employee ID and we will send a single-use reset link.'
+                                ? 'Enter your registered email or Employee ID to send a password reset approval request to your Admin (or Super Admin for Admin accounts).'
                                 : 'Enter your account details to access your workspace.'}
                         </p>
                     </div>
@@ -197,7 +197,7 @@ export default function Login({ onLogin, onForgotPassword, error, isLoading = fa
                                 disabled={resetSubmitting}
                                 className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-3.5 text-sm font-semibold text-white shadow-lg shadow-blue-600/20 transition hover:bg-blue-700 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60"
                             >
-                                {resetSubmitting ? 'Sending reset link...' : 'Send reset link'}
+                                {resetSubmitting ? 'Submitting request...' : 'Request password reset'}
                                 <ArrowRight size={17} />
                             </button>
 

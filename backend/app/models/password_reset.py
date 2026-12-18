@@ -54,7 +54,7 @@ class PasswordResetToken(Base):
 
 
 class PasswordResetRequest(Base):
-    """Persisted approval request for a user password reset."""
+    """Approval-gated password reset request routed to Admin (for org roles) or Super Admin (for Admins)."""
 
     __tablename__ = "password_reset_requests"
     __table_args__ = (
@@ -64,7 +64,7 @@ class PasswordResetRequest(Base):
         Index("ix_password_reset_requests_user_id", "user_id"),
     )
 
-    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4, nullable=False)
     requester_role: Mapped[str] = mapped_column(String(50), nullable=False)
     approver_role: Mapped[str] = mapped_column(String(50), nullable=False)
     portal: Mapped[str] = mapped_column(String(32), default="app", server_default="app", nullable=False)
@@ -73,7 +73,12 @@ class PasswordResetRequest(Base):
     rejection_reason: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=ist_now, nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=ist_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=ist_now,
+        onupdate=ist_now,
+        nullable=False,
+    )
     user_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.user_id", ondelete="CASCADE"), nullable=False
     )

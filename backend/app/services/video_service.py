@@ -91,7 +91,7 @@ class _FFmpegH264VideoWriter:
             "-pix_fmt",
             "yuv420p",
             "-preset",
-            "veryfast",
+            "ultrafast",
             "-movflags",
             "+faststart",
             self._output_path,
@@ -766,16 +766,31 @@ class VideoService:
         use_cuda = is_cuda_usable()
         if not use_cuda:
             try:
-                torch.set_num_threads(min(2, os.cpu_count() or 2))
+                torch.set_num_threads(min(6, max(2, (os.cpu_count() or 4) // 2)))
             except Exception:
                 pass
         infer_device = "cuda" if use_cuda else "cpu"
-        infer_imgsz = 640 if use_cuda else 480
+        infer_imgsz = 640
+        infer_batch_size = 4
+        duration_est = total_frames_est / fps if fps > 0 else 0.0
+        if sample_stride is None:
+            base_sample_fps = float(active_settings.PREPROCESS_VIDEO_SAMPLE_FPS or 1.0)
+            if duration_est > 300.0:
+                effective_cfg_fps = min(base_sample_fps, 0.35)
+                adaptive_max_samples: Optional[int] = 120
+            else:
+                effective_cfg_fps = base_sample_fps
+                adaptive_max_samples = None
+        else:
+            effective_cfg_fps = None
+            adaptive_max_samples = None
+
         sample_plan = PreprocessingService.compute_video_sample_indices(
             total_frames=total_frames_est,
             source_fps=fps,
-            sample_fps=active_settings.PREPROCESS_VIDEO_SAMPLE_FPS if sample_stride is None else None,
+            sample_fps=effective_cfg_fps,
             sample_stride=sample_stride,
+            max_samples=adaptive_max_samples,
         )
         sampled_indices = set(sample_plan["indices"])
         effective_sample_fps = float(sample_plan["sample_fps"] or 1.0)
@@ -785,7 +800,13 @@ class VideoService:
             else max(1, int(round(fps / effective_sample_fps)))
         )
         snapshot_persist_step = max(1, len(sample_plan["indices"]) // 12)
+        cls_sample_step = 3 if len(sample_plan["indices"]) > 30 else 1
+        max_evidence_snapshots = 20
+        effective_progress_interval = max(int(progress_interval or 25), total_frames_est // 12)
+        last_reported_pct = -1
         sampled_counter = 0
+        resolved_vid_msg_id = DetectionService.resolve_chat_message_id(db, media)
+        can_grab = hasattr(cap, "grab") and hasattr(cap, "retrieve")
 
         video_dir = os.path.dirname(abs_video_path)
         annotated_video_name = f"annotated_{media.id}.mp4"
@@ -801,8 +822,9 @@ class VideoService:
                 f_out.write(buf.tobytes())
             return True
 
+        writer_fps = max(1.0, effective_sample_fps)
         try:
-            writer = cls._open_video_writer(annotated_video_abs, fps, width, height)
+            writer = cls._open_video_writer(annotated_video_abs, writer_fps, width, height)
         except VideoProcessingError as writer_err:
             cap.release()
             cls._persist_failure_state(db, media, inspection, writer_err)
@@ -863,6 +885,325 @@ class VideoService:
         )
         vid_span = _vid_cm.__enter__()
         inference_pool = ThreadPoolExecutor(max_workers=2)
+        pending_batch: List[Dict[str, Any]] = []
+        effective_cleanup_interval = max(int(cleanup_interval or 50), 250)
+
+        def _run_yolo_batch(batch_imgs: List[np.ndarray]) -> List[Any]:
+            nonlocal models, use_cuda, infer_device
+            active_name, active_model = next(iter(models.items()))
+
+            def _invoke(imgs: Any, dev: str) -> Any:
+                with torch.inference_mode():
+                    return active_model(
+                        imgs,
+                        conf=conf_threshold,
+                        iou=iou_threshold,
+                        imgsz=infer_imgsz,
+                        device=dev,
+                        half=dev != "cpu",
+                        verbose=False,
+                    )
+
+            try:
+                res = _invoke(batch_imgs if len(batch_imgs) > 1 else batch_imgs[0], infer_device)
+            except Exception as primary_exc:
+                if infer_device != "cpu" and is_cuda_runtime_error(primary_exc):
+                    logger.warning(f"CUDA error during batch inference ({primary_exc}); switching video inference to CPU.")
+                    use_cuda = False
+                    infer_device = "cpu"
+                    res = _invoke(batch_imgs if len(batch_imgs) > 1 else batch_imgs[0], "cpu")
+                else:
+                    logger.warning(f"Primary model '{active_name}' failed ({primary_exc}); switching to best_2.pt fallback.")
+                    fb_models = DetectionService.get_fallback_models()
+                    if not fb_models:
+                        raise RuntimeError(f"Primary and fallback detection models failed: {primary_exc}") from primary_exc
+                    models = fb_models
+                    active_name, active_model = next(iter(models.items()))
+                    res = _invoke(batch_imgs if len(batch_imgs) > 1 else batch_imgs[0], infer_device)
+
+            if len(batch_imgs) > 1 and (not isinstance(res, (list, tuple)) or len(res) != len(batch_imgs)):
+                return [_invoke(img, infer_device)[0] for img in batch_imgs]
+            return list(res) if isinstance(res, (list, tuple)) else [res]
+
+        def _flush_sampled_batch() -> None:
+            nonlocal last_tracked, last_violations, fallback_frame_path
+            nonlocal line_crossings_count, total_detections_count
+            if not pending_batch:
+                return
+            batch_items = list(pending_batch)
+            pending_batch.clear()
+
+            batch_results: List[Any] = [None] * len(batch_items)
+            batch_cls: List[Dict[str, Any]] = []
+            if models:
+                batch_imgs = [item["std_frame"] for item in batch_items]
+                cls_indices = [
+                    i for i, item in enumerate(batch_items)
+                    if (item["sampled_no"] - 1) % cls_sample_step == 0
+                ]
+                default_cls = {"available": False, "is_obstacle": False, "confidence": 0.0}
+                try:
+                    if use_cuda:
+                        yolo_future = inference_pool.submit(_run_yolo_batch, batch_imgs)
+                        cls_futures = {
+                            i: inference_pool.submit(ClassificationService.classify_bgr_frame, batch_imgs[i])
+                            for i in cls_indices
+                        }
+                        batch_results = yolo_future.result()
+                        batch_cls = [
+                            cls_futures[i].result() if i in cls_futures else default_cls
+                            for i in range(len(batch_items))
+                        ]
+                    else:
+                        batch_results = _run_yolo_batch(batch_imgs)
+                        batch_cls = [
+                            ClassificationService.classify_bgr_frame(batch_imgs[i]) if i in cls_indices else default_cls
+                            for i in range(len(batch_items))
+                        ]
+                except Exception as infer_exc:
+                    first_item = batch_items[0]
+                    raise VideoProcessingError(
+                        f"Inference failed at frame {first_item['frame_idx']} ({first_item['timestamp']:.2f}s): {infer_exc}",
+                        stage="inference",
+                        frames_decoded=frames_decoded,
+                        sampled_frames=sampled_counter,
+                        dropped_frames=dropped_frames_count,
+                        elapsed_seconds=time.monotonic() - loop_t0,
+                    ) from infer_exc
+
+            active_name, active_model = next(iter(models.items())) if models else ("none", None)
+            for idx_in_batch, item in enumerate(batch_items):
+                b_frame = item["frame"]
+                b_std = item["std_frame"]
+                b_fidx = item["frame_idx"]
+                b_ts = item["timestamp"]
+                b_sample_no = item["sampled_no"]
+                sh, sw = b_std.shape[:2]
+                scale_x = float(width) / float(sw) if sw else 1.0
+                scale_y = float(height) / float(sh) if sh else 1.0
+
+                if models:
+                    raw_all: List[Dict[str, Any]] = []
+                    frame_cls = batch_cls[idx_in_batch]
+                    if frame_cls.get("available"):
+                        frame_classifications_log.append({
+                            "frame_no": b_fidx,
+                            "timestamp_sec": round(b_ts, 2),
+                            **frame_cls,
+                        })
+
+                    res_obj = batch_results[idx_in_batch]
+                    if res_obj is not None and getattr(res_obj, "boxes", None) is not None:
+                        for box in res_obj.boxes:
+                            xyxy = box.xyxy[0].tolist()
+                            scaled_xyxy = [
+                                round(xyxy[0] * scale_x, 1),
+                                round(xyxy[1] * scale_y, 1),
+                                round(xyxy[2] * scale_x, 1),
+                                round(xyxy[3] * scale_y, 1),
+                            ]
+                            conf = float(box.conf[0].item())
+                            cls_id = int(box.cls[0].item())
+                            cname = active_model.names.get(cls_id, f"class_{cls_id}") if active_model else f"class_{cls_id}"
+                            raw_all.append({
+                                "bbox": scaled_xyxy,
+                                "confidence": round(conf, 4),
+                                "class_id": cls_id,
+                                "class_name": cname,
+                                "source_model": active_name,
+                            })
+
+                    try:
+                        tracked = tracker.update(raw_all, b_fidx, timestamp=b_ts)
+                        zone_engine.evict_tracks(tracker.last_evicted_ids)
+                        last_tracked = tracked
+                    except Exception as trk_exc:
+                        raise VideoProcessingError(
+                            f"Tracker state update failed at frame {b_fidx} ({b_ts:.2f}s): {trk_exc}",
+                            stage="tracking",
+                            frames_decoded=frames_decoded,
+                            sampled_frames=sampled_counter,
+                            dropped_frames=dropped_frames_count,
+                            elapsed_seconds=time.monotonic() - loop_t0,
+                        ) from trk_exc
+
+                    for trk_obj in tracked:
+                        tid = trk_obj["track_id"]
+                        cname = trk_obj["class_name"]
+                        class_counts[cname] = class_counts.get(cname, 0) + 1
+                        total_detections_count += 1
+                        sampled_detections_log.append({
+                            "frame_no": b_fidx,
+                            "timestamp_sec": round(b_ts, 2),
+                            "track_id": tid,
+                            "class_name": cname,
+                            "confidence": trk_obj["confidence"],
+                            "bbox": trk_obj["bbox"],
+                        })
+
+                        if tid in tracker.tracks:
+                            trk_snap = dict(tracker.tracks[tid])
+                            trk_snap["trajectory"] = list(tracker.tracks[tid]["trajectory"])
+                            all_tracks_history[tid] = trk_snap
+
+                        if b_sample_no % snapshot_persist_step == 0 and float(trk_obj.get("confidence") or 0.0) >= float(conf_threshold):
+                            matched_zone_name = "Video Tracked Zone"
+                            g_pt = zone_engine.get_ground_contact_point(trk_obj["bbox"])
+                            for z_meta in zone_engine.zones.values():
+                                if z_meta["polygon"].contains(g_pt):
+                                    matched_zone_name = z_meta["name"]
+                                    break
+                            raw_bbox = trk_obj.get("bbox")
+                            bbox_coords = (
+                                [round(float(v), 2) for v in raw_bbox]
+                                if isinstance(raw_bbox, (list, tuple)) and len(raw_bbox) == 4
+                                else None
+                            )
+                            det_ts = round(float(b_ts), 2)
+                            det_meta = {
+                                "source": "video_tracking",
+                                "file_name": media.filename,
+                                "class_id": trk_obj.get("class_id"),
+                            }
+                            det_rec = Detection(
+                                media_id=media.id,
+                                site_id=media.site_id or inspection.site_id,
+                                message_id=resolved_vid_msg_id,
+                                user_id=media.uploaded_by or (inspection.user_id if inspection else (current_user.id if current_user else None)),
+                                class_name=cname,
+                                confidence=trk_obj["confidence"],
+                                bounding_box=bbox_coords,
+                                timestamp_seconds=det_ts,
+                                zone=matched_zone_name,
+                                frame_no=int(b_fidx),
+                                track_id=int(tid) if tid is not None else 0,
+                                model_version="yolo_best3_best2_ensemble",
+                                metadata_json=det_meta,
+                            )
+                            db.add(det_rec)
+                            persisted_video_detections.append(det_rec)
+
+                    violations, crossings = zone_engine.evaluate_tracks(tracked, b_ts)
+                    prox_alerts, _ = zone_engine.evaluate_dynamic_machinery_danger_zones(tracked, b_ts)
+                    combined_alerts = list(violations) + [
+                        {
+                            "zone_id": "dynamic_machinery",
+                            "zone_name": "Machinery Proximity Zone",
+                            "track_id": a.get("person_id", 0),
+                            "class_id": 0,
+                            "class_name": "person",
+                            "severity": a.get("severity", "CRITICAL"),
+                            "dwell_time_seconds": 0.0,
+                            "alert_type": "machinery_proximity",
+                        }
+                        for a in prox_alerts
+                    ]
+                    for trk_obj in tracked:
+                        if trk_obj["class_name"] in ("fire", "spill"):
+                            combined_alerts.append({
+                                "zone_id": f"hazard_{trk_obj['class_name']}",
+                                "zone_name": "Active Hazard",
+                                "track_id": trk_obj["track_id"],
+                                "class_id": trk_obj["class_id"],
+                                "class_name": trk_obj["class_name"],
+                                "severity": "CRITICAL",
+                                "dwell_time_seconds": 0.0,
+                                "alert_type": f"{trk_obj['class_name']}_detected",
+                            })
+
+                    if frame_cls.get("available") and frame_cls.get("is_obstacle") and float(frame_cls.get("confidence", 0.0)) >= 0.65:
+                        combined_alerts.append({
+                            "zone_id": "resnet_obstacle",
+                            "zone_name": "Obstacle Clearance Zone",
+                            "track_id": 0,
+                            "class_id": 13,
+                            "class_name": "obstacle",
+                            "severity": "HIGH",
+                            "dwell_time_seconds": 0.0,
+                            "alert_type": "obstacle_classified",
+                        })
+
+                    persons_in_frame = [t for t in tracked if t["class_name"] == "person"]
+                    helmets_in_frame = [t for t in tracked if t["class_name"] == "safety_helmet"]
+                    vests_in_frame = [t for t in tracked if t["class_name"] == "safety_vest"]
+                    for p in persons_in_frame:
+                        px1, py1, px2, py2 = p["bbox"]
+                        ph = max(1, py2 - py1)
+                        head_top, head_bottom = py1 - 0.1 * ph, py1 + 0.35 * ph
+                        has_h = any(
+                            hx1 < px2 and hx2 > px1 and hy2 >= head_top and hy1 <= head_bottom
+                            for h in helmets_in_frame
+                            for hx1, hy1, hx2, hy2 in [h["bbox"]]
+                        )
+                        torso_top, torso_bottom = py1 + 0.15 * ph, py1 + 0.70 * ph
+                        has_v = any(
+                            vx1 < px2 and vx2 > px1 and vy2 >= torso_top and vy1 <= torso_bottom
+                            for v in vests_in_frame
+                            for vx1, vy1, vx2, vy2 in [v["bbox"]]
+                        )
+                        if not has_h:
+                            combined_alerts.append({
+                                "zone_id": "ppe_helmet",
+                                "zone_name": "PPE Compliance (Missing Helmet)",
+                                "track_id": p["track_id"],
+                                "class_id": p["class_id"],
+                                "class_name": "person",
+                                "severity": "HIGH",
+                                "dwell_time_seconds": 0.0,
+                                "alert_type": "ppe_missing_helmet",
+                            })
+                        if not has_v:
+                            combined_alerts.append({
+                                "zone_id": "ppe_vest",
+                                "zone_name": "PPE Compliance (Missing Vest)",
+                                "track_id": p["track_id"],
+                                "class_id": p["class_id"],
+                                "class_name": "person",
+                                "severity": "HIGH",
+                                "dwell_time_seconds": 0.0,
+                                "alert_type": "ppe_missing_vest",
+                            })
+
+                    last_violations = combined_alerts
+                    line_crossings_count += len(crossings)
+
+                active_viol_zones = {v["zone_id"] for v in last_violations if v.get("zone_id")}
+                annotated_frame = b_frame if b_frame.shape[:2] == (height, width) else cv2.resize(b_frame, (width, height))
+                annotated_frame = VisualAnnotator.draw_zones(annotated_frame, zone_engine.zones, active_viol_zones)
+                annotated_frame = VisualAnnotator.draw_counting_lines(annotated_frame, zone_engine.counting_lines)
+                annotated_frame = VisualAnnotator.draw_tracked_objects(annotated_frame, last_tracked, last_violations)
+                annotated_frame = VisualAnnotator.draw_hud(
+                    annotated_frame, b_fidx, b_ts, last_violations, len(last_tracked), zone_engine.counting_lines
+                )
+
+                if fallback_frame_path is None and (last_tracked or b_fidx == 0):
+                    fb_path = os.path.join(evidence_dir, f"snap_f{b_fidx}.jpg")
+                    if _write_snapshot(fb_path, annotated_frame):
+                        fallback_frame_path = fb_path
+
+                for viol in last_violations:
+                    sig = f"{viol.get('zone_id')}_{viol.get('track_id')}_{viol.get('alert_type', 'zone')}"
+                    if sig not in captured_alert_sigs:
+                        captured_alert_sigs.add(sig)
+                        violations_list.append(viol)
+                        if b_fidx not in captured_snapshot_frames and len(evidence_snapshots) < max_evidence_snapshots:
+                            captured_snapshot_frames.add(b_fidx)
+                            snap_name = f"f{b_fidx}_{len(evidence_snapshots) + 1}.jpg"
+                            snap_abs = os.path.join(evidence_dir, snap_name)
+                            if _write_snapshot(snap_abs, annotated_frame):
+                                rel_snap = os.path.relpath(snap_abs, storage_root).replace("\\", "/")
+                                storage_service.upload_local_file(snap_abs, rel_snap, content_type="image/jpeg")
+                                evidence_snapshots.append({
+                                    "path": snap_abs,
+                                    "relative_path": rel_snap,
+                                    "frame_no": b_fidx,
+                                    "timestamp_sec": round(b_ts, 1),
+                                    "alert": viol,
+                                })
+
+                writer.write(annotated_frame)
+                del annotated_frame
+
         try:
             while True:
                 elapsed_s = time.monotonic() - loop_t0
@@ -881,6 +1222,54 @@ class VideoService:
                     if frame_idx < total_frames_est
                     else (frame_idx % fallback_step_frames == 0)
                 )
+                should_sample = is_planned_sample or resync_sample_pending
+
+                # Fast-skip unsampled frames using cap.grab() to avoid YUV->BGR decode & per-frame re-encode
+                if not should_sample and can_grab:
+                    grabbed = bool(cap.grab())
+                    if not grabbed:
+                        dropped_frames_count += 1
+                        consecutive_decode_errors += 1
+                        if raw_frame_count > 0 and frame_idx >= raw_frame_count and consecutive_decode_errors >= 2:
+                            dropped_frames_count = max(0, dropped_frames_count - consecutive_decode_errors)
+                            end_of_stream_reached = True
+                            break
+                        if consecutive_decode_errors > max_consec_errors:
+                            if frames_decoded == 0:
+                                raise VideoProcessingError(
+                                    f"Failed to decode any frames after {consecutive_decode_errors} consecutive decode errors.",
+                                    stage="decoding",
+                                    frames_decoded=frames_decoded,
+                                    sampled_frames=sampled_counter,
+                                    dropped_frames=dropped_frames_count,
+                                    elapsed_seconds=time.monotonic() - loop_t0,
+                                )
+                            if raw_frame_count > 0 and frame_idx < int(raw_frame_count * 0.9):
+                                raise VideoProcessingError(
+                                    f"Video decode aborted prematurely at frame {frame_idx}/{raw_frame_count} after {consecutive_decode_errors} consecutive decode errors.",
+                                    stage="decoding",
+                                    frames_decoded=frames_decoded,
+                                    sampled_frames=sampled_counter,
+                                    dropped_frames=dropped_frames_count,
+                                    elapsed_seconds=time.monotonic() - loop_t0,
+                                )
+                            end_of_stream_reached = True
+                            break
+                        frame_idx += 1
+                        continue
+
+                    consecutive_decode_errors = 0
+                    frames_decoded += 1
+                    frame_idx += 1
+                    if frames_decoded % effective_cleanup_interval == 0:
+                        db.flush()
+                    if progress_callback and frame_idx % effective_progress_interval == 0:
+                        effective_total = max(total_frames_est, frame_idx)
+                        pct = min(75, 10 + int((frame_idx / effective_total) * 65))
+                        if pct >= last_reported_pct + 5:
+                            last_reported_pct = pct
+                            progress_callback(pct, f"video_tracking_frame_{frame_idx}_of_{effective_total}")
+                    continue
 
                 ret, frame = cap.read()
                 is_valid_frame = bool(
@@ -932,7 +1321,6 @@ class VideoService:
                 consecutive_decode_errors = 0
                 frames_decoded += 1
                 timestamp = frame_idx / fps
-                should_sample = is_planned_sample or resync_sample_pending
 
                 if should_sample:
                     resync_sample_pending = False
@@ -943,314 +1331,33 @@ class VideoService:
                         "frame_no": frame_idx,
                         "timestamp_sec": ts_rounded,
                     })
-
-                if should_sample and models:
-                    raw_all: List[Dict[str, Any]] = []
                     std_frame = PreprocessingService.standardize_video_frame(frame)
-                    sh, sw = std_frame.shape[:2]
-                    scale_x = float(width) / float(sw) if sw else 1.0
-                    scale_y = float(height) / float(sh) if sh else 1.0
-                    active_name, active_model = next(iter(models.items()))
-
-                    def _run_yolo_frame():
-                        nonlocal models, active_name, active_model, use_cuda, infer_device
-                        try:
-                            with torch.inference_mode():
-                                return active_model(
-                                    std_frame,
-                                    conf=conf_threshold,
-                                    iou=iou_threshold,
-                                    imgsz=infer_imgsz,
-                                    device=infer_device,
-                                    verbose=False,
-                                )
-                        except Exception as primary_exc:
-                            if infer_device != "cpu" and is_cuda_runtime_error(primary_exc):
-                                logger.warning(f"CUDA error on frame {frame_idx} ({primary_exc}); switching video inference to CPU.")
-                                use_cuda = False
-                                infer_device = "cpu"
-                                with torch.inference_mode():
-                                    return active_model(
-                                        std_frame,
-                                        conf=conf_threshold,
-                                        iou=iou_threshold,
-                                        imgsz=infer_imgsz,
-                                        device="cpu",
-                                        verbose=False,
-                                    )
-                            logger.warning(f"Primary model '{active_name}' failed on frame {frame_idx} ({primary_exc}); switching to best_2.pt fallback.")
-                            fb_models = DetectionService.get_fallback_models()
-                            if fb_models:
-                                models = fb_models
-                                active_name, active_model = next(iter(models.items()))
-                                with torch.inference_mode():
-                                    return active_model(
-                                        std_frame,
-                                        conf=conf_threshold,
-                                        iou=iou_threshold,
-                                        imgsz=infer_imgsz,
-                                        device=infer_device,
-                                        verbose=False,
-                                    )
-                            raise RuntimeError(f"Primary and fallback detection models failed on frame {frame_idx}: {primary_exc}") from primary_exc
-
-                    try:
-                        if use_cuda:
-                            yolo_future = inference_pool.submit(_run_yolo_frame)
-                            cls_future = inference_pool.submit(ClassificationService.classify_bgr_frame, std_frame)
-                            results = yolo_future.result()
-                            frame_cls = cls_future.result()
-                        else:
-                            # Run sequentially on CPU to avoid doubling OpenMP/tensor memory arenas
-                            results = _run_yolo_frame()
-                            frame_cls = ClassificationService.classify_bgr_frame(std_frame)
-                    except Exception as infer_exc:
-                        raise VideoProcessingError(
-                            f"Inference failed at frame {frame_idx} ({timestamp:.2f}s): {infer_exc}",
-                            stage="inference",
-                            frames_decoded=frames_decoded,
-                            sampled_frames=sampled_counter,
-                            dropped_frames=dropped_frames_count,
-                            elapsed_seconds=time.monotonic() - loop_t0,
-                        ) from infer_exc
-
-                    frame_classifications_log.append({
-                        "frame_no": frame_idx,
-                        "timestamp_sec": round(timestamp, 2),
-                        **frame_cls,
+                    pending_batch.append({
+                        "frame": frame,
+                        "std_frame": std_frame,
+                        "frame_idx": frame_idx,
+                        "timestamp": timestamp,
+                        "sampled_no": sampled_counter,
                     })
+                    if len(pending_batch) >= infer_batch_size:
+                        _flush_sampled_batch()
+                else:
+                    del frame
 
-                    if results and len(results) > 0:
-                        for box in results[0].boxes:
-                            xyxy = box.xyxy[0].tolist()
-                            scaled_xyxy = [
-                                round(xyxy[0] * scale_x, 1),
-                                round(xyxy[1] * scale_y, 1),
-                                round(xyxy[2] * scale_x, 1),
-                                round(xyxy[3] * scale_y, 1),
-                            ]
-                            conf = float(box.conf[0].item())
-                            cls_id = int(box.cls[0].item())
-                            cname = active_model.names.get(cls_id, f"class_{cls_id}")
-                            raw_all.append({
-                                "bbox": scaled_xyxy,
-                                "confidence": round(conf, 4),
-                                "class_id": cls_id,
-                                "class_name": cname,
-                                "source_model": active_name,
-                            })
-
-                    try:
-                        tracked = tracker.update(raw_all, frame_idx, timestamp=timestamp)
-                        zone_engine.evict_tracks(tracker.last_evicted_ids)
-                        last_tracked = tracked
-                    except Exception as trk_exc:
-                        raise VideoProcessingError(
-                            f"Tracker state update failed at frame {frame_idx} ({timestamp:.2f}s): {trk_exc}",
-                            stage="tracking",
-                            frames_decoded=frames_decoded,
-                            sampled_frames=sampled_counter,
-                            dropped_frames=dropped_frames_count,
-                            elapsed_seconds=time.monotonic() - loop_t0,
-                        ) from trk_exc
-
-                    for trk_obj in tracked:
-                        tid = trk_obj["track_id"]
-                        cname = trk_obj["class_name"]
-                        class_counts[cname] = class_counts.get(cname, 0) + 1
-                        total_detections_count += 1
-                        sampled_detections_log.append({
-                            "frame_no": frame_idx,
-                            "timestamp_sec": round(timestamp, 2),
-                            "track_id": tid,
-                            "class_name": cname,
-                            "confidence": trk_obj["confidence"],
-                            "bbox": trk_obj["bbox"],
-                        })
-
-                        if tid in tracker.tracks:
-                            trk_snap = dict(tracker.tracks[tid])
-                            trk_snap["trajectory"] = list(tracker.tracks[tid]["trajectory"])
-                            all_tracks_history[tid] = trk_snap
-
-                        # Persist sampled detection row with matched ZoneEngine zone name
-                        if sampled_counter % snapshot_persist_step == 0 and float(trk_obj.get("confidence") or 0.0) >= float(conf_threshold):
-                            matched_zone_name = "Video Tracked Zone"
-                            g_pt = zone_engine.get_ground_contact_point(trk_obj["bbox"])
-                            for z_meta in zone_engine.zones.values():
-                                if z_meta["polygon"].contains(g_pt):
-                                    matched_zone_name = z_meta["name"]
-                                    break
-                            raw_bbox = trk_obj.get("bbox")
-                            bbox_coords = (
-                                [round(float(v), 2) for v in raw_bbox]
-                                if isinstance(raw_bbox, (list, tuple)) and len(raw_bbox) == 4
-                                else None
-                            )
-                            det_ts = round(float(timestamp), 2)
-                            resolved_vid_msg_id = DetectionService.resolve_chat_message_id(db, media)
-                            det_meta = {
-                                "source": "video_tracking",
-                                "file_name": media.filename,
-                                "class_id": trk_obj.get("class_id"),
-                            }
-                            det_rec = Detection(
-                                media_id=media.id,
-                                site_id=media.site_id or inspection.site_id,
-                                message_id=resolved_vid_msg_id,
-                                user_id=media.uploaded_by or (inspection.user_id if inspection else (current_user.id if current_user else None)),
-                                class_name=cname,
-                                confidence=trk_obj["confidence"],
-                                bounding_box=bbox_coords,
-                                timestamp_seconds=det_ts,
-                                zone=matched_zone_name,
-                                frame_no=int(frame_idx),
-                                track_id=int(tid) if tid is not None else 0,
-                                model_version="yolo_best3_best2_ensemble",
-                                metadata_json=det_meta,
-                            )
-                            db.add(det_rec)
-                            persisted_video_detections.append(det_rec)
-
-                    del results
-                    del std_frame
-
-                    violations, crossings = zone_engine.evaluate_tracks(tracked, timestamp)
-                    prox_alerts, _ = zone_engine.evaluate_dynamic_machinery_danger_zones(tracked, timestamp)
-                    combined_alerts = list(violations) + [
-                        {
-                            "zone_id": "dynamic_machinery",
-                            "zone_name": "Machinery Proximity Zone",
-                            "track_id": a.get("person_id", 0),
-                            "class_id": 0,
-                            "class_name": "person",
-                            "severity": a.get("severity", "CRITICAL"),
-                            "dwell_time_seconds": 0.0,
-                            "alert_type": "machinery_proximity",
-                        }
-                        for a in prox_alerts
-                    ]
-                    # Also flag fire / spill hazards in frame
-                    for trk_obj in tracked:
-                        if trk_obj["class_name"] in ("fire", "spill"):
-                            combined_alerts.append({
-                                "zone_id": f"hazard_{trk_obj['class_name']}",
-                                "zone_name": "Active Hazard",
-                                "track_id": trk_obj["track_id"],
-                                "class_id": trk_obj["class_id"],
-                                "class_name": trk_obj["class_name"],
-                                "severity": "CRITICAL",
-                                "dwell_time_seconds": 0.0,
-                                "alert_type": f"{trk_obj['class_name']}_detected",
-                            })
-
-                    if frame_cls.get("available") and frame_cls.get("is_obstacle") and float(frame_cls.get("confidence", 0.0)) >= 0.65:
-                        combined_alerts.append({
-                            "zone_id": "resnet_obstacle",
-                            "zone_name": "Obstacle Clearance Zone",
-                            "track_id": 0,
-                            "class_id": 13,
-                            "class_name": "obstacle",
-                            "severity": "HIGH",
-                            "dwell_time_seconds": 0.0,
-                            "alert_type": "obstacle_classified",
-                        })
-
-                    # Also flag PPE violations (person missing safety_helmet or safety_vest)
-                    persons_in_frame = [t for t in tracked if t["class_name"] == "person"]
-                    helmets_in_frame = [t for t in tracked if t["class_name"] == "safety_helmet"]
-                    vests_in_frame = [t for t in tracked if t["class_name"] == "safety_vest"]
-                    for p in persons_in_frame:
-                        px1, py1, px2, py2 = p["bbox"]
-                        pw = max(1, px2 - px1)
-                        ph = max(1, py2 - py1)
-                        head_top, head_bottom = py1 - 0.1 * ph, py1 + 0.35 * ph
-                        has_h = any(
-                            hx1 < px2 and hx2 > px1 and hy2 >= head_top and hy1 <= head_bottom
-                            for h in helmets_in_frame
-                            for hx1, hy1, hx2, hy2 in [h["bbox"]]
-                        )
-                        torso_top, torso_bottom = py1 + 0.15 * ph, py1 + 0.70 * ph
-                        has_v = any(
-                            vx1 < px2 and vx2 > px1 and vy2 >= torso_top and vy1 <= torso_bottom
-                            for v in vests_in_frame
-                            for vx1, vy1, vx2, vy2 in [v["bbox"]]
-                        )
-                        if not has_h:
-                            combined_alerts.append({
-                                "zone_id": "ppe_helmet",
-                                "zone_name": "PPE Compliance (Missing Helmet)",
-                                "track_id": p["track_id"],
-                                "class_id": p["class_id"],
-                                "class_name": "person",
-                                "severity": "HIGH",
-                                "dwell_time_seconds": 0.0,
-                                "alert_type": "ppe_missing_helmet",
-                            })
-                        if not has_v:
-                            combined_alerts.append({
-                                "zone_id": "ppe_vest",
-                                "zone_name": "PPE Compliance (Missing Vest)",
-                                "track_id": p["track_id"],
-                                "class_id": p["class_id"],
-                                "class_name": "person",
-                                "severity": "HIGH",
-                                "dwell_time_seconds": 0.0,
-                                "alert_type": "ppe_missing_vest",
-                            })
-
-                    last_violations = combined_alerts
-                    line_crossings_count += len(crossings)
-
-                active_viol_zones = {v["zone_id"] for v in last_violations if v.get("zone_id")}
-                annotated_frame = frame if frame.shape[:2] == (height, width) else cv2.resize(frame, (width, height))
-                annotated_frame = VisualAnnotator.draw_zones(annotated_frame, zone_engine.zones, active_viol_zones)
-                annotated_frame = VisualAnnotator.draw_counting_lines(annotated_frame, zone_engine.counting_lines)
-                annotated_frame = VisualAnnotator.draw_tracked_objects(annotated_frame, last_tracked, last_violations)
-                annotated_frame = VisualAnnotator.draw_hud(
-                    annotated_frame, frame_idx, timestamp, last_violations, len(last_tracked), zone_engine.counting_lines
-                )
-
-                # Save a fallback keyframe snapshot (first frame with detections or frame 0)
-                if fallback_frame_path is None and (last_tracked or frame_idx == 0):
-                    fb_path = os.path.join(evidence_dir, f"snap_f{frame_idx}.jpg")
-                    if _write_snapshot(fb_path, annotated_frame):
-                        fallback_frame_path = fb_path
-
-                # Capture at most ONE evidence snapshot per unique frame with new alerts
-                for viol in last_violations:
-                    sig = f"{viol.get('zone_id')}_{viol.get('track_id')}_{viol.get('alert_type', 'zone')}"
-                    if sig not in captured_alert_sigs:
-                        captured_alert_sigs.add(sig)
-                        violations_list.append(viol)
-                        if frame_idx not in captured_snapshot_frames:
-                            captured_snapshot_frames.add(frame_idx)
-                            snap_name = f"f{frame_idx}_{len(evidence_snapshots) + 1}.jpg"
-                            snap_abs = os.path.join(evidence_dir, snap_name)
-                            if _write_snapshot(snap_abs, annotated_frame):
-                                rel_snap = os.path.relpath(snap_abs, storage_root).replace("\\", "/")
-                                storage_service.upload_local_file(snap_abs, rel_snap, content_type="image/jpeg")
-                                evidence_snapshots.append({
-                                    "path": snap_abs,
-                                    "relative_path": rel_snap,
-                                    "frame_no": frame_idx,
-                                    "timestamp_sec": round(timestamp, 1),
-                                    "alert": viol,
-                                })
-
-                writer.write(annotated_frame)
-                del annotated_frame
-                del frame
                 frame_idx += 1
-                if frames_decoded % cleanup_interval == 0:
+                if frames_decoded % effective_cleanup_interval == 0:
                     db.flush()
                     cls._trim_process_memory()
                     if use_cuda:
                         torch.cuda.empty_cache()
-                if progress_callback and frame_idx % progress_interval == 0:
+                if progress_callback and frame_idx % effective_progress_interval == 0:
                     effective_total = max(total_frames_est, frame_idx)
                     pct = min(75, 10 + int((frame_idx / effective_total) * 65))
-                    progress_callback(pct, f"video_tracking_frame_{frame_idx}_of_{effective_total}")
+                    if pct >= last_reported_pct + 5:
+                        last_reported_pct = pct
+                        progress_callback(pct, f"video_tracking_frame_{frame_idx}_of_{effective_total}")
+
+            _flush_sampled_batch()
         except VideoProcessingError as v_err:
             cls._persist_failure_state(db, media, inspection, v_err)
             raise

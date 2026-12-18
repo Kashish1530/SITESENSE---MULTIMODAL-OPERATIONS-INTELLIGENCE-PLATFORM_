@@ -20,7 +20,9 @@ export const ROLE_CONFIGS: RoleConfig[] = [
         navigation: [
             'Overview',
             'Team',
+            'Password Resets',
             'Sites & Zones',
+            'Zone Editor',
             'Policies & Knowledge',
             'Inspections',
             'Intelligence Chat',

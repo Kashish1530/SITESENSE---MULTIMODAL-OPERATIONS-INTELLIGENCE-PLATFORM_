@@ -32,9 +32,14 @@ def _build_fake_psycopg2_for_report(inspection_id: str, site_name: str, media_pa
     class _FakeCursor:
         def __init__(self):
             self._mode = ""
+            self.executed_sqls = []
 
         def execute(self, sql, params=None):
             s = " ".join(str(sql).split()).lower()
+            self.executed_sqls.append((s, params))
+            assert "m.annotated_path" not in s
+            if "insert into reports" in s:
+                assert "report_type" in s and "file_size_bytes" not in s
             if "from inspections i" in s:
                 self._mode = "insp"
             elif "from findings f" in s:
@@ -50,6 +55,7 @@ def _build_fake_psycopg2_for_report(inspection_id: str, site_name: str, media_pa
             if self._mode == "insp":
                 return {
                     "id": inspection_id,
+                    "site_id": str(uuid.uuid4()),
                     "created_at": "2026-12-07 10:00:00",
                     "status": "completed",
                     "site_name": site_name,

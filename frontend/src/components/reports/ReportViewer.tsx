@@ -46,6 +46,7 @@ import {
     filterScopedInspections,
     getVisibleReportInspections,
 } from '../../reports/reportUtils'
+import { getRoleTheme } from '../../utils/roleTheme'
 import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
 import TabPill from '../common/TabPill'
 import DetectionReportPage from '../detections/DetectionReportPage'
@@ -86,7 +87,7 @@ export default function ReportViewer({
 
     const roleLow = (currentUser.role || '').toLowerCase()
     const canGenerateReports = ['admin', 'manager'].includes(roleLow)
-    const canDownloadReports = ['admin', 'manager', 'reviewer'].includes(roleLow)
+    const canDownloadReports = ['admin', 'manager', 'supervisor'].includes(roleLow)
     const canCompanyAggregate = roleLow === 'admin'
 
     // Report Configuration State
@@ -809,13 +810,29 @@ export default function ReportViewer({
         { id: 'detections', label: 'Detection Report' },
     ]
 
+    const roleTheme = getRoleTheme(currentUser.role)
+
     return (
         <div className="space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-                <TabPill tabs={reportTabs} activeTab={activeReportTab} onChange={setActiveReportTab} ariaLabel="Report views" />
-                <span className="text-xs text-slate-500">
-                    Consolidated Company · Site · Inspection Deliverables
-                </span>
+            <div
+                className={`flex flex-wrap items-center justify-between gap-4 rounded-[24px] p-5 text-slate-900 shadow-[0_8px_28px_rgba(15,23,42,0.06)] ring-1 ring-white/70 sm:p-6 ${roleTheme.softGradientClass}`}
+            >
+                <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-500">
+                        Report Viewer
+                    </p>
+                    <h2 className="mt-1 text-xl font-bold tracking-tight">Reports</h2>
+                    <p className="mt-1 text-sm text-slate-600">
+                        Consolidated Company · Site · Inspection Deliverables
+                    </p>
+                </div>
+                <TabPill
+                    tabs={reportTabs}
+                    activeTab={activeReportTab}
+                    onChange={setActiveReportTab}
+                    ariaLabel="Report views"
+                    glide
+                />
             </div>
 
             {activeReportTab === 'detections' ? (
@@ -829,7 +846,7 @@ export default function ReportViewer({
                     {/* Report Configuration: Type, Scope & Format */}
                     <section
                         aria-label="Report Configuration"
-                        className="report-controls rounded-xl border border-slate-200/90 bg-white p-5 shadow-sm"
+                        className="report-controls rounded-[24px] border border-slate-200/80 bg-white p-5 shadow-[0_10px_36px_rgba(15,23,42,0.06)] sm:p-6"
                     >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                             <h2 className="text-sm font-semibold text-slate-900">Report Type</h2>
@@ -847,23 +864,23 @@ export default function ReportViewer({
                                         type="button"
                                         aria-pressed={active}
                                         onClick={() => setReportKind(opt.id)}
-                                        className={`rounded-xl border p-3 text-left transition ${
+                                        className={`rounded-2xl border p-4 text-left transition ${
                                             active
-                                                ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-600'
+                                                ? `${roleTheme.gradientClass} border-transparent text-white shadow-md`
                                                 : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/80'
                                         }`}
                                     >
                                         <div className="flex items-start justify-between gap-1.5">
-                                            <span className="text-xs font-semibold text-slate-900">
+                                            <span className={`text-xs font-semibold ${active ? 'text-white' : 'text-slate-900'}`}>
                                                 {opt.label}
                                             </span>
                                             {opt.defaultBadge && (
-                                                <span className="shrink-0 rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                                                <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold text-white ${active ? 'bg-white/20' : 'bg-blue-600'}`}>
                                                     {opt.defaultBadge}
                                                 </span>
                                             )}
                                         </div>
-                                        <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-slate-500">
+                                        <p className={`mt-1 line-clamp-2 text-[11px] leading-snug ${active ? 'text-white/80' : 'text-slate-500'}`}>
                                             {opt.description}
                                         </p>
                                     </button>
@@ -888,9 +905,9 @@ export default function ReportViewer({
                                                 disabled={restricted}
                                                 aria-pressed={active}
                                                 onClick={() => setDataScope(opt.id)}
-                                                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                                                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition ${
                                                     active
-                                                        ? 'border-blue-600 bg-blue-600 text-white shadow-xs'
+                                                        ? `${roleTheme.gradientClass} border-transparent text-white shadow-xs`
                                                         : 'border-slate-200 bg-slate-50/70 text-slate-700 hover:bg-slate-100'
                                                 } disabled:cursor-not-allowed disabled:opacity-45`}
                                             >
@@ -934,7 +951,7 @@ export default function ReportViewer({
                                                 disabled={!supported}
                                                 aria-pressed={active}
                                                 onClick={() => setExportFormat(fmt.id)}
-                                                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                                                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition ${
                                                     active
                                                         ? 'border-slate-900 bg-slate-900 text-white shadow-xs'
                                                         : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -953,7 +970,7 @@ export default function ReportViewer({
                     {/* Essential Filters + Collapsible More Filters */}
                     <section
                         aria-label="Report Filters"
-                        className="report-controls rounded-xl border border-slate-200/90 bg-white p-5 shadow-sm"
+                        className="report-controls rounded-[24px] border border-slate-200/80 bg-white p-5 shadow-[0_10px_36px_rgba(15,23,42,0.06)] sm:p-6"
                     >
                         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                             <div>
@@ -1016,7 +1033,7 @@ export default function ReportViewer({
                                     value={selectedInspection?.id ?? ''}
                                     onChange={event => setSelectedId(event.target.value)}
                                     disabled={dataScope !== 'inspection'}
-                                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none disabled:bg-slate-50 disabled:text-slate-400"
+                                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none disabled:bg-slate-50 disabled:text-slate-400"
                                 >
                                     {filteredInspections.map(inspection => (
                                         <option key={inspection.id} value={inspection.id}>
@@ -1037,7 +1054,7 @@ export default function ReportViewer({
                                     id="report-period-site"
                                     value={periodSiteId}
                                     onChange={e => setPeriodSiteId(e.target.value)}
-                                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
                                 >
                                     <option value="">All Accessible Sites</option>
                                     {availableSites.map(s => (
@@ -1060,7 +1077,7 @@ export default function ReportViewer({
                                     type="date"
                                     value={fromDate}
                                     onChange={e => setFromDate(e.target.value)}
-                                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
                                 />
                             </div>
 
@@ -1076,7 +1093,7 @@ export default function ReportViewer({
                                     type="date"
                                     value={toDate}
                                     onChange={e => setToDate(e.target.value)}
-                                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
                                 />
                             </div>
                         </div>
@@ -1097,7 +1114,7 @@ export default function ReportViewer({
                                             value={searchQuery}
                                             onChange={event => setSearchQuery(event.target.value)}
                                             placeholder="Title, inspection ID, or inspector..."
-                                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
                                         />
                                     </div>
 
@@ -1113,7 +1130,7 @@ export default function ReportViewer({
                                                 id="report-company-filter"
                                                 value={selectedCompanyId}
                                                 onChange={e => setSelectedCompanyId(e.target.value)}
-                                                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                                                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
                                             >
                                                 <option value="">Authorized Company</option>
                                                 {companies.map(c => (
@@ -1136,7 +1153,7 @@ export default function ReportViewer({
                                             id="report-zone-filter"
                                             value={zoneFilter}
                                             onChange={e => setZoneFilter(e.target.value)}
-                                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
                                         >
                                             <option value="">All Zones</option>
                                             {availableZones.map(z => (
@@ -1158,7 +1175,7 @@ export default function ReportViewer({
                                             id="report-severity-filter"
                                             value={severityFilter}
                                             onChange={e => setSeverityFilter(e.target.value)}
-                                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
                                         >
                                             <option value="all">All Severities</option>
                                             <option value="critical">Critical</option>
@@ -1179,7 +1196,7 @@ export default function ReportViewer({
                                             id="report-compliance-filter"
                                             value={complianceFilter}
                                             onChange={e => setComplianceFilter(e.target.value)}
-                                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
                                         >
                                             <option value="ALL">All (PASS / FAIL / REVIEW)</option>
                                             <option value="PASS">PASS</option>
@@ -1201,7 +1218,7 @@ export default function ReportViewer({
                                             value={categoryFilter}
                                             onChange={e => setCategoryFilter(e.target.value)}
                                             placeholder="e.g. helmet, ppe, clearance..."
-                                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
                                         />
                                     </div>
 
@@ -1216,7 +1233,7 @@ export default function ReportViewer({
                                             id="report-ticket-status-filter"
                                             value={ticketStatusFilter}
                                             onChange={e => setTicketStatusFilter(e.target.value)}
-                                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
                                         >
                                             <option value="all">All Action Statuses</option>
                                             <option value="proposed">Proposed</option>
@@ -1240,7 +1257,7 @@ export default function ReportViewer({
                                             value={periodUserId || inferredSearchUserId}
                                             onChange={e => setPeriodUserId(e.target.value)}
                                             placeholder="All users (or select)"
-                                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
                                         />
                                         <datalist id="report-period-users-list">
                                             {users
@@ -1325,7 +1342,7 @@ export default function ReportViewer({
                     <div className="report-controls grid gap-5 lg:grid-cols-12">
                         <section
                             aria-label="Report Scope Summary"
-                            className="rounded-xl border border-slate-200/90 bg-white p-5 shadow-sm lg:col-span-8"
+                            className="rounded-[24px] border border-slate-200/80 bg-white p-5 shadow-[0_10px_36px_rgba(15,23,42,0.06)] sm:p-6 lg:col-span-8"
                         >
                             <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div>
@@ -1341,31 +1358,31 @@ export default function ReportViewer({
                                 )}
                             </div>
 
-                            <div className="mt-3.5 grid grid-cols-2 gap-2.5 sm:grid-cols-5">
-                                <div className="rounded-lg border border-slate-100 bg-slate-50/80 px-3 py-2">
-                                    <p className="text-[11px] text-slate-500">Inspections</p>
-                                    <p className="mt-0.5 text-base font-bold text-slate-900">{previewSummary.inspections}</p>
+                            <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+                                <div className="rounded-2xl border border-slate-100 bg-slate-50/80 p-3.5">
+                                    <p className="text-[11px] font-medium text-slate-500">Inspections</p>
+                                    <p className="mt-1 text-xl font-extrabold tracking-tight text-slate-900">{previewSummary.inspections}</p>
                                 </div>
-                                <div className="rounded-lg border border-emerald-100 bg-emerald-50/60 px-3 py-2">
-                                    <p className="text-[11px] text-emerald-700">Compliance</p>
-                                    <p className="mt-0.5 text-base font-bold text-emerald-900">{previewSummary.complianceDisplay}</p>
+                                <div className="rounded-2xl border border-emerald-100 bg-emerald-50/60 p-3.5">
+                                    <p className="text-[11px] font-medium text-emerald-700">Compliance</p>
+                                    <p className="mt-1 text-xl font-extrabold tracking-tight text-emerald-900">{previewSummary.complianceDisplay}</p>
                                 </div>
-                                <div className="rounded-lg border border-slate-100 bg-slate-50/80 px-3 py-2">
-                                    <p className="text-[11px] text-slate-500">Confirmed Violations</p>
-                                    <p className="mt-0.5 text-base font-bold text-slate-900">
+                                <div className="rounded-2xl border border-slate-100 bg-slate-50/80 p-3.5">
+                                    <p className="text-[11px] font-medium text-slate-500">Confirmed Violations</p>
+                                    <p className="mt-1 text-xl font-extrabold tracking-tight text-slate-900">
                                         {previewSummary.violations}
                                         <span className="ml-1 text-[11px] font-normal text-slate-400">
                                             / {previewSummary.findings}
                                         </span>
                                     </p>
                                 </div>
-                                <div className="rounded-lg border border-slate-100 bg-slate-50/80 px-3 py-2">
-                                    <p className="text-[11px] text-slate-500">AI Detections</p>
-                                    <p className="mt-0.5 text-base font-bold text-slate-900">{previewSummary.detections}</p>
+                                <div className="rounded-2xl border border-slate-100 bg-slate-50/80 p-3.5">
+                                    <p className="text-[11px] font-medium text-slate-500">AI Detections</p>
+                                    <p className="mt-1 text-xl font-extrabold tracking-tight text-slate-900">{previewSummary.detections}</p>
                                 </div>
-                                <div className="rounded-lg border border-slate-100 bg-slate-50/80 px-3 py-2">
-                                    <p className="text-[11px] text-slate-500">Evidence Files</p>
-                                    <p className="mt-0.5 text-base font-bold text-slate-900">
+                                <div className="rounded-2xl border border-slate-100 bg-slate-50/80 p-3.5">
+                                    <p className="text-[11px] font-medium text-slate-500">Evidence Files</p>
+                                    <p className="mt-1 text-xl font-extrabold tracking-tight text-slate-900">
                                         {previewSummary.evidence}
                                     </p>
                                     {(previewSummary.pending > 0 || previewSummary.failed > 0) && (
@@ -1395,17 +1412,17 @@ export default function ReportViewer({
 
                         <section
                             aria-label="Export Deliverable"
-                            className="flex flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-5 shadow-sm lg:col-span-4"
+                            className={`flex flex-col justify-between rounded-[24px] p-5 text-white shadow-[0_12px_36px_rgba(15,23,42,0.14)] sm:p-6 lg:col-span-4 ${roleTheme.gradientClass}`}
                         >
                             <div>
-                                <h2 className="text-sm font-semibold text-slate-900">
+                                <h2 className="text-sm font-semibold text-white">
                                     Export {selectedReportOption.shortLabel}
                                 </h2>
-                                <p className="mt-0.5 text-xs text-slate-500">
+                                <p className="mt-0.5 text-xs text-white/75">
                                     Generates a concise {exportFormat.toUpperCase()} deliverable for manual download.
                                 </p>
 
-                                <div className="mt-3 space-y-2 text-xs text-slate-600">
+                                <div className="mt-3 space-y-2 text-xs text-white/90">
                                     <label className="flex items-center gap-2">
                                         <input
                                             type="checkbox"
@@ -1432,7 +1449,7 @@ export default function ReportViewer({
                                     type="button"
                                     onClick={handleGenerateAdvancedReport}
                                     disabled={generatingAdvanced || !canGenerateReports}
-                                    className="flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-white px-4 py-2.5 text-xs font-semibold text-slate-900 shadow-xs transition hover:bg-white/90 disabled:cursor-not-allowed disabled:opacity-50"
                                 >
                                     {exportFormat === 'xlsx' ? (
                                         <FileSpreadsheet size={15} />
@@ -1491,7 +1508,7 @@ export default function ReportViewer({
                     {exportStatus && (
                         <div
                             role={exportStatus.kind === 'error' ? 'alert' : 'status'}
-                            className={`report-controls rounded-xl border px-4 py-3 text-xs font-medium ${
+                            className={`report-controls rounded-[20px] border px-4 py-3 text-xs font-medium ${
                                 exportStatus.kind === 'error'
                                     ? 'border-red-200 bg-red-50 text-red-700'
                                     : 'border-emerald-200 bg-emerald-50 text-emerald-800'

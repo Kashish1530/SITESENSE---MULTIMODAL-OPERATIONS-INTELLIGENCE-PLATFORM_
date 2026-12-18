@@ -56,6 +56,29 @@ describe('BarChart tooltip percentages (6.11)', () => {
 
         expect(screen.getByText(/6 \(60\.0% of total\)/)).toBeInTheDocument()
     })
+
+    it('renders label above the bar with value at top right in stacked layout', () => {
+        const { container } = render(
+            <BarChart
+                title="Site Performance"
+                stackedLabels
+                data={[
+                    { id: 'a', label: 'Heaven Hill', value: 0 },
+                    { id: 'b', label: 'Urban Rise', value: 2 },
+                ]}
+            />,
+        )
+
+        // Label sits above its bar at the left edge; value mirrors it at right.
+        expect(screen.getByText('Heaven Hill')).toHaveAttribute('x', '0')
+        const value = screen.getByText('2')
+        expect(value).toHaveAttribute('x', '720')
+        expect(value).toHaveAttribute('text-anchor', 'end')
+        // Bars cycle the stacked palette (first bar blue, second pink).
+        const fills = Array.from(container.querySelectorAll('rect[fill]')).map(rect => rect.getAttribute('fill'))
+        expect(fills).toContain('#38b6e3')
+        expect(fills).toContain('#f25c8a')
+    })
 })
 
 describe('LineChart tooltip percentages (6.11)', () => {

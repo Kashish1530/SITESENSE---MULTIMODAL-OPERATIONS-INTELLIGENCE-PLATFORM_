@@ -8,8 +8,10 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react'
+import { useRef } from 'react'
 import type { PlatformAdmin } from '../../data/platformAdmin'
 import { PLATFORM_PAGES, type PlatformPage } from './platformNavigation'
+import SlidingNavPill from '../layout/SlidingNavPill'
 
 type PlatformSidebarProps = {
   admin: PlatformAdmin
@@ -27,6 +29,11 @@ const pageIcons = {
   'Password Resets': KeyRound,
   'Super Admin Management': ShieldCheck,
   'Platform Settings': Settings2,
+}
+
+// Display-only rename; the page identifier stays 'Password Resets'.
+const pageLabels: Record<string, string> = {
+  'Password Resets': 'Password request',
 }
 
 function PlatformSkylineIllustration() {
@@ -58,6 +65,8 @@ export default function PlatformSidebar({
   onNavigate,
   onMobileClose,
 }: PlatformSidebarProps) {
+  const navListRef = useRef<HTMLDivElement>(null)
+
   return (
     <>
       {mobileOpen && (
@@ -99,30 +108,41 @@ export default function PlatformSidebar({
           </div>
         </div>
 
-        <nav aria-label="Platform navigation" className="flex-1 space-y-1.5 overflow-y-auto px-3 py-4">
-          {PLATFORM_PAGES.map(page => {
-            const Icon = pageIcons[page]
-            const active = activePage === page
-            return (
-              <button
-                key={page}
-                type="button"
-                aria-current={active ? 'page' : undefined}
-                onClick={() => {
-                  onNavigate(page)
-                  onMobileClose()
-                }}
-                className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left text-sm font-medium transition-all ${
-                  active
-                    ? 'bg-gradient-to-r from-indigo-600 to-violet-600 font-semibold text-white shadow-md shadow-indigo-950/50'
-                    : 'text-indigo-100/80 hover:bg-white/10 hover:text-white'
-                }`}
-              >
-                <Icon size={18} className="shrink-0" />
-                <span className="truncate">{page}</span>
-              </button>
-            )
-          })}
+        <nav aria-label="Platform navigation" className="flex-1 overflow-y-auto px-3 py-4">
+          <div className="relative space-y-1.5" ref={navListRef}>
+            <SlidingNavPill
+              listRef={navListRef}
+              activeKey={activePage}
+              className="bg-gradient-to-r from-indigo-600 to-violet-600 shadow-md shadow-indigo-950/50"
+              bleedLeft={12}
+              bleedRight={12}
+              testId="platform-sidebar-active-pill"
+            />
+            {PLATFORM_PAGES.map(page => {
+              const Icon = pageIcons[page]
+              const active = activePage === page
+              return (
+                <button
+                  key={page}
+                  type="button"
+                  data-nav-key={page}
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => {
+                    onNavigate(page)
+                    onMobileClose()
+                  }}
+                  className={`relative z-10 flex w-full items-center gap-3 rounded-full px-3.5 py-2.5 text-left text-sm font-medium transition-colors ${
+                    active
+                      ? 'font-semibold text-white'
+                      : 'text-indigo-100/80 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  <Icon size={18} className="shrink-0" />
+                  <span className="truncate">{pageLabels[page] ?? page}</span>
+                </button>
+              )
+            })}
+          </div>
         </nav>
 
         <div className="px-3 pt-1">

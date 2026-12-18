@@ -1037,9 +1037,8 @@ export async function batchUploadMediaApi(
   }
   files.forEach(f => formData.append('files', f, f.name))
 
-  // XMLHttpRequest in real browsers for live per-request byte progress over
-  // slow mobile links. Callers uploading one file per request (UploadPage)
-  // therefore get true per-file progress.
+  // XMLHttpRequest in real browsers reports aggregate byte progress for the
+  // multipart batch, including all selected files.
   if (canUseXhrUpload()) {
     return xhrUploadForm('/media/batch-upload', formData, onProgress)
   }

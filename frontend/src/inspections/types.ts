@@ -184,6 +184,7 @@ export type InspectionRecord = {
     passRate?: number | null
     assignedToUserId: string
     assignedByUserId: string
+    createdByUserId?: string
     createdAt: string
     scheduledAt?: string
     dueDate: string

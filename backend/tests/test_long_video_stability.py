@@ -487,3 +487,120 @@ def test_ensure_browser_playable_mp4_transcodes_legacy_mp4v(tmp_path):
 
     # Subsequent calls are a fast no-op
     assert VideoService.ensure_browser_playable_mp4(vid_path) is False
+
+
+def test_five_minute_plus_video_adaptive_sampling_and_batched_inference(tmp_path, monkeypatch):
+    """Videos >5 min use cap.grab() for unsampled frames, adaptive sampling, imgsz=640, and batched inference."""
+    vid_rel = "inspections/six_min_video.mp4"
+    vid_abs = tmp_path / vid_rel
+    vid_abs.parent.mkdir(parents=True, exist_ok=True)
+    vid_abs.write_bytes(b"stub")
+
+    total_frames = 10800  # 6 minutes at 30 fps
+
+    class _FakeGrabCapture:
+        def __init__(self, _path):
+            self.idx = 0
+            self.grab_calls = 0
+            self.read_calls = 0
+
+        def isOpened(self):
+            return True
+
+        def get(self, prop):
+            if prop == cv2.CAP_PROP_FPS:
+                return 30.0
+            if prop == cv2.CAP_PROP_FRAME_COUNT:
+                return total_frames
+            if prop == cv2.CAP_PROP_FRAME_WIDTH:
+                return 640
+            if prop == cv2.CAP_PROP_FRAME_HEIGHT:
+                return 480
+            return 0
+
+        def grab(self):
+            if self.idx >= total_frames:
+                return False
+            self.idx += 1
+            self.grab_calls += 1
+            return True
+
+        def retrieve(self):
+            return True, np.full((480, 640, 3), 90, dtype=np.uint8)
+
+        def read(self):
+            if self.idx >= total_frames:
+                return False, None
+            self.idx += 1
+            self.read_calls += 1
+            return True, np.full((480, 640, 3), 90, dtype=np.uint8)
+
+        def release(self):
+            pass
+
+    fake_cap = _FakeGrabCapture(str(vid_abs))
+    monkeypatch.setattr(cv2, "VideoCapture", lambda _p: fake_cap)
+    _patch_lightweight_pipeline(
+        monkeypatch,
+        tmp_path,
+        lambda idx: [40.0, 40.0, 100.0, 160.0],
+    )
+
+    batch_sizes_seen = []
+    imgsz_seen = []
+
+    class _FakeBox:
+        def __init__(self, xyxy):
+            class _V:
+                def __init__(self, v):
+                    self._v = v
+                def item(self):
+                    return self._v
+                def tolist(self):
+                    return list(self._v)
+            self.xyxy = [_V(xyxy)]
+            self.conf = [_V(0.92)]
+            self.cls = [_V(0)]
+
+    class _FakeResult:
+        def __init__(self, boxes):
+            self.boxes = boxes
+
+    class _BatchedModel:
+        names = {0: "person"}
+
+        def __call__(self, frames_or_frame, **kwargs):
+            imgsz_seen.append(kwargs.get("imgsz"))
+            if isinstance(frames_or_frame, list):
+                batch_sizes_seen.append(len(frames_or_frame))
+                return [_FakeResult([_FakeBox([40.0, 40.0, 100.0, 160.0])]) for _ in frames_or_frame]
+            batch_sizes_seen.append(1)
+            return [_FakeResult([_FakeBox([40.0, 40.0, 100.0, 160.0])])]
+
+    monkeypatch.setattr(
+        DetectionService,
+        "load_models",
+        classmethod(lambda cls: {"best_3.pt": _BatchedModel()}),
+    )
+
+    seeded = _seed_video_media(tmp_path, "six_min_video.mp4", vid_rel)
+    session = SessionLocal()
+    try:
+        user = session.query(User).filter(User.id == seeded["user_id"]).first()
+        res = VideoService.process_video(
+            db=session,
+            media_id=seeded["media_id"],
+            current_user=user,
+        )
+        assert res["end_of_stream_reached"] is True
+        assert res["frames_processed"] == total_frames
+        # Adaptive sampling for >5 min video: 0.35 fps capped at 120 sampled frames
+        assert 80 <= res["sampled_frames_count"] <= 125
+        # Unsampled frames used grab() instead of full read() decode
+        assert fake_cap.grab_calls > 10000
+        assert fake_cap.read_calls <= 245
+        # Batched YOLO inference and 640px accuracy resolution used
+        assert any(bs > 1 for bs in batch_sizes_seen)
+        assert all(sz == 640 for sz in imgsz_seen)
+    finally:
+        session.close()

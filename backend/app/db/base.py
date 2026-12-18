@@ -1,6 +1,7 @@
 from app.models import (
     # AccountSetupToken,  # Disabled while direct SMTP credentials flow is active
     Base,
+    AuditEvent,
     ChatAnalysis,
     ChatMessage,
     ChatSession,
@@ -31,6 +32,7 @@ from app.models import (
 
 __all__ = [
     "Base",
+    "AuditEvent",
     "Company",
     "User",
     "Site",

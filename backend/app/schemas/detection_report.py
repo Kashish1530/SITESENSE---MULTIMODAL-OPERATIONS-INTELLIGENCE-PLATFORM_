@@ -20,6 +20,7 @@ class DetectionReportCompliance(BaseModel):
     rule_name: Optional[str] = None
     interpretation: Optional[str] = None
     policy_reference: Optional[str] = None
+    conflicting_findings: List[Dict[str, str]] = Field(default_factory=list)
 
 
 class DetectionReportEvidence(BaseModel):
@@ -49,6 +50,11 @@ class DetectionReportResponse(BaseModel):
     site_id: Optional[uuid.UUID] = None
     media_id: uuid.UUID
     report_id: Optional[uuid.UUID] = None
+    generation_status: str = Field(
+        default="not_generated",
+        description="not_generated | completed | failed | uncertain",
+    )
+    generation_error: Optional[str] = None
     class_name: str
     confidence: float
     zone: Optional[str] = None
@@ -68,7 +74,7 @@ class DetectionReportResponse(BaseModel):
 
     report_status: str = Field(
         ...,
-        description="complete | missing_finding | missing_evidence",
+        description="complete | uncertain | missing_finding | missing_evidence",
     )
     message: Optional[str] = None
 
@@ -101,7 +107,7 @@ class DetectionAgentReportItem(BaseModel):
     site_id: Optional[uuid.UUID] = None
     eligible: bool
     reason: Optional[str] = None
-    status: str = Field(..., description="generated | skipped_ineligible | skipped_existing | failed")
+    status: str = Field(..., description="generated | skipped_ineligible | skipped_existing | uncertain | failed")
     report_id: Optional[uuid.UUID] = None
     policy_reference: Optional[str] = None
     evidence: Optional[Dict[str, Any]] = None
@@ -123,5 +129,6 @@ class InspectionDetectionAgentReportBatchResponse(BaseModel):
     eligible_count: int
     generated_count: int
     skipped_count: int
+    uncertain_count: int = 0
     failed_count: int
     items: List[DetectionAgentReportItem] = Field(default_factory=list)

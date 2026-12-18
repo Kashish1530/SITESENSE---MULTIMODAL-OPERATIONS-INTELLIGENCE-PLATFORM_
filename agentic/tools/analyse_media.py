@@ -258,6 +258,111 @@ def analyse_media(
         )
 
 
+def _execute_analyse_media_sqlalchemy(
+    *,
+    ctx: Any,
+    site_id: Optional[str] = None,
+    inspection_id: Optional[str] = None,
+    media_id: Optional[str] = None,
+    image_path: Optional[str] = None,
+    class_name: Optional[str] = None,
+) -> Dict[str, Any]:
+    """SQLAlchemy fallback for SQLite/non-psycopg2 test environments."""
+    import uuid as _uuid
+    from sqlalchemy import or_
+    from app.db.session import SessionLocal
+    from app.models.computer_vision import Detection
+    from app.models.inspections_media import Inspection, Media
+    from app.models.users_sites import Site
+
+    sess = SessionLocal()
+    try:
+        q = (
+            sess.query(Detection, Media, Inspection, Site)
+            .join(Media, Media.id == Detection.media_id)
+            .join(Inspection, Inspection.id == Media.inspection_id)
+            .join(Site, Site.id == Inspection.site_id)
+        )
+        if ctx.company_id and ctx.role != "super_admin":
+            try:
+                q = q.filter(Site.company_id == _uuid.UUID(str(ctx.company_id)))
+            except (ValueError, TypeError):
+                pass
+        if not ctx.all_sites:
+            allowed = []
+            for sid in ctx.site_ids:
+                try:
+                    allowed.append(_uuid.UUID(str(sid)))
+                except (ValueError, TypeError):
+                    pass
+            q = q.filter(Site.id.in_(allowed) if allowed else False)
+        if site_id:
+            if _is_uuid(site_id):
+                q = q.filter(Site.id == _uuid.UUID(site_id))
+            else:
+                q = q.filter(Site.name.ilike(f"%{site_id}%"))
+        if inspection_id and _is_uuid(inspection_id):
+            q = q.filter(Inspection.id == _uuid.UUID(inspection_id))
+        if media_id and _is_uuid(media_id):
+            q = q.filter(Media.id == _uuid.UUID(media_id))
+        if image_path:
+            q = q.filter(Media.path.ilike(f"%{image_path}%"))
+        if class_name:
+            q = q.filter(Detection.class_name.ilike(f"%{class_name}%"))
+
+        rows = q.order_by(Detection.created_at.desc()).limit(100).all()
+        formatted_detections: List[Dict[str, Any]] = []
+        annotated_map: Dict[str, Dict[str, Any]] = {}
+        for det, med, insp, site in rows:
+            m_id = str(med.id)
+            annot_out = med.annotated_path or _resolve_annotated_output_path(
+                med.path, m_id, med.type
+            )
+            if m_id not in annotated_map:
+                annotated_map[m_id] = {
+                    "media_id": m_id,
+                    "media_path": med.path,
+                    "annotated_output_path": annot_out,
+                    "annotated_evidence_url": f"/api/v1/media/{m_id}/annotated",
+                }
+            formatted_detections.append({
+                "detection_id": str(det.id),
+                "media_id": m_id,
+                "inspection_id": str(insp.id),
+                "inspection_status": insp.status,
+                "site": site.name,
+                "site_id": str(site.id),
+                "class_name": det.class_name,
+                "confidence": round(float(det.confidence or 0.0), 4),
+                "zone": det.zone or "General Site Area",
+                "bbox": list(det.bbox or []),
+                "frame_no": det.frame_no,
+                "track_id": det.track_id,
+                "timestamp_seconds": det.timestamp_seconds,
+                "media_path": med.path,
+                "media_type": med.type,
+                "annotated_output_path": annot_out,
+                "annotated_evidence_url": f"/api/v1/media/{m_id}/annotated",
+                "detected_at": str(det.created_at) if det.created_at else None,
+            })
+
+        return {
+            "success": True,
+            "found": bool(formatted_detections),
+            "analysis_source": "retrieved",
+            "count": len(formatted_detections),
+            "detections": formatted_detections,
+            "classifications": [],
+            "zone_evaluations": [],
+            "tracking_results": [],
+            "annotated_output_paths": list(annotated_map.values()),
+        }
+    except Exception as err:
+        return {"success": False, "error": str(err)}
+    finally:
+        sess.close()
+
+
 def _execute_analyse_media(
     site_id: Optional[str] = None,
     inspection_id: Optional[str] = None,
@@ -296,6 +401,16 @@ def _execute_analyse_media(
         if image_path:
             return _run_direct_image_analysis(image_path)
         return {"success": False, "error": "DATABASE_URL not configured."}
+
+    if str(db_url).lower().startswith("sqlite"):
+        return _execute_analyse_media_sqlalchemy(
+            ctx=ctx,
+            site_id=site_id,
+            inspection_id=inspection_id,
+            media_id=media_id,
+            image_path=image_path,
+            class_name=class_name,
+        )
 
     try:
         with psycopg2.connect(db_url) as conn:
@@ -371,8 +486,8 @@ def _execute_analyse_media(
                         r.policy_ref,
                         f.status,
                         f.severity,
-                        f.reasoning,
-                        f.evidence_ids,
+                        f.description AS reasoning,
+                        f.evidence_reference AS evidence_ids,
                         f.created_at
                     FROM findings f
                     JOIN rules r ON f.rule_id = r.rules_id

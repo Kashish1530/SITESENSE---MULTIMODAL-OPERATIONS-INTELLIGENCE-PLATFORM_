@@ -7,6 +7,8 @@ import {
     FileText,
     HardHat,
     HelpCircle,
+    KeyRound,
+    Layers,
     LayoutDashboard,
     MessageSquare,
     Settings,
@@ -41,7 +43,9 @@ const iconMap = {
     'Intelligence Chat': MessageSquare,
     'Report Viewer': FileText,
     'Sites & Zones': Building2,
+    'Zone Editor': Layers,
     Team: Users,
+    'Password Resets': KeyRound,
     'Agent Trace': Activity,
     Settings,
     'My Tasks': FilePlus2,
@@ -52,6 +56,7 @@ const iconMap = {
 const adminDisplayLabels: Record<string, string> = {
     Overview: 'Dashboard',
     Team: 'Users & Roles',
+    'Sites & Zones': 'Sites',
     'Policies & Knowledge': 'Policies & Rules',
     'Report Viewer': 'Reports',
 }

@@ -9,7 +9,13 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_super_admin
 from app.models.users_sites import User
-from app.schemas.auth import ForgotPasswordResponse, PlatformForgotPasswordRequest
+from app.schemas.auth import (
+    ForgotPasswordResponse,
+    PasswordResetRequestApproveResponse,
+    PasswordResetRequestRejectInput,
+    PasswordResetRequestResponse,
+    PlatformForgotPasswordRequest,
+)
 from app.schemas.platform import (
     PlatformAdminCandidate,
     PlatformAdminSummary,
@@ -425,3 +431,62 @@ def update_platform_settings(
     db: Session = Depends(get_db),
 ) -> PlatformSettingsPayload:
     return PlatformService.update_platform_settings(db, payload, admin_user)
+
+
+@router.get(
+    "/password-reset-requests",
+    response_model=List[PasswordResetRequestResponse],
+    summary="List Admin Password Reset Approval Requests (Super Admin Only)",
+    description="Returns password reset requests submitted by Company Admins for Super Admin approval.",
+)
+def list_platform_password_reset_requests(
+    status_filter: Optional[str] = Query(None, alias="status", description="Filter by status (pending, approved, rejected, completed, all)"),
+    _admin: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> List[PasswordResetRequestResponse]:
+    rows = AuthService.list_password_reset_requests(
+        db,
+        approver_role="super_admin",
+        status_filter=status_filter,
+    )
+    return [PasswordResetRequestResponse(**row) for row in rows]
+
+
+@router.post(
+    "/password-reset-requests/{request_id}/approve",
+    response_model=PasswordResetRequestApproveResponse,
+    summary="Approve Admin Password Reset Request (Super Admin Only)",
+)
+def approve_platform_password_reset_request(
+    request_id: uuid.UUID,
+    admin_user: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> PasswordResetRequestApproveResponse:
+    result = AuthService.approve_password_reset_request(
+        db,
+        request_id,
+        reviewer=admin_user,
+        expected_approver_role="super_admin",
+    )
+    return PasswordResetRequestApproveResponse(**result)
+
+
+@router.post(
+    "/password-reset-requests/{request_id}/reject",
+    response_model=PasswordResetRequestResponse,
+    summary="Reject Admin Password Reset Request (Super Admin Only)",
+)
+def reject_platform_password_reset_request(
+    request_id: uuid.UUID,
+    payload: Optional[PasswordResetRequestRejectInput] = None,
+    admin_user: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> PasswordResetRequestResponse:
+    result = AuthService.reject_password_reset_request(
+        db,
+        request_id,
+        reviewer=admin_user,
+        expected_approver_role="super_admin",
+        reason=payload.reason if payload else None,
+    )
+    return PasswordResetRequestResponse(**result)

@@ -275,7 +275,11 @@ def log_agent_run_to_neon(
             "latency_ms": float(call.get("latency_ms") or 0.0),
             "created_at": completed_at.isoformat(),
         })
-    tool_names, results = deduplicate_tool_results(calls)
+    # Preserve the ordered call records verbatim for the audit trail. Tool
+    # outputs may be aggregated for answer synthesis, but audit storage must
+    # retain each call's arguments, status, result, and latency.
+    tool_names = [call["tool_name"] for call in calls]
+    results = calls
     tool_latency_ms = round(sum(call["latency_ms"] for call in calls), 2)
     final_output = output or f"Completed via {route} route ({len(calls)} tools, {tokens} tokens)."
     usage_meta = resolve_token_cost_breakdown(
@@ -315,7 +319,7 @@ def log_agent_run_to_neon(
                     tool_latency_ms, latency_ms,
                     resolved_token_source, usage_meta["cost_usd"], resolved_cost_source,
                     json.dumps(tool_names),
-                    json.dumps(results), user_uuid, session_uuid,
+                    json.dumps(results, default=str), user_uuid, session_uuid,
                 ))
                 persisted_id = str(cur.fetchone()[0])
                 if session_uuid:
@@ -869,6 +873,7 @@ class SiteSenseAgent:
                         obstacle_classification=obs_cls,
                         policy_clauses=policy_clauses,
                         tool_context=tool_context,
+                        user_role=role_clean,
                     )
                     if vqa_span is not None:
                         vqa_span.set_attribute("vision_provider", vqa_res.get("vision_provider"))
@@ -1059,7 +1064,8 @@ class SiteSenseAgent:
             for s in registry.get_all_schemas()
             if enforce_least_privilege_tool(s.get("function", {}).get("name", ""), role_clean)[0]
         ]
-        system_prompt = AGENT_PROMPT
+        role_prompt = prompt_manager.get_role_prompt(role_clean)
+        system_prompt = f"{AGENT_PROMPT}\n\n{role_prompt}"
         if long_term_block:
             system_prompt += f"\n\n{long_term_block}"
         if is_followup and session_history:
@@ -1160,7 +1166,7 @@ class SiteSenseAgent:
                 if m.get("content")
             )
             synth_messages = [
-                {"role": "system", "content": SYNTHESIS_SYSTEM_PROMPT},
+                {"role": "system", "content": f"{SYNTHESIS_SYSTEM_PROMPT}\n\n{role_prompt}"},
                 {
                     "role": "user",
                     "content": (
@@ -1256,16 +1262,17 @@ class SiteSenseAgent:
                     continue
             return ""
 
-        def _current_cost() -> float:
+        def _current_cost() -> Optional[float]:
             if self.cost_per_1k_tokens is None:
-                return 0.0
+                return None
             return round((total_tokens / 1000.0) * self.cost_per_1k_tokens, 6)
 
         while True:
             if (time.time() - start_time) >= run_timeout:
                 stop_reason = "timeout"
                 break
-            if _current_cost() >= run_max_cost:
+            current_cost = _current_cost()
+            if current_cost is not None and current_cost >= run_max_cost:
                 stop_reason = "cost_ceiling"
                 break
             if iteration >= run_max_iterations:
@@ -1305,14 +1312,14 @@ class SiteSenseAgent:
                     last_err = call_err
                     if is_recoverable_llm_error(call_err):
                         log_flow_step(
-                            "ISSUE",
-                            f"LLM fallback triggered on {t.provider}/{t.model}: {type(call_err).__name__}: {call_err}",
+                            "MODEL_FAIL",
+                            f"LLM fallback triggered on {t.provider}/{t.model}: {type(call_err).__name__}: {str(call_err)[:140]}",
                             level="warning",
                         )
                         continue
                     log_flow_step(
-                        "ISSUE",
-                        f"LLM API failure on {t.provider}/{t.model}: {type(call_err).__name__}: {call_err}",
+                        "MODEL_FAIL",
+                        f"LLM API failure on {t.provider}/{t.model}: {type(call_err).__name__}: {str(call_err)[:140]}",
                         level="error",
                     )
                     raise call_err
@@ -1329,8 +1336,8 @@ class SiteSenseAgent:
                 if not is_tool_err and last_err:
                     # Only raise non-tool fatal errors if we also cannot recover below
                     log_flow_step(
-                        "ISSUE",
-                        f"All tool-calling LLM models failed: {type(last_err).__name__}: {last_err}",
+                        "MODEL_FAIL",
+                        f"All tool-calling LLM models failed: {type(last_err).__name__}: {str(last_err)[:140]}",
                         level="warning",
                     )
 
@@ -1381,7 +1388,12 @@ class SiteSenseAgent:
                                 final_answer = raw_rec
                                 stop_reason = "completed"
                                 break
-                        except Exception:
+                        except Exception as rec_err:
+                            log_flow_step(
+                                "MODEL_FAIL",
+                                f"Synthesis fallback failed on {t.provider}/{t.model}: {type(rec_err).__name__}: {str(rec_err)[:120]}",
+                                level="warning",
+                            )
                             continue
 
                 if final_answer:
@@ -1456,7 +1468,8 @@ class SiteSenseAgent:
                     if (time.time() - start_time) >= run_timeout:
                         stop_reason = "timeout"
                         break
-                    if _current_cost() >= run_max_cost:
+                    current_cost = _current_cost()
+                    if current_cost is not None and current_cost >= run_max_cost:
                         stop_reason = "cost_ceiling"
                         break
 
@@ -1502,10 +1515,24 @@ class SiteSenseAgent:
                     tool_latency_ms = round((time.perf_counter() - tool_t0) * 1000.0, 2)
                     tool_status = "success" if exec_result.get("success", True) else "error"
                     if tool_status == "success":
+                        raw_res = exec_result.get("result")
+                        res_preview = None
+                        if isinstance(raw_res, dict):
+                            if "row_count" in raw_res:
+                                res_preview = f"rows={raw_res.get('row_count')}"
+                            elif "count" in raw_res:
+                                res_preview = f"hits={raw_res.get('count')}"
+                            elif "report_id" in raw_res or "id" in raw_res:
+                                res_preview = f"id={raw_res.get('report_id') or raw_res.get('id')}"
+                            elif raw_res.get("message"):
+                                res_preview = str(raw_res.get("message"))[:100]
+                        elif raw_res is not None:
+                            res_preview = str(raw_res)[:100]
                         log_flow_step(
                             "TOOL",
                             f"Tool call : {fn_name}",
                             args=fn_args,
+                            output=res_preview,
                             status=tool_status,
                             latency_ms=tool_latency_ms,
                         )
@@ -1597,8 +1624,9 @@ class SiteSenseAgent:
                     "Synthesize a clear summary answer, exact findings/metrics, and policy citations from the observations above."
                 )
             else:
+                stop_stage = "MODEL_FAIL" if stop_reason == "timeout" else "ISSUE"
                 log_flow_step(
-                    "ISSUE",
+                    stop_stage,
                     f"Agent stopped early due to {stop_reason} after {iteration} iteration(s)",
                     level="warning",
                 )

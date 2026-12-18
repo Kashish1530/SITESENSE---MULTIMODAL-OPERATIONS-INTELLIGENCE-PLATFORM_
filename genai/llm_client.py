@@ -264,9 +264,17 @@ def build_llm_targets(
     """Build ordered fallback targets across Groq, Gemini, local Ollama, and OpenAI."""
     order = _parse_provider_order(provider_order)
 
-    resolved_groq_key = groq_api_key if groq_api_key is not None else _env_or_setting("GROQ_API_KEY")
-    resolved_gemini_key = gemini_api_key if gemini_api_key is not None else _env_or_setting("GEMINI_API_KEY")
-    resolved_openai_key = openai_api_key if openai_api_key is not None else _env_or_setting("OPENAI_API_KEY")
+    # Test isolation: never pick up real cloud API keys from .env during pytest
+    # (avoids non-deterministic tests and burning free-tier quota). Explicit
+    # key arguments still work; opt in with SITESENSE_ALLOW_LIVE_LLM_IN_TESTS=1.
+    _block_implicit_keys = bool(os.getenv("PYTEST_CURRENT_TEST")) and os.getenv("SITESENSE_ALLOW_LIVE_LLM_IN_TESTS") != "1"
+
+    def _implicit_key(name: str) -> Any:
+        return None if _block_implicit_keys else _env_or_setting(name)
+
+    resolved_groq_key = groq_api_key if groq_api_key is not None else _implicit_key("GROQ_API_KEY")
+    resolved_gemini_key = gemini_api_key if gemini_api_key is not None else _implicit_key("GEMINI_API_KEY")
+    resolved_openai_key = openai_api_key if openai_api_key is not None else _implicit_key("OPENAI_API_KEY")
     resolved_ollama_url = (ollama_base_url or _env_or_setting("OLLAMA_BASE_URL", "http://localhost:11434") or "").strip()
 
     default_groq = [

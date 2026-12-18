@@ -1,4 +1,3 @@
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
@@ -23,10 +22,11 @@ afterEach(() => {
     localStorage.clear()
 })
 
-describe('ReportViewer', () => {
+describe('ReportViewer (Download-Only Reporting Interface)', () => {
     const admin = DEMO_USERS.find(user => user.role === 'admin')!
     const supervisor = DEMO_USERS.find(user => user.id === 'USER-002')!
     const manager = DEMO_USERS.find(user => user.id === 'USER-005')!
+    const reviewer = DEMO_USERS.find(user => user.role === 'reviewer')!
     const employee = DEMO_USERS.find(user => user.role === 'employee')!
 
     const renderViewer = (
@@ -44,15 +44,26 @@ describe('ReportViewer', () => {
             />,
         )
 
-    it('allows an admin to view all inspection reports', () => {
+    it('allows an admin to scope all inspections and never renders per-user inspection report inline', () => {
         renderViewer(admin)
 
         expect(
             screen.queryByRole('heading', { name: 'Report Viewer' }),
         ).not.toBeInTheDocument()
         expect(
-            screen.getByRole('button', { name: /Print \/ Save as PDF/i }),
-        ).toBeInTheDocument()
+            screen.getByRole('button', { name: /^export pdf$/i }),
+        ).toBeEnabled()
+
+        // Inline inspection report sections must not be displayed on the page
+        expect(
+            screen.queryByRole('heading', { name: 'Checklist summary' }),
+        ).not.toBeInTheDocument()
+        expect(
+            screen.queryByText('Emergency walkway partially obstructed'),
+        ).not.toBeInTheDocument()
+        expect(
+            screen.queryByRole('button', { name: /collapse live preview/i }),
+        ).not.toBeInTheDocument()
 
         const selector = screen.getByRole('combobox', {
             name: /select inspection/i,
@@ -71,7 +82,6 @@ describe('ReportViewer', () => {
         })
 
         const options = within(selector).getAllByRole('option')
-
         expect(options.length).toBeGreaterThan(0)
 
         INSPECTIONS.filter(item => item.siteId === supervisor.siteId).forEach(
@@ -128,7 +138,7 @@ describe('ReportViewer', () => {
         })
     })
 
-    it('shows no reports for employees', () => {
+    it('shows no reports for employees and disables generation', () => {
         renderViewer(employee)
 
         expect(
@@ -143,181 +153,12 @@ describe('ReportViewer', () => {
 
         expect(
             screen.getByRole('button', {
-                name: /print \/ save as pdf/i,
+                name: /^export pdf$/i,
             }),
         ).toBeDisabled()
     })
 
-    it('updates the report preview when another inspection is selected', () => {
-        renderViewer(admin)
-
-        expect(
-            screen.getByRole('heading', {
-                name: 'North Warehouse Safety Inspection',
-            }),
-        ).toBeInTheDocument()
-
-        const selector = screen.getByRole('combobox', {
-            name: /select inspection/i,
-        })
-
-        fireEvent.change(selector, {
-            target: { value: INSPECTIONS[1].id },
-        })
-
-        expect(
-            screen.getByRole('heading', {
-                name: INSPECTIONS[1].title,
-            }),
-        ).toBeInTheDocument()
-    })
-
-    it('renders checklist, findings, corrective actions and evidence', () => {
-        renderViewer(admin)
-
-        expect(
-            screen.getByRole('heading', { name: 'Checklist summary' }),
-        ).toBeInTheDocument()
-
-        expect(
-            screen.getByText(/Are walkways and emergency exits unobstructed\?/),
-        ).toBeInTheDocument()
-
-        expect(
-            screen.getByRole('heading', { name: /Findings/ }),
-        ).toBeInTheDocument()
-
-        expect(
-            screen.getByText('Emergency walkway partially obstructed'),
-        ).toBeInTheDocument()
-
-        expect(
-            screen.getByRole('heading', { name: /Corrective actions/ }),
-        ).toBeInTheDocument()
-
-        expect(
-            screen.getByText('Clear the emergency walkway'),
-        ).toBeInTheDocument()
-
-        expect(
-            screen.getByRole('heading', { name: /Evidence/ }),
-        ).toBeInTheDocument()
-
-        expect(
-            screen.getAllByText('blocked-emergency-walkway.jpg'),
-        ).toHaveLength(2)
-    })
-
-    it('renders evidence under the finding it belongs to', () => {
-        renderViewer(admin)
-
-        const finding = screen
-            .getByText('Emergency walkway partially obstructed')
-            .closest('div.rounded-lg')
-
-        expect(finding).not.toBeNull()
-
-        expect(
-            within(finding as HTMLElement).getByText(
-                'Finding evidence (1)',
-            ),
-        ).toBeInTheDocument()
-
-        expect(
-            within(finding as HTMLElement).getByText(
-                'blocked-emergency-walkway.jpg',
-            ),
-        ).toBeInTheDocument()
-    })
-
-    it('renders an Open preview link for finding evidence with a preview URL', () => {
-        const evidence = INSPECTION_EVIDENCE.map(item =>
-            item.id === 'EVD-001'
-                ? { ...item, previewUrl: 'blob:test-evidence-preview' }
-                : item,
-        )
-
-        renderViewer(admin, evidence)
-
-        const finding = screen
-            .getByText('Emergency walkway partially obstructed')
-            .closest('div.rounded-lg')
-
-        expect(finding).not.toBeNull()
-
-        const previewLink = within(finding as HTMLElement).getByRole('link', {
-            name: 'Open preview',
-        })
-
-        expect(previewLink).toHaveAttribute(
-            'href',
-            'blob:test-evidence-preview',
-        )
-        expect(previewLink).toHaveAttribute('target', '_blank')
-        expect(previewLink).toHaveAttribute('rel', 'noreferrer')
-    })
-
-    it('shows metadata-only fallback when finding evidence has no preview URL', () => {
-        const evidence = INSPECTION_EVIDENCE.map(item =>
-            item.id === 'EVD-001'
-                ? { ...item, previewUrl: undefined }
-                : item,
-        )
-
-        renderViewer(admin, evidence)
-
-        const finding = screen
-            .getByText('Emergency walkway partially obstructed')
-            .closest('div.rounded-lg')
-
-        expect(finding).not.toBeNull()
-
-        expect(
-            within(finding as HTMLElement).getByText(
-                'Metadata only · preview unavailable',
-            ),
-        ).toBeInTheDocument()
-
-        expect(
-            within(finding as HTMLElement).queryByRole('link', {
-                name: 'Open preview',
-            }),
-        ).not.toBeInTheDocument()
-    })
-
-    it('does not attach evidence from another finding', () => {
-        renderViewer(admin)
-
-        const finding = screen
-            .getByText('Emergency walkway partially obstructed')
-            .closest('div.rounded-lg')
-
-        expect(finding).not.toBeNull()
-
-        expect(
-            within(finding as HTMLElement).queryByText(
-                'fire-extinguisher-tag.jpg',
-            ),
-        ).not.toBeInTheDocument()
-    })
-
-    it('calls window.print when Print / Save as PDF is clicked', () => {
-        const printSpy = vi
-            .spyOn(window, 'print')
-            .mockImplementation(() => undefined)
-
-        renderViewer(admin)
-
-        fireEvent.click(
-            screen.getByRole('button', {
-                name: /print \/ save as pdf/i,
-            }),
-        )
-
-        expect(printSpy).toHaveBeenCalledOnce()
-    })
-
-    it('shows an explicit authentication error instead of silently printing when Export PDF has no token', async () => {
+    it('shows an explicit authentication error when Export PDF has no token', async () => {
         const printSpy = vi
             .spyOn(window, 'print')
             .mockImplementation(() => undefined)
@@ -334,79 +175,18 @@ describe('ReportViewer', () => {
         expect(printSpy).not.toHaveBeenCalled()
     })
 
-    it('renders video evidence with a player and documents with an open link', () => {
-        const related = INSPECTION_EVIDENCE.filter(
-            item => item.inspectionId === INSPECTIONS[0].id,
-        )
-        const videoEvidence = related.map((item, idx) =>
-            idx === 0
-                ? {
-                      ...item,
-                      type: 'Video' as const,
-                      fileName: 'walkthrough.mp4',
-                      mimeType: 'video/mp4',
-                      previewUrl: 'data:video/mp4;base64,vid',
-                  }
-                : item,
-        )
-
-        renderViewer(admin, videoEvidence)
-
-        expect(screen.getByLabelText('Video evidence: walkthrough.mp4')).toHaveAttribute(
-            'src',
-            'data:video/mp4;base64,vid',
-        )
-    })
-
-    it('shows an explicit missing-preview state when no preview file is attached', () => {
-        const related = INSPECTION_EVIDENCE.filter(
-            item => item.inspectionId === INSPECTIONS[0].id,
-        )
-        const missingEvidence = related.map((item, idx) =>
-            idx === 0 ? { ...item, previewUrl: undefined } : item,
-        )
-
-        renderViewer(admin, missingEvidence)
-
-        expect(screen.getByText('Photo preview unavailable')).toBeInTheDocument()
-        expect(
-            screen.getByText('No preview file is attached to this evidence record.'),
-        ).toBeInTheDocument()
-    })
-
-    it('switches to the Detection Report tab from the tab bar and from a finding button', async () => {
+    it('switches to the Detection Report tab from the tab bar', async () => {
         renderViewer(admin)
 
         fireEvent.click(screen.getByRole('tab', { name: 'Detection Report' }))
         expect(
             await screen.findByRole('heading', { name: 'Detection Reports' }),
         ).toBeInTheDocument()
-
-        fireEvent.click(screen.getByRole('tab', { name: 'Inspection Report' }))
-        const findingButton = await screen.findByRole('button', {
-            name: 'View detection reports',
-        })
-        fireEvent.click(findingButton)
-        expect(
-            await screen.findByRole('heading', { name: 'Detection Reports' }),
-        ).toBeInTheDocument()
     })
 
-    it('renders checklist outcome pie chart and findings-by-severity bar chart for the selected inspection', () => {
-        renderViewer(admin)
-
-        expect(
-            screen.getByRole('heading', { name: 'Checklist outcomes' }),
-        ).toBeInTheDocument()
-        expect(
-            screen.getByRole('heading', { name: 'Severity breakdown' }),
-        ).toBeInTheDocument()
-    })
-
-    it('loads live inspection evidence images and exports backend PDF deliverable', async () => {
+    it('generates backend PDF report without auto-downloading until Admin clicks Download', async () => {
         sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
         const inspUuid = '11111111-2222-3333-4444-555555555555'
-        const mediaUuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
         const reportUuid = '99999999-8888-7777-6666-555555555555'
 
         const liveInspection = {
@@ -443,18 +223,7 @@ describe('ReportViewer', () => {
                             status: 'completed',
                             created_at: '2026-11-20T10:00:00Z',
                         },
-                        media: [
-                            {
-                                id: mediaUuid,
-                                inspection_id: inspUuid,
-                                type: 'image',
-                                path: 'inspections/1/spill.jpg',
-                                filename: 'annotated_spill.jpg',
-                                is_annotated: true,
-                                annotated_path: 'inspections/1/annotated_spill.jpg',
-                                created_at: '2026-11-20T10:00:00Z',
-                            },
-                        ],
+                        media: [],
                         findings: [
                             {
                                 id: 'f-1',
@@ -471,17 +240,14 @@ describe('ReportViewer', () => {
                 )
             }
 
-            if (url.includes(`/media/${mediaUuid}/annotated`)) {
-                return new Response(new Blob(['fake-jpg'], { type: 'image/jpeg' }), { status: 200 })
-            }
-
-            if (url.includes('/reports/generate') && method === 'POST') {
+            if (url.includes('/reports/generate-advanced') && method === 'POST') {
                 generateCalls += 1
                 return new Response(
                     JSON.stringify({
                         id: reportUuid,
                         inspection_id: inspUuid,
                         format: 'pdf',
+                        file_name: 'report_test.pdf',
                         file_path: 'media_storage/reports/report_test.pdf',
                         file_size_bytes: 24576,
                     }),
@@ -494,7 +260,14 @@ describe('ReportViewer', () => {
                 return new Response(new Blob(['%PDF-1.4\n'], { type: 'application/pdf' }), { status: 200 })
             }
 
-            return new Response(JSON.stringify({}), { status: 404 })
+            if (url.includes('/reports?') && method === 'GET') {
+                return new Response(JSON.stringify({ items: [], total: 0 }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+
+            return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } })
         })
 
         render(
@@ -508,17 +281,137 @@ describe('ReportViewer', () => {
             />,
         )
 
-        expect(await screen.findByText('annotated_spill.jpg')).toBeInTheDocument()
-        expect(screen.getByText('Spill Kit Accessibility')).toBeInTheDocument()
-        const evidenceImg = await screen.findByAltText('YOLO Annotated Inspection Frame')
-        expect(evidenceImg).toHaveAttribute('src', 'blob:mock-url')
+        // Detailed live findings must not appear inline in the reporting UI
+        expect(screen.queryByText('Spill Kit Accessibility')).not.toBeInTheDocument()
 
+        expect(screen.queryByRole('status')).not.toBeInTheDocument()
         fireEvent.click(screen.getByRole('button', { name: /^export pdf$/i }))
 
         await waitFor(() => {
             expect(generateCalls).toBe(1)
-            expect(downloadCalls).toBe(1)
-            expect(screen.getByRole('status')).toHaveTextContent(/exported pdf/i)
+            expect(screen.getByRole('status')).toHaveTextContent(/ready for download|click download/i)
         })
+
+        expect(downloadCalls).toBe(0)
+        expect(await screen.findByText(/Ready:\s*report_test\.pdf/i)).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: /^Download$/i }))
+
+        await waitFor(() => {
+            expect(downloadCalls).toBe(1)
+        })
+    })
+
+    it('restricts persisted history download buttons to Admin, Manager, and Supervisor only', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+            const url = String(input)
+            if (url.includes('/reports?')) {
+                return new Response(
+                    JSON.stringify({
+                        items: [
+                            {
+                                id: 'hist-rep-1',
+                                format: 'pdf',
+                                report_kind: 'comprehensive',
+                                file_name: 'site_compliance.pdf',
+                                file_size_bytes: 4096,
+                                site_name: 'North Hub',
+                                status: 'completed',
+                                summary: 'Persisted compliance deliverable',
+                                created_at: '2026-12-17T10:00:00Z',
+                            },
+                        ],
+                        total: 1,
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } },
+                )
+            }
+            return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        })
+
+        renderViewer(reviewer)
+
+        expect(await screen.findByText('Persisted compliance deliverable')).toBeInTheDocument()
+        expect(screen.getByText('Restricted')).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /^Download$/i })).not.toBeInTheDocument()
+    })
+
+    it('filters inspections by user ID in More Filters and submits user_id when exporting without inline display', async () => {
+        sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
+        const targetInspectorId = INSPECTIONS[0].assignedToUserId
+        const targetInspector = DEMO_USERS.find(u => u.id === targetInspectorId)!
+        const targetInspectorUuid = 'eda9f6c2-d87a-48d4-9a56-4b7ca7ea48a7'
+        const customUsers = DEMO_USERS.map(u =>
+            u.id === targetInspectorId ? { ...u, id: targetInspectorUuid } : u,
+        )
+        const customInspections = INSPECTIONS.map(i =>
+            i.assignedToUserId === targetInspectorId
+                ? { ...i, assignedToUserId: targetInspectorUuid }
+                : i,
+        )
+        const targetCount = customInspections.filter(
+            i => i.assignedToUserId === targetInspectorUuid,
+        ).length
+
+        let capturedPayload: any = null
+        let downloadCalls = 0
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+            const url = String(input)
+            if (url.includes('/sites')) {
+                return new Response(JSON.stringify([{ id: 'site-1', name: 'KS Buildtech', type: 'warehouse' }]), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            }
+            if (url.includes('/reports/generate-advanced')) {
+                capturedPayload = JSON.parse(String(init?.body || '{}'))
+                return new Response(
+                    JSON.stringify({
+                        id: 'adv-rep-user-1',
+                        format: 'pdf',
+                        report_kind: 'comprehensive',
+                        file_name: 'adv_user_report.pdf',
+                        summary: 'User report secret inline text',
+                        metrics: { inspections: targetCount, inspector_name: targetInspector.name },
+                    }),
+                    { status: 201, headers: { 'Content-Type': 'application/json' } },
+                )
+            }
+            if (url.includes('/reports/adv-rep-user-1/download')) {
+                downloadCalls += 1
+                return new Response('%PDF-1.4', { status: 200, headers: { 'Content-Type': 'application/pdf' } })
+            }
+            return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        })
+
+        render(
+            <ReportViewer
+                currentUser={admin}
+                users={customUsers}
+                inspections={customInspections}
+                findings={INSPECTION_FINDINGS}
+                evidence={INSPECTION_EVIDENCE}
+                correctiveActions={CORRECTIVE_ACTIONS}
+            />,
+        )
+
+        fireEvent.click(screen.getByRole('button', { name: /More Filters/i }))
+        const filterInput = screen.getByLabelText(/Filter reports/i)
+        fireEvent.change(filterInput, { target: { value: targetInspectorUuid } })
+
+        const selector = screen.getByRole('combobox', { name: /select inspection/i })
+        expect(within(selector).getAllByRole('option')).toHaveLength(targetCount)
+
+        fireEvent.click(screen.getByRole('button', { name: /^export pdf$/i }))
+        await waitFor(() => {
+            expect(capturedPayload).not.toBeNull()
+            expect(capturedPayload.user_id).toBe(targetInspectorUuid)
+            expect(capturedPayload.include_appendix).toBe(false)
+        })
+
+        expect(downloadCalls).toBe(0)
+        expect(screen.queryByText('User report secret inline text')).not.toBeInTheDocument()
+        expect(await screen.findByText(/Ready:\s*adv_user_report\.pdf/i)).toBeInTheDocument()
     })
 })

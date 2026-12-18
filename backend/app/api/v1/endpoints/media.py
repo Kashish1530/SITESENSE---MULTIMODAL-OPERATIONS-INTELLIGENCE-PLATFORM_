@@ -69,6 +69,7 @@ def upload_media_file(
     inspection_id: uuid.UUID = Form(..., description="ID of the inspection session"),
     file: UploadFile = File(..., description="Binary media file (jpg, png, mp4, mov, pdf, docx, xlsx, txt)"),
     device_type: Optional[str] = Form(None, description="Capture device type (e.g. Mobile Field Device, Drone, Desktop)"),
+    camera_id: Optional[str] = Form(None, description="Optional camera ID for zone configuration matching"),
     gps_latitude: Optional[float] = Form(None, description="Optional capture GPS latitude"),
     gps_longitude: Optional[float] = Form(None, description="Optional capture GPS longitude"),
     captured_at: Optional[str] = Form(None, description="Optional ISO-8601 capture timestamp"),
@@ -79,6 +80,7 @@ def upload_media_file(
     """Upload media file to inspection session and enqueue YOLO + OCR job."""
     capture_meta = {
         "device_type": device_type,
+        "camera_id": camera_id.strip() if camera_id and camera_id.strip() else None,
         "gps_latitude": gps_latitude,
         "gps_longitude": gps_longitude,
         "captured_at": captured_at,
@@ -117,6 +119,7 @@ def batch_upload_media_files(
     inspection_id: uuid.UUID = Form(..., description="ID of the inspection session"),
     files: List[UploadFile] = File(..., description="List of binary files to upload"),
     device_type: Optional[str] = Form(None, description="Optional capture device type"),
+    camera_id: Optional[str] = Form(None, description="Optional camera ID for zone configuration matching"),
     gps_latitude: Optional[float] = Form(None, description="Optional capture GPS latitude"),
     gps_longitude: Optional[float] = Form(None, description="Optional capture GPS longitude"),
     captured_at: Optional[str] = Form(None, description="Optional ISO-8601 capture timestamp"),
@@ -127,6 +130,7 @@ def batch_upload_media_files(
     """Batch upload multiple media files."""
     capture_meta = {
         "device_type": device_type,
+        "camera_id": camera_id.strip() if camera_id and camera_id.strip() else None,
         "gps_latitude": gps_latitude,
         "gps_longitude": gps_longitude,
         "captured_at": captured_at,

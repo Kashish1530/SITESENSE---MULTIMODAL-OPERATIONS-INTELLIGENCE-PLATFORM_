@@ -48,6 +48,10 @@ class PeriodReportGenerateRequest(BaseModel):
     site_id: Optional[uuid.UUID] = Field(
         default=None, description="Optional site filter; omit for all accessible sites in company"
     )
+    user_id: Optional[uuid.UUID] = Field(
+        default=None,
+        description="Optional field inspector/user UUID filter to compile reports for one user",
+    )
     format: str = Field(default="pdf", description="Target format: pdf | json")
     summary: Optional[str] = Field(default=None, description="Optional narrative summary override")
 
@@ -65,11 +69,21 @@ class PeriodReportGenerateRequest(BaseModel):
 
 class ReportResponse(BaseModel):
     id: uuid.UUID
+    status: str = "completed"
     detection_id: Optional[uuid.UUID] = None
     inspection_id: Optional[uuid.UUID] = None
     site_id: Optional[uuid.UUID] = None
     period: Optional[str] = None
     format: str
+    report_kind: Optional[str] = None
+    scope: Optional[str] = None
+    reporting_period: Optional[str] = None
+    inspections_count: Optional[int] = None
+    job_id: Optional[uuid.UUID] = None
+    file_name: Optional[str] = None
+    site_name: Optional[str] = None
+    company_name: Optional[str] = None
+    generated_by_name: Optional[str] = None
     file_path: str
     file_size_bytes: int
     summary: Optional[str] = None
@@ -82,6 +96,118 @@ class ReportResponse(BaseModel):
     metrics: Optional[Dict[str, Any]] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+REPORT_KINDS = {
+    "comprehensive",
+    "inspection",
+    "detection_evidence",
+    "compliance_findings",
+    "storage_manifest",
+}
+
+REPORT_SCOPES = {
+    "current_upload",
+    "filtered_recent",
+    "inspection",
+    "site",
+    "company",
+}
+
+ADVANCED_EXPORT_FORMATS = {"pdf", "xlsx", "json"}
+
+
+class AdvancedReportGenerateRequest(BaseModel):
+    report_kind: str = Field(
+        default="comprehensive",
+        description="comprehensive | inspection | detection_evidence | compliance_findings | storage_manifest",
+    )
+    format: str = Field(default="pdf", description="Target export format: pdf | xlsx | json")
+    scope: str = Field(
+        default="inspection",
+        description="current_upload | filtered_recent | inspection | site | company",
+    )
+    company_id: Optional[uuid.UUID] = None
+    site_id: Optional[uuid.UUID] = None
+    site_ids: Optional[List[uuid.UUID]] = None
+    inspection_id: Optional[uuid.UUID] = None
+    inspection_ids: Optional[List[uuid.UUID]] = None
+    zone: Optional[str] = None
+    from_date: Optional[str] = None
+    to_date: Optional[str] = None
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    severity: Optional[str] = None
+    category: Optional[str] = None
+    compliance_status: Optional[str] = None
+    ticket_status: Optional[str] = None
+    user_id: Optional[uuid.UUID] = None
+    summary: Optional[str] = None
+    include_appendix: bool = False
+    confidence_high_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
+    confidence_medium_threshold: float = Field(default=0.50, ge=0.0, le=1.0)
+    detail_limit: int = Field(default=50, ge=1, le=500)
+    detail_offset: int = Field(default=0, ge=0)
+    async_mode: bool = False
+    client_request_id: Optional[str] = None
+
+    @field_validator("report_kind")
+    @classmethod
+    def _validate_report_kind(cls, v: str) -> str:
+        val = (v or "comprehensive").strip().lower()
+        if val not in REPORT_KINDS:
+            raise ValueError(f"Unsupported report_kind '{val}'. Supported: {sorted(REPORT_KINDS)}")
+        return val
+
+    @field_validator("format")
+    @classmethod
+    def _validate_format(cls, v: str) -> str:
+        val = (v or "pdf").strip().lower()
+        if val == "excel":
+            val = "xlsx"
+        if val not in ADVANCED_EXPORT_FORMATS:
+            raise ValueError(f"Unsupported format '{val}'. Supported: {sorted(ADVANCED_EXPORT_FORMATS)}")
+        return val
+
+    @field_validator("scope")
+    @classmethod
+    def _validate_scope(cls, v: str) -> str:
+        val = (v or "inspection").strip().lower()
+        if val not in REPORT_SCOPES:
+            raise ValueError(f"Unsupported scope '{val}'. Supported: {sorted(REPORT_SCOPES)}")
+        return val
+
+
+class AdvancedReportPreviewResponse(BaseModel):
+    report_kind: str
+    format: str
+    scope: str
+    company_name: str
+    site_name: str
+    included_sites_count: int = 0
+    included_site_names: List[str] = Field(default_factory=list)
+    date_range_label: str
+    approval_status: str
+    compliance_percentage: Optional[float] = None
+    compliance_percentage_display: str = "N/A"
+    inspections_count: int = 0
+    media_count: int = 0
+    images_count: int = 0
+    videos_count: int = 0
+    documents_count: int = 0
+    detections_count: int = 0
+    findings_count: int = 0
+    confirmed_violations_count: int = 0
+    unverified_potential_violations_count: int = 0
+    review_findings_count: int = 0
+    policies_count: int = 0
+    rules_count: int = 0
+    corrective_actions_count: int = 0
+    evidence_count: int = 0
+    pending_processing_count: int = 0
+    failed_processing_count: int = 0
+    warnings: List[str] = Field(default_factory=list)
+    payload: Dict[str, Any] = Field(default_factory=dict)
 
 
 class CrossSiteSummaryResponse(BaseModel):
@@ -100,3 +226,20 @@ class CrossSiteSummaryResponse(BaseModel):
     rule_breakdown: Dict[str, int] = Field(default_factory=dict)
     summary_markdown: str = ""
     error: Optional[str] = None
+
+
+class ReportChartValue(BaseModel):
+    label: str
+    value: int
+
+
+class SiteReportAnalyticsResponse(BaseModel):
+    site_id: uuid.UUID
+    from_date: Optional[str] = None
+    to_date: Optional[str] = None
+    total_detections: int
+    total_findings: int
+    detections_by_category: List[ReportChartValue]
+    findings_by_outcome: List[ReportChartValue]
+    findings_by_severity: List[ReportChartValue]
+    detections_by_confidence: List[ReportChartValue]

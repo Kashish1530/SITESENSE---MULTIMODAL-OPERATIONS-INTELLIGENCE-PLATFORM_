@@ -2380,6 +2380,7 @@ class ChatService:
                         policy_clauses=explicit_clauses,
                         token_callback=lambda text: _emit({"type": "token", "text": text}) if text else None,
                         tool_context=tool_ctx,
+                        user_role=user.role,
                     )
                     vqa_ms = round(max(0.0, (datetime.now(timezone.utc) - vqa_t0).total_seconds() * 1000.0), 2)
                     pipeline_tools_audit.append({
@@ -2719,16 +2720,22 @@ class ChatService:
                     rep = tc["result"]
                     if rep.get("success") and rep.get("download_url"):
                         rep_id = rep.get("report_id") or "REPORT"
+                        dl_url = str(rep["download_url"])
                         assistant_attachments.append({
                             "id": f"report-{rep_id}",
                             "kind": "report",
                             "name": f"{rep_id}.pdf",
                             "type": "pdf",
                             "report_id": rep_id,
-                            "download_url": rep.get("download_url"),
-                            "preview_url": rep.get("download_url"),
+                            "download_url": dl_url,
+                            "preview_url": dl_url,
                             "storage_path": rep.get("pdf_path"),
                         })
+                        if dl_url not in assistant_content:
+                            assistant_content += (
+                                f"\n\n- **Generated Report:** `{rep_id}` — "
+                                f"Document location: `{dl_url}`"
+                            )
                 elif tc.get("tool") == "raise_ticket" and isinstance(tc.get("result"), dict):
                     tck = tc["result"]
                     if tck.get("success") and tck.get("ticket_id"):
@@ -3008,14 +3015,13 @@ class ChatService:
         _root_dir = _Path(__file__).resolve().parent.parent.parent.parent
         if str(_root_dir) not in _sys.path:
             _sys.path.insert(0, str(_root_dir))
-        from agentic.core import deduplicate_tool_results, resolve_token_cost_breakdown
+        from agentic.core import resolve_token_cost_breakdown
 
-        dedup_names, dedup_results = deduplicate_tool_results(detailed_tool_calls)
         turn_msg.started_at = turn_started_dt
         turn_msg.completed_at = completed_dt
         turn_msg.route = route
-        turn_msg.tool_name = dedup_names
-        turn_msg.result = dedup_results
+        turn_msg.tool_name = [call["tool_name"] for call in detailed_tool_calls]
+        turn_msg.result = detailed_tool_calls
 
         usage_breakdown = resolve_token_cost_breakdown(
             prompt_text=user_prompt_text,
@@ -3124,10 +3130,13 @@ class ChatService:
         db.commit()
         db.refresh(turn_msg)
 
+        ans_preview = " ".join((assistant_content or "").split())[:180]
+        model_used = agent_result.get("model") if isinstance(agent_result, dict) else None
         log_flow_step(
             "LLM",
-            f"Response generated ({run_status})",
+            f"Response generated ({run_status}): {ans_preview!r}",
             route=route,
+            model=model_used,
             tokens=usage_breakdown["total_tokens"],
             cost_usd=usage_breakdown["cost_usd"],
             latency_ms=latency_ms_val,
@@ -3281,7 +3290,7 @@ class ChatService:
         if role_low == "super_admin":
             return ToolContext.from_user(user, session_site_id, company_id=None)
         company_id = _resolve_user_company_id(db, user)
-        if role_low in ALL_SITES_ROLES:
+        if role_low in ALL_SITES_ROLES or role_low == "manager":
             site_ids = get_accessible_site_ids(db, user) or []
         else:
             site_ids = [s.id for s in get_user_assigned_sites(db, user)]

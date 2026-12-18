@@ -105,7 +105,7 @@ describe('ManagerDashboard', () => {
         expect(onNavigate).toHaveBeenCalledWith('Inspections')
     })
 
-    it('opens Approve Tickets and Site Performance modals from Quick Actions', () => {
+    it('opens Pending Ticket Approvals and Site Performance modals without showing Approve Tickets in Quick Actions', () => {
         const onNavigate = vi.fn()
 
         render(
@@ -119,7 +119,8 @@ describe('ManagerDashboard', () => {
             />,
         )
 
-        fireEvent.click(screen.getByRole('button', { name: /approve tickets/i }))
+        expect(screen.queryByRole('button', { name: /approve tickets/i })).not.toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: /pending approvals/i }))
         expect(screen.getByRole('dialog', { name: 'Pending Ticket Approvals' })).toBeInTheDocument()
         expect(screen.queryByRole('button', { name: 'Open Approval Queue' })).not.toBeInTheDocument()
         fireEvent.click(screen.getByRole('button', { name: 'Close' }))
@@ -158,7 +159,7 @@ describe('ManagerDashboard', () => {
             />,
         )
 
-        fireEvent.click(screen.getByRole('button', { name: /approve tickets/i }))
+        fireEvent.click(screen.getByRole('button', { name: /pending approvals/i }))
         expect(await screen.findByText('Fix PPE violation', {}, { timeout: 6000 })).toBeInTheDocument()
 
         fireEvent.click(screen.getByRole('button', { name: /^Approve$/i }))
@@ -204,7 +205,7 @@ describe('ManagerDashboard', () => {
             />,
         )
 
-        fireEvent.click(screen.getByRole('button', { name: /approve tickets/i }))
+        fireEvent.click(screen.getByRole('button', { name: /pending approvals/i }))
         expect(await screen.findByText('Fix PPE violation', {}, { timeout: 6000 })).toBeInTheDocument()
         fireEvent.click(screen.getByRole('button', { name: /^Approve$/i }))
 
@@ -231,7 +232,7 @@ describe('ManagerDashboard', () => {
         }
     })
 
-    it('uses DB-backed management figures with site and date filters', async () => {
+    it('uses DB-backed management figures with site filter and hides date inputs and assigned employees pill', async () => {
         sessionStorage.setItem('sitesense_access_token', 'mock-jwt-token')
         const metricsSpy = vi.spyOn(apiClient, 'getManagementDashboardApi').mockResolvedValue({
             total: 42,
@@ -279,8 +280,6 @@ describe('ManagerDashboard', () => {
         await waitFor(() => expect(metricsSpy).toHaveBeenCalled())
         expect(metricsSpy).toHaveBeenCalledWith({
             siteId: 'all',
-            fromDate: undefined,
-            toDate: undefined,
         })
         // KPI + violation slices now come from the DB payload, not local aggregates
         expect(await screen.findByText('72%')).toBeInTheDocument()
@@ -288,12 +287,16 @@ describe('ManagerDashboard', () => {
         expect(screen.getByText('Hard Hat Rule')).toBeInTheDocument()
         expect(screen.getByText('Bay Site')).toBeInTheDocument()
 
-        const fromDate = screen.getByLabelText('From date')
-        fireEvent.change(fromDate, { target: { value: '2026-01-01' } })
+        expect(screen.queryByLabelText('From date')).not.toBeInTheDocument()
+        expect(screen.queryByLabelText('To date')).not.toBeInTheDocument()
+        expect(screen.queryByText(/^\d+\s+assigned employees$/i)).not.toBeInTheDocument()
+
+        const siteSelect = screen.getByLabelText('Filter by site') as HTMLSelectElement
+        fireEvent.change(siteSelect, { target: { value: siteSelect.options[1].value } })
         await waitFor(() =>
-            expect(metricsSpy).toHaveBeenLastCalledWith(
-                expect.objectContaining({ fromDate: '2026-01-01' }),
-            ),
+            expect(metricsSpy).toHaveBeenLastCalledWith({
+                siteId: siteSelect.options[1].value,
+            }),
         )
         sessionStorage.removeItem('sitesense_access_token')
     })

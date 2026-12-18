@@ -1,6 +1,6 @@
 # Evaluation report: router
 
-- Generated: 2026-12-15T11:34:47.856273+00:00
+- Generated: 2026-12-16T13:37:44.894755+00:00
 - Passed: 13 | Failed: 0 | Skipped: 0 | Invalid: 0 | Total: 13
 - Accuracy: 1.0 (denominator: 13)
 - Threshold (accuracy): 80.0 -> True

@@ -66,12 +66,13 @@ describe('M6.1 Login and Role-Aware Navigation across all four roles', () => {
     expect(fieldNav).not.toContain('Team')
     expect(fieldNav).not.toContain('Settings')
 
-    // Reviewer sees Review Queue & Inspections, NOT executive Overview/Upload/Team/Settings
+    // Reviewer sees Review Queue & Inspections, NOT executive Overview/Upload/Team/Agent Trace/Settings
     expect(reviewerNav[0]).toBe('Review Queue')
     expect(reviewerNav).toContain('Inspections')
     expect(reviewerNav).not.toContain('Overview')
     expect(reviewerNav).not.toContain('Upload')
     expect(reviewerNav).not.toContain('Team')
+    expect(reviewerNav).not.toContain('Agent Trace')
     expect(reviewerNav).not.toContain('Settings')
 
     // Manager sees Overview dashboard & operations, NOT admin Sites & Zones/Settings
@@ -79,10 +80,13 @@ describe('M6.1 Login and Role-Aware Navigation across all four roles', () => {
     expect(managerNav).not.toContain('Sites & Zones')
     expect(managerNav).not.toContain('Settings')
 
-    // Admin has full Settings & Sites & Zones & Team
+    // Admin has full Settings & Sites & Zones & Team, without Upload / Review Queue / Agent Trace
     expect(adminNav).toContain('Settings')
     expect(adminNav).toContain('Sites & Zones')
     expect(adminNav).toContain('Team')
+    expect(adminNav).not.toContain('Upload')
+    expect(adminNav).not.toContain('Review Queue')
+    expect(adminNav).not.toContain('Agent Trace')
   })
 
   it('logging in as field user, reviewer, manager, and admin shows a correspondingly different interface', () => {
@@ -103,6 +107,7 @@ describe('M6.1 Login and Role-Aware Navigation across all four roles', () => {
     expect(screen.getByRole('button', { name: 'Review Queue' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Overview' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Upload' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Agent Trace' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Settings' })).not.toBeInTheDocument()
     cleanup()
 
@@ -125,6 +130,9 @@ describe('M6.1 Login and Role-Aware Navigation across all four roles', () => {
     expect(screen.getByRole('button', { name: 'Sites & Zones' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Team' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Settings' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Upload' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Review Queue' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Agent Trace' })).not.toBeInTheDocument()
   })
 
   it('has no duplicate entries in supervisor navigation', () => {

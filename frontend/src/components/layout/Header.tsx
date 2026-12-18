@@ -289,7 +289,9 @@ export default function Header({
             ? 'Field Supervisor Dashboard'
             : isReviewer && activePage === 'Review Queue'
                 ? 'Compliance Review Queue'
-                : activePage
+                : isAdmin && activePage === 'Sites & Zones'
+                    ? 'Sites'
+                    : activePage
     const headerSubtitle = isFieldSupervisor
         ? 'Capture site data, upload inspections and track processing status'
         : isAdmin
@@ -410,15 +412,24 @@ export default function Header({
         const typeLow = (n.notification_type || '').toLowerCase()
         const textLow = `${n.title || ''} ${n.message || ''}`.toLowerCase()
 
+        if (typeLow === 'password_reset_request') {
+            return { page: 'Password Resets' }
+        }
+        if (typeLow === 'password_reset_approved') {
+            return { page: isFieldSupervisor ? 'My Dashboard' : 'Overview' }
+        }
         if (typeLow === 'task_assigned') {
             return { page: isFieldSupervisor ? 'My Tasks' : 'Inspections' }
         }
         if (typeLow === 'task_submitted_review') {
-            return { page: isFieldSupervisor ? 'My Tasks' : isManager ? 'Inspections' : 'Review Queue' }
+            return { page: isFieldSupervisor ? 'My Tasks' : isManager || isAdmin ? 'Inspections' : 'Review Queue' }
         }
         if (typeLow.includes('ticket') || textLow.includes('tck-') || textLow.includes('approval required')) {
             if (isManager) {
                 return { page: 'Overview', openTicketApprovals: true }
+            }
+            if (isAdmin) {
+                return { page: 'Inspections' }
             }
             if (isFieldSupervisor) {
                 return { page: 'My Tasks' }
@@ -426,12 +437,12 @@ export default function Header({
             return { page: 'Review Queue' }
         }
         if (typeLow.includes('review') || textLow.includes('review queue') || textLow.includes('human review')) {
-            return { page: isFieldSupervisor ? 'My Tasks' : isManager ? 'Inspections' : 'Review Queue' }
+            return { page: isFieldSupervisor ? 'My Tasks' : isManager || isAdmin ? 'Inspections' : 'Review Queue' }
         }
         if (typeLow.includes('inspection') || textLow.includes('inspection')) {
             return { page: 'Inspections' }
         }
-        return { page: isFieldSupervisor ? 'My Tasks' : isManager ? 'Overview' : 'Review Queue' }
+        return { page: isFieldSupervisor ? 'My Tasks' : isManager || isAdmin ? 'Overview' : 'Review Queue' }
     }
 
     const handleNotificationClick = async (n: BackendNotification) => {

@@ -70,6 +70,8 @@ class SemanticCacheManager:
         self.document_hits = 0
         self.total_cost_without_cache = 0.0
         self.total_cost_with_cache = 0.0
+        self.cost_measurement_available = True
+        self.cost_observations = 0
         self.total_latency_without_cache = 0.0
         self.total_latency_with_cache = 0.0
 
@@ -110,8 +112,11 @@ class SemanticCacheManager:
                 self.cache_hits += 1
                 self.exact_hits += 1
                 hit = self.exact_cache[key]
-                self.total_cost_without_cache += hit["cost"]
-                self.total_cost_with_cache += 0.0
+                if hit["cost"] is None:
+                    self.cost_measurement_available = False
+                else:
+                    self.total_cost_without_cache += hit["cost"]
+                    self.cost_observations += 1
                 self.total_latency_without_cache += hit["latency"]
                 self.total_latency_with_cache += 0.001
                 return True, copy.deepcopy(hit["data"]), "exact_match"
@@ -137,8 +142,11 @@ class SemanticCacheManager:
                     if best_sim >= self.semantic_threshold and best_entry:
                         self.cache_hits += 1
                         self.semantic_hits += 1
-                        self.total_cost_without_cache += best_entry["cost"]
-                        self.total_cost_with_cache += 0.0
+                        if best_entry["cost"] is None:
+                            self.cost_measurement_available = False
+                        else:
+                            self.total_cost_without_cache += best_entry["cost"]
+                            self.cost_observations += 1
                         self.total_latency_without_cache += best_entry["latency"]
                         self.total_latency_with_cache += 0.002
                         return True, copy.deepcopy(best_entry["data"]), f"semantic_match (similarity: {best_sim:.3f})"
@@ -150,7 +158,7 @@ class SemanticCacheManager:
         self,
         query: str,
         data: Dict[str, Any],
-        cost: float = 0.02,
+        cost: Optional[float] = None,
         latency: float = 1.5,
         query_embedding: Optional[List[float]] = None,
         scope: str = "",
@@ -162,13 +170,17 @@ class SemanticCacheManager:
                 "query": query,
                 "scope": scope,
                 "data": copy.deepcopy(data),
-                "cost": float(cost),
+                "cost": float(cost) if cost is not None else None,
                 "latency": float(latency),
                 "timestamp": time.time(),
             }
             self.exact_cache[key] = entry
-            self.total_cost_without_cache += float(cost)
-            self.total_cost_with_cache += float(cost)
+            if cost is None:
+                self.cost_measurement_available = False
+            else:
+                self.total_cost_without_cache += float(cost)
+                self.total_cost_with_cache += float(cost)
+                self.cost_observations += 1
             self.total_latency_without_cache += float(latency)
             self.total_latency_with_cache += float(latency)
 
@@ -182,7 +194,7 @@ class SemanticCacheManager:
                         "embedding": vec,
                         "norm": norm,
                         "data": copy.deepcopy(data),
-                        "cost": float(cost),
+                        "cost": float(cost) if cost is not None else None,
                         "latency": float(latency),
                     })
 
@@ -194,8 +206,11 @@ class SemanticCacheManager:
             if entry is not None:
                 self.cache_hits += 1
                 self.document_hits += 1
-                self.total_cost_without_cache += entry["cost"]
-                self.total_cost_with_cache += 0.0
+                if entry["cost"] is None:
+                    self.cost_measurement_available = False
+                else:
+                    self.total_cost_without_cache += entry["cost"]
+                    self.cost_observations += 1
                 self.total_latency_without_cache += entry["latency"]
                 self.total_latency_with_cache += 0.001
                 return True, copy.deepcopy(entry["data"])
@@ -207,19 +222,23 @@ class SemanticCacheManager:
         self,
         doc_key: str,
         data: Dict[str, Any],
-        cost: float = 0.015,
+        cost: Optional[float] = None,
         latency: float = 1.0,
     ) -> None:
         """Store processed document extraction/embedding output for duplicate re-processing."""
         with self._lock:
             self.document_cache[doc_key] = {
                 "data": copy.deepcopy(data),
-                "cost": float(cost),
+                "cost": float(cost) if cost is not None else None,
                 "latency": float(latency),
                 "timestamp": time.time(),
             }
-            self.total_cost_without_cache += float(cost)
-            self.total_cost_with_cache += float(cost)
+            if cost is None:
+                self.cost_measurement_available = False
+            else:
+                self.total_cost_without_cache += float(cost)
+                self.total_cost_with_cache += float(cost)
+                self.cost_observations += 1
             self.total_latency_without_cache += float(latency)
             self.total_latency_with_cache += float(latency)
 
@@ -235,14 +254,17 @@ class SemanticCacheManager:
         with self._lock:
             hit_rate = (self.cache_hits / self.total_requests * 100.0) if self.total_requests > 0 else 0.0
 
-            if self.total_cost_without_cache > 0:
+            costs_known = self.cost_measurement_available and self.cost_observations > 0
+            if costs_known and self.total_cost_without_cache > 0:
                 cost_reduction = (
                     (self.total_cost_without_cache - self.total_cost_with_cache)
                     / self.total_cost_without_cache
                     * 100.0
                 )
-            else:
+            elif costs_known:
                 cost_reduction = 0.0
+            else:
+                cost_reduction = None
 
             if self.total_latency_without_cache > 0:
                 latency_reduction = (
@@ -261,9 +283,10 @@ class SemanticCacheManager:
                 "semantic_hits": self.semantic_hits,
                 "document_hits": self.document_hits,
                 "hit_rate_percentage": round(hit_rate, 2),
-                "cost_without_cache_usd": round(self.total_cost_without_cache, 4),
-                "cost_with_cache_usd": round(self.total_cost_with_cache, 4),
-                "measured_cost_reduction_percentage": round(cost_reduction, 2),
+                "cost_measurement_available": costs_known,
+                "cost_without_cache_usd": round(self.total_cost_without_cache, 4) if costs_known else None,
+                "cost_with_cache_usd": round(self.total_cost_with_cache, 4) if costs_known else None,
+                "measured_cost_reduction_percentage": round(cost_reduction, 2) if cost_reduction is not None else None,
                 "latency_without_cache_sec": round(self.total_latency_without_cache, 3),
                 "latency_with_cache_sec": round(self.total_latency_with_cache, 3),
                 "measured_latency_reduction_percentage": round(latency_reduction, 2),

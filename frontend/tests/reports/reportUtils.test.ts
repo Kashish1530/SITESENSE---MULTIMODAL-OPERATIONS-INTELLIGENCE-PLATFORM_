@@ -21,6 +21,23 @@ describe('report utilities', () => {
         ).toHaveLength(INSPECTIONS.length)
     })
 
+    it('keeps chat-only attachment records out of inspection reports', () => {
+        const admin = DEMO_USERS.find(user => user.role === 'admin')!
+        const chatInspection = {
+            ...INSPECTIONS[0],
+            id: 'chat-only-inspection',
+            title: 'Chat Session 1234',
+            description: 'Chat Session 1234',
+        }
+
+        const visible = getVisibleReportInspections(admin, DEMO_USERS, [
+            INSPECTIONS[0],
+            chatInspection,
+        ])
+
+        expect(visible.map(item => item.id)).toEqual([INSPECTIONS[0].id])
+    })
+
     it('limits supervisors to inspections at their site', () => {
         const supervisor = DEMO_USERS.find(
             user => user.role === 'supervisor',

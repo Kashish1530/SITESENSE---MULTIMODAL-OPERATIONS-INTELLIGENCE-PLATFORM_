@@ -28,7 +28,7 @@ describe('Forgot Password across login pages', () => {
         const resetInput = screen.getByLabelText('Email or Employee ID') as HTMLInputElement
         expect(resetInput.value).toBe('manager@example.com')
 
-        fireEvent.click(screen.getByRole('button', { name: 'Send reset link' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Request password reset' }))
         await waitFor(() => {
             expect(onForgotPassword).toHaveBeenCalledWith('manager@example.com')
         })

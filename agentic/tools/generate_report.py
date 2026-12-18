@@ -11,6 +11,7 @@ Exportable as PDF via PyMuPDF.
 """
 
 import io
+import json
 import os
 from pathlib import Path
 import textwrap
@@ -92,6 +93,25 @@ def _resolve_evidence_image_bytes(entry: Dict[str, Any]) -> Optional[bytes]:
         except Exception:
             return None
 
+    preview_b64 = (
+        entry.get("_preview_b64")
+        or entry.get("annotated_preview_jpeg_b64")
+        or entry.get("inline_preview_jpeg_b64")
+    )
+    if isinstance(preview_b64, str) and preview_b64.strip():
+        try:
+            import base64
+
+            b64_clean = preview_b64.split(",", 1)[1] if "," in preview_b64 else preview_b64
+            decoded = base64.b64decode(b64_clean)
+            with Image.open(io.BytesIO(decoded)) as img:
+                norm = ImageOps.exif_transpose(img).convert("RGB")
+                out = io.BytesIO()
+                norm.save(out, format="JPEG", quality=88)
+                return out.getvalue()
+        except Exception:
+            pass
+
     candidate_paths: List[Path] = []
     for key in ("local_path", "annotated_path", "media_path", "file_path", "path"):
         val = entry.get(key)
@@ -123,6 +143,46 @@ def _resolve_evidence_image_bytes(entry: Dict[str, Any]) -> Optional[bytes]:
                     return out.getvalue()
         except Exception:
             continue
+
+    # MinIO fallback when local disk copy is absent (try both prefixed & raw object keys)
+    try:
+        from app.services.storage_service import storage_service
+
+        minio_client = storage_service._get_minio_client()
+        if minio_client is not None:
+            tried_keys: set[str] = set()
+            for key in (
+                "annotated_storage_key",
+                "annotated_path",
+                "storage_key",
+                "media_path",
+                "file_path",
+                "path",
+            ):
+                val = entry.get(key)
+                if not val:
+                    continue
+                val_str = str(val).strip()
+                clean_raw = val_str.replace("\\", "/").lstrip("/")
+                for obj_key in (storage_service._to_minio_key(val_str), clean_raw):
+                    if not obj_key or obj_key in tried_keys:
+                        continue
+                    tried_keys.add(obj_key)
+                    try:
+                        resp = minio_client.get_object(storage_service.minio_bucket, obj_key)
+                        data = resp.read()
+                        resp.close()
+                        resp.release_conn()
+                        if data:
+                            with Image.open(io.BytesIO(data)) as img:
+                                norm = ImageOps.exif_transpose(img).convert("RGB")
+                                out = io.BytesIO()
+                                norm.save(out, format="JPEG", quality=88)
+                                return out.getvalue()
+                    except Exception:
+                        continue
+    except Exception:
+        pass
     return None
 
 
@@ -368,6 +428,41 @@ def export_report_to_pdf(report_data: Dict[str, Any], output_path: Path) -> str:
                 width_chars=92,
                 step=12,
             )
+            for media in (media_overview.get("items") or [])[:20]:
+                media_kind = str(media.get("type") or "media").upper()
+                filename = str(media.get("filename") or "uploaded media")
+                media_id = str(media.get("media_id") or "")[:8]
+                uploaded = str(media.get("uploaded_at") or "upload time unavailable")
+                _draw_wrapped(
+                    62,
+                    f"- [{media_kind}] {filename} (Media ID: {media_id}; uploaded: {uploaded})",
+                    fontsize=7.5,
+                    color=c_gray,
+                    width_chars=100,
+                    step=10,
+                )
+            remaining_media = max(0, len(media_overview.get("items") or []) - 20)
+            if remaining_media:
+                _draw_wrapped(62, f"- {remaining_media} additional media file(s) listed in the JSON report.", fontsize=7.5, color=c_gray)
+            for video in (media_overview.get("video_evidence") or [])[:20]:
+                video_dets = video.get("detections") or []
+                if video_dets:
+                    det_labels = []
+                    for det in video_dets[:5]:
+                        timestamp = det.get("timestamp_seconds")
+                        when = f" at {float(timestamp):.1f}s" if timestamp is not None else ""
+                        det_labels.append(f"{str(det.get('class_name') or 'object').replace('_', ' ')} ({float(det.get('confidence') or 0.0):.0%}){when}")
+                    description = "; ".join(det_labels)
+                else:
+                    description = "No CV detections recorded"
+                _draw_wrapped(
+                    62,
+                    f"Video evidence {video.get('filename') or 'video'}: {len(video_dets)} detection(s) — {description}",
+                    fontsize=7.5,
+                    color=c_gray,
+                    width_chars=100,
+                    step=10,
+                )
 
     # 8. Remediation Tickets
     tickets_list = report_data.get("tickets") or []
@@ -552,12 +647,17 @@ def generate_report(inspection_id: str, export_pdf: bool = True) -> Dict[str, An
             cur.execute(
                 """
                 SELECT m.media_id::text AS media_id,
-                       COALESCE(m.metadata->>'filename', 'evidence.jpg') AS filename,
+                       COALESCE(NULLIF(m.file_name, ''), m.metadata->>'filename', 'evidence.jpg') AS filename,
                        m.file_path AS media_path,
-                       COALESCE(m.annotated_path, m.metadata->>'annotated_path') AS annotated_path,
+                       m.metadata->>'annotated_path' AS annotated_path,
+                       COALESCE(
+                           NULLIF(m.metadata->>'annotated_preview_jpeg_b64', ''),
+                           m.metadata->>'inline_preview_jpeg_b64'
+                       ) AS preview_b64,
                        m.media_type
                 FROM media m
                 WHERE m.inspection_id::text = %s
+                  AND m.is_active IS TRUE
                   AND LOWER(COALESCE(m.media_type, 'image')) IN ('image', 'photo')
                 ORDER BY m.created_at ASC;
                 """,
@@ -571,6 +671,7 @@ def generate_report(inspection_id: str, export_pdf: bool = True) -> Dict[str, An
                     "annotated_path": row.get("annotated_path"),
                     "is_annotated": bool(row.get("annotated_path")),
                     "caption": "Inspection photographic evidence",
+                    **({"_preview_b64": row["preview_b64"]} if row.get("preview_b64") else {}),
                 }
                 for row in (cur.fetchall() or [])
             ]
@@ -637,10 +738,12 @@ def generate_report(inspection_id: str, export_pdf: bool = True) -> Dict[str, An
                 insp_date_str = raw_insp_created.strftime("%d-%m-%Y %H:%M:%S")
             else:
                 insp_date_str = str(raw_insp_created)[:19]
+            resolved_site_id_str = str(insp["site_id"]) if insp.get("site_id") else None
             report_payload: Dict[str, Any] = {
                 "success": True,
                 "report_id": report_id,
                 "inspection_id": resolved_inspection_id,
+                "site_id": resolved_site_id_str,
                 "site": insp["site_name"],
                 "location": insp["location"] or "N/A",
                 "inspector": insp["inspector"] or "Certified Lead Auditor",
@@ -665,12 +768,34 @@ def generate_report(inspection_id: str, export_pdf: bool = True) -> Dict[str, An
                         f"Agent-generated inspection report {report_id} for {insp['site_name']}. "
                         f"{passed}/{total} checks passed ({failed} failed, pass rate: {pass_rate})."
                     )
+                    gen_by_uuid = None
+                    if ctx and ctx.user_id:
+                        try:
+                            gen_by_uuid = str(uuid.UUID(str(ctx.user_id)))
+                        except (ValueError, TypeError):
+                            gen_by_uuid = None
+                    ev_meta_json = json.dumps({
+                        "file_size_bytes": file_bytes,
+                        "download_url": download_url,
+                        "evidence_count": len(evidence_images),
+                        "findings_count": total,
+                    })
                     cur.execute(
                         """
-                        INSERT INTO reports (reports_id, inspection_id, format, file_path, file_size_bytes, summary, created_at, updated_at)
-                        VALUES (%s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+                        INSERT INTO reports (reports_id, inspection_id, site_id, report_type, file_path, status, summary, evidence, generated_by, created_at)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, CURRENT_TIMESTAMP);
                         """,
-                        (str(uuid.uuid4()), resolved_inspection_id, "pdf", pdf_path_str, file_bytes, rep_summary_text),
+                        (
+                            str(uuid.uuid4()),
+                            resolved_inspection_id,
+                            resolved_site_id_str,
+                            "pdf",
+                            pdf_path_str,
+                            "completed",
+                            rep_summary_text,
+                            ev_meta_json,
+                            gen_by_uuid,
+                        ),
                     )
                     conn.commit()
                 except Exception:
@@ -959,7 +1084,37 @@ def generate_detection_report_impl(
                     "error": "Access denied: detection belongs to a site outside your authorized scope.",
                 }
 
+            linked_findings = DetectionReportService._linked_findings(
+                sess, inspection.id, detection
+            )
+            conflicting_findings = DetectionReportService._conflicting_findings(
+                linked_findings
+            )
             finding, rule = DetectionReportService._resolve_finding(sess, inspection.id, detection)
+            if conflicting_findings:
+                conflict_detail = "; ".join(
+                    f"{item['status']} ({item['rule_name'] or 'unnamed rule'})"
+                    for item in conflicting_findings
+                )
+                reason = f"Conflicting linked findings require human review: {conflict_detail}."
+                if det_span is not None:
+                    det_span.set_attribute("uncertain", True)
+                    det_span.set_attribute("reason", reason)
+                    det_span.status = "error"
+                    det_span.error = reason
+                return {
+                    "success": False,
+                    "eligible": True,
+                    "uncertain": True,
+                    "status": "uncertain",
+                    "detection_id": str(detection.id),
+                    "inspection_id": str(inspection.id),
+                    "site_id": str(site.id),
+                    "error": reason,
+                    "reason": reason,
+                    "conflicting_findings": conflicting_findings,
+                }
+
             elig = evaluate_detection_eligibility(
                 detection,
                 media,
@@ -984,10 +1139,32 @@ def generate_detection_report_impl(
             resolved_policy_ref = (
                 str(policy_reference or "").strip()
                 or str(rule_policy_ref or "").strip()
-                or f"Site Safety Policy ({str(detection.class_name or 'object').replace('_', ' ').title()})"
+                or None
             )
+            if not resolved_policy_ref:
+                reason = (
+                    "No linked rule reference or retrieved policy clause is available. "
+                    "Compliance remains uncertain pending policy review."
+                )
+                if det_span is not None:
+                    det_span.set_attribute("uncertain", True)
+                    det_span.set_attribute("reason", reason)
+                    det_span.status = "error"
+                    det_span.error = reason
+                return {
+                    "success": False,
+                    "eligible": True,
+                    "uncertain": True,
+                    "status": "uncertain",
+                    "detection_id": str(detection.id),
+                    "inspection_id": str(inspection.id),
+                    "site_id": str(site.id),
+                    "error": reason,
+                    "reason": reason,
+                }
 
             extra_ev = dict(evidence_context) if isinstance(evidence_context, dict) else {}
+            m_meta = media.metadata_json if isinstance(media.metadata_json, dict) else {}
             evidence_payload: Dict[str, Any] = {
                 "detection_id": str(detection.id),
                 "media_id": str(media.id),
@@ -1003,6 +1180,9 @@ def generate_detection_report_impl(
                 "timestamp_seconds": detection.timestamp_seconds,
                 "track_id": detection.track_id,
             }
+            preview_b64 = m_meta.get("annotated_preview_jpeg_b64") or m_meta.get("inline_preview_jpeg_b64")
+            if preview_b64:
+                evidence_payload["_preview_b64"] = str(preview_b64)
             for k, v in extra_ev.items():
                 if k not in evidence_payload and v is not None:
                     evidence_payload[k] = v
@@ -1025,8 +1205,9 @@ def generate_detection_report_impl(
             summary_bits = [
                 f"Agent detection report {report_code} for {detection.class_name} ({float(detection.confidence or 0.0) * 100:.1f}%) at {site.name}",
                 f"zone={detection.zone or 'General Site Area'}",
-                f"policy_ref={resolved_policy_ref}",
             ]
+            if resolved_policy_ref:
+                summary_bits.append(f"policy_ref={resolved_policy_ref}")
             if finding is not None:
                 summary_bits.append(f"finding={finding.status} ({finding.severity})")
             summary_text = " | ".join(summary_bits) + "."
@@ -1147,13 +1328,17 @@ def generate_detection_report_impl(
 
 @registry.register(
     name="generate_detection_report",
-    description="Generate and persist a detection-level compliance report linked to detection_id, inspection_id, site_id, visual evidence, and governing policy reference (Feature 4.12).",
+    description="Generate and persist a detection-level compliance report linked to detection_id, inspection_id, site_id, visual evidence, and governing policy reference (Feature 4.12). Can process a single detection_id or all eligible detections for an inspection_id.",
     parameters={
         "type": "object",
         "properties": {
             "detection_id": {
                 "type": "string",
                 "description": "UUID of the eligible detection to generate a stored report for."
+            },
+            "inspection_id": {
+                "type": "string",
+                "description": "Optional inspection UUID to generate per-detection reports for every eligible detection in that inspection."
             },
             "policy_reference": {
                 "type": "string",
@@ -1173,17 +1358,33 @@ def generate_detection_report_impl(
                 "description": "Whether to render and save a PDF report file (default True)."
             }
         },
-        "required": ["detection_id"]
     },
 )
 def generate_detection_report(
-    detection_id: str,
+    detection_id: Optional[str] = None,
+    inspection_id: Optional[str] = None,
     policy_reference: Optional[str] = None,
     policy_context: Optional[str] = None,
     sources_used: Optional[List[str]] = None,
     export_pdf: bool = True,
 ) -> Dict[str, Any]:
-    """Generate and persist a compliance report for one eligible detection."""
+    """Generate and persist a compliance report for one eligible detection or an entire inspection."""
+    if inspection_id and not detection_id:
+        from agentic.detection_report_workflow import run_inspection_detection_reports_workflow
+
+        return run_inspection_detection_reports_workflow(
+            inspection_id,
+            export_pdf=export_pdf,
+        )
+    if not detection_id:
+        return {"success": False, "eligible": False, "error": "Either detection_id or inspection_id is required."}
+    if policy_reference is None and policy_context is None and sources_used is None:
+        from agentic.detection_report_workflow import run_detection_report_for_detection
+
+        return run_detection_report_for_detection(
+            detection_id,
+            export_pdf=export_pdf,
+        )
     return generate_detection_report_impl(
         detection_id=detection_id,
         policy_reference=policy_reference,
@@ -1348,6 +1549,10 @@ def resolve_report_date_range(
                 "type": "string",
                 "description": "Optional site UUID or site name to filter the report to one site.",
             },
+            "user_id": {
+                "type": "string",
+                "description": "Optional field inspector / user UUID, name, or email to filter the report to inspections for that user.",
+            },
             "export_pdf": {
                 "type": "boolean",
                 "description": "Whether to render and save a PDF deliverable (default True).",
@@ -1361,6 +1566,7 @@ def generate_period_report(
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     site_id: Optional[str] = None,
+    user_id: Optional[str] = None,
     export_pdf: bool = True,
 ) -> Dict[str, Any]:
     """Generate and persist a compliance PDF/JSON report for a date, week, month, or period."""
@@ -1434,6 +1640,35 @@ def generate_period_report(
             start_dt = window["start_dt"]
             end_dt = window["end_dt"]
 
+            target_user: Optional[User] = None
+            if user_id:
+                raw_user = str(user_id).strip()
+                user_q = sess.query(User)
+                if ctx and ctx.company_id and not ctx.is_super_admin:
+                    try:
+                        user_q = user_q.filter(User.company_id == uuid.UUID(str(ctx.company_id)))
+                    except (ValueError, TypeError):
+                        return {"success": False, "error": "Invalid company context."}
+                try:
+                    target_uid = uuid.UUID(raw_user)
+                    target_user = user_q.filter(User.id == target_uid).first()
+                except (ValueError, TypeError):
+                    target_user = (
+                        user_q.filter(
+                            or_(
+                                User.name.ilike(f"%{raw_user}%"),
+                                User.email.ilike(f"%{raw_user}%"),
+                            )
+                        )
+                        .order_by(User.created_at.desc())
+                        .first()
+                    )
+                if target_user is None:
+                    return {
+                        "success": False,
+                        "error": f"User '{user_id}' not found or outside your authorized company scope.",
+                    }
+
             inspections: List[Inspection] = []
             findings: List[Finding] = []
             media_items: List[Media] = []
@@ -1442,49 +1677,79 @@ def generate_period_report(
             tickets: List[Ticket] = []
 
             if site_ids:
-                inspections = (
-                    sess.query(Inspection)
-                    .filter(
-                        Inspection.site_id.in_(site_ids),
-                        Inspection.is_active.is_(True),
-                        Inspection.created_at >= start_dt,
-                        Inspection.created_at <= end_dt,
-                    )
-                    .order_by(Inspection.created_at.desc())
-                    .all()
+                insp_q = sess.query(Inspection).filter(
+                    Inspection.site_id.in_(site_ids),
+                    Inspection.is_active.is_(True),
+                    Inspection.created_at >= start_dt,
+                    Inspection.created_at <= end_dt,
                 )
+                if target_user is not None:
+                    insp_q = insp_q.filter(
+                        or_(
+                            Inspection.user_id == target_user.id,
+                            Inspection.assigned_to_user_id == target_user.id,
+                        )
+                    )
+                inspections = insp_q.order_by(Inspection.created_at.desc()).all()
                 insp_ids = [i.id for i in inspections]
 
-                finding_conds = [Finding.site_id.in_(site_ids)]
-                if insp_ids:
-                    finding_conds.append(Finding.inspection_id.in_(insp_ids))
-                findings = (
-                    sess.query(Finding)
-                    .filter(or_(*finding_conds), Finding.created_at >= start_dt, Finding.created_at <= end_dt)
-                    .order_by(Finding.created_at.desc())
-                    .all()
-                )
+                if target_user is not None:
+                    findings = (
+                        sess.query(Finding)
+                        .filter(Finding.inspection_id.in_(insp_ids), Finding.created_at >= start_dt, Finding.created_at <= end_dt)
+                        .order_by(Finding.created_at.desc())
+                        .all()
+                        if insp_ids
+                        else []
+                    )
+                    media_items = (
+                        sess.query(Media)
+                        .filter(Media.is_active.is_(True), Media.inspection_id.in_(insp_ids), Media.created_at >= start_dt, Media.created_at <= end_dt)
+                        .order_by(Media.created_at.desc())
+                        .all()
+                        if insp_ids
+                        else []
+                    )
+                    media_ids = [m.id for m in media_items]
+                    detections = (
+                        sess.query(Detection)
+                        .filter(Detection.media_id.in_(media_ids), Detection.created_at >= start_dt, Detection.created_at <= end_dt)
+                        .order_by(Detection.created_at.asc())
+                        .all()
+                        if media_ids
+                        else []
+                    )
+                else:
+                    finding_conds = [Finding.site_id.in_(site_ids)]
+                    if insp_ids:
+                        finding_conds.append(Finding.inspection_id.in_(insp_ids))
+                    findings = (
+                        sess.query(Finding)
+                        .filter(or_(*finding_conds), Finding.created_at >= start_dt, Finding.created_at <= end_dt)
+                        .order_by(Finding.created_at.desc())
+                        .all()
+                    )
 
-                media_conds = [Media.site_id.in_(site_ids)]
-                if insp_ids:
-                    media_conds.append(Media.inspection_id.in_(insp_ids))
-                media_items = (
-                    sess.query(Media)
-                    .filter(Media.is_active.is_(True), or_(*media_conds), Media.created_at >= start_dt, Media.created_at <= end_dt)
-                    .order_by(Media.created_at.desc())
-                    .all()
-                )
-                media_ids = [m.id for m in media_items]
+                    media_conds = [Media.site_id.in_(site_ids)]
+                    if insp_ids:
+                        media_conds.append(Media.inspection_id.in_(insp_ids))
+                    media_items = (
+                        sess.query(Media)
+                        .filter(Media.is_active.is_(True), or_(*media_conds), Media.created_at >= start_dt, Media.created_at <= end_dt)
+                        .order_by(Media.created_at.desc())
+                        .all()
+                    )
+                    media_ids = [m.id for m in media_items]
 
-                det_conds = [Detection.site_id.in_(site_ids)]
-                if media_ids:
-                    det_conds.append(Detection.media_id.in_(media_ids))
-                detections = (
-                    sess.query(Detection)
-                    .filter(or_(*det_conds), Detection.created_at >= start_dt, Detection.created_at <= end_dt)
-                    .order_by(Detection.created_at.asc())
-                    .all()
-                )
+                    det_conds = [Detection.site_id.in_(site_ids)]
+                    if media_ids:
+                        det_conds.append(Detection.media_id.in_(media_ids))
+                    detections = (
+                        sess.query(Detection)
+                        .filter(or_(*det_conds), Detection.created_at >= start_dt, Detection.created_at <= end_dt)
+                        .order_by(Detection.created_at.asc())
+                        .all()
+                    )
 
                 if media_ids:
                     extractions = (
@@ -1525,12 +1790,19 @@ def generate_period_report(
 
             inspector_name = "SiteSense Agent"
             generated_by_uuid: Optional[uuid.UUID] = None
-            if ctx and ctx.user_id:
+            if target_user is not None:
+                inspector_name = target_user.name or target_user.email
+            elif ctx and ctx.user_id:
                 try:
                     generated_by_uuid = uuid.UUID(str(ctx.user_id))
                     u = sess.query(User).filter(User.id == generated_by_uuid).first()
                     if u:
                         inspector_name = u.name or u.email
+                except (ValueError, TypeError):
+                    generated_by_uuid = None
+            if generated_by_uuid is None and ctx and ctx.user_id:
+                try:
+                    generated_by_uuid = uuid.UUID(str(ctx.user_id))
                 except (ValueError, TypeError):
                     generated_by_uuid = None
 
@@ -1612,6 +1884,8 @@ def generate_period_report(
                 "date_range": window["date_range_label"],
                 "site": site_name,
                 "site_id": str(resolved_site_uuid) if resolved_site_uuid else None,
+                "user_id": str(target_user.id) if target_user is not None else None,
+                "inspector_name": inspector_name,
                 "download_url": download_url,
                 "pdf_path": pdf_path_str,
                 "document_location": download_url or file_path_val,

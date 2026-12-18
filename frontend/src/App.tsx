@@ -14,11 +14,13 @@ import MyHistory from './components/inspections/MyHistory'
 import ReviewQueue from './components/inspections/ReviewQueue'
 import ChatPage from './components/chat/ChatPage'
 import SitesZonesPage from './components/zones/SitesZonesPage'
+import ZoneConfigurationPage from './components/zones/ZoneConfigurationPage'
 import Login from './components/auth/Login'
 import FirstLoginOnboarding from './components/auth/FirstLoginOnboarding'
 import AppLoadingScreen from './components/common/AppLoadingScreen'
 import ScreenState from './components/common/ScreenState'
 import HelpSupportPage from './components/common/HelpSupportPage'
+import PasswordResetRequestsPanel from './components/common/PasswordResetRequestsPanel'
 import { UiStateProvider } from './contexts/UiStateContext'
 import PlatformLogin from './components/auth/PlatformLogin'
 import PlatformLayout from './components/platform/PlatformLayout'
@@ -96,6 +98,9 @@ import {
   createAdminUserApi,
   deleteAdminUserApi,
   getAdminUsersApi,
+  getAdminPasswordResetRequestsApi,
+  approveAdminPasswordResetRequestApi,
+  rejectAdminPasswordResetRequestApi,
   getUsersDirectoryApi,
   updateAdminUserApi,
   mapBackendUserToRecord,
@@ -777,6 +782,7 @@ function AppContent() {
             passRate: item.pass_rate ?? null,
             assignedToUserId: item.assigned_to_user_id || item.user_id || effectiveUser.id,
             assignedByUserId: item.assigned_by_user_id || item.user_id || effectiveUser.id,
+            createdByUserId: item.user_id || undefined,
             createdAt: item.created_at || new Date().toISOString(),
             scheduledAt: item.created_at || new Date().toISOString(),
             submittedAt:
@@ -904,6 +910,44 @@ function AppContent() {
       })
       .catch(() => {})
   }, [effectiveUser?.id, platformAdmin, platformLoginMode, previewUserId])
+
+  // Global capture-phase click telemetry: logs user button clicks across all screens
+  // without impacting test runs or unauthenticated views.
+  useEffect(() => {
+    if (isVitestRuntime()) return
+    let lastSig = ''
+    let lastAt = 0
+    const onDocumentClick = (ev: MouseEvent) => {
+      if (!getStoredAccessToken()) return
+      const target = ev.target as HTMLElement | null
+      if (!target || typeof target.closest !== 'function') return
+      const btn = target.closest('button, [role="button"], a[href]') as HTMLElement | null
+      if (!btn) return
+      // Skip explicit sidebar nav links handled by handleNavigate / handlePlatformNavigate
+      if (btn.closest('nav') && btn.getAttribute('aria-current') !== null) return
+      const rawLabel =
+        btn.getAttribute('aria-label') ||
+        btn.getAttribute('title') ||
+        (btn.textContent || '').replace(/\s+/g, ' ').trim()
+      const label = rawLabel.slice(0, 80)
+      if (!label) return
+      const now = Date.now()
+      const sig = `${selectedPage}:${label.toLowerCase()}`
+      if (sig === lastSig && now - lastAt < 250) return
+      lastSig = sig
+      lastAt = now
+      reportUiEventApi(
+        label,
+        platformAdmin ? 'super_admin' : 'standard',
+        'button_click',
+        { page: selectedPage },
+      )
+    }
+    document.addEventListener('click', onDocumentClick, true)
+    return () => {
+      document.removeEventListener('click', onDocumentClick, true)
+    }
+  }, [selectedPage, platformAdmin])
 
   async function syncUsersFromBackend(): Promise<DemoUser[]> {
     // Skip in preview: the directory would be fetched with the admin's JWT
@@ -1104,6 +1148,9 @@ function AppContent() {
 
   function handleLogout() {
     authEpochRef.current += 1
+    reportUiEventApi('Logout', platformAdmin ? 'super_admin' : 'standard', 'logout', {
+      page: selectedPage,
+    })
     logoutApi().catch(() => {})
     try {
       sessionStorage.removeItem(SESSION_KEY)
@@ -1475,6 +1522,12 @@ function AppContent() {
       return <SitesZonesPage currentUser={user} />
     }
     if (
+      activePage === 'Zone Editor' &&
+      user.role === 'admin'
+    ) {
+      return <ZoneConfigurationPage currentUser={user} />
+    }
+    if (
       activePage === 'Team' &&
       (currentUser?.role === 'admin' || currentUser?.role === 'manager') &&
       !previewUser
@@ -1494,6 +1547,24 @@ function AppContent() {
           onDeleteUser={getStoredAccessToken() ? handleDeleteOrganizationUser : undefined}
           onRefreshUsers={getStoredAccessToken() ? async () => { await syncUsersFromBackend() } : undefined}
         />
+      )
+    }
+    if (
+      activePage === 'Password Resets' &&
+      currentUser?.role === 'admin' &&
+      !previewUser
+    ) {
+      return (
+        <div className="space-y-6">
+          <PasswordResetRequestsPanel
+            title="Password Reset Approval Requests"
+            subtitle="Review and allow password reset requests submitted by team members before they can reset their password."
+            emptyMessage="No password reset requests from team members yet."
+            loadRequests={getAdminPasswordResetRequestsApi}
+            onApprove={approveAdminPasswordResetRequestApi}
+            onReject={rejectAdminPasswordResetRequestApi}
+          />
+        </div>
       )
     }
     if (activePage === 'Team' && user.role === 'supervisor') {
@@ -1843,7 +1914,7 @@ function AppContent() {
         </div>
       )}
       {(chatMounted || showChatPage) && canUseChat && (
-        <div className={showChatPage ? 'block' : 'hidden'}>
+        <div className={showChatPage ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
           <ChatPage
             currentUser={effectiveUser}
             onOpenAgentTrace={() => handleNavigate('Agent Trace')}

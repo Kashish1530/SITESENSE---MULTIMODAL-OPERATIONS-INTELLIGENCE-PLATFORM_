@@ -306,6 +306,8 @@ def test_cross_discipline_spans_cover_router_fallback_retrieval_ocr_and_extracti
                         )
 
         monkeypatch.setattr(router_mod, "Groq", _FakeGroq)
+        # LLM clients are built in genai.llm_client (multi-provider fallback layer).
+        monkeypatch.setattr("genai.llm_client._make_groq_client", lambda *a, **kw: _FakeGroq())
         routed = router_mod.route_query("Check unusual warehouse compliance scenario xyz", groq_api_key="test-key")
         assert routed["route"] == "policy"
 

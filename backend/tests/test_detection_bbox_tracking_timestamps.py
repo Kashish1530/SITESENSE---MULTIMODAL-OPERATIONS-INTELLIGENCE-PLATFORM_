@@ -10,7 +10,7 @@ from sqlalchemy.pool import StaticPool
 import app.models  # noqa: F401
 from app.core.security import hash_password
 from app.db.base import Base
-from app.models.computer_vision import Detection
+from app.models.computer_vision import Detection, TrackingResult
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Finding, Rule
 from app.models.users_sites import Company, Site, User
@@ -18,6 +18,7 @@ from app.services.detection_service import DetectionService
 from app.services.inspection_service import InspectionService
 from app.services.media_service import MediaService
 from app.services.storage_service import storage_service
+from app.services.video_service import VideoService
 
 
 def _make_sqlite_session():
@@ -97,6 +98,51 @@ def test_detection_orm_normalizes_empty_bbox_and_defaults_tracking_timestamps():
         assert det_valid.track_id == 2
         assert det_valid.timestamp_seconds == 1.5
         assert det_valid.created_at is not None
+    finally:
+        session.close()
+
+
+def test_video_tracking_rows_inherit_site_from_media_or_inspection():
+    session = _make_sqlite_session()
+    try:
+        site = Site(name=f"Tracking Site {uuid.uuid4().hex[:6]}", type="warehouse")
+        session.add(site)
+        session.flush()
+        inspection = Inspection(site_id=site.id, status="pending")
+        session.add(inspection)
+        session.flush()
+        media = Media(
+            inspection_id=inspection.id,
+            site_id=None,
+            filename="tracking.mp4",
+            path=f"uploads/{uuid.uuid4().hex}/tracking.mp4",
+            type="video",
+        )
+        session.add(media)
+        session.flush()
+
+        VideoService._persist_tracking_results(
+            session,
+            media=media,
+            inspection=inspection,
+            tracks={
+                7: {
+                    "class_name": "forklift",
+                    "start_frame": 5,
+                    "end_frame": 65,
+                    "trajectory": [[4.0, 5.0, 5], [8.0, 9.0, 65]],
+                }
+            },
+            fps=30.0,
+            line_crossings_count=1,
+        )
+        session.commit()
+
+        row = session.query(TrackingResult).filter(TrackingResult.media_id == media.id).one()
+        assert row.site_id == site.id
+        assert row.track_id == 7
+        assert row.dwell_time_seconds == 2.0
+        assert row.counting_line_crossed is True
     finally:
         session.close()
 

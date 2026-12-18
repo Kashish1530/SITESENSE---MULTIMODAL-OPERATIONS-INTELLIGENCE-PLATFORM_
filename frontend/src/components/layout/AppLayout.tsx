@@ -118,18 +118,22 @@ export default function AppLayout({
 
                 <main
                     ref={rubberBand.scrollRef}
-                    className={`flex-1 overscroll-contain p-4 sm:p-6 lg:p-8 ${
-                        activePage === 'Team' || activePage === 'Policies & Knowledge'
-                            ? 'flex min-h-0 flex-col overflow-hidden max-lg:overflow-y-auto'
-                            : 'overflow-y-auto'
+                    className={`flex-1 overscroll-contain ${
+                        activePage === 'Intelligence Chat'
+                            ? 'flex min-h-0 flex-col overflow-hidden p-0'
+                            : activePage === 'Team' || activePage === 'Policies & Knowledge'
+                              ? 'flex min-h-0 flex-col overflow-hidden p-4 sm:p-6 lg:p-8 max-lg:overflow-y-auto'
+                              : 'overflow-y-auto p-4 sm:p-6 lg:p-8'
                     }`}
                 >
                     <div
                         style={rubberBand.style}
-                        className={`${rubberBand.className} mx-auto w-full max-w-[1600px] ${
-                            activePage === 'Team' || activePage === 'Policies & Knowledge'
-                                ? 'flex min-h-0 flex-1 flex-col max-lg:flex-none'
-                                : 'space-y-5'
+                        className={`${rubberBand.className} w-full ${
+                            activePage === 'Intelligence Chat'
+                                ? 'flex min-h-0 flex-1 flex-col'
+                                : activePage === 'Team' || activePage === 'Policies & Knowledge'
+                                  ? 'mx-auto flex min-h-0 max-w-[1600px] flex-1 flex-col max-lg:flex-none'
+                                  : 'mx-auto max-w-[1600px] space-y-5'
                         }`}
                     >
                         {children}

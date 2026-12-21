@@ -4,6 +4,9 @@
 \usepackage[T1]{fontenc}
 \usepackage[utf8]{inputenc}
 \usepackage{times}
+\usepackage{microtype}
+\usepackage[htt]{hyphenat}
+\usepackage{xurl}
 \usepackage{setspace}
 \usepackage{titlesec}
 \usepackage{graphicx}
@@ -37,6 +40,12 @@
 \onehalfspacing
 \setlength{\parskip}{0.5em}
 \setlength{\parindent}{0pt}
+\setlength{\emergencystretch}{3em}
+\sloppy
+
+% Compact monospace helper that breaks cleanly across underscores, slashes, and dots
+\renewcommand{\UrlFont}{\ttfamily}
+\DeclareRobustCommand{\code}[1]{\nolinkurl{#1}}
 
 \hypersetup{
     colorlinks=true,
@@ -76,8 +85,12 @@
 
 \lstdefinestyle{jsonstyle}{
     backgroundcolor=\color{backcolor},
-    basicstyle=\ttfamily\small,
+    basicstyle=\ttfamily\footnotesize,
+    columns=fullflexible,
+    keepspaces=true,
     breaklines=true,
+    breakatwhitespace=false,
+    postbreak=\mbox{\textcolor{gray}{$\hookrightarrow$}\space},
     captionpos=b,
     frame=lines,
     rulecolor=\color{lightgray},
@@ -137,7 +150,7 @@
     \hspace*{0.6cm}\textbf{AI Team:} Harsh Nerkar, Kashish Sharma, Shubham Dhabarde \\
     \hspace*{0.6cm}\textbf{CV Team:} Gargi Gundawar, Aastha Patle, Divyani Ingle \\
     \textbf{Submitted by:} Harsh Ramesh Nerkar (B.Tech Final Year, CSE) \\
-    \textbf{Institute:} S. B. Jain Institute of Technology, Management and Research \\
+%    \textbf{Institute:} S. B. Jain Institute of Technology, Management and Research \\
     \textbf{Project Duration:} 14 November 2026 -- 18 December 2026 \\
     \textbf{Date of Completion:} 18 December 2026
     \end{flushleft}
@@ -156,11 +169,11 @@
 
 Operational and safety compliance across physical industrial sites---including warehouses, retail depots, service centres, and construction zones---traditionally depends on manual site walkthroughs, disconnected camera footage, paper or scanned PDF permits, and lengthy cross-checking against 80-page standard operating procedure (SOP) handbooks. Manual inspection reporting commonly takes two to three hours per site visit, delays corrective action, and leaves organizations unable to query cross-site compliance trends in plain language with verifiable visual and policy evidence.
 
-This project presents \textbf{SiteSense}, a multi-tenant \textbf{Multimodal Operations Intelligence Platform} that unifies \textbf{Computer Vision}, \textbf{Optical Character Recognition (OCR)}, \textbf{Generative AI Retrieval-Augmented Generation (RAG)}, and an \textbf{Agentic AI orchestration layer} inside a role-based web application. The backend is engineered with FastAPI, SQLAlchemy 2.0, Alembic migrations, Celery/Redis asynchronous job processing, MinIO object storage (with local fallback), and a normalized 35-table Neon Serverless PostgreSQL database with \texttt{pgvector} support. The frontend is implemented in React 19, TypeScript, Tailwind CSS v4, and Vite 8, enforcing five strict Role-Based Access Control (RBAC) portals: Super Admin, Company Admin, Manager, Field Inspector, and Human Reviewer.
+This project presents \textbf{SiteSense}, a multi-tenant \textbf{Multimodal Operations Intelligence Platform} that unifies \textbf{Computer Vision}, \textbf{Optical Character Recognition (OCR)}, \textbf{Generative AI Retrieval-Augmented Generation (RAG)}, and an \textbf{Agentic AI orchestration layer} inside a role-based web application. The backend is engineered with FastAPI, SQLAlchemy 2.0, Alembic migrations, Celery/Redis asynchronous job processing, MinIO object storage (with local fallback), and a normalized 35-table Neon Serverless PostgreSQL database with \code{pgvector} support. The frontend is implemented in React 19, TypeScript, Tailwind CSS v4, and Vite 8, enforcing five strict Role-Based Access Control (RBAC) portals: Super Admin, Company Admin, Manager, Field Inspector, and Human Reviewer.
 
-The Computer Vision service combines dual Ultralytics YOLO weights (\texttt{best\_2.pt} and \texttt{best\_3.pt}), a ResNet-50 obstacle classifier, multi-object IoU tracking, a Shapely-based polygon zone and virtual line-crossing engine (\texttt{ZoneEngine}), and PaddleOCR/RapidOCR text extraction. Every detection is bound to source media coordinates (\texttt{xyxy}), zone context, and compliance rules to produce machine-verifiable findings. For document intelligence, policy handbooks and transient site PDFs are chunked with page and heading provenance, embedded using \texttt{sentence-transformers/all-MiniLM-L6-v2} (384 dimensions), indexed with both dense \texttt{pgvector} cosine similarity and BM25 lexical search, fused via Reciprocal Rank Fusion (RRF), and reranked using \texttt{cross-encoder/ms-marco-MiniLM-L-12-v2} under strict fail-closed company and site authorization boundaries.
+The Computer Vision service combines dual Ultralytics YOLO weights (\code{best_2.pt} and \code{best_3.pt}), a ResNet-50 obstacle classifier, multi-object IoU tracking, a Shapely-based polygon zone and virtual line-crossing engine (\code{ZoneEngine}), and PaddleOCR/RapidOCR text extraction. Every detection is bound to source media coordinates (\code{xyxy}), zone context, and compliance rules to produce machine-verifiable findings. For document intelligence, policy handbooks and transient site PDFs are chunked with page and heading provenance, embedded using \code{sentence-transformers/all-MiniLM-L6-v2} (384 dimensions), indexed with both dense \code{pgvector} cosine similarity and BM25 lexical search, fused via Reciprocal Rank Fusion (RRF), and reranked using \code{cross-encoder/ms-marco-MiniLM-L-12-v2} under strict fail-closed company and site authorization boundaries.
 
-At the reasoning layer, \texttt{SiteSenseAgent} executes a bounded ReAct loop supported by a query router, 10 registered typed tools, prompt-injection sanitization guardrails, zero-cost multi-provider LLM fallback (Groq, Google Gemini AI Studio, local Ollama, and optional OpenAI), approval-gated remediation ticket creation, and compact Token-Oriented Object Notation (TOON) dual memory (short-term session continuity and 5-session batched long-term \texttt{chat\_analysis} memory). End-to-end verification across the merged repository confirms 41 targeted backend pytest checks passing, zero TypeScript/Vite build errors across 2,211 frontend modules, 35 synchronized Neon tables with contiguous \texttt{serial\_no} ordering, and 100\% accuracy (13/13) on the golden query-router evaluation set.
+At the reasoning layer, \code{SiteSenseAgent} executes a bounded ReAct loop supported by a query router, 10 registered typed tools, prompt-injection sanitization guardrails, zero-cost multi-provider LLM fallback (Groq, Google Gemini AI Studio, local Ollama, and optional OpenAI), approval-gated remediation ticket creation, and compact Token-Oriented Object Notation (TOON) dual memory (short-term session continuity and 5-session batched long-term \code{chat_analysis} memory). End-to-end verification across the merged repository confirms 41 targeted report/memory pytest checks and core model/flow suites passing, zero TypeScript errors, 35 synchronized Neon PostgreSQL tables with trigger-enforced sequential \code{serial_no} ordering, and 100\% accuracy (13/13) on the golden query-router evaluation set.
 
 \pagebreak
 \tableofcontents
@@ -172,7 +185,7 @@ At the reasoning layer, \texttt{SiteSenseAgent} executes a bounded ReAct loop su
 
 \chapter*{Abbreviations}
 \addcontentsline{toc}{chapter}{Abbreviations}
-\begin{longtable}{p{0.25\textwidth} p{0.65\textwidth}}
+\begin{longtable}{p{0.25\textwidth} p{0.68\textwidth}}
 \toprule
 \textbf{Abbreviation} & \textbf{Full Form} \\
 \midrule
@@ -239,9 +252,9 @@ Building these disciplines inside five separate prototypes creates integration f
 \section{Motivation for Agentic AI, Dual Memory, and Hybrid RAG}
 Rather than relying on an ungrounded monolithic LLM prompt, SiteSense decomposes intelligence into specialized components with explicit contracts:
 \begin{enumerate}
-    \item \textbf{Hybrid RAG Grounding:} Policy handbooks contain both conceptual guidance and exact identifier codes (such as \texttt{WHP-003}, \texttt{SHB-02}, or \texttt{OSHA 1926.100(a)}). Combining dense vector embeddings with BM25 keyword search via Reciprocal Rank Fusion and Cross-Encoder reranking ensures exact clause recall while refusing out-of-scope queries rather than hallucinating compliance advice.
-    \item \textbf{Bounded Agentic Execution:} \texttt{SiteSenseAgent} routes queries across six execution modes (\texttt{vision}, \texttt{policy}, \texttt{database}, \texttt{multimodal}, \texttt{hybrid}, and \texttt{general}), executes typed tools under iteration, timeout, and cost ceilings, sanitizes untrusted OCR/PDF inputs against prompt injection, and gates ticket creation behind human approval.
-    \item \textbf{Dual Short-Term and Long-Term Memory:} Using Token-Oriented Object Notation (TOON), idle chat sessions generate compact plain-text short-term summaries, while every five completed user sessions consolidate into long-term \texttt{chat\_analysis} records tracking recurring hazards, preferred style, and unresolved follow-ups across restarts.
+    \item \textbf{Hybrid RAG Grounding:} Policy handbooks contain both conceptual guidance and exact identifier codes (such as \code{WHP-003}, \code{SHB-02}, or \code{OSHA 1926.100(a)}). Combining dense vector embeddings with BM25 keyword search via Reciprocal Rank Fusion and Cross-Encoder reranking ensures exact clause recall while refusing out-of-scope queries rather than hallucinating compliance advice.
+    \item \textbf{Bounded Agentic Execution:} \code{SiteSenseAgent} routes queries across six execution modes (\code{vision}, \code{policy}, \code{database}, \code{multimodal}, \code{hybrid}, and \code{general}), executes typed tools under iteration, timeout, and cost ceilings, sanitizes untrusted OCR/PDF inputs against prompt injection, and gates ticket creation behind human approval.
+    \item \textbf{Dual Short-Term and Long-Term Memory:} Using Token-Oriented Object Notation (TOON), idle chat sessions generate compact plain-text short-term summaries, while every five completed user sessions consolidate into long-term \code{chat_analysis} records tracking recurring hazards, preferred style, and unresolved follow-ups across restarts.
 \end{enumerate}
 
 \section{Problem Statement}
@@ -256,15 +269,15 @@ The formal engineering problem is to design, implement, and verify a single mult
 \section{Objectives of the Project}
 The primary objectives derived from the SiteSense engineering specification and implemented in this repository are:
 \begin{enumerate}
-    \item Build a multi-tenant FastAPI + PostgreSQL/Neon backend with JWT authentication, Redis rate limiting, RBAC across five roles (\texttt{super\_admin}, \texttt{admin}, \texttt{manager}, \texttt{field}, \texttt{reviewer}), and company/site-level API isolation.
+    \item Build a multi-tenant FastAPI + PostgreSQL/Neon backend with JWT authentication, Redis rate limiting, RBAC across five roles (\code{super_admin}, \code{admin}, \code{manager}, \code{field}, \code{reviewer}), and company/site-level API isolation.
     \item Implement Computer Vision and OCR pipelines using dual YOLO detectors, ResNet-50 obstacle classification, persistent IoU video tracking, Shapely zone evaluation, and PaddleOCR/RapidOCR extraction with human-review routing for low-confidence items.
-    \item Deploy a company-scoped GenAI RAG engine supporting PDF ingestion, scanned-PDF OCR fallback, 384-dimensional \texttt{pgvector} + BM25 RRF retrieval, Cross-Encoder reranking, grounded refusal, and Multimodal VQA.
-    \item Engineer \texttt{SiteSenseAgent} with typed tools, TOON short-term/long-term dual memory, prompt-injection defense, approval-gated ticket creation, request/run trace auditing, and automated inspection, per-detection, and consolidated period PDF/XLSX/JSON reporting.
+    \item Deploy a company-scoped GenAI RAG engine supporting PDF ingestion, scanned-PDF OCR fallback, 384-dimensional \code{pgvector} + BM25 RRF retrieval, Cross-Encoder reranking, grounded refusal, and Multimodal VQA.
+    \item Engineer \code{SiteSenseAgent} with typed tools, TOON short-term/long-term dual memory, prompt-injection defense, approval-gated ticket creation, request/run trace auditing, and automated inspection, per-detection, and consolidated period PDF/XLSX/JSON reporting.
     \item Deliver a responsive React + TypeScript web interface and validate the integrated platform using automated pytest suites, frontend builds, Neon schema checks, and golden evaluation sets.
 \end{enumerate}
 
 \section{Scope, Capstone Acid Tests, and Limitations}
-The project scope spans six development weeks covering 83 catalogued features across 8 engineering modules (M1--M8) and six core end-to-end acid tests documented in the project workbook (\texttt{Capstone\_Multimodal\_Agent\_Platform\_1\_Month (3) (2).xlsx}):
+The project scope spans six development weeks covering 83 catalogued features across 8 engineering modules (M1--M8) and six core end-to-end acid tests documented in the project workbook (\code{Capstone_Multimodal_Agent_Platform_1_Month (3) (2).xlsx}):
 \begin{itemize}
     \item Multi-file inspection upload (photos, multi-minute video, scanned documents) producing detections, OCR fields, findings, and annotated evidence asynchronously.
     \item Natural-language site compliance verification returning both policy clauses and annotated images.
@@ -276,10 +289,10 @@ The project scope spans six development weeks covering 83 catalogued features ac
 \textbf{Key Limitations:} SiteSense is an operational decision-support and compliance auditing system rather than a legally binding safety certification authority. Model metrics depend on domain lighting, camera angles, and dataset coverage; live held-out YOLO detection mAP50 and ONNX Runtime latency benchmarks remain targeted rather than continuously measured on labelled held-out frames in the automated eval runner, and offline golden retrieval benchmarking currently requires populating local company-scoped policy indices matching test clause identifiers.
 
 \section{Overview of the Proposed Platform}
-SiteSense unifies a React 19 / TypeScript single-page application (\texttt{frontend/}) with a FastAPI \texttt{/api/v1} gateway (\texttt{backend/}), modular Computer Vision and Zone engines (\texttt{src/}, \texttt{resnet/}, \texttt{backend/app/weights/}), a GenAI RAG and multi-provider LLM client layer (\texttt{genai/}), and a ReAct tool-calling agent with TOON memory (\texttt{agentic/}). All operational state---across 35 normalized PostgreSQL/Neon tables with sequential \texttt{serial\_no} tracking---and binary media artifacts (MinIO or local \texttt{media\_storage/}) are orchestrated under strict company and site scoping.
+SiteSense unifies a React 19 / TypeScript single-page application (\code{frontend/}) with a FastAPI \code{/api/v1} gateway (\code{backend/}), modular Computer Vision and Zone engines (\code{src/}, \code{resnet/}, \code{backend/app/weights/}), a GenAI RAG and multi-provider LLM client layer (\code{genai/}), and a ReAct tool-calling agent with TOON memory (\code{agentic/}). All operational state---across 35 normalized PostgreSQL/Neon tables with sequential \code{serial_no} tracking---and binary media artifacts (MinIO or local \code{media_storage/}) are orchestrated under strict company and site scoping.
 
 \section{Organization of the Report}
-Chapter 2 reviews literature and formulates the functional/non-functional requirements and 6 acid tests. Chapter 3 details the 7-layer system architecture, multi-agent/tool workflow, hybrid RAG design, dual TOON memory, and Neon PostgreSQL data model. Chapter 4 documents the implementation stack, frontend portals, backend services, CV/OCR pipelines, security/guardrails, and Capstone Excel feature reconciliation. Chapter 5 presents experimental results, evaluation harness outputs, challenges, honest limitations, future scope, and conclusions, followed by references and Appendices A--E.
+Chapter 2 reviews literature and formulates the functional/non-functional requirements and comparative analysis. Chapter 3 details the 7-layer system architecture, multi-agent/tool workflow, hybrid RAG design, dual TOON memory, and Neon PostgreSQL data model. Chapter 4 documents the implementation stack, frontend portals, backend services, CV/OCR pipelines, security/guardrails, and Capstone Excel feature reconciliation. Chapter 5 presents experimental results, evaluation harness outputs, challenges, honest limitations, future scope, and conclusions, followed by references and Appendices A--E.
 
 % -------------------- CHAPTER 2: LITERATURE REVIEW --------------------
 \chapter{Literature Review and Problem Formulation}
@@ -290,19 +303,19 @@ This chapter examines digital operational compliance systems, domain-specific Co
 Industrial health, safety, and environment (HSE) inspections historically rely on static digital checklists, spreadsheets, or siloed CCTV video management systems (VMS). Checklist apps digitize form entry but still depend entirely on human observation to spot unhelmeted workers, blocked emergency exits, damaged pallets, or missing signage. Conversely, conventional CCTV analytics flag raw motion or generic bounding boxes without linking detections to corporate SOP clauses, inspection lifecycle jobs, or human-reviewed remediation tickets. Effective modern operations intelligence requires bridging physical perception directly with regulatory knowledge, multi-tenant access controls, and audit-grade evidence management.
 
 \section{Computer Vision, Object Tracking, and Spatial Zone Analytics}
-Real-time object detectors such as the Ultralytics YOLO architecture \cite{yolov8} enable low-latency localization of domain objects (\texttt{person}, \texttt{safety\_helmet}, \texttt{safety\_vest}, \texttt{forklift}, \texttt{pallet}, \texttt{fire\_extinguisher}, \texttt{fire}, \texttt{spill}) in bounded \texttt{xyxy} coordinates. However, raw per-frame detection fails on inspection videos because a worker walking across 60 frames is counted 60 times unless associated over time. Integrating multi-object tracking algorithms such as IoU/ByteTrack association \cite{bytetrack} preserves persistent \texttt{track\_id} identities across sampled frames and occlusions, reducing inflated naive counts to accurate unique entity counts.
+Real-time object detectors such as the Ultralytics YOLO architecture \cite{yolov8} enable low-latency localization of domain objects (\code{person}, \code{safety_helmet}, \code{safety_vest}, \code{forklift}, \code{pallet}, \code{fire_extinguisher}, \code{fire}, \code{spill}) in bounded \code{xyxy} coordinates. However, raw per-frame detection fails on inspection videos because a worker walking across 60 frames is counted 60 times unless associated over time. Integrating multi-object tracking algorithms such as IoU/ByteTrack association \cite{bytetrack} preserves persistent \code{track_id} identities across sampled frames and occlusions, reducing inflated naive counts to accurate unique entity counts.
 
 Furthermore, safety rules are fundamentally spatial: an obstacle or pallet is permissible in a storage bay yet constitutes a critical violation inside an emergency exit polygon or beyond a virtual danger line. Combining perspective-ready polygon containment and 2D vector cross-product line crossing using Shapely \cite{shapely} with auxiliary deep classifiers (such as ResNet-50 \cite{resnet} for walkway obstruction vs.\ clear classification) transforms raw bounding boxes into actionable spatial compliance events, while PaddleOCR/RapidOCR extracts printed asset tags, inspection dates, and hazard signage.
 
 \section{Hybrid RAG, Cross-Encoder Reranking, and Multimodal VQA}
-Standard RAG pipelines embed document chunks into dense vector spaces and retrieve top-$k$ passages by cosine similarity \cite{rag_lewis}. While effective for semantic paraphrases, pure dense retrieval frequently struggles on industrial SOP manuals populated with exact clause codes (\texttt{WHP-003}, \texttt{SHB-02}), OSHA regulation identifiers, and domain equipment model numbers. Combining dense pgvector search \cite{pgvector} with sparse BM25 lexical scoring \cite{bm25} through Reciprocal Rank Fusion (RRF) \cite{rrf} captures both semantic meaning and exact lexical matches. Applying a second-stage Cross-Encoder reranker (\texttt{ms-marco-MiniLM-L-12-v2}) and enforcing calibrated cosine and logit refusal thresholds guarantees that answers cite verified document pages and refuse ungrounded prompts rather than fabricating policy guidance.
+Standard RAG pipelines embed document chunks into dense vector spaces and retrieve top-$k$ passages by cosine similarity \cite{rag_lewis}. While effective for semantic paraphrases, pure dense retrieval frequently struggles on industrial SOP manuals populated with exact clause codes (\code{WHP-003}, \code{SHB-02}), OSHA regulation identifiers, and domain equipment model numbers. Combining dense pgvector search \cite{pgvector} with sparse BM25 lexical scoring \cite{bm25} through Reciprocal Rank Fusion (RRF) \cite{rrf} captures both semantic meaning and exact lexical matches. Applying a second-stage Cross-Encoder reranker (\code{ms-marco-MiniLM-L-12-v2}) and enforcing calibrated cosine and logit refusal thresholds guarantees that answers cite verified document pages and refuse ungrounded prompts rather than fabricating policy guidance.
 
 When paired with Vision-Language Models (VLMs), retrieved SOP clauses constrain visual interpretation so uploaded inspection photographs are judged against the caller's actual corporate policies rather than generic pretraining assumptions.
 
 \section{Agentic AI Orchestration, Memory, and Prompt-Injection Security}
 Monolithic LLM wrappers fail when a single platform must inspect live media, search regulatory manuals, run analytical SQL aggregations, and trigger workflow actions. Adopting the Reason-Act-Observe (ReAct) paradigm \cite{react_yao} decouples reasoning from deterministic typed tool execution. A dedicated Query Router dispatches queries only along required pathways, cutting latency and token overhead.
 
-At the same time, ingesting third-party PDFs and photographing industrial signage introduces indirect prompt-injection risks \cite{owasp_llm}: adversarial instructions embedded inside uploaded text or images can attempt to exfiltrate secrets or invoke unauthorized writes. Defense-in-depth requires strict content sanitization wrapping retrieved chunks, SQL AST/keyword validation enforcing read-only \texttt{SELECT} queries, API-layer RBAC and company/site isolation propagated via \texttt{ToolContext}, and Human-in-the-Loop (HITL) approval gates before persisting consequential mutations such as maintenance tickets.
+At the same time, ingesting third-party PDFs and photographing industrial signage introduces indirect prompt-injection risks \cite{owasp_llm}: adversarial instructions embedded inside uploaded text or images can attempt to exfiltrate secrets or invoke unauthorized writes. Defense-in-depth requires strict content sanitization wrapping retrieved chunks, SQL AST/keyword validation enforcing read-only \code{SELECT} queries, API-layer RBAC and company/site isolation propagated via \code{ToolContext}, and Human-in-the-Loop (HITL) approval gates before persisting consequential mutations such as maintenance tickets.
 
 \subsection{Comparison of Operations Compliance System Modalities}
 Table~\ref{tab:platform_comparison} compares existing operational inspection approaches against the unified multimodal SiteSense architecture.
@@ -312,24 +325,24 @@ Table~\ref{tab:platform_comparison} compares existing operational inspection app
 \caption{Comparative Analysis of Industrial Operations Inspection Approaches}
 \label{tab:platform_comparison}
 \footnotesize
-\renewcommand{\arraystretch}{1.35}
+\renewcommand{\arraystretch}{1.3}
 \setlength{\tabcolsep}{4pt}
 \begin{tabularx}{\textwidth}{|
->{\RaggedRight\arraybackslash}p{2.9cm}|
->{\centering\arraybackslash}p{1.8cm}|
->{\centering\arraybackslash}p{1.9cm}|
->{\centering\arraybackslash}p{1.9cm}|
+>{\RaggedRight\arraybackslash}p{3.0cm}|
+>{\RaggedRight\arraybackslash}p{2.2cm}|
+>{\RaggedRight\arraybackslash}p{2.2cm}|
+>{\RaggedRight\arraybackslash}p{2.0cm}|
 >{\RaggedRight\arraybackslash}X|}
 \hline
-\textbf{System Modality} \& \textbf{Visual Evidence} \& \textbf{Policy Grounding} \& \textbf{Cross-Site SQL} \& \textbf{Key Engineering Limitations} \\
+\textbf{System Modality} & \textbf{Visual Evidence} & \textbf{Policy Grounding} & \textbf{Cross-Site SQL} & \textbf{Key Engineering Limitations} \\
 \hline
-Manual Walk \& Spreadsheet \& Manual Photos \& Manual Handbook \& Slow / Ad-hoc \& 2--3 hours/site latency; subjective judgements; no live search. \\
+Manual Walk \& Spreadsheet & Manual Photos & Manual Handbook & Slow / Ad-hoc & 2--3 hours/site latency; subjective judgements; no live search. \\
 \hline
-Standalone CCTV Analytics \& High (Motion / Boxes) \& None \& Siloed \& No SOP linkage, no OCR document match, weak tenant workflows. \\
+Standalone CCTV Analytics & Motion / Boxes & None & Siloed & No SOP linkage, no OCR document match, weak tenant workflows. \\
 \hline
-Generic Policy Chatbot \& None / Basic VLM \& Dense Only \& None \& Hallucinates clauses, leaks across tenants, cannot inspect SQL data. \\
+Generic Policy Chatbot & None / Basic VLM & Dense Only & None & Hallucinates clauses, leaks across tenants, cannot inspect SQL data. \\
 \hline
-\textbf{SiteSense (Unified Multimodal Agent)} \& \textbf{YOLO + ResNet + Track + Zones + OCR} \& \textbf{Hybrid RRF + Rerank + Refusal} \& \textbf{Read-only Text-to-SQL} \& \textbf{Higher architectural complexity; requires strict API/DB contracts and eval sets.} \\
+\textbf{SiteSense Platform} & YOLO + ResNet + Track + Zones + OCR & Hybrid RRF + Rerank + Refusal & Read-only Text-to-SQL & Higher architectural complexity; requires strict API/DB contracts and eval sets. \\
 \hline
 \end{tabularx}
 \end{table}
@@ -350,16 +363,16 @@ Analyzing both current industrial tooling and the project's Capstone blueprint r
     \item Multi-format asynchronous inspection upload (images, multi-minute videos, PDFs/documents), quality gating, YOLO + ResNet-50 detection, tracking, Shapely zone checks, and PaddleOCR/RapidOCR extraction.
     \item Low-confidence routing (\textless 0.70 OCR / low CV confidence) to a Human Review Queue with attributable accept/correct/reject persistence and auto-resolved remediation tickets.
     \item Company-scoped Hybrid RAG policy ingestion and search with grounded citations and refusal behaviour.
-    \item ReAct \texttt{SiteSenseAgent} supporting streaming chat, dual TOON short/long-term memory, 10 typed tools, read-only SQL analytics, approval-gated ticket proposals, and full trace/cost logging.
-    \item Automated Inspection, Per-Detection (Feature 4.12), and Consolidated Period PDF, Excel (\texttt{.xlsx}), and JSON report generation.
+    \item ReAct \code{SiteSenseAgent} supporting streaming chat, dual TOON short/long-term memory, 10 typed tools, read-only SQL analytics, approval-gated ticket proposals, and full trace/cost logging.
+    \item Automated Inspection, Per-Detection (Feature 4.12), and Consolidated Period PDF, Excel (\code{.xlsx}), and JSON report generation.
 \end{itemize}
 
 \textbf{Non-Functional Requirements:}
 \begin{itemize}
-    \item \textbf{Strict Fail-Closed Tenant Isolation:} API endpoints, storage downloads, RAG chunks, and agent SQL queries enforce caller \texttt{company\_id} and authorized \texttt{site\_id}s.
+    \item \textbf{Strict Fail-Closed Tenant Isolation:} API endpoints, storage downloads, RAG chunks, and agent SQL queries enforce caller \code{company_id} and authorized \code{site_id}s.
     \item \textbf{Reliability \& Multi-Provider Resilience:} Async Celery/thread job tracking with abandoned-job recovery, rate-limited authentication via Redis, and zero-cost LLM failover across Groq, Gemini, and Ollama.
-    \item \textbf{Auditability \& Traceability:} End-to-end request traces, per-message tool/token/cost metrics, sequential \texttt{serial\_no} integrity across Neon tables, and soft-delete (\texttt{is\_active}) preservation.
-    \item \textbf{Single-Command Startup:} Reproducible startup of FastAPI (:8000) and Vite (:5173) via \texttt{python start.py} (plus dedicated Super Admin portal on :5174).
+    \item \textbf{Auditability \& Traceability:} End-to-end request traces, per-message tool/token/cost metrics, trigger-enforced sequential \code{serial_no} integrity across all 35 Neon tables, and soft-delete (\code{is_active}) preservation.
+    \item \textbf{Single-Command Startup:} Reproducible startup of FastAPI (:8000) and Vite (:5173) via \code{python start.py} (plus dedicated Super Admin portal on :5174).
 \end{itemize}
 
 % -------------------- CHAPTER 3: SYSTEM DESIGN --------------------
@@ -372,131 +385,147 @@ SiteSense follows a clean layered architecture enforced through strict API bound
 
 \begin{figure}[H]
 \centering
-\resizebox{\linewidth}{!}{%
 \begin{tikzpicture}[
-    node distance=0.55cm and 0.65cm,
-    layer/.style={rectangle, rounded corners=4pt, draw=#1, fill=#1!10, thick, minimum width=14.4cm, minimum height=1.15cm, align=center, font=\small},
-    subbox/.style={rectangle, rounded corners=3pt, draw=#1, fill=white, thick, minimum width=3.2cm, minimum height=1.0cm, align=center, font=\scriptsize},
-    arr/.style={-{Stealth[length=2.5mm]}, thick, color=borderslate}
+    node distance=0.48cm and 0.45cm,
+    layer/.style={
+        rectangle, rounded corners=4pt, draw=#1, fill=#1!10, thick,
+        text width=14.6cm, align=center, inner sep=6pt, font=\footnotesize
+    },
+    subbox/.style={
+        rectangle, rounded corners=3pt, draw=#1, fill=white, thick,
+        text width=4.4cm, minimum height=2.25cm, align=center, inner sep=5pt, font=\scriptsize
+    },
+    arr/.style={-{Stealth[length=2.2mm]}, thick, color=borderslate}
 ]
-% Frontend
-\node[layer=borderblue] (fe) {\textbf{1. Frontend Layer (React 19 + TypeScript + Tailwind v4 + Vite 8)}\\
-\scriptsize Super Admin Portal (:5174) \textbar\ Admin/Manager/Field/Reviewer Portals (:5173) \textbar\ Upload, Chat, Review Queue, Zone Editor, Reports};
-
-% API Gateway
-\node[layer=borderslate, below=0.45cm of fe] (api) {\textbf{2. API Gateway \& Security Layer (FastAPI \texttt{/api/v1} + Uvicorn)}\\
-\scriptsize JWT Auth + Refresh Rotation \textbar\ 5-Role RBAC \textbar\ Redis Login Rate Limiter \textbar\ Company/Site Scope \textbar\ SSE Streaming};
-
-% 3 Middle Engines side by side
-\node[subbox=borderamber, below=0.55cm of api, xshift=-4.9cm, minimum width=4.4cm, minimum height=2.1cm] (agent) {
-\textbf{3. Agentic Layer (\texttt{agentic/})}\\
-ReAct \texttt{SiteSenseAgent}\\
-Query Router (6 modes)\\
-10 Typed Registry Tools\\
-Prompt-Injection Guardrails\\
-Approval Gate + TOON Memory
+% Layer 1: Frontend
+\node[layer=borderblue] (fe) {%
+    \textbf{1. Frontend Layer (React 19 + TypeScript + Tailwind CSS v4 + Vite 8)}\\
+    \scriptsize Super Admin Portal (:5174) \textbar\ Admin, Manager, Field \& Reviewer Portals (:5173)\\
+    \scriptsize Upload, Chat UI, Human Review Queue, Interactive Zone Editor, Period/Detection Reports
 };
 
-\node[subbox=bordergreen, below=0.55cm of api, minimum width=4.5cm, minimum height=2.1cm] (cv) {
-\textbf{4. Vision \& OCR (\texttt{src/}, \texttt{resnet/})}\\
-YOLO (\texttt{best\_2.pt}/\texttt{best\_3.pt})\\
-ResNet-50 Obstacle Classifier\\
-IoU Multi-Object Tracker\\
-Shapely \texttt{ZoneEngine} + Rules\\
-PaddleOCR / RapidOCR
+% Layer 2: API Gateway
+\node[layer=borderslate, below=0.42cm of fe] (api) {%
+    \textbf{2. API Gateway \& Security Layer (FastAPI \code{/api/v1} + Uvicorn)}\\
+    \scriptsize JWT Auth + Refresh Rotation \textbar\ 5-Role RBAC \textbar\ Redis Rate Limiter \textbar\ Tenant Scope \textbar\ SSE Streaming
 };
 
-\node[subbox=borderblue, below=0.55cm of api, xshift=4.9cm, minimum width=4.4cm, minimum height=2.1cm] (genai) {
-\textbf{5. GenAI \& Reporting (\texttt{genai/})}\\
-PDF Ingestion + OCR Fallback\\
-\texttt{all-MiniLM-L6-v2} (384-d)\\
-Dense + BM25 RRF + Reranker\\
-Multimodal VQA + Grounded QA\\
-Groq / Gemini / Ollama Client
+% Layers 3-5 side by side inside 15.2cm total width
+\node[subbox=bordergreen, below=0.52cm of api] (cv) {%
+    \textbf{4. Vision \& OCR}\\
+    YOLO (\code{best_2.pt}, \code{best_3.pt})\\
+    ResNet-50 Obstacle Model\\
+    IoU Multi-Object Tracker\\
+    Shapely \code{ZoneEngine} + Rules\\
+    PaddleOCR / RapidOCR
 };
 
-% Data Layer
-\node[layer=bordergreen, below=0.55cm of cv, minimum height=1.35cm] (data) {\textbf{6. Persistence, Vector \& Storage Layer}\\
-\scriptsize Neon Serverless PostgreSQL + \texttt{pgvector} (35 Tables, Sequential \texttt{serial\_no}) \textbar\ MinIO / Local \texttt{media\_storage/}\\
-Async Job Queue (Celery / Redis + Background Workers) \textbar\ PDF / XLSX / JSON Report Export Builder};
+\node[subbox=borderamber, left=0.45cm of cv] (agent) {%
+    \textbf{3. Agentic Layer (\code{agentic/})}\\
+    ReAct \code{SiteSenseAgent}\\
+    Query Router (6 modes)\\
+    10 Typed Registry Tools\\
+    Prompt-Injection Defense\\
+    Approval Gate + TOON Memory
+};
 
-% Observability
-\node[layer=borderslate, below=0.45cm of data, minimum height=1.0cm] (obs) {\textbf{7. Observability \& Evaluation Layer (\texttt{request\_traces}, \texttt{audit\_events}, \texttt{evals/})}\\
-\scriptsize Request/Agent Span Tracing \textbar\ Token \& Cost Auditing \textbar\ Drift Monitoring \textbar\ Golden Router/Retrieval/Vision Evals};
+\node[subbox=borderblue, right=0.45cm of cv] (genai) {%
+    \textbf{5. GenAI \& Reporting}\\
+    PDF Ingestion + OCR Fallback\\
+    \code{all-MiniLM-L6-v2} (384-d)\\
+    Dense + BM25 RRF + Rerank\\
+    Multimodal VQA + Grounding\\
+    Groq / Gemini / Ollama
+};
+
+% Layer 6: Data & Storage
+\node[layer=bordergreen, below=0.52cm of cv] (data) {%
+    \textbf{6. Persistence, Vector \& Object Storage Layer}\\
+    \scriptsize Neon Serverless PostgreSQL + \code{pgvector} (35 Tables, Sequential \code{serial_no}) \textbar\ MinIO / Local \code{media_storage/}\\
+    \scriptsize Async Job Queue (Celery / Redis + Background Workers) \textbar\ PDF / XLSX / JSON Export Builder
+};
+
+% Layer 7: Observability
+\node[layer=borderslate, below=0.42cm of data] (obs) {%
+    \textbf{7. Observability \& Evaluation Layer (\code{request_traces}, \code{audit_events}, \code{evals/})}\\
+    \scriptsize Live UI+Backend Flow Tracing \textbar\ Token \& Cost Auditing \textbar\ Drift Monitor \textbar\ Golden Eval Sets
+};
 
 \draw[arr] (fe) -- (api);
-\draw[arr] (api) -- (agent.north);
-\draw[arr] (api) -- (cv.north);
-\draw[arr] (api) -- (genai.north);
+\draw[arr] (api.south) -- ++(0,-0.22) -| (agent.north);
+\draw[arr] (api.south) -- (cv.north);
+\draw[arr] (api.south) -- ++(0,-0.22) -| (genai.north);
 \draw[arr] (agent.east) -- (cv.west);
 \draw[arr] (cv.east) -- (genai.west);
-\draw[arr] (agent.south) -- ++(0,-0.25) -| (data.north);
+\draw[arr] (agent.south) -- ++(0,-0.25) -| ([xshift=-4.9cm]data.north);
 \draw[arr] (cv.south) -- (data.north);
-\draw[arr] (genai.south) -- ++(0,-0.25) -| (data.north);
+\draw[arr] (genai.south) -- ++(0,-0.25) -| ([xshift=4.9cm]data.north);
 \draw[arr] (data) -- (obs);
-\end{tikzpicture}%
-}
+\end{tikzpicture}
 \caption{Seven-Layer Architecture of the SiteSense Multimodal Operations Intelligence Platform.}
 \label{fig:sitesense_architecture}
 \end{figure}
 
 \section{Agentic Layer, Router, and Typed Tool Registry}
-Unlike simple single-turn LLM chains, \texttt{SiteSenseAgent} (\texttt{agentic/core.py}) separates query classification from iterative tool invocation under strict resource ceilings (\texttt{AGENT\_MAX\_ITERATIONS=6}, \texttt{AGENT\_TIMEOUT\_SECONDS=60.0}, \texttt{AGENT\_MAX\_COST\_USD=0.10}). First, \texttt{route\_query} (\texttt{agentic/router.py}) applies deterministic fast-path heuristics (<0.1ms) and optional LLM fallback to classify incoming questions into six routes: \texttt{vision}, \texttt{policy}, \texttt{database}, \texttt{multimodal}, \texttt{hybrid}, or \texttt{general}.
+Unlike simple single-turn LLM chains, \code{SiteSenseAgent} (\code{agentic/core.py}) separates query classification from iterative tool invocation under strict resource ceilings (\code{AGENT_MAX_ITERATIONS=6}, \code{AGENT_TIMEOUT_SECONDS=60.0}, \code{AGENT_MAX_COST_USD=0.10}). First, \code{route_query} (\code{agentic/router.py}) applies deterministic fast-path heuristics (<0.1ms) and optional LLM fallback to classify incoming questions into six routes: \code{vision}, \code{policy}, \code{database}, \code{multimodal}, \code{hybrid}, or \code{general}.
 
-Table~\ref{tab:agent_tools} summarizes the major typed tools registered in the central tool registry (\texttt{agentic/tools/}) together with their operational purpose and security boundaries.
+Table~\ref{tab:agent_tools} summarizes the major typed tools registered in the central tool registry (\code{agentic/tools/}) together with their operational purpose and security boundaries.
 
 \begin{table}[H]
 \centering
 \caption{Registered Agent Tools and Security Boundaries in SiteSense}
 \label{tab:agent_tools}
-\small
-\begin{tabularx}{\textwidth}{|p{3.9cm}|p{5.5cm}|X|}
+\footnotesize
+\renewcommand{\arraystretch}{1.25}
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{|>{\RaggedRight\arraybackslash}p{4.1cm}|>{\RaggedRight\arraybackslash}p{5.4cm}|>{\RaggedRight\arraybackslash}X|}
 \hline
 \textbf{Tool Name} & \textbf{Operational Purpose} & \textbf{Security \& Governance} \\
 \hline
-\texttt{analyse\_media} & Retrieves or executes CV detections, ResNet obstacle status, zone events, and annotated paths. & Enforces caller \texttt{company\_id} and authorized \texttt{site\_id}s via \texttt{ToolContext}. \\
+\code{analyse_media} & Retrieves or executes CV detections, ResNet obstacle status, zone events, and annotated paths. & Enforces caller \code{company_id} and authorized \code{site_id}s via \code{ToolContext}. \\
 \hline
-\texttt{search\_policies} & Executes company-scoped Hybrid RRF + Cross-Encoder search over policies and uploaded docs. & Filters out unauthorized tenants; returns refusal signal if below threshold. \\
+\code{search_policies} & Executes company-scoped Hybrid RRF + Cross-Encoder search over policies and uploaded docs. & Filters out unauthorized tenants; returns refusal signal if below threshold. \\
 \hline
-\texttt{query\_database} & Translates natural-language analytics into read-only PostgreSQL queries and returns SQL + rows. & AST/keyword blocks non-\texttt{SELECT}; injects company/site scope predicates. \\
+\code{query_database} & Translates natural-language analytics into read-only PostgreSQL queries and returns SQL + rows. & AST/keyword blocks non-\code{SELECT}; injects company/site scope predicates. \\
 \hline
-\texttt{generate\_report} / \texttt{generate\_period\_report} & Generates inspection or consolidated period (1d--3m) PDF reports with embedded evidence. & Restricted to authorized site/company roles; logged in \texttt{jobs} and \texttt{reports}. \\
+\code{generate_report} / \code{generate_period_report} & Generates inspection or consolidated period (1d--3m) PDF reports with embedded evidence. & Restricted to authorized site/company roles; logged in \code{jobs} and \code{reports}. \\
 \hline
-\texttt{generate\_detection\_report} & Executes Feature 4.12 per-detection compliance reasoning linking evidence to SOP clauses. & Flags insufficient/conflicting evidence as \texttt{uncertain} instead of inventing. \\
+\code{generate_detection_report} & Executes Feature 4.12 per-detection compliance reasoning linking evidence to SOP clauses. & Flags insufficient/conflicting evidence as \code{uncertain} instead of inventing. \\
 \hline
-\texttt{summarize\_cross\_site} & Aggregates recurring failures and pass rates across authorized sites. & Reconciles directly with SQL aggregates; zero cross-tenant bleed. \\
+\code{summarize_cross_site} & Aggregates recurring failures and pass rates across authorized sites. & Reconciles directly with SQL aggregates; zero cross-tenant bleed. \\
 \hline
-\texttt{raise\_ticket} & Proposes a remediation ticket linked to a failed finding. & Human approval gate required before final persistence/closure. \\
+\code{raise_ticket} & Proposes a remediation ticket linked to a failed finding. & Human approval gate required before final persistence/closure. \\
 \hline
-\texttt{review\_extractions} & Inspects pending low-confidence OCR/extraction items awaiting human review. & Restricted to Reviewer/Admin workflows; preserves reviewer audit attribution. \\
+\code{review_extractions} & Inspects pending low-confidence OCR/extraction items awaiting human review. & Restricted to Reviewer/Admin workflows; preserves reviewer audit attribution. \\
 \hline
-\texttt{summarize\_session\_toon} & Encodes current conversation turns in TOON to generate short-term memory summary. & Authenticated session ownership check; PII-safe structured synthesis. \\
+\code{summarize_session_toon} & Encodes current conversation turns in TOON to generate short-term memory summary. & Authenticated session ownership check; PII-safe structured synthesis. \\
 \hline
 \end{tabularx}
 \end{table}
 
 \section{Hybrid RAG, Multi-Provider LLM Fallback, and Grounding}
-The GenAI knowledge layer (\texttt{genai/}) guarantees grounded, citeable compliance answers across both permanent corporate policies (\texttt{policies}, \texttt{policy\_chunks}) and 30-day retained inspection documents (\texttt{document}, \texttt{document\_chunks}). Figure~\ref{fig:rag_pipeline} shows the two-stage ingestion and hybrid retrieval flow.
+The GenAI knowledge layer (\code{genai/}) guarantees grounded, citeable compliance answers across both permanent corporate policies (\code{policies}, \code{policy_chunks}) and 30-day retained inspection documents (\code{document}, \code{document_chunks}). Figure~\ref{fig:rag_pipeline} shows the two-stage ingestion and hybrid retrieval flow.
 
 \begin{figure}[H]
 \centering
-\resizebox{\linewidth}{!}{%
 \begin{tikzpicture}[
-    node distance=0.45cm and 0.45cm,
-    box/.style={rectangle, rounded corners=3pt, draw=borderblue, fill=boxblue, thick, minimum height=0.85cm, align=center, font=\scriptsize, inner sep=4pt},
-    gbox/.style={rectangle, rounded corners=3pt, draw=bordergreen, fill=boxgreen, thick, minimum height=0.85cm, align=center, font=\scriptsize, inner sep=4pt},
-    abox/.style={rectangle, rounded corners=3pt, draw=borderamber, fill=boxamber, thick, minimum height=0.85cm, align=center, font=\scriptsize, inner sep=4pt},
-    arr/.style={-{Stealth[length=2mm]}, thick, color=borderslate}
+    node distance=1.05cm and 0.55cm,
+    box/.style={rectangle, rounded corners=3pt, draw=borderblue, fill=boxblue, thick, text width=3.1cm, minimum height=1.1cm, align=center, font=\scriptsize, inner sep=4pt},
+    gbox/.style={rectangle, rounded corners=3pt, draw=bordergreen, fill=boxgreen, thick, text width=3.1cm, minimum height=1.1cm, align=center, font=\scriptsize, inner sep=4pt},
+    abox/.style={rectangle, rounded corners=3pt, draw=borderamber, fill=boxamber, thick, text width=3.1cm, minimum height=1.1cm, align=center, font=\scriptsize, inner sep=4pt},
+    arr/.style={-{Stealth[length=2.2mm]}, thick, color=borderslate}
 ]
-\node[box] (pdf) {Policy / Doc PDF};
-\node[box, right=0.55cm of pdf] (ext) {PyMuPDF +\\OCR Fallback};
-\node[box, right=0.55cm of ext] (chk) {Chunking (800 chars)\\+ Page/Heading};
-\node[gbox, right=0.55cm of chk] (emb) {\texttt{all-MiniLM-L6-v2}\\384-d \texttt{pgvector}};
+% Row 1: Ingestion
+\node[box] (pdf) {\textbf{1. Source PDF}\\Policy Handbook or Site Doc};
+\node[box, right=0.55cm of pdf] (ext) {\textbf{2. Extraction}\\PyMuPDF + OCR Fallback};
+\node[box, right=0.55cm of ext] (chk) {\textbf{3. Chunking}\\800 chars + Page/Heading};
+\node[gbox, right=0.55cm of chk] (emb) {\textbf{4. Vector Store}\\\code{all-MiniLM-L6-v2} (384-d)};
 
-\node[abox, below=0.85cm of pdf] (qry) {User Query +\\\texttt{ToolContext}};
-\node[box, right=0.55cm of qry] (ret) {Dense Cosine +\\BM25 ($k=60$ RRF)};
-\node[box, right=0.55cm of ret] (rnk) {Cross-Encoder\\Rerank + Scope Filter};
-\node[gbox, right=0.55cm of rnk] (llm) {LLM Failover +\\Citation / Refusal};
+% Row 2: Retrieval
+\node[abox, below=1.05cm of pdf] (qry) {\textbf{5. Scoped Query}\\Prompt + \code{ToolContext}};
+\node[box, right=0.55cm of qry] (ret) {\textbf{6. Hybrid Search}\\Dense + BM25 ($k=60$ RRF)};
+\node[box, right=0.55cm of ret] (rnk) {\textbf{7. Rerank \& Scope}\\Cross-Encoder + Tenant Guard};
+\node[gbox, right=0.55cm of rnk] (llm) {\textbf{8. Grounded Reply}\\LLM Failover + Citations};
 
 \draw[arr] (pdf) -- (ext);
 \draw[arr] (ext) -- (chk);
@@ -504,123 +533,131 @@ The GenAI knowledge layer (\texttt{genai/}) guarantees grounded, citeable compli
 \draw[arr] (qry) -- (ret);
 \draw[arr] (ret) -- (rnk);
 \draw[arr] (rnk) -- (llm);
-\draw[arr] (emb.south) -- ++(0,-0.25) -| (ret.north);
-\end{tikzpicture}%
-}
+\draw[arr] (emb.south) -- ++(0,-0.45) -| (ret.north);
+\end{tikzpicture}
 \caption{Company-Scoped Hybrid RAG Ingestion, RRF Retrieval, Cross-Encoder Reranking, and Grounding Flow.}
 \label{fig:rag_pipeline}
 \end{figure}
 
-Key retrieval thresholds configured centrally in \texttt{backend/app/config/settings.py} enforce strict quality control:
+Key retrieval thresholds configured centrally in \code{backend/app/config/settings.py} enforce strict quality control:
 \begin{itemize}
-    \item \textbf{Chunking \& Vectors:} Maximum chunk size of 800 characters with 120-character overlap; 384-dimensional embeddings stored in PostgreSQL \texttt{pgvector}.
-    \item \textbf{Dual Candidate Retrieval \& RRF:} Standard search pulls 20 dense and 20 BM25 candidates (40 for keyword-heavy queries), fuses rankings using Reciprocal Rank Fusion with constant $k=60$, and reranks via \texttt{cross-encoder/ms-marco-MiniLM-L-12-v2} (max length 512 tokens).
-    \item \textbf{Company-Scoped Fail-Closed Authorization:} Both SQL pre-filters and post-retrieval chunk authorization (\texttt{genai/retrieval/policy\_scope.py}) enforce \texttt{company\_id} matching across permanent company policies (\texttt{policies}) and \texttt{site\_id} matching across uploaded site documents (\texttt{document\_chunks}).
-    \item \textbf{Calibrated Grounded Refusal:} Passages below \texttt{RETRIEVAL\_MIN\_COSINE\_SIMILARITY=0.35} or \texttt{RETRIEVAL\_MIN\_RERANK\_SCORE=-7.5} are discarded, triggering an explicit refusal instead of hallucinated regulatory claims.
-    \item \textbf{Zero-Cost Multi-Provider LLM Failover (\texttt{genai/llm\_client.py}):} Requests seamlessly fail over across Groq (\texttt{openai/gpt-oss-20b} / \texttt{120b}), Google Gemini AI Studio (\texttt{gemini-3.5-flash-lite}), local Ollama (\texttt{qwen2.5:1.5b} / \texttt{llama3.1}), and optional OpenAI whenever rate limits (HTTP 429) or quota errors occur.
+    \item \textbf{Chunking \& Vectors:} Maximum chunk size of 800 characters with 120-character overlap; 384-dimensional embeddings stored in PostgreSQL \code{pgvector}.
+    \item \textbf{Dual Candidate Retrieval \& RRF:} Standard search pulls 20 dense and 20 BM25 candidates (40 for keyword-heavy queries), fuses rankings using Reciprocal Rank Fusion with constant $k=60$, and reranks via \code{cross-encoder/ms-marco-MiniLM-L-12-v2} (max length 512 tokens).
+    \item \textbf{Company-Scoped Fail-Closed Authorization:} Both SQL pre-filters and post-retrieval chunk authorization (\code{genai/retrieval/policy_scope.py}) enforce \code{company_id} matching across permanent company policies (\code{policies}) and \code{site_id} matching across uploaded site documents (\code{document_chunks}).
+    \item \textbf{Calibrated Grounded Refusal:} Passages below \code{RETRIEVAL_MIN_COSINE_SIMILARITY=0.35} or \code{RETRIEVAL_MIN_RERANK_SCORE=-7.5} are discarded, triggering an explicit refusal instead of hallucinated regulatory claims.
+    \item \textbf{Zero-Cost Multi-Provider LLM Failover (\code{genai/llm_client.py}):} Requests seamlessly fail over across Groq (\code{openai/gpt-oss-20b} / \code{120b}), Google Gemini AI Studio (\code{gemini-3.5-flash-lite}), local Ollama (\code{qwen2.5:1.5b} / \code{llama3.1}), and optional OpenAI whenever rate limits (HTTP 429) or quota errors occur.
 \end{itemize}
 
 \section{Dual TOON Memory Architecture and Summarization}
-To satisfy conversational follow-ups without context-window bloat, SiteSense implements a two-tier memory system coordinated through \texttt{agentic/toon.py}, \texttt{agentic/memory.py}, and \texttt{backend/app/services/chat\_summary\_service.py}:
+To satisfy conversational follow-ups without context-window bloat, SiteSense implements a two-tier memory system coordinated through \code{agentic/toon.py}, \code{agentic/memory.py}, and \code{backend/app/services/chat_summary_service.py}:
 \begin{enumerate}
-    \item \textbf{Short-Term Memory (\texttt{chat\_sessions.summary}):} Conversation turns (user prompt, detections, compliance findings, policy citations, SQL outputs, tickets, and safety action) are encoded into compact Token-Oriented Object Notation (TOON) and summarized either synchronously via fast extractive TOON or asynchronously after 10--15 minutes of session inactivity into a single plain-text paragraph prefixed with \textit{``The user has discussed about ...''}.
-    \item \textbf{Long-Term Memory (\texttt{chat\_analysis}):} Every 5 user chat sessions consolidate into a dedicated batch row in \texttt{chat\_analysis} linking \texttt{company\_id}, \texttt{user\_id}, scalar \texttt{session\_id}, scalar \texttt{site\_id}, JSON arrays (\texttt{session\_ids}, \texttt{site\_ids}, \texttt{hazard\_classes}, \texttt{unresolved\_topics}), structured \texttt{user\_facts}, and a cross-session narrative prefixed with \textit{``In previous Session the user has discussed about ...''}.
-    \item \textbf{Memory Attribution \& 429 Resilience:} Each assistant turn records \texttt{memory\_used} and \texttt{memory\_type} (\texttt{short\_term\_memory}, \texttt{long\_term\_memory}, or both) in \texttt{chat\_messages}. A dedicated Groq 429 cooldown circuit breaker plus monotonic \texttt{updated\_at = GREATEST(...)} advancement guarantees that completed idle sessions never loop on summarization or exhaust API quotas.
+    \item \textbf{Short-Term Memory (\code{chat_sessions.summary}):} Conversation turns (user prompt, detections, compliance findings, policy citations, SQL outputs, tickets, and safety action) are encoded into compact Token-Oriented Object Notation (TOON) and summarized either synchronously via fast extractive TOON or asynchronously after 10--15 minutes of session inactivity into a single plain-text paragraph prefixed with \textit{``The user has discussed about ...''}.
+    \item \textbf{Long-Term Memory (\code{chat_analysis}):} Every 5 user chat sessions consolidate into a dedicated batch row in \code{chat_analysis} linking \code{company_id}, \code{user_id}, scalar \code{session_id}, scalar \code{site_id}, JSON arrays (\code{session_ids}, \code{site_ids}, \code{hazard_classes}, \code{unresolved_topics}), structured \code{user_facts}, and a cross-session narrative prefixed with \textit{``In previous Session the user has discussed about ...''}.
+    \item \textbf{Memory Attribution \& 429 Resilience:} Each assistant turn records \code{memory_used} and \code{memory_type} (\code{short_term_memory}, \code{long_term_memory}, or both) in \code{chat_messages}. A dedicated Groq 429 cooldown circuit breaker plus monotonic \code{updated_at = GREATEST(...)} advancement guarantees that completed idle sessions never loop on summarization or exhaust API quotas.
 \end{enumerate}
 
 \section{Database Design and Multi-Tenant Isolation}
-SiteSense persists all operational state inside a normalized \textbf{35-table Neon Serverless PostgreSQL} schema managed through Alembic migrations (heads \texttt{q4e5f6a7b8c9} and \texttt{j7k8l9m0n1o2}). Every primary record retains a UUID primary key (\texttt{company\_id}, \texttt{user\_id}, \texttt{site\_id}, \texttt{inspection\_id}, \texttt{detection\_id}, etc.) alongside an indexed sequential \texttt{serial\_no} ($1\dots N$) maintained gap-free before transaction flush and physically ordered via \texttt{CLUSTER} indexes. Soft-deletion (\texttt{is\_active=False}) preserves historical auditability while SQLAlchemy \texttt{do\_orm\_execute} loader criteria exclude archived companies, inspections, media, and chat sessions by default. Table~\ref{tab:db_groups} summarizes the 35 live tables across seven functional groups.
+SiteSense persists all operational state inside a normalized \textbf{35-table Neon Serverless PostgreSQL} schema managed through Alembic migrations (baseline revision \code{0001_final}). Every primary record retains its UUID/ID primary key (\code{company_id}, \code{user_id}, \code{site_id}, \code{inspection_id}, \code{detection_id}, etc.) alongside a \code{NOT NULL} indexed sequential \code{serial_no} ($1\dots N$) maintained gap-free by both pre-flush advisory locks (\code{session.py}) and database \code{BEFORE INSERT} triggers (\code{trg_00_assign_serial_no}), with physical storage ordered via \code{CLUSTER}. Soft-deletion (\code{is_active=False}) preserves historical auditability while SQLAlchemy \code{do_orm_execute} loader criteria exclude archived companies, inspections, media, and chat sessions by default. Table~\ref{tab:db_groups} summarizes the 35 live tables across seven functional groups.
 
 \begin{table}[H]
 \centering
 \caption{Normalized 35-Table PostgreSQL/Neon Database Architecture in SiteSense}
 \label{tab:db_groups}
-\small
-\begin{tabularx}{\textwidth}{|p{3.9cm}|p{5.5cm}|X|}
+\footnotesize
+\renewcommand{\arraystretch}{1.25}
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{|>{\RaggedRight\arraybackslash}p{3.6cm}|>{\RaggedRight\arraybackslash}p{6.0cm}|>{\RaggedRight\arraybackslash}X|}
 \hline
 \textbf{Schema Group} & \textbf{Live Tables (Count)} & \textbf{Verified Role in Platform} \\
 \hline
-A. Tenants, Auth \& Security & \texttt{companies}, \texttt{sites}, \texttt{users}, \texttt{refresh\_tokens}, \texttt{password\_reset\_tokens}, \texttt{password\_reset\_requests}, \texttt{subscription} (7) & Multi-tenant boundaries, country/state/city/pincode metadata, JWT refresh rotation, approval-gated password resets, subscription status. \\
+A. Tenants, Auth \& Security & \code{companies}, \code{sites}, \code{users}, \code{refresh_tokens}, \code{password_reset_tokens}, \code{password_reset_requests}, \code{subscription} (7) & Multi-tenant boundaries, geographic metadata, JWT refresh rotation, approval-gated resets, subscriptions. \\
 \hline
-B. Inspections \& Jobs & \texttt{inspections}, \texttt{media}, \texttt{jobs} (3) & Inspection lifecycle, assigned inspector tasks, MinIO/local file metadata, async CV/GenAI/report job progress tracking. \\
+B. Inspections \& Jobs & \code{inspections}, \code{media}, \code{jobs} (3) & Inspection lifecycle, assigned tasks, MinIO/local file metadata, async CV/GenAI/report job tracking. \\
 \hline
-C. Computer Vision & \texttt{detections}, \texttt{tracking\_results}, \texttt{obstacle\_classifications}, \texttt{zone\_configs} (4) & Normalized \texttt{xyxy} bounding boxes, frame/track IDs, ResNet-50 obstacle flags, Shapely zone polygons \& lines. \\
+C. Computer Vision & \code{detections}, \code{tracking_results}, \code{obstacle_classifications}, \code{zone_configs} (4) & Normalized \code{xyxy} boxes, frame/track IDs, ResNet-50 obstacle flags, Shapely zone polygons \& lines. \\
 \hline
-D. Knowledge \& OCR & \texttt{policies}, \texttt{policy\_chunks}, \texttt{document}, \texttt{document\_chunks}, \texttt{ocr\_reports}, \texttt{ocr\_entities}, \texttt{extractions} (7) & Company SOPs (\texttt{admin\_name}, 384-d \texttt{pgvector}), 30-day docs, OCR signage/tag entities, human-reviewed structured fields. \\
+D. Knowledge \& OCR & \code{policies}, \code{policy_chunks}, \code{document}, \code{document_chunks}, \code{ocr_reports}, \code{ocr_entities}, \code{extractions} (7) & Company SOPs (\code{admin_name}, 384-d \code{pgvector}), 30-day docs, OCR entities, human-reviewed structured fields. \\
 \hline
-E. Rules \& Findings & \texttt{rules}, \texttt{findings}, \texttt{reviews}, \texttt{ticket} (4) & Machine-readable compliance rules, evidence-linked findings, human review decisions, approval-gated tickets. \\
+E. Rules \& Findings & \code{rules}, \code{findings}, \code{reviews}, \code{ticket} (4) & Machine-readable compliance rules, evidence-linked findings, review decisions, approval-gated tickets. \\
 \hline
-F. Agent \& TOON Memory & \texttt{chat\_sessions}, \texttt{chat\_messages}, \texttt{chat\_analysis} (3) & Streaming Q\&A turns, attached media FK, tool/token/cost telemetry, short-term summaries \& 5-session long-term memory. \\
+F. Agent \& TOON Memory & \code{chat_sessions}, \code{chat_messages}, \code{chat_analysis} (3) & Streaming Q\&A turns, attached media FK, tool/token/cost telemetry, short/long-term TOON memory. \\
 \hline
-G. Platform, Reports \& Audit & \texttt{reports}, \texttt{notifications}, \texttt{audit\_events}, \texttt{request\_traces}, \texttt{platform\_settings}, \texttt{platform\_company\_requests}, \texttt{alembic\_version} (7) & Inspection/detection/period PDFs, user alerts, tamper-evident admin audit events, latency traces, onboarding requests. \\
+G. Platform, Reports \& Audit & \code{reports}, \code{notifications}, \code{audit_events}, \code{request_traces}, \code{platform_settings}, \code{platform_company_requests}, \code{alembic_version} (7) & Inspection/detection/period PDFs, user alerts, admin audit events, latency traces, onboarding requests. \\
 \hline
 \end{tabularx}
 \end{table}
 
 \section{Dual End-to-End Operational Flowchart}
-Figure~\ref{fig:two_flows} presents the complete operational flowchart across both core SiteSense pipelines: (a) Asynchronous Multi-Modal Inspection Ingestion with quality gating, computer vision/OCR extraction, compliance rule evaluation, and human review routing, and (b) Synchronous Streaming Agentic Question Answering with router dispatch, fail-closed policy/SQL tools, and TOON dual memory.
+Figure~\ref{fig:two_flows} presents the complete operational flowchart across both core SiteSense pipelines, arranged cleanly in two horizontal bands to preserve full readability and prevent branch overlap: (a) Asynchronous Multi-Modal Inspection Ingestion and (b) Synchronous Streaming Agentic Question Answering.
 
 \begin{figure}[H]
 \centering
-\resizebox{\linewidth}{!}{%
 \begin{tikzpicture}[
-    node distance=0.45cm and 0.5cm,
-    startstop/.style={rectangle, rounded corners=8pt, draw=borderblue, fill=boxblue, thick, minimum width=2.8cm, minimum height=0.72cm, align=center, font=\scriptsize},
-    proc/.style={rectangle, rounded corners=2pt, draw=borderslate, fill=boxslate, thick, minimum width=2.85cm, minimum height=0.72cm, align=center, font=\scriptsize},
-    decision/.style={diamond, aspect=2.1, draw=borderamber, fill=boxamber, thick, inner sep=1pt, align=center, font=\scriptsize},
-    term/.style={rectangle, rounded corners=8pt, draw=bordergreen, fill=boxgreen, thick, minimum width=2.8cm, minimum height=0.72cm, align=center, font=\scriptsize},
+    startstop/.style={rectangle, rounded corners=7pt, draw=borderblue, fill=boxblue, thick, text width=2.45cm, minimum height=0.95cm, align=center, font=\scriptsize, inner sep=3pt},
+    proc/.style={rectangle, rounded corners=2pt, draw=borderslate, fill=boxslate, thick, text width=2.45cm, minimum height=0.95cm, align=center, font=\scriptsize, inner sep=3pt},
+    decision/.style={rectangle, rounded corners=2pt, draw=borderamber, fill=boxamber, thick, text width=2.35cm, minimum height=0.95cm, align=center, font=\scriptsize, inner sep=3pt, dashed},
+    side/.style={rectangle, rounded corners=2pt, draw=borderamber, fill=boxamber!45, thick, text width=2.75cm, minimum height=0.82cm, align=center, font=\scriptsize, inner sep=3pt},
+    term/.style={rectangle, rounded corners=7pt, draw=bordergreen, fill=boxgreen, thick, text width=2.6cm, minimum height=0.95cm, align=center, font=\scriptsize, inner sep=3pt},
     arr/.style={-{Stealth[length=2mm]}, thick, color=borderslate},
-    lbl/.style={font=\tiny\bfseries, fill=white, inner sep=1.5pt}
+    lbl/.style={font=\tiny\bfseries, fill=white, inner sep=1pt},
+    band/.style={rectangle, rounded corners=4pt, draw=borderslate!50, dashed, inner sep=8pt}
 ]
-% Left Column: Inspection Ingestion Flowchart
-\node[startstop] (inStart) {\textbf{1. Inspection Upload}\\Images, Video, PDFs};
-\node[proc, below=of inStart] (inJob) {Create \texttt{Inspection} \&\\Async \texttt{Job} Record};
-\node[decision, below=0.55cm of inJob] (inQg) {Quality Gate\\Passed?};
-\node[proc, right=0.8cm of inQg, fill=boxamber!40] (inFlag) {Flag Media Issue\\(Blurry / Corrupt)};
-\node[proc, below=0.55cm of inQg] (inCv) {YOLO + ResNet-50 +\\Tracking + Zones + OCR};
-\node[decision, below=0.55cm of inCv] (inConf) {Confidence $\ge$\\Threshold?};
-\node[proc, right=0.8cm of inConf, fill=boxamber!40] (inRev) {Route to Human\\Review Queue (\texttt{reviews})};
-\node[proc, below=0.55cm of inConf] (inRule) {Compliance Rules Engine\\$\rightarrow$ \texttt{findings} + \texttt{pass\_rate}};
-\node[term, below=of inRule] (inEnd) {\textbf{Consolidated Report}\\PDF / XLSX / JSON Export};
+% Band A: Asynchronous Inspection Ingestion Pipeline (5 cols x 2 rows, zero crossing arrows)
+\node[startstop] (inStart) {\textbf{1. Upload}\\Images, Video, PDFs};
+\node[proc, right=0.45cm of inStart] (inJob) {Create \code{Inspection}\\+ Async \code{Job}};
+\node[decision, right=0.45cm of inJob] (inQg) {Quality Gate\\Passed?};
+\node[proc, right=0.45cm of inQg] (inCv) {YOLO + ResNet-50\\Track + Zones + OCR};
+\node[decision, right=0.45cm of inCv] (inConf) {Confidence\\$\ge$ Threshold?};
+
+\node[side, below=0.9cm of inStart] (inFlag) {Flag Media Issue\\(Blurry / Corrupt)};
+\node[term, below=0.9cm of inJob] (inEnd) {\textbf{Report Export}\\PDF / XLSX / JSON};
+\node[proc, below=0.9cm of inCv] (inRule) {Compliance Rules\\$\rightarrow$ \code{findings}, \code{pass_rate}};
+\node[side, below=0.9cm of inConf] (inRev) {Route to Human\\Review (\code{reviews})};
 
 \draw[arr] (inStart) -- (inJob);
 \draw[arr] (inJob) -- (inQg);
-\draw[arr] (inQg) -- node[lbl, right] {Yes} (inCv);
-\draw[arr] (inQg) -- node[lbl, above] {No} (inFlag);
+\draw[arr] (inQg) -- node[lbl, above] {Yes} (inCv);
+\draw[arr] (inQg.south) -- ++(0,-0.42) -| node[lbl, above, pos=0.22] {No} (inFlag.north);
 \draw[arr] (inCv) -- (inConf);
-\draw[arr] (inConf) -- node[lbl, right] {Yes} (inRule);
-\draw[arr] (inConf) -- node[lbl, above] {No} (inRev);
-\draw[arr] (inRev.south) |- (inRule.east);
+\draw[arr] ([xshift=0.45cm]inConf.south) -- node[lbl, right] {No} ([xshift=0.45cm]inRev.north);
+\draw[arr] (inRev) -- (inRule);
+\draw[arr] ([xshift=-0.45cm]inConf.south) -- ++(0,-0.42) -| node[lbl, above, pos=0.22] {Yes} (inRule.north);
 \draw[arr] (inRule) -- (inEnd);
 
-% Right Column: Agentic Chat & Ticket Flowchart
-\node[startstop, right=4.9cm of inStart] (chStart) {\textbf{2. User Chat Query}\\Text + Optional Media};
-\node[proc, below=of chStart] (chCtx) {Auth RBAC + Build Scoped\\\texttt{ToolContext} \& TOON Memory};
-\node[decision, below=0.55cm of chCtx] (chRoute) {Router Mode:\\Multimodal / RAG / SQL?};
-\node[proc, below=0.55cm of chRoute] (chTool) {Execute ReAct Tools\\(\texttt{analyse\_media}, \texttt{search\_policies}, SQL)};
-\node[decision, below=0.55cm of chTool] (chTkt) {Ticket Proposed\\by Agent?};
-\node[proc, right=0.8cm of chTkt, fill=boxamber!40] (chHitl) {Human Approval\\Gate in UI};
-\node[proc, below=0.55cm of chTkt] (chLog) {Persist \texttt{chat\_messages}, Tokens,\\Cost, Citations \& Batch Memory};
-\node[term, below=of chLog] (chEnd) {\textbf{SSE Streamed Reply}\\Evidence + Full Trace};
+\node[above=0.18cm of inCv, font=\footnotesize\bfseries, color=borderblue] (titleA) {(a) Asynchronous Multi-Modal Inspection Ingestion \& Compliance Pipeline};
+\node[band, fit=(inStart)(inConf)(inFlag)(inEnd)(titleA)] (bandA) {};
+
+% Band B: Synchronous Streaming Agentic Q&A Pipeline
+\node[startstop, below=0.95cm of bandA.south west, anchor=north west, xshift=0.25cm] (chStart) {\textbf{2. Chat Query}\\Text + Media};
+\node[proc, right=0.45cm of chStart] (chCtx) {RBAC + Scoped\\\code{ToolContext} + TOON};
+\node[decision, right=0.45cm of chCtx] (chRoute) {Router Mode:\\RAG / SQL / VLM?};
+\node[proc, right=0.45cm of chRoute] (chTool) {Execute Tools\\Media / Policy / SQL};
+\node[decision, right=0.45cm of chTool] (chTkt) {Ticket\\Proposed?};
+
+\node[side, below=0.75cm of chTkt] (chHitl) {Human Approval\\Gate in UI};
+\node[proc, below=0.75cm of chTool] (chLog) {Save Messages, Cost,\\Citations \& Memory};
+\node[term, left=0.45cm of chLog] (chEnd) {\textbf{SSE Streamed Reply}\\Evidence + Trace};
 
 \draw[arr] (chStart) -- (chCtx);
 \draw[arr] (chCtx) -- (chRoute);
-\draw[arr] (chRoute) -- node[lbl, right] {Dispatch} (chTool);
+\draw[arr] (chRoute) -- node[lbl, above] {Dispatch} (chTool);
 \draw[arr] (chTool) -- (chTkt);
-\draw[arr] (chTkt) -- node[lbl, above] {Yes} (chHitl);
-\draw[arr] (chHitl.south) |- (chLog.east);
-\draw[arr] (chTkt) -- node[lbl, right] {No / Done} (chLog);
+\draw[arr] ([xshift=0.45cm]chTkt.south) -- node[lbl, right] {Yes} ([xshift=0.45cm]chHitl.north);
+\draw[arr] (chHitl) -- (chLog);
+\draw[arr] ([xshift=-0.45cm]chTkt.south) -- ++(0,-0.38) -| node[lbl, above, pos=0.22] {No} (chLog.north);
 \draw[arr] (chLog) -- (chEnd);
-\end{tikzpicture}%
-}
-\caption{End-to-End Operational Flowchart for Inspection Ingestion (Left) and Multimodal Agentic Q\&A (Right).}
+
+\node[above=0.18cm of chRoute, font=\footnotesize\bfseries, color=bordergreen] (titleB) {(b) Synchronous Agentic Streaming Q\&A, Guardrail \& Ticket Approval Pipeline};
+\node[band, fit=(chStart)(chTkt)(chHitl)(chEnd)(titleB)] (bandB) {};
+\end{tikzpicture}
+\caption{End-to-End Operational Flowcharts: (a) Asynchronous Inspection Ingestion and (b) Synchronous Streaming Agentic Q\&A.}
 \label{fig:two_flows}
 \end{figure}
 
 % -------------------- CHAPTER 4: METHODOLOGY AND IMPLEMENTATION --------------------
 \chapter{Methodology, Development and Implementation}
 
-This chapter explains the iterative contract-first methodology used during the six-week build, documents the production technology stack, details each subsystem's concrete implementation, and reconciles the project's Capstone Feature Catalogue workbook (\texttt{Capstone\_Multimodal\_Agent\_Platform\_1\_Month (3) (2).xlsx}) against the actual codebase.
+This chapter explains the iterative contract-first methodology used during the six-week build, documents the production technology stack, details each subsystem's concrete implementation, and reconciles the project's Capstone Feature Catalogue workbook (\code{Capstone_Multimodal_Agent_Platform_1_Month (3) (2).xlsx}) against the actual codebase.
 
 \section{Project Governance, Team Structure, and Methodology}
 The SiteSense platform was commissioned for \textbf{HSM Edifice Construction Services} under the leadership of \textbf{Pranay Dhabarde Sir (Project Manager)} and executed between \textbf{14 November 2026 and 18 December 2026} by a six-member cross-functional engineering team organized into two specialized pods (Table~\ref{tab:team_structure}).
@@ -629,26 +666,28 @@ The SiteSense platform was commissioned for \textbf{HSM Edifice Construction Ser
 \centering
 \caption{Project Team Organization for HSM Edifice Construction Services (14 Nov -- 18 Dec 2026)}
 \label{tab:team_structure}
-\small
-\begin{tabularx}{\textwidth}{|p{3.3cm}|p{4.3cm}|X|}
+\footnotesize
+\renewcommand{\arraystretch}{1.25}
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{|>{\RaggedRight\arraybackslash}p{3.4cm}|>{\RaggedRight\arraybackslash}p{4.4cm}|>{\RaggedRight\arraybackslash}X|}
 \hline
 \textbf{Role / Pod} & \textbf{Members} & \textbf{Primary Engineering Ownership} \\
 \hline
 Project Management & Pranay Dhabarde Sir & Project sponsorship, HSM Edifice site requirements, sprint milestones, and acceptance sign-off. \\
 \hline
-AI Team (GenAI, Agentic \& Backend) & Harsh Nerkar, Kashish Sharma, Shubham Dhabarde & FastAPI backend, Neon PostgreSQL schema \& Alembic migrations, Hybrid RRF RAG, \texttt{SiteSenseAgent}, TOON memory, reporting \& RBAC UI. \\
+AI Team (GenAI, Agentic \& Backend) & Harsh Nerkar, Kashish Sharma, Shubham Dhabarde & FastAPI backend, Neon PostgreSQL schema \& Alembic migrations, Hybrid RRF RAG, \code{SiteSenseAgent}, TOON memory, reporting \& RBAC UI. \\
 \hline
-CV Team (Vision, Zones \& Frontend Ops) & Gargi Gundawar, Aastha Patle, Divyani Ingle & YOLO detector training, ResNet-50 obstacle classification, video tracking, Shapely \texttt{ZoneEngine}, OCR pipelines, inspection \& Super Admin UX. \\
+CV Team (Vision, Zones \& Frontend Ops) & Gargi Gundawar, Aastha Patle, Divyani Ingle & YOLO detector training, ResNet-50 obstacle classification, video tracking, Shapely \code{ZoneEngine}, OCR pipelines, inspection \& Super Admin UX. \\
 \hline
 \end{tabularx}
 \end{table}
 
 Because SiteSense integrates multiple engineering disciplines across six contributors, development followed strict contract-first sequencing:
 \begin{enumerate}
-    \item \textbf{Week 1 --- Contracts, Schema \& Golden Sets:} Locked the Week-1 API specification (20 core endpoints, unified \texttt{\{error: \{code, message, detail\}\}} schema, UTC timestamps, absolute \texttt{xyxy} pixel coordinates), initial database tables, and golden evaluation datasets before downstream features began.
+    \item \textbf{Week 1 --- Contracts, Schema \& Golden Sets:} Locked the Week-1 API specification (20 core endpoints, unified \texttt{\{error: \{code, message, detail\}\}} schema, UTC timestamps, absolute \code{xyxy} pixel coordinates), initial database tables, and golden evaluation datasets before downstream features began.
     \item \textbf{Week 2 --- Vision \& Knowledge Engines:} Built the YOLO/ResNet/Zone/OCR pipelines and Hybrid RRF RAG engine in parallel with JWT/RBAC APIs and mobile-first upload screens.
-    \item \textbf{Week 3 --- Agentic Layer \& HITL Workflows:} Implemented \texttt{SiteSenseAgent}, query router, tool registry, extraction/detection human review queues, SSE chat streaming, and the trace viewer.
-    \item \textbf{Weeks 4--6 --- Hardening, Multi-Tenancy, Feature 4.12 \& Consolidated Reporting:} Replaced single-site assumptions with company/site multi-tenant isolation, added Super Admin and subscription management, implemented per-detection agent reports (Feature 4.12), hardened multi-minute H.264 video stability, built multi-format (PDF/XLSX/JSON) period reporting, and integrated approval-gated password resets.
+    \item \textbf{Week 3 --- Agentic Layer \& HITL Workflows:} Implemented \code{SiteSenseAgent}, query router, tool registry, extraction/detection human review queues, SSE chat streaming, and the trace viewer.
+    \item \textbf{Weeks 4--6 --- Hardening, Multi-Tenancy, Feature 4.12 \& Consolidated Reporting:} Replaced single-site assumptions with company/site multi-tenant isolation, added Super Admin and subscription management, implemented per-detection agent reports (Feature 4.12), hardened multi-minute H.264 video stability, built multi-format (PDF/XLSX/JSON) period reporting, integrated approval-gated password resets, and added database-level sequential \code{serial_no} triggers plus live frontend-to-backend terminal tracing.
 \end{enumerate}
 
 \section{Production Technology Stack}
@@ -658,8 +697,10 @@ Table~\ref{tab:sitesense_stack} records the exact technologies and library versi
 \centering
 \caption{Implemented Technology Stack Across SiteSense Layers}
 \label{tab:sitesense_stack}
-\small
-\begin{tabularx}{\textwidth}{|p{3.8cm}|X|}
+\footnotesize
+\renewcommand{\arraystretch}{1.25}
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{|>{\RaggedRight\arraybackslash}p{3.8cm}|>{\RaggedRight\arraybackslash}X|}
 \hline
 \textbf{Architecture Layer} & \textbf{Technologies \& Packages Used} \\
 \hline
@@ -667,88 +708,90 @@ Frontend SPA & React 19.3.1, TypeScript 6.0, Vite 8.3.6, Tailwind CSS v4.3.5, Th
 \hline
 Backend Web & Python 3.12, FastAPI ($\ge$0.110), Uvicorn, Pydantic v2 ($\ge$2.6), SQLAlchemy 2.0 ($\ge$2.0.28), Alembic ($\ge$1.13.1). \\
 \hline
-Database \& Vectors & Neon Serverless PostgreSQL (\texttt{psycopg2-binary}, \texttt{asyncpg}, \texttt{pgvector}) + SQLite (\texttt{aiosqlite}) for local test isolation. \\
+Database \& Vectors & Neon Serverless PostgreSQL (\code{psycopg2-binary}, \code{asyncpg}, \code{pgvector}) + SQLite (\code{aiosqlite}) for local test isolation. \\
 \hline
-Object Storage & MinIO ($\ge$7.0.0) S3-compatible bucket storage with deterministic local filesystem fallback (\texttt{media\_storage/}). \\
+Object Storage & MinIO ($\ge$7.0.0) S3-compatible bucket storage with deterministic local filesystem fallback (\code{media_storage/}). \\
 \hline
 Async Queue & Celery ($\ge$5.4.0) + Redis ($\ge$5.0.0) for distributed login rate limiting and worker tasks, plus managed FastAPI/thread job tracking. \\
 \hline
-Computer Vision & Ultralytics YOLO (\texttt{best\_2.pt}, \texttt{best\_3.pt}), PyTorch ResNet-50 (\texttt{resnet50\_best.pth}), OpenCV, Shapely ($\ge$2.0), \texttt{imageio-ffmpeg} ($\ge$0.5.1). \\
+Computer Vision & Ultralytics YOLO (\code{best_2.pt}, \code{best_3.pt}), PyTorch ResNet-50 (\code{resnet50_best.pth}), OpenCV, Shapely ($\ge$2.0), \code{imageio-ffmpeg} ($\ge$0.5.1). \\
 \hline
-OCR & PaddleOCR / RapidOCR ONNX Runtime (\texttt{rapidocr-onnxruntime}), QR/Barcode decoding, \texttt{deep-translator}. \\
+OCR & PaddleOCR / RapidOCR ONNX Runtime (\code{rapidocr-onnxruntime}), QR/Barcode decoding, \code{deep-translator}. \\
 \hline
-GenAI \& Agentic & \texttt{sentence-transformers/all-MiniLM-L6-v2}, \texttt{rank-bm25}, \texttt{cross-encoder/ms-marco-MiniLM-L-12-v2}, \texttt{groq}, Gemini AI Studio, Ollama, OpenAI, PyMuPDF (\texttt{fitz}), \texttt{pypdf}, TOON. \\
+GenAI \& Agentic & \code{sentence-transformers/all-MiniLM-L6-v2}, \code{rank-bm25}, \code{cross-encoder/ms-marco-MiniLM-L-12-v2}, \code{groq}, Gemini AI Studio, Ollama, OpenAI, PyMuPDF (\code{fitz}), \code{pypdf}, TOON. \\
 \hline
-Reporting \& Security & PyMuPDF / \texttt{fpdf2} (PDF generation), \texttt{openpyxl} (Excel \texttt{.xlsx}), PyJWT, \texttt{bcrypt} / Passlib, SMTP credential/reset delivery. \\
+Reporting \& Security & PyMuPDF / \code{fpdf2} (PDF generation), \code{openpyxl} (Excel \code{.xlsx}), PyJWT, \code{bcrypt} / Passlib, SMTP credential/reset delivery. \\
 \hline
 \end{tabularx}
 \end{table}
 
 \section{Frontend Portals and User Experience Implementation}
-The React + TypeScript frontend (\texttt{frontend/src/}) exposes clean role-aware routing across five portals:
+The React + TypeScript frontend (\code{frontend/src/}) exposes clean role-aware routing across five portals:
 \begin{itemize}
-    \item \textbf{Platform Super Admin (\texttt{/super-admin}, port 5174 / \texttt{start\_super\_admin.py}):} Manages client companies, company onboarding requests, Super Admin accounts, subscription plans/revocations, platform-wide password reset approvals, and platform settings.
-    \item \textbf{Company Admin \& Manager Portals:} Displays live reconciled site KPIs (\texttt{AdminDashboard.tsx}, \texttt{ManagerDashboard.tsx}), team user CRUD with pincode/country/state/city auto-lookup, company policy PDF management (\texttt{PolicyManagementPage.tsx}), interactive SVG/Canvas polygon zone editor (\texttt{ZoneConfigurationPage.tsx}, \texttt{ZoneDrawingEditor.tsx}), audit logs, and global header search.
-    \item \textbf{Field Inspector Portal:} Mobile-friendly multi-file drag-and-drop and camera capture (\texttt{UploadPage.tsx}), assigned inspection checklists, live job polling, and field agent assistant widget.
-    \item \textbf{Human Reviewer Portal (\texttt{ReviewQueue.tsx}):} Side-by-side original/annotated visual evidence viewer with accept, correct, and reject controls mapped directly to \texttt{/api/v1/reviews} and automated ticket resolution.
-    \item \textbf{Multimodal Chat \& Consolidated Reports (\texttt{ChatPage.tsx}, \texttt{ReportViewer.tsx}, \texttt{DetectionReportPage.tsx}):} Token-by-token streaming chat supporting up to 4 attachments, expandable \texttt{AgentTracePanel}, clickable policy citations, per-detection compliance inspection, and interactive Period Report previews with PDF/Excel/JSON export.
+    \item \textbf{Platform Super Admin (\code{/super-admin}, port 5174 / \code{start_super_admin.py}):} Manages client companies, company onboarding requests, Super Admin accounts, subscription plans/revocations, platform-wide password reset approvals, and platform settings.
+    \item \textbf{Company Admin \& Manager Portals:} Displays live reconciled site KPIs (\code{AdminDashboard.tsx}, \code{ManagerDashboard.tsx}), team user CRUD with pincode/country/state/city auto-lookup, company policy PDF management (\code{PolicyManagementPage.tsx}), interactive SVG/Canvas polygon zone editor (\code{ZoneConfigurationPage.tsx}, \code{ZoneDrawingEditor.tsx}), audit logs, and global header search.
+    \item \textbf{Field Inspector Portal:} Mobile-friendly multi-file drag-and-drop and camera capture (\code{UploadPage.tsx}), assigned inspection checklists, live job polling, and field agent assistant widget.
+    \item \textbf{Human Reviewer Portal (\code{ReviewQueue.tsx}):} Side-by-side original/annotated visual evidence viewer with accept, correct, and reject controls mapped directly to \code{/api/v1/reviews} and automated ticket resolution.
+    \item \textbf{Multimodal Chat, Live Telemetry \& Consolidated Reports (\code{ChatPage.tsx}, \code{ReportViewer.tsx}, \code{DetectionReportPage.tsx}):} Token-by-token streaming chat supporting up to 4 attachments, expandable \code{AgentTracePanel}, clickable policy citations, per-detection compliance inspection, interactive Period Report previews with PDF/Excel/JSON export, and instant zero-splash startup with global UI event telemetry (\code{X-UI-Page} / \code{X-UI-Action}) correlated live in the backend terminal.
 \end{itemize}
 
 \section{Computer Vision, Video Tracking, Zone Engine, and OCR}
 Every visual inspection passes through modular, contract-bound vision services:
 \begin{enumerate}
-    \item \textbf{Preprocessing \& Quality Gate (\texttt{preprocessing\_service.py}, \texttt{quality\_gate\_service.py}):} Normalizes image orientation, verifies file headers, hashes duplicates, and flags blurry or dark captures so poor inputs never pass silently as compliant scenes.
-    \item \textbf{Dual-Model Detection \& Classification (\texttt{detection\_service.py}):} Executes primary/secondary YOLO weights with per-class NMS merge (\texttt{IoU=0.50}), persists exact \texttt{xyxy} pixel bounding boxes into \texttt{detections}, runs ResNet-50 (\texttt{obstacle\_classifications}) for walkway clearance confidence, and links each message-triggered detection back via \texttt{message\_id}.
-    \item \textbf{Long-Video Tracking \& FFmpeg H.264 (\texttt{video\_service.py}):} Samples frames cleanly across 3+ minute clips under configurable decode-error ratios (\texttt{0.25}), progress intervals (25 frames), memory GC cycles (50 frames), IoU tracking (\texttt{VIDEO\_TRACKER\_IOU\_THRESHOLD=0.30}, \texttt{max\_missed=15}), and transcoding via \texttt{imageio-ffmpeg} for browser playback.
-    \item \textbf{Spatial Zone Engine \& Compliance Rules (\texttt{src/zone\_engine.py}, \texttt{finding\_service.py}):} Evaluates point-in-polygon foot-contact containment, directional line crossing via 2D cross-product, and dwell-time thresholds (e.g., emergency exit blockage $>$4.0s), generating evidence-linked \texttt{Finding} rows and computing inspection \texttt{pass\_rate}.
+    \item \textbf{Preprocessing \& Quality Gate (\code{preprocessing_service.py}, \code{quality_gate_service.py}):} Normalizes image orientation, verifies file headers, hashes duplicates, and flags blurry or dark captures so poor inputs never pass silently as compliant scenes.
+    \item \textbf{Dual-Model Detection \& Classification (\code{detection_service.py}):} Executes primary/secondary YOLO weights with per-class NMS merge (\code{IoU=0.50}), persists exact \code{xyxy} pixel bounding boxes into \code{detections}, runs ResNet-50 (\code{obstacle_classifications}) for walkway clearance confidence, and links each message-triggered detection back via \code{message_id}.
+    \item \textbf{Long-Video Tracking \& FFmpeg H.264 (\code{video_service.py}):} Samples frames cleanly across 3+ minute clips under configurable decode-error ratios (\code{0.25}), progress intervals (25 frames), memory GC cycles (50 frames), IoU tracking (\code{VIDEO_TRACKER_IOU_THRESHOLD=0.30}, \code{max_missed=15}), and transcoding via \code{imageio-ffmpeg} for browser playback.
+    \item \textbf{Spatial Zone Engine \& Compliance Rules (\code{src/zone_engine.py}, \code{finding_service.py}):} Evaluates point-in-polygon foot-contact containment, directional line crossing via 2D cross-product, and dwell-time thresholds (e.g., emergency exit blockage $>$4.0s), generating evidence-linked \code{Finding} rows and computing inspection \code{pass_rate}.
 \end{enumerate}
 
 \section{Backend Services, Reporting Builder, and Security Architecture}
-The FastAPI backend (\texttt{backend/app/}) exposes 22 versioned router groups under \texttt{/api/v1} (\texttt{router.py}), enforcing strict security controls:
+The FastAPI backend (\code{backend/app/}) exposes 22 versioned router groups under \code{/api/v1} (\code{router.py}), enforcing strict security controls:
 \begin{itemize}
-    \item \textbf{Authentication, RBAC \& Approval-Gated Resets (\texttt{auth\_service.py}, \texttt{deps.py}):} Uses HS256 JWT access tokens (60 min) + rotating DB-backed refresh tokens (7 days), Redis-enforced IP/account login rate limiting (60 IP / 10 account attempts per 60s), and multi-tier password reset requests where organization users require Company Admin approval and Company Admins require Super Admin approval.
-    \item \textbf{Feature 4.12 \& Consolidated Period Reporting (\texttt{detection\_report\_service.py}, \texttt{report\_export\_builder.py}, \texttt{report\_service.py}):} Generates traceable per-detection reports (supporting \texttt{completed}, \texttt{uncertain}, \texttt{missing\_finding}, and \texttt{missing\_evidence} states) as well as consolidated period reports (\texttt{1d}, \texttt{1w}, \texttt{15d}, \texttt{1m}, \texttt{3m}) reconciling inspection, finding, rule, media, and ticket counts across PDF, Excel (\texttt{.xlsx}), and JSON exports.
-    \item \textbf{Request \& Agent Auditing:} Request middleware records trace timings into \texttt{request\_traces}, while \texttt{chat\_messages} stores full per-turn tool arrays, deduplicated tool results, prompt/completion tokens, USD cost breakdown, and token/cost source (\texttt{provider} vs.\ \texttt{estimated}).
+    \item \textbf{Authentication, RBAC \& Approval-Gated Resets (\code{auth_service.py}, \code{deps.py}):} Uses HS256 JWT access tokens (60 min) + rotating DB-backed refresh tokens (7 days), Redis-enforced IP/account login rate limiting (60 IP / 10 account attempts per 60s), and multi-tier password reset requests where organization users require Company Admin approval and Company Admins require Super Admin approval.
+    \item \textbf{Feature 4.12 \& Consolidated Period Reporting (\code{detection_report_service.py}, \code{report_export_builder.py}, \code{report_service.py}):} Generates traceable per-detection reports (supporting \code{completed}, \code{uncertain}, \code{missing_finding}, and \code{missing_evidence} states) as well as consolidated period reports (\code{1d}, \code{1w}, \code{15d}, \code{1m}, \code{3m}) reconciling inspection, finding, rule, media, and ticket counts across PDF, Excel (\code{.xlsx}), and JSON exports.
+    \item \textbf{Request, Job \& Agent Auditing:} Request middleware records trace timings into \code{request_traces} and emits highlighted live \code{time | action | task performed} telemetry alongside background \code{JobService} runs, while \code{chat_messages} stores full per-turn tool arrays, deduplicated tool results, prompt/completion tokens, USD cost breakdown, and token/cost source (\code{provider} vs.\ \code{estimated}).
 \end{itemize}
 
 \section{Analysis of the Capstone Planning Workbook (Excel Sheet)}
-To evaluate project alignment against planning governance, the project workbook \texttt{Capstone\_Multimodal\_Agent\_Platform\_1\_Month (3) (2).xlsx} (8 worksheets, 121,213 bytes) was parsed programmatically using \texttt{openpyxl}. Table~\ref{tab:excel_analysis} summarizes the exact module-by-module feature distribution recorded across all 83 rows in \textit{Sheet 3: Feature Catalogue} alongside actual repository implementation status.
+To evaluate project alignment against planning governance, the project workbook \code{Capstone_Multimodal_Agent_Platform_1_Month (3) (2).xlsx} (8 worksheets, 121,213 bytes) was parsed programmatically using \code{openpyxl}. Table~\ref{tab:excel_analysis} summarizes the exact module-by-module feature distribution recorded across all 83 rows in \textit{Sheet 3: Feature Catalogue} alongside actual repository implementation status.
 
 \begin{table}[H]
 \centering
-\caption{Quantitative Analysis of the Capstone Excel Workbook (\texttt{3. Feature Catalogue})}
+\caption{Quantitative Analysis of the Capstone Excel Workbook (Sheet 3: Feature Catalogue)}
 \label{tab:excel_analysis}
-\small
-\begin{tabularx}{\textwidth}{|p{4.3cm}|c|c|c|X|}
+\footnotesize
+\renewcommand{\arraystretch}{1.25}
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{|>{\RaggedRight\arraybackslash}p{4.0cm}|c|c|>{\RaggedRight\arraybackslash}p{2.3cm}|>{\RaggedRight\arraybackslash}X|}
 \hline
 \textbf{Module} & \textbf{Total} & \textbf{Done} & \textbf{Open in Sheet} & \textbf{Reconciliation vs.\ Codebase} \\
 \hline
 M1: Ingestion \& Data Layer & 8 & 8 & 0 & Complete; multi-site DB \& isolation live. \\
 \hline
-M2: Computer Vision & 12 & 3 & 9 (3 Rev, 1 Prog, 5 NS) & \texttt{2.3--2.5, 2.7, 2.9, 2.11} exist in code (\texttt{video\_service}, \texttt{zone\_engine}, \texttt{ocr\_module}, \texttt{review\_service}); \texttt{2.8}, \texttt{2.10} (ONNX), \texttt{2.12} open. \\
+M2: Computer Vision & 12 & 3 & 9 (3 Rev, 1 Prog, 5 NS) & \code{2.3--2.5, 2.7, 2.9, 2.11} exist in code (\code{video_service}, \code{zone_engine}, \code{ocr_module}, \code{review_service}); \code{2.8}, \code{2.10} (ONNX), \code{2.12} open. \\
 \hline
 M3: GenAI \& Doc Intelligence & 12 & 12 & 0 & Complete; includes Feature 3.11/3.12 detection reports. \\
 \hline
 M4: Agentic Layer & 13 & 13 & 0 & Complete; 10 tools, TOON memory, guardrails, 4.12/4.13 live. \\
 \hline
-M5: Backend \& APIs & 12 & 10 & 2 (\texttt{5.10}, \texttt{5.11} NS) & Both \texttt{5.10} \& \texttt{5.11} now implemented in \texttt{reports.py}, \texttt{detection\_report\_service.py}, \texttt{report\_export\_builder.py}. \\
+M5: Backend \& APIs & 12 & 10 & 2 (\code{5.10}, \code{5.11}) & Both \code{5.10} \& \code{5.11} now implemented in \code{reports.py}, \code{detection_report_service.py}, \code{report_export_builder.py}. \\
 \hline
 M6: Frontend & 13 & 13 & 0 & Complete; React UI + charts + review + detection view. \\
 \hline
-M7: Eval \& Observability & 8 & 6 & 2 (\texttt{7.7}, \texttt{7.8} NS) & Golden harness \& tracing live; E2E multi-site \& 3-min video sign-offs pending. \\
+M7: Eval \& Observability & 8 & 6 & 2 (\code{7.7}, \code{7.8}) & Golden harness \& tracing live; E2E multi-site \& 3-min video sign-offs pending. \\
 \hline
-M8: Security, Deploy \& Docs & 5 & 2 & 3 (\texttt{8.2}, \texttt{8.4}, \texttt{8.5} NS) & \texttt{8.4} seeded (\texttt{start\_super\_admin.py}); PII masking \& formal runbook sign-off (\texttt{8.2}, \texttt{8.5}) open. \\
+M8: Security, Deploy \& Docs & 5 & 2 & 3 (\code{8.2}, \code{8.4}, \code{8.5}) & \code{8.4} seeded (\code{start_super_admin.py}); PII masking \& formal runbook sign-off (\code{8.2}, \code{8.5}) open. \\
 \hline
 \textbf{Total Across 8 Modules} & \textbf{83} & \textbf{67} & \textbf{16} & \textbf{80.7\% marked Completed in Excel; 75/83 ($\sim$90\%) built in code.} \\
 \hline
 \end{tabularx}
 \end{table}
 
-Additional findings across the remaining sheets of \texttt{Capstone\_Multimodal\_Agent\_Platform\_1\_Month (3) (2).xlsx} include:
+Additional findings across the remaining sheets of \code{Capstone_Multimodal_Agent_Platform_1_Month (3) (2).xlsx} include:
 \begin{itemize}
-    \item \textbf{Priority \& Schedule Breakdown:} Of the 83 features, 67 are \texttt{Must}, 13 are \texttt{Should}, and 3 are \texttt{Could}, planned across Week 1 (5), W1--W2 (4), Week 2 (13), W2--W3 (3), Week 3 (19), Week 4 (21), Week 5 (11), and Week 6 (7).
-    \item \textbf{Sheet 4 (API Specification) \& Sheet 6 (Tech Stack):} All 20 specified Week-1 REST endpoints and 5 data conventions (including \texttt{xyxy} pixel boxes and mandatory citations) are implemented, and the team selected the production Python/FastAPI + React/TypeScript/Vite + PostgreSQL/\texttt{pgvector} + MinIO + YOLO + PaddleOCR/RapidOCR + Groq/Gemini/Ollama stack over prototype alternatives.
-    \item \textbf{Sheets 5, 7 \& 8 (Month Plan, Definition of Done, Evaluation Rubric):} All 6 weekly milestone rows in Sheet 5 still read \texttt{Not Started}, all 22 Definition-of-Done acid-test checks in Sheet 7 read \texttt{N} (\texttt{PROJECT COMPLETE? NOT YET}), and the 100-mark rubric in Sheet 8 (70\% Team / 30\% Individual) remains at \texttt{0} awaiting final stakeholder demo evaluation. Stale tracker status in Excel highlights the practical need to synchronize manual project spreadsheets against repository progress.
+    \item \textbf{Priority \& Schedule Breakdown:} Of the 83 features, 67 are \code{Must}, 13 are \code{Should}, and 3 are \code{Could}, planned across Week 1 (5), W1--W2 (4), Week 2 (13), W2--W3 (3), Week 3 (19), Week 4 (21), Week 5 (11), and Week 6 (7).
+    \item \textbf{Sheet 4 (API Specification) \& Sheet 6 (Tech Stack):} All 20 specified Week-1 REST endpoints and 5 data conventions (including \code{xyxy} pixel boxes and mandatory citations) are implemented, and the team selected the production Python/FastAPI + React/TypeScript/Vite + PostgreSQL/\code{pgvector} + MinIO + YOLO + PaddleOCR/RapidOCR + Groq/Gemini/Ollama stack over prototype alternatives.
+    \item \textbf{Sheets 5, 7 \& 8 (Month Plan, Definition of Done, Evaluation Rubric):} All 6 weekly milestone rows in Sheet 5 still read \code{Not Started}, all 22 Definition-of-Done acid-test checks in Sheet 7 read \code{N} (\code{PROJECT COMPLETE? NOT YET}), and the 100-mark rubric in Sheet 8 (70\% Team / 30\% Individual) remains at \code{0} awaiting final stakeholder demo evaluation. Stale tracker status in Excel highlights the practical need to synchronize manual project spreadsheets against repository progress.
 \end{itemize}
 
 % -------------------- CHAPTER 5: RESULTS, CHALLENGES, AND CONCLUSION --------------------
@@ -757,32 +800,34 @@ Additional findings across the remaining sheets of \texttt{Capstone\_Multimodal\
 This chapter reports the verified implementation outcomes, live database telemetry, automated test suite results, evaluation harness benchmarks, engineering challenges resolved during integration, honest system limitations, and future work.
 
 \section{System Verification and Live Operational Results}
-Integration verification was conducted directly against the merged repository (\texttt{harsh} branch), the live Neon Serverless PostgreSQL database, and the React/TypeScript production bundler:
+Integration verification was conducted directly against the merged repository (\code{harsh} branch), the live Neon Serverless PostgreSQL database, and the React/TypeScript compiler:
 \begin{enumerate}
-    \item \textbf{Automated Backend Test Suites:} Running targeted pytest verification after merging \texttt{kashish\_updated} and updating report schemas passed \textbf{41/41 tests} covering advanced PDF/Excel/JSON report generation (\texttt{test\_advanced\_report\_generation.py}), report metric accuracy reconciliation (\texttt{test\_report\_accuracy\_and\_audit.py}), report scalability, period reports, approval-gated forgot-password flows (\texttt{test\_forgot\_password.py}), dual TOON chat memory \& Groq 429 cooldown (\texttt{test\_chat\_title\_and\_summary.py}), report tool invocation, and workflow job tracking (\texttt{test\_jobs\_all\_workflows.py}). Previously verified feature suites also confirmed policy ingestion (\texttt{test\_m3\_1\_policy\_ingestion.py}), company-scoped hybrid policy search (\texttt{test\_policy\_search\_site\_scope.py}), subscription gates, and Feature 4.12 per-detection compliance reporting (\texttt{48/48 passed}).
-    \item \textbf{Frontend Compilation \& Bundling:} Executing \texttt{tsc -b \&\& vite build} across \texttt{frontend/} compiled cleanly with zero TypeScript errors, transforming \textbf{2,211 modules} into a production bundle (\texttt{dist/}).
-    \item \textbf{Live Neon PostgreSQL Telemetry:} All \textbf{35 tables} are synchronized under Alembic heads \texttt{q4e5f6a7b8c9} and \texttt{j7k8l9m0n1o2}, containing real multi-tenant operational data: 4 companies, 10 sites, 21 users, 48 inspections, 148 media assets, 2,665 detections, 1,700 tracking results, 1,442 obstacle classifications, 1,438 OCR entities, 349 compliance findings, 25 policies (243 vector chunks), 94 chat sessions, 288 chat messages, 8 cross-session \texttt{chat\_analysis} memory rows, 337 tracked jobs, 179 generated reports, and 61,753 request trace logs. All 33 active \texttt{serial\_no} tables enforce contiguous $1\dots N$ numbering.
+    \item \textbf{Automated Backend Test Suites:} Running targeted pytest verification after merging \code{kashish_updated} and updating report schemas passed \textbf{41/41 tests} covering advanced PDF/Excel/JSON report generation (\code{test_advanced_report_generation.py}), report metric accuracy reconciliation (\code{test_report_accuracy_and_audit.py}), report scalability, period reports, approval-gated forgot-password flows (\code{test_forgot_password.py}), dual TOON chat memory \& Groq 429 cooldown (\code{test_chat_title_and_summary.py}), report tool invocation, and workflow job tracking (\code{test_jobs_all_workflows.py}). Additional verified suites passed across policy ingestion, company-scoped hybrid policy search (\code{test_policy_search_site_scope.py}), per-detection compliance reporting (\code{test_detection_report.py}), ORM/model verification (\code{test_models.py}, 8/8 passed), and terminal flow logging + observability suites.
+    \item \textbf{Frontend Compilation \& Bundling:} Executing \code{tsc -b && vite build} across \code{frontend/} transformed \textbf{2,211 modules} into a production bundle (\code{dist/}), and subsequent TypeScript checks (\code{npx tsc --noEmit}) completed with exit code 0 after UI telemetry updates.
+    \item \textbf{Live Neon PostgreSQL Telemetry:} All \textbf{35 tables} are synchronized at Alembic head \code{0001_final} (\code{0001_sitesense_final_schema.py}), retaining UUID/ID primary keys alongside trigger-enforced sequential \code{serial_no} ($1\dots N$) ordering and 77 intact foreign keys. Observed live row counts across key operational tables include: 4 companies, 10 sites, 21 users, 49 inspections, 150 media assets, 2,678 detections, 1,700 tracking results, 1,444 obstacle classifications, 1,451 OCR entities, 354 compliance findings, 25 policies (243 vector chunks), 94 chat sessions, 289 chat messages, 8 cross-session \code{chat_analysis} memory rows, 343 tracked jobs, 187 generated reports, 164 audit events, and 63,863+ request trace logs.
 \end{enumerate}
 
 \section{Evaluation Harness Benchmarks and Feature Validation}
-Table~\ref{tab:eval_metrics} summarizes the recorded outputs from the automated evaluation harness (\texttt{reports/evals/summary.json}, \texttt{router\_report.md}, \texttt{retrieval\_report.md}, \texttt{vision\_dataset\_report.md}) and member verification benchmarks (\texttt{docs/testing\_report.md}).
+Table~\ref{tab:eval_metrics} summarizes the recorded outputs from the automated evaluation harness (\code{reports/evals/summary.json}, \code{router_report.md}, \code{retrieval_report.md}, \code{vision_dataset_report.md}) and member verification benchmarks (\code{docs/testing_report.md}).
 
 \begin{table}[H]
 \centering
 \caption{Recorded SiteSense Evaluation Harness and Verification Metrics}
 \label{tab:eval_metrics}
-\small
-\begin{tabularx}{\textwidth}{|p{3.6cm}|c|c|X|}
+\footnotesize
+\renewcommand{\arraystretch}{1.25}
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{|>{\RaggedRight\arraybackslash}p{4.0cm}|c|c|>{\RaggedRight\arraybackslash}X|}
 \hline
 \textbf{Evaluation Suite} & \textbf{Measured Result} & \textbf{Threshold} & \textbf{Verified Technical Notes} \\
 \hline
-Query Router (\texttt{router\_report}) & \textbf{100.0\% (13/13)} & $\ge$80.0\% (Pass) & Verified across cases \texttt{A01--A13} in offline deterministic heuristic mode. \\
+Query Router (\code{router_report}) & \textbf{100.0\% (13/13)} & $\ge$80.0\% (Pass) & Verified across cases \code{A01--A13} in offline deterministic heuristic mode. \\
 \hline
-Vision Dataset (\texttt{vision\_dataset}) & \textbf{100.0\% (9/9)} & Schema / Target Check & Validated class uniqueness, spatial zones, and consistency; live held-out \texttt{mAP50}, FPS, and p95 latency remain \texttt{unavailable} without labelled test predictions. \\
+Vision Dataset (\code{vision_dataset}) & \textbf{100.0\% (9/9)} & Schema Check & Validated class uniqueness, spatial zones, and consistency; live held-out \code{mAP50}, FPS, and p95 latency remain \code{unavailable} without labelled test predictions. \\
 \hline
-Hybrid Retrieval (\texttt{retrieval\_report}) & \textbf{0.0\% (0/14; 1 skip)} & $\ge$60.0\% (Fail) & Local offline eval store lacked matching synthetic clause IDs under tenant filtering; \texttt{Q15} refusal skipped by top-$k$ harness. \\
+Hybrid Retrieval (\code{retrieval_report}) & \textbf{0.0\% (0/14; 1 skip)} & $\ge$60.0\% (Fail) & Local offline eval store lacked matching synthetic clause IDs under tenant filtering; \code{Q15} refusal skipped by top-$k$ harness. \\
 \hline
-Video Tracking (\texttt{docs/testing\_report}) & \textbf{0.0\% Count Error} & $\le$15\% error & \texttt{warehouse1.mp4} (60 frames): 200 naive per-frame detections reduced to 9 ByteTrack unique persons vs.\ 9 ground truth; T1--T12 acceptance checks passed. \\
+Video Tracking (\code{docs/testing_report}) & \textbf{0.0\% Count Error} & $\le$15\% error & \code{warehouse1.mp4} (60 frames): 200 naive per-frame detections reduced to 9 ByteTrack unique persons vs.\ 9 ground truth; T1--T12 acceptance checks passed. \\
 \hline
 \end{tabularx}
 \end{table}
@@ -790,32 +835,32 @@ Video Tracking (\texttt{docs/testing\_report}) & \textbf{0.0\% Count Error} & $\
 \section{Engineering Challenges Resolved During Development}
 Integrating five engineering workstreams across multiple branches exposed subtle real-world bugs that were systematically diagnosed and fixed:
 \begin{itemize}
-    \item \textbf{Schema \& Primary-Key Drift Across Branches:} Consolidated ORM column names (\texttt{detection\_id}, \texttt{chat\_message\_id}, \texttt{reviews} PK alignment fixing 500 \texttt{reviews.session\_id} SQL errors) and added \texttt{chat\_analysis.session\_id} and \texttt{chat\_analysis.site\_id} scalar FKs so Neon UI inspects linked rows directly.
-    \item \textbf{Multi-Tenant Policy \& Site Data Leakage:} Enforced fail-closed \texttt{company\_id} and \texttt{site\_id} filtering inside \texttt{bm25\_search.py}, \texttt{hybrid\_search.py}, \texttt{policy\_scope.py}, \texttt{multimodal\_vqa.py}, and read-only SQL agent tools so site-scoped or cross-company callers never read foreign records.
-    \item \textbf{Idle Session Summarization Loop \& Groq HTTP 429:} Diagnosed a subtle bug where \texttt{chat\_sessions.updated\_at} trailed \texttt{MAX(chat\_messages.started\_at)}, causing background summarization to re-run every 60 seconds and hit Groq 429 limits. Resolved via \texttt{GREATEST()} timestamp advancement in \texttt{\_save\_summary}, a process-wide Groq 429 cooldown circuit breaker, and multi-provider failover (\texttt{genai/llm\_client.py}).
-    \item \textbf{Sequential \texttt{serial\_no} Gaps \& MVCC Tuple Ordering:} Rolled-back flushes previously burned PostgreSQL sequences. Added a pre-flush advisory-locked \texttt{MAX(serial\_no)} allocator in \texttt{session.py} and physical index clustering across all Neon tables.
-    \item \textbf{Cross-Branch Merge Conflicts \& Stale Types:} Resolved dictionary metadata conflicts between RAG retrieval scores and citation links, fixed a post-merge \texttt{NameError} in \texttt{PolicyIngestionService.ingest}, and aligned \texttt{client.ts} interfaces with Pydantic schemas.
+    \item \textbf{Schema \& Primary-Key Drift Across Branches:} Consolidated ORM column names (\code{detection_id}, \code{chat_message_id}, \code{reviews} PK alignment fixing 500 \code{reviews.session_id} SQL errors) and added \code{chat_analysis.session_id} and \code{chat_analysis.site_id} scalar FKs so Neon UI inspects linked rows directly.
+    \item \textbf{Multi-Tenant Policy \& Site Data Leakage:} Enforced fail-closed \code{company_id} and \code{site_id} filtering inside \code{bm25_search.py}, \code{hybrid_search.py}, \code{policy_scope.py}, \code{multimodal_vqa.py}, and read-only SQL agent tools so site-scoped or cross-company callers never read foreign records.
+    \item \textbf{Idle Session Summarization Loop \& Groq HTTP 429:} Diagnosed a subtle bug where \code{chat_sessions.updated_at} trailed \code{MAX(chat_messages.started_at)}, causing background summarization to re-run every 60 seconds and hit Groq 429 limits. Resolved via \code{GREATEST()} timestamp advancement in \code{_save_summary}, a process-wide Groq 429 cooldown circuit breaker, and multi-provider failover (\code{genai/llm_client.py}).
+    \item \textbf{Sequential \code{serial_no} Gaps \& MVCC Tuple Ordering:} Rolled-back flushes previously burned PostgreSQL sequences. Added both a pre-flush advisory-locked allocator in \code{session.py} and a database \code{BEFORE INSERT} trigger (\code{trg_00_assign_serial_no}) that clamps every insert to \code{MAX(serial_no)+1}, plus \code{CLUSTER} ordering across all 35 Neon tables while keeping UUID primary keys intact.
+    \item \textbf{Cross-Branch Merge Conflicts \& Stale Types:} Resolved dictionary metadata conflicts between RAG retrieval scores and citation links, fixed a post-merge \code{NameError} in \code{PolicyIngestionService.ingest}, and aligned \code{client.ts} interfaces with Pydantic schemas.
 \end{itemize}
 
 \section{Limitations of the Current System}
 In keeping with engineering transparency (Definition of Done item 22), real current weaknesses are documented explicitly:
 \begin{enumerate}
-    \item \textbf{Retrieval Evaluation Harness Alignment:} While unit tests verify hybrid retrieval and tenant scoping (\texttt{test\_policy\_search\_site\_scope.py}), \texttt{reports/evals/retrieval\_report.md} currently reports 0/14 because the standalone eval dataset expects legacy pre-tenant chunks rather than company-scoped Neon chunks.
-    \item \textbf{Unmeasured Live Vision Benchmark \& ONNX Export:} Model export to ONNX Runtime (\texttt{2.10}), live held-out test \texttt{mAP50}/\texttt{mAP50-95}, and 40-site/day latency benchmarks remain unmeasured (\texttt{metric\_availability: unavailable}) in \texttt{vision\_dataset\_report.md}.
-    \item \textbf{MVCC Heap Display Order After Updates:} Although \texttt{serial\_no} values remain contiguous $1\dots N$, PostgreSQL MVCC moves any updated row to the end of physical heap storage unless periodically re-clustered or queried with explicit \texttt{ORDER BY serial\_no ASC}.
-    \item \textbf{Legacy Test Maintenance \& Security Hardening:} Legacy \texttt{test\_models.py} still references removed \texttt{AgentRun} ORM imports, and automated PII redaction (\texttt{8.2}) plus full 3+ minute acid-test certification (\texttt{2.12}, \texttt{7.8}) require final validation sign-off.
+    \item \textbf{Retrieval Evaluation Harness Alignment:} While unit tests verify hybrid retrieval and tenant scoping (\code{test_policy_search_site_scope.py}), \code{reports/evals/retrieval_report.md} currently reports 0/14 because the standalone eval dataset expects legacy pre-tenant chunks rather than company-scoped Neon chunks.
+    \item \textbf{Unmeasured Live Vision Benchmark \& ONNX Export:} Model export to ONNX Runtime (\code{2.10}), live held-out test \code{mAP50}/\code{mAP50-95}, and 40-site/day latency benchmarks remain unmeasured (\code{metric_availability: unavailable}) in \code{vision_dataset_report.md}.
+    \item \textbf{Default Grid Sort in External DB Browsers:} Because Neon Console's Tables view sorts by \code{PRIMARY KEY} (UUID) by default, displaying rows in \code{1, 2, 3, ...} order in external grid UIs requires clicking the \code{serial_no} header or running \code{ORDER BY serial_no ASC}.
+    \item \textbf{Remaining Acceptance \& Privacy Formalization:} Automated PII redaction (\code{8.2}) and formal 3+ minute multi-site acceptance certification runs (\code{2.12}, \code{7.7}, \code{7.8}) require final stakeholder validation sign-off.
 \end{enumerate}
 
 \section{Future Scope}
 Future engineering iterations should prioritize:
 \begin{itemize}
-    \item Aligning \texttt{evals/retrieval\_eval.py} with a dedicated company-seeded evaluation tenant so automated CI gates pass above 80\% \texttt{recall@5}.
-    \item Exporting \texttt{best\_2.pt}/\texttt{best\_3.pt} to ONNX Runtime/TensorRT and recording held-out test mAP50, mAP50-95, and p50/p95 inference latency benchmarks.
-    \item Completing formal 3+ minute multi-site acceptance runs (\texttt{7.7}, \texttt{7.8}), automated PII masking in exported logs/reports (\texttt{8.2}), and updating \texttt{Capstone\_Multimodal\_Agent\_Platform\_1\_Month (3) (2).xlsx} to reflect actual codebase completion.
+    \item Aligning \code{evals/retrieval_eval.py} with a dedicated company-seeded evaluation tenant so automated CI gates pass above 80\% \code{recall@5}.
+    \item Exporting \code{best_2.pt}/\code{best_3.pt} to ONNX Runtime/TensorRT and recording held-out test mAP50, mAP50-95, and p50/p95 inference latency benchmarks.
+    \item Completing formal 3+ minute multi-site acceptance runs (\code{7.7}, \code{7.8}), automated PII masking in exported logs/reports (\code{8.2}), and updating \code{Capstone_Multimodal_Agent_Platform_1_Month (3) (2).xlsx} to reflect actual codebase completion.
 \end{itemize}
 
 \section{Conclusion}
-SiteSense demonstrates a cohesive, production-structured Multimodal Operations Intelligence Platform unifying Computer Vision (YOLO, ResNet-50, tracking, Shapely zones, OCR), Hybrid RAG (\texttt{pgvector} + BM25 RRF + Cross-Encoder reranking), and an audited ReAct Agent with dual TOON memory inside a multi-tenant FastAPI and React web application. Rather than functioning as disconnected AI scripts, every inspection upload, human review decision, chat turn, and consolidated compliance report reconciles against a normalized 35-table PostgreSQL/Neon backbone under strict tenant isolation, human-in-the-loop governance, and verifiable citations.
+SiteSense demonstrates a cohesive, production-structured Multimodal Operations Intelligence Platform unifying Computer Vision (YOLO, ResNet-50, tracking, Shapely zones, OCR), Hybrid RAG (\code{pgvector} + BM25 RRF + Cross-Encoder reranking), and an audited ReAct Agent with dual TOON memory inside a multi-tenant FastAPI and React web application. Rather than functioning as disconnected AI scripts, every inspection upload, human review decision, chat turn, and consolidated compliance report reconciles against a normalized 35-table PostgreSQL/Neon backbone under strict tenant isolation, human-in-the-loop governance, and verifiable citations.
 
 % -------------------- BIBLIOGRAPHY --------------------
 \renewcommand{\bibname}{References}
@@ -846,7 +891,7 @@ Robertson, S., \& Zaragoza, H. (2009). The Probabilistic Relevance Framework: BM
 Reimers, N., \& Gurevych, I. (2019). Sentence-BERT: Sentence Embeddings using Siamese BERT-Networks. In \textit{Proceedings of EMNLP-IJCNLP}, pp. 3982--3992.
 
 \bibitem{pgvector}
-Kane, A. (2024). \texttt{pgvector}: Open-Source Vector Similarity Search for PostgreSQL. GitHub Repository Documentation.
+Kane, A. (2024). \code{pgvector}: Open-Source Vector Similarity Search for PostgreSQL. GitHub Repository Documentation.
 
 \bibitem{shapely}
 Gillies, S., et al. (2024). Shapely: Manipulation and Analysis of Geometric Objects in Python.
@@ -865,35 +910,40 @@ OWASP Foundation (2025). OWASP Top 10 for Large Language Model Applications (LLM
 
 \chapter{Role-Based Access Control and Portal Matrix}
 
-SiteSense enforces RBAC both in React navigation routes and in FastAPI backend dependencies (\texttt{backend/app/api/deps.py}). Table~\ref{tab:rbac_matrix} details permissions across the five system roles.
+SiteSense enforces RBAC both in React navigation routes and in FastAPI backend dependencies (\code{backend/app/api/deps.py}). Table~\ref{tab:rbac_matrix} details permissions across the five system roles.
 
 \begin{table}[H]
 \centering
 \caption{Five-Role RBAC Matrix Enforced at API and UI Layers}
 \label{tab:rbac_matrix}
-\small
-\begin{tabularx}{\textwidth}{|p{2.9cm}|p{3.6cm}|X|}
+\footnotesize
+\renewcommand{\arraystretch}{1.25}
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{|>{\RaggedRight\arraybackslash}p{2.8cm}|>{\RaggedRight\arraybackslash}p{3.6cm}|>{\RaggedRight\arraybackslash}X|}
 \hline
 \textbf{Role} & \textbf{Scope} & \textbf{Permitted Actions \& Approvals} \\
 \hline
-\texttt{super\_admin} & Platform-wide & Manage client companies, onboarding requests, Super Admins, subscriptions, platform settings, and Company Admin password resets. \\
+\code{super_admin} & Platform-wide & Manage client companies, onboarding requests, Super Admins, subscriptions, platform settings, and Company Admin password resets. \\
 \hline
-\texttt{admin} & Single Company (All Sites) & Create/deactivate company users and sites, upload company policies, configure rules/zones, approve org password resets, generate reports. \\
+\code{admin} & Single Company (All Sites) & Create/deactivate company users and sites, upload company policies, configure rules/zones, approve org password resets, generate reports. \\
 \hline
-\texttt{manager} & Assigned Company Sites & View dashboard metrics, assign field inspections, approve/reject remediation tickets, export consolidated period/site PDF reports. \\
+\code{manager} & Assigned Company Sites & View dashboard metrics, assign field inspections, approve/reject remediation tickets, export consolidated period/site PDF reports. \\
 \hline
-\texttt{field} & Assigned Company Sites & Upload photos, videos, and documents, execute assigned site inspections, view own media, use multimodal agent chat. \\
+\code{field} & Assigned Company Sites & Upload photos, videos, and documents, execute assigned site inspections, view own media, use multimodal agent chat. \\
 \hline
-\texttt{reviewer} & Assigned Company Sites & Access Human Review Queue for low-confidence OCR/CV items, accept/correct/reject detections with attribution and auto-ticket resolution. \\
+\code{reviewer} & Assigned Company Sites & Access Human Review Queue for low-confidence OCR/CV items, accept/correct/reject detections with attribution and auto-ticket resolution. \\
 \hline
 \end{tabularx}
 \end{table}
 
 \chapter{Core REST API Endpoint Specification}
 
-Table~\ref{tab:api_spec} lists the primary \texttt{/api/v1} REST/SSE endpoints defined in \texttt{4. API Specification} and registered in \texttt{backend/app/api/v1/router.py}.
+Table~\ref{tab:api_spec} lists the primary \code{/api/v1} REST/SSE endpoints defined in \textit{Sheet 4: API Specification} and registered in \code{backend/app/api/v1/router.py}.
 
-\begin{longtable}{p{1.5cm} p{4.2cm} p{5.5cm} p{3.0cm}}
+{\footnotesize
+\renewcommand{\arraystretch}{1.22}
+\setlength{\tabcolsep}{4pt}
+\begin{longtable}{p{1.2cm} p{4.6cm} p{5.5cm} p{2.9cm}}
 \caption{Core SiteSense REST \& SSE API Endpoints under \texttt{/api/v1}}
 \label{tab:api_spec} \\
 \toprule
@@ -906,27 +956,28 @@ Table~\ref{tab:api_spec} lists the primary \texttt{/api/v1} REST/SSE endpoints d
 \endhead
 \bottomrule
 \endfoot
-POST & \texttt{/auth/login}, \texttt{/auth/refresh} & Authenticate user and rotate JWT access/refresh tokens. & All \\
-POST & \texttt{/auth/forgot-password} & Submit approval-gated password reset request. & Public / Portal \\
-GET & \texttt{/sites} & List active company/assigned sites with geographic lookup. & All \\
-POST & \texttt{/inspections} & Upload multi-format media \& docs; returns \texttt{inspection\_id} \& \texttt{job\_id}. & Field, Admin \\
-GET & \texttt{/inspections/\{id\}} & Retrieve full inspection details, media, detections, findings. & Site-Scoped \\
-GET & \texttt{/jobs/\{job\_id\}} & Poll asynchronous CV/GenAI/report job status and progress. & All \\
-GET & \texttt{/media/\{id\}} & Stream original or annotated image/video (\texttt{?annotated=true}). & Site-Scoped \\
-POST & \texttt{/chat/sessions/\{id\}/messages} & Execute ReAct agent turn or SSE streaming response with attachments. & Authenticated \\
-GET & \texttt{/reviews/queue}, \texttt{/reviews/history} & Inspect low-confidence OCR/detection queue and review audit log. & Reviewer, Admin \\
-POST & \texttt{/reviews/\{id\}} & Accept, correct, or reject low-confidence item and resolve ticket. & Reviewer, Admin \\
-POST & \texttt{/reports/period}, \texttt{/reports/\{id\}} & Generate consolidated period or inspection PDF/XLSX/JSON report. & Manager, Admin, Super Admin \\
-POST & \texttt{/inspections/\{id\}/detections/report} & Trigger Feature 4.12 per-detection compliance report batch. & Manager, Admin \\
-POST & \texttt{/policies} & Upload, extract, chunk, and vector-index company SOP PDF. & Admin \\
-GET/POST & \texttt{/zones}, \texttt{/rules} & Manage spatial zone polygons/lines and compliance rules. & Admin, Manager \\
-GET/POST & \texttt{/tickets} & List or approve/reject agent-proposed remediation tickets. & Manager, Admin \\
-GET & \texttt{/platform/*}, \texttt{/subscriptions/*} & Manage companies, company requests, subscriptions, \& resets. & Super Admin / Admin \\
+POST & \code{/auth/login}, \code{/auth/refresh} & Authenticate user and rotate JWT access/refresh tokens. & All \\
+POST & \code{/auth/forgot-password} & Submit approval-gated password reset request. & Public / Portal \\
+GET & \code{/sites} & List active company/assigned sites with geographic lookup. & All \\
+POST & \code{/inspections} & Upload multi-format media \& docs; returns \code{inspection_id} \& \code{job_id}. & Field, Admin \\
+GET & \code{/inspections/{id}} & Retrieve full inspection details, media, detections, findings. & Site-Scoped \\
+GET & \code{/jobs/{job_id}} & Poll asynchronous CV/GenAI/report job status and progress. & All \\
+GET & \code{/media/{id}} & Stream original or annotated image/video (\code{?annotated=true}). & Site-Scoped \\
+POST & \code{/chat/sessions/{id}/messages} & Execute ReAct agent turn or SSE streaming response with attachments. & Authenticated \\
+GET & \code{/reviews/queue}, \code{/reviews/history} & Inspect low-confidence OCR/detection queue and review audit log. & Reviewer, Admin \\
+POST & \code{/reviews/{id}} & Accept, correct, or reject low-confidence item and resolve ticket. & Reviewer, Admin \\
+POST & \code{/reports/period}, \code{/reports/{id}} & Generate consolidated period or inspection PDF/XLSX/JSON report. & Manager, Admin, Super Admin \\
+POST & \code{/inspections/{id}/detections/report} & Trigger Feature 4.12 per-detection compliance report batch. & Manager, Admin \\
+POST & \code{/policies} & Upload, extract, chunk, and vector-index company SOP PDF. & Admin \\
+GET/POST & \code{/zones}, \code{/rules} & Manage spatial zone polygons/lines and compliance rules. & Admin, Manager \\
+GET/POST & \code{/tickets} & List or approve/reject agent-proposed remediation tickets. & Manager, Admin \\
+GET & \code{/platform/*}, \code{/subscriptions/*} & Manage companies, company requests, subscriptions, \& resets. & Super Admin / Admin \\
 \end{longtable}
+}
 
 \chapter{Sample Agent, Query Router, and Guardrail Payloads}
 
-\textbf{1. Query Router Fast-Path / LLM Output (\texttt{agentic/router.py}):}
+\textbf{1. Query Router Fast-Path / LLM Output (\code{agentic/router.py}):}
 \begin{lstlisting}[style=jsonstyle]
 {
   "route": "multimodal",
@@ -935,7 +986,7 @@ GET & \texttt{/platform/*}, \texttt{/subscriptions/*} & Manage companies, compan
 }
 \end{lstlisting}
 
-\textbf{2. Per-Detection Compliance Report Schema (\texttt{DetectionReportResponse}):}
+\textbf{2. Per-Detection Compliance Report Schema (\code{DetectionReportResponse}):}
 \begin{lstlisting}[style=jsonstyle]
 {
   "detection_id": "8a4f2d1e-7c31-4c9a-9f12-104b6f3e8c22",
@@ -954,7 +1005,7 @@ GET & \texttt{/platform/*}, \texttt{/subscriptions/*} & Manage companies, compan
 }
 \end{lstlisting}
 
-\textbf{3. Compact TOON Dual Memory Block (\texttt{agentic/toon.py}):}
+\textbf{3. Compact TOON Dual Memory Block (\code{agentic/toon.py}):}
 \begin{lstlisting}[style=jsonstyle]
 {
   "short_term_summary": "The user has discussed about comparing site PPE helmet compliance against SSR SOP 01 and reviewed 1 forklift aisle violation at Warehouse Bay 2.",
@@ -969,88 +1020,109 @@ Figure~\ref{fig:db_erd} presents the complete inline TikZ Entity-Relationship Sc
 
 \begin{figure}[H]
 \centering
-\resizebox{\linewidth}{!}{%
 \begin{tikzpicture}[
-    node distance=0.55cm and 0.6cm,
-    ent/.style={rectangle, rounded corners=3pt, draw=borderblue, fill=boxslate, thick, minimum width=3.15cm, align=left, font=\tiny, inner sep=4pt},
+    ent/.style={
+        rectangle, rounded corners=3pt, draw=borderblue, fill=boxslate, thick,
+        text width=4.05cm, minimum height=1.42cm, align=left, font=\tiny, inner sep=4pt
+    },
     rel/.style={-{Stealth[length=2mm]}, thick, color=borderslate},
     card/.style={font=\tiny\bfseries, fill=white, inner sep=1pt}
 ]
-% Row 1: Tenant Core
-\node[ent, fill=boxblue] (comp) {\textbf{companies} (PK: \texttt{company\_id})\\
-  \texttt{serial\_no}, \texttt{name}, \texttt{code}\\
-  \texttt{country/state/city/pincode}};
+% Row 1 (y = 0.0): Tenant & Identity Core
+\node[ent, fill=boxblue] (comp) at (0.0, 0.0) {\textbf{companies} (PK: \code{company_id})\\
+  \code{serial_no}, \code{name}, \code{code}\\
+  \code{country}, \code{state}, \code{city}, \code{pincode}};
 
-\node[ent, right=0.85cm of comp] (usr) {\textbf{users} (PK: \texttt{user\_id})\\
-  \texttt{serial\_no}, \texttt{email}, \texttt{role}\\
-  FK: \texttt{company\_id}, \texttt{site\_id}};
+\node[ent] (usr) at (5.2, 0.0) {\textbf{users} (PK: \code{user_id})\\
+  \code{serial_no}, \code{email}, \code{role}\\
+  FK: \code{company_id}, \code{site_id}};
 
-\node[ent, right=0.85cm of usr] (sit) {\textbf{sites} (PK: \texttt{site\_id})\\
-  \texttt{serial\_no}, \texttt{name}, \texttt{type}\\
-  FK: \texttt{company\_id}, \texttt{supervisor}};
+\node[ent] (sit) at (10.4, 0.0) {\textbf{sites} (PK: \code{site_id})\\
+  \code{serial_no}, \code{name}, \code{type}\\
+  FK: \code{company_id}, \code{supervisor}};
 
-% Row 2: Policies & Inspections
-\node[ent, below=0.75cm of comp] (pol) {\textbf{policies / policy\_chunks}\\
-  PK: \texttt{policy\_id}, \texttt{chunk\_id}\\
-  384-d \texttt{pgvector}, FK: \texttt{company\_id}};
+% Row 2 (y = -2.7): Policies, Inspections & Media
+\node[ent] (pol) at (0.0, -2.7) {\textbf{policies / policy\_chunks}\\
+  PK: \code{policy_id}, \code{chunk_id}\\
+  384-d \code{pgvector}, FK: \code{company_id}};
 
-\node[ent, below=0.75cm of usr] (insp) {\textbf{inspections} (PK: \texttt{inspection\_id})\\
-  \texttt{serial\_no}, \texttt{status}, \texttt{pass\_rate}\\
-  FK: \texttt{site\_id}, \texttt{user\_id}, \texttt{job\_id}};
+\node[ent] (insp) at (5.2, -2.7) {\textbf{inspections / jobs}\\
+  PK: \code{inspection_id}, \code{job_id}\\
+  \code{status}, \code{pass_rate}, FK: \code{site_id}, \code{user_id}};
 
-\node[ent, below=0.75cm of sit] (med) {\textbf{media} (PK: \texttt{media\_id})\\
-  \texttt{serial\_no}, \texttt{type}, \texttt{path}\\
-  FK: \texttt{inspection\_id}, \texttt{site\_id}};
+\node[ent] (med) at (10.4, -2.7) {\textbf{media} (PK: \code{media_id})\\
+  \code{serial_no}, \code{type}, \code{path}\\
+  FK: \code{inspection_id}, \code{site_id}};
 
-% Row 3: Findings, CV Detections, Reports
-\node[ent, below=0.75cm of pol] (rul) {\textbf{rules / findings / ticket}\\
-  PK: \texttt{rules\_id}, \texttt{findings\_id}\\
-  FK: \texttt{policy\_id}, \texttt{inspection\_id}};
+% Row 3 (y = -5.4): Rules, Vision Detections & Reports
+\node[ent] (rul) at (0.0, -5.4) {\textbf{rules / findings / ticket}\\
+  PK: \code{rules_id}, \code{findings_id}, \code{ticket_id}\\
+  FK: \code{policy_id}, \code{inspection_id}};
 
-\node[ent, below=0.75cm of insp] (det) {\textbf{detections / tracking / ocr}\\
-  PK: \texttt{detection\_id}, \texttt{bounding\_box}\\
-  FK: \texttt{media\_id}, \texttt{site\_id}, \texttt{message\_id}};
+\node[ent] (det) at (5.2, -5.4) {\textbf{detections / tracking / ocr}\\
+  PK: \code{detection_id}, \code{bounding_box}\\
+  FK: \code{media_id}, \code{site_id}, \code{message_id}};
 
-\node[ent, below=0.75cm of med] (rep) {\textbf{reports / reviews / jobs}\\
-  PK: \texttt{reports\_id}, \texttt{jobs\_id}\\
-  FK: \texttt{inspection\_id}, \texttt{detection\_id}};
+\node[ent] (rep) at (10.4, -5.4) {\textbf{reports / reviews}\\
+  PK: \code{reports_id}, \code{id}\\
+  FK: \code{inspection_id}, \code{detection_id}};
 
-% Row 4: Chat & Memory
-\node[ent, below=0.75cm of rul, xshift=1.4cm] (cs) {\textbf{chat\_sessions / messages}\\
-  PK: \texttt{session\_id}, \texttt{chat\_message\_id}\\
-  \texttt{summary}, \texttt{attached\_media\_id}, \texttt{memory\_type}};
+% Row 4 (y = -8.1): Agent Chat, Long-Term Memory & Audit Telemetry
+\node[ent] (cs) at (0.0, -8.1) {\textbf{chat\_sessions / chat\_messages}\\
+  PK: \code{session_id}, \code{chat_message_id}\\
+  \code{summary}, \code{attached_media_id}, \code{memory_type}};
 
-\node[ent, below=0.75cm of rep, xshift=-1.4cm, fill=boxgreen, draw=bordergreen] (ca) {\textbf{chat\_analysis} (Long-Term)\\
-  PK: \texttt{analysis\_id}, \texttt{batch\_index}, \texttt{user\_summary}\\
-  FK: \texttt{company\_id}, \texttt{user\_id}, \texttt{session\_id}, \texttt{site\_id}};
+\node[ent, fill=boxgreen, draw=bordergreen] (ca) at (5.2, -8.1) {\textbf{chat\_analysis} (Long-Term)\\
+  PK: \code{analysis_id}, \code{batch_index}\\
+  FK: \code{company_id}, \code{user_id}, \code{session_id}, \code{site_id}};
 
-% Relationships
-\draw[rel] (comp) -- node[card, above] {1:N} (usr);
-\draw[rel] (usr) -- node[card, above] {N:1} (sit);
-\draw[rel] (comp.north) -- ++(0,0.3) -| node[card, above, pos=0.25] {1:N} (sit.north);
-\draw[rel] (comp) -- node[card, left] {1:N} (pol);
-\draw[rel] (sit) -- node[card, above] {1:N} (insp);
-\draw[rel] (usr) -- node[card, right] {1:N} (insp);
-\draw[rel] (insp) -- node[card, above] {1:N} (med);
-\draw[rel] (pol) -- node[card, left] {1:N} (rul);
-\draw[rel] (insp) -- node[card, above] {1:N} (rul);
-\draw[rel] (med) -- node[card, left] {1:N} (det);
-\draw[rel] (insp) -- node[card, right] {1:N} (rep);
-\draw[rel] (med) -- node[card, right] {1:N} (rep);
-\draw[rel] (usr.west) -- ++(-0.35,0) |- node[card, left, pos=0.25] {1:N} (cs.west);
-\draw[rel] (cs) -- node[card, above] {batch=5} (ca);
-\draw[rel] (det.south) |- (cs.east);
-\end{tikzpicture}%
-}
+\node[ent, fill=boxamber, draw=borderamber] (aud) at (10.4, -8.1) {\textbf{audit\_events / request\_traces}\\
+  PK: \code{id}, \code{trace_record_id}\\
+  \code{serial_no}, FK: \code{company_id}, \code{site_id}, \code{actor_id}};
+
+% 100% Orthogonal Non-Crossing Relationships
+% Top lanes (separated at y=1.35 and y=1.05)
+\draw[rel] ([xshift=-0.5cm]comp.north) -- (-0.5, 1.35) -| node[card, above, pos=0.25] {1:N} (sit.north);
+\draw[rel] (usr.north) -- (5.2, 1.05) -- (-2.55, 1.05) -- (-2.55, -8.1) -- node[card, above, pos=0.5] {1:N} (cs.west);
+
+% Row 1 horizontals
+\draw[rel] (comp.east) -- node[card, above] {1:N} (usr.west);
+\draw[rel] (usr.east) -- node[card, above] {N:1} (sit.west);
+
+% Corridor 1-2 (y = -1.35) & Column drops
+\draw[rel] (comp.south) -- node[card, left] {1:N} (pol.north);
+\draw[rel] (usr.south) -- node[card, left] {1:N} (insp.north);
+\draw[rel] ([xshift=0.6cm]sit.south) -- node[card, right] {1:N} ([xshift=0.6cm]med.north);
+\draw[rel] ([xshift=-0.6cm]sit.south) -- (9.8, -1.35) -| node[card, above, pos=0.25] {1:N} ([xshift=0.6cm]insp.north);
+
+% Row 2 horizontals
+\draw[rel] (insp.east) -- node[card, above] {1:N} (med.west);
+
+% Corridor 2-3 (y = -4.05) & Column drops
+\draw[rel] ([xshift=-0.6cm]pol.south) -- node[card, left] {1:N} ([xshift=-0.6cm]rul.north);
+\draw[rel] ([xshift=-0.6cm]insp.south) -- (4.6, -4.05) -| node[card, above, pos=0.25] {1:N} ([xshift=0.6cm]rul.north);
+\draw[rel] ([xshift=-0.6cm]med.south) -- (9.8, -4.05) -| node[card, above, pos=0.25] {1:N} ([xshift=0.6cm]det.north);
+\draw[rel] ([xshift=0.6cm]med.south) -- node[card, right] {1:N} ([xshift=0.6cm]rep.north);
+
+% Row 3 horizontals
+\draw[rel] (det.east) -- node[card, above] {1:N} (rep.west);
+
+% Corridor 3-4 (y = -6.75) & Column drops
+\draw[rel] (det.south) -- (5.2, -6.75) -| node[card, above, pos=0.25] {1:N} (cs.north);
+\draw[rel] (rep.south) -- node[card, right] {logs} (aud.north);
+
+% Row 4 horizontals
+\draw[rel] (cs.east) -- node[card, above] {batch=5} (ca.west);
+\end{tikzpicture}
 \caption{Normalized Multi-Tenant Entity-Relationship Database Schema Diagram in Neon PostgreSQL.}
 \label{fig:db_erd}
 \end{figure}
 
-Selected core PostgreSQL table definitions aligned with Alembic migrations \texttt{q4e5f6a7b8c9} and \texttt{j7k8l9m0n1o2}:
+Selected core PostgreSQL table definitions aligned with Alembic head \code{0001_final}:
 
 \begin{lstlisting}[style=jsonstyle, language=SQL]
 CREATE TABLE inspections (
-    serial_no INTEGER,
+    serial_no INTEGER NOT NULL DEFAULT nextval('inspections_serial_no_seq'),
     inspection_id UUID PRIMARY KEY,
     status VARCHAR(50) NOT NULL DEFAULT 'pending',
     is_active BOOLEAN NOT NULL DEFAULT true,
@@ -1065,7 +1137,7 @@ CREATE TABLE inspections (
 );
 
 CREATE TABLE detections (
-    serial_no INTEGER,
+    serial_no INTEGER NOT NULL DEFAULT nextval('detections_serial_no_seq'),
     detection_id UUID PRIMARY KEY,
     class_name VARCHAR(100) NOT NULL,
     confidence DOUBLE PRECISION NOT NULL,
@@ -1082,7 +1154,7 @@ CREATE TABLE detections (
 );
 
 CREATE TABLE chat_analysis (
-    serial_no INTEGER,
+    serial_no INTEGER NOT NULL DEFAULT nextval('chat_analysis_serial_no_seq'),
     analysis_id UUID PRIMARY KEY,
     batch_index INTEGER NOT NULL DEFAULT 1,
     session_count INTEGER NOT NULL DEFAULT 5,

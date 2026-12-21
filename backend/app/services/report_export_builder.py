@@ -493,7 +493,7 @@ def build_structured_report_payload(
         )
 
     role_low = (current_user.role or "field").strip().lower()
-    if role_low not in {"super_admin", "admin", "manager", "reviewer"}:
+    if role_low not in {"super_admin", "admin", "manager", "supervisor", "reviewer"}:
         raise ForbiddenError(message="Your role is not permitted to access compliance reports.")
 
     if scope == "company" and role_low not in {"admin", "super_admin"}:

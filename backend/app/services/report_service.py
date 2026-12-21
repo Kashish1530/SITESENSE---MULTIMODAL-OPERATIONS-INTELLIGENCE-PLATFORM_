@@ -613,9 +613,9 @@ class ReportService:
     ) -> ReportResponse:
         """Generate a period-based (1d/7d/15d/30d/90d) report for Admins and Managers."""
         role = (current_user.role or "").strip().lower()
-        if role not in ("admin", "manager", "super_admin"):
+        if role not in ("admin", "manager", "supervisor", "super_admin"):
             raise ForbiddenError(
-                message="Only Administrators and Managers can generate period compliance reports.",
+                message="Only Administrators, Managers, and Supervisors can generate period compliance reports.",
                 detail={"user_role": current_user.role},
             )
 

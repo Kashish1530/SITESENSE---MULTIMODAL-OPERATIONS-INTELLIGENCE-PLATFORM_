@@ -3,7 +3,7 @@ import uuid
 from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
-from app.api.deps import get_current_user, get_db, require_manager
+from app.api.deps import get_current_user, get_db, get_optional_current_user, require_manager
 from app.core.exceptions import NotFoundError
 from app.core.tracing import log_flow_step, trace_span
 from app.models.users_sites import User
@@ -31,13 +31,16 @@ class UiEventTracePayload(BaseModel):
 )
 def record_ui_event(
     payload: UiEventTracePayload,
-    current_user: User = Depends(get_current_user),
+    current_user: Optional[User] = Depends(get_optional_current_user),
 ) -> None:
     """Emit structured UI navigation/interaction trace in terminal and active trace span."""
     tab_clean = " ".join(payload.tab_name.strip().split())[:120]
     event_clean = (payload.event_type or "nav_click").strip().lower()
     details = payload.details if isinstance(payload.details, dict) else {}
     page_ctx = str(details.get("page") or "").strip() or None
+    actor_name = getattr(current_user, "name", None) or "Guest"
+    actor_role = getattr(current_user, "role", None) or "anonymous"
+    actor_id = str(current_user.id) if current_user is not None else "anonymous"
     extra_ctx = {
         k: v
         for k, v in details.items()
@@ -46,14 +49,14 @@ def record_ui_event(
     with trace_span(
         "ui",
         f"ui.{event_clean}.{tab_clean.lower().replace(' ', '_')[:48]}",
-        {"tab_name": tab_clean, "portal": payload.portal, "user_id": str(current_user.id), **details},
+        {"tab_name": tab_clean, "portal": payload.portal, "user_id": actor_id, **details},
     ):
         if event_clean == "logout":
             log_flow_step(
                 "LOGOUT",
-                f"User logged out : {current_user.name}",
-                user=current_user.name,
-                role=current_user.role,
+                f"User logged out : {actor_name}",
+                user=actor_name,
+                role=actor_role,
                 portal=payload.portal,
             )
         elif event_clean == "nav_click":
@@ -61,25 +64,45 @@ def record_ui_event(
                 log_flow_step(
                     "UI_NAV",
                     f"User clicked : {tab_clean}",
-                    user=current_user.name,
-                    role=current_user.role,
+                    user=actor_name,
+                    role=actor_role,
                     portal=payload.portal,
                 )
             else:
                 log_flow_step(
                     "UI_NAV",
                     f"User clicked on tab in nav bar : {tab_clean}",
-                    user=current_user.name,
-                    role=current_user.role,
+                    user=actor_name,
+                    role=actor_role,
                     portal=payload.portal,
                 )
+        elif event_clean == "form_submit":
+            log_flow_step(
+                "UI_SUBMIT",
+                f"User submitted : {tab_clean}",
+                page=page_ctx,
+                user=actor_name,
+                role=actor_role,
+                portal=payload.portal,
+                **extra_ctx,
+            )
+        elif event_clean in {"input_change", "file_select"}:
+            log_flow_step(
+                "UI_CHANGE",
+                f"User changed : {tab_clean}",
+                page=page_ctx,
+                user=actor_name,
+                role=actor_role,
+                portal=payload.portal,
+                **extra_ctx,
+            )
         else:
             log_flow_step(
                 "UI_CLICK",
                 f"User clicked button : {tab_clean}",
                 page=page_ctx,
-                user=current_user.name,
-                role=current_user.role,
+                user=actor_name,
+                role=actor_role,
                 portal=payload.portal,
                 **extra_ctx,
             )

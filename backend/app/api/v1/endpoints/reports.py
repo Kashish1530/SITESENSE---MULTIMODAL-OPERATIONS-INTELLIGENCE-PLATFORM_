@@ -38,7 +38,7 @@ from app.schemas.reports import (
 from app.services.report_service import ReportService
 
 router = APIRouter()
-require_report_previewer = RoleChecker(["admin", "manager", "reviewer"])
+require_report_previewer = RoleChecker(["admin", "manager", "supervisor", "reviewer"])
 _PROJECT_ROOT = Path(__file__).resolve().parents[5]
 _resolve_download_user = get_download_user
 
@@ -352,7 +352,7 @@ def download_report(
     db: Session = Depends(get_db),
 ):
     """Download the generated report artifact."""
-    if (current_user.role or "").strip().lower() not in {"admin", "manager", "reviewer", "super_admin"}:
+    if (current_user.role or "").strip().lower() not in {"admin", "manager", "supervisor", "reviewer", "super_admin"}:
         raise ForbiddenError(message="Your role is not permitted to access reports.")
     report_row = db.query(Report).filter(Report.id == report_id).first()
     if not report_row:

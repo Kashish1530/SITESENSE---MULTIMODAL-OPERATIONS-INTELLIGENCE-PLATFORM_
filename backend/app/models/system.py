@@ -220,6 +220,9 @@ class AuditEvent(Base):
 
     __tablename__ = "audit_events"
 
+    serial_no: Mapped[Optional[int]] = mapped_column(
+        Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
+    )
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     action: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     target_type: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
@@ -237,6 +240,9 @@ class RequestTraceRecord(Base):
 
     __tablename__ = "request_traces"
 
+    serial_no: Mapped[Optional[int]] = mapped_column(
+        Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
+    )
     id: Mapped[uuid.UUID] = mapped_column(
         "trace_record_id",
         Uuid(as_uuid=True),

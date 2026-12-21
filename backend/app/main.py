@@ -1,4 +1,11 @@
 import os
+
+# Disable noisy HuggingFace/tqdm progress bars in terminal output
+os.environ.setdefault("TQDM_DISABLE", "1")
+os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -13,6 +20,7 @@ from app.core.handlers import register_exception_handlers
 from app.core.logging import get_logger, setup_logging
 from app.core.middleware import RequestLoggingMiddleware
 from app.core.openapi import configure_openapi
+from app.core.tracing import log_flow_step
 from app.db.session import SessionLocal, check_database_connection, engine
 from app.models.users_sites import User
 from app.services.login_rate_limiter import LoginRateLimiter
@@ -290,13 +298,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Application lifespan manager to initialize logging, database, and background services."""
     # 1. Initialize logging
     setup_logging(settings.LOG_LEVEL)
-    logger.info(f"Starting {settings.PROJECT_NAME} v{settings.VERSION} [{settings.ENVIRONMENT}]")
+    log_flow_step(
+        "SYSTEM",
+        f"Starting {settings.PROJECT_NAME} v{settings.VERSION} [{settings.ENVIRONMENT}]",
+    )
 
     # 2. Verify database connection
     db_status = check_database_connection()
     if db_status["connected"]:
-        logger.info(
-            f"Database connected successfully: {db_status['dialect']} (latency: {db_status['latency_ms']}ms)"
+        log_flow_step(
+            "SYSTEM",
+            f"Database connected ({db_status['dialect']}, {db_status['latency_ms']}ms)",
         )
         # Idempotent legacy-schema checks/seeds can take tens of seconds against a
         # cold remote Postgres (Neon). Run them in the background so the API starts
@@ -378,8 +390,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
         threading.Thread(target=_warmup_retrieval_models, daemon=True, name="retrieval-warmup").start()
 
-    logger.info(f"API v1 endpoints mounted under {settings.API_V1_PREFIX}")
-    logger.info(f"Swagger Documentation available at /docs")
+    base_url = f"http://localhost:{settings.PORT}"
+    log_flow_step(
+        "SYSTEM",
+        f"Backend ready | App API: {base_url}{settings.API_V1_PREFIX} | Docs: {base_url}/docs | Health: {base_url}{settings.API_V1_PREFIX}/health",
+    )
 
     try:
         yield

@@ -55,6 +55,30 @@ def get_current_user(
     return user
 
 
+def get_optional_current_user(
+    token: Optional[str] = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+) -> Optional[User]:
+    """Best-effort optional user lookup so pre-login UI telemetry never triggers 401."""
+    if not token:
+        return None
+    try:
+        payload = decode_token(token)
+        if payload.get("type") != "access":
+            return None
+        user_id_str = payload.get("sub")
+        if not user_id_str:
+            return None
+        user_uuid = uuid.UUID(user_id_str)
+    except Exception:
+        return None
+    user = db.query(User).filter(User.id == user_uuid).first()
+    if not user or not user.is_active or not user.password_hash:
+        return None
+    set_trace_user(str(user.id))
+    return user
+
+
 def get_download_user(
     authorization: Optional[str] = Header(None),
     token: Optional[str] = Query(
@@ -106,7 +130,7 @@ class RoleChecker:
 require_super_admin = RoleChecker(["super_admin"], allow_admin_override=False)
 require_admin = RoleChecker(["admin"])
 require_manager = RoleChecker(["admin", "manager"])
-require_report_generator = RoleChecker(["admin", "manager"])
+require_report_generator = RoleChecker(["admin", "manager", "supervisor"])
 require_policy_uploader = RoleChecker(["admin"])
 require_reviewer = RoleChecker(["admin", "reviewer", "supervisor"])
 require_field = RoleChecker(["admin", "manager", "field", "reviewer", "supervisor", "employee"])

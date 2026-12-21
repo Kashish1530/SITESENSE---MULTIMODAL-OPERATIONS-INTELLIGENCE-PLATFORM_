@@ -14,7 +14,7 @@ if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
 from app.api.v1.endpoints.traces import UiEventTracePayload, record_ui_event
-from app.core.logging import StructuredFormatter, TerminalFlowFilter
+from app.core.logging import StructuredFormatter, TerminalFlowFilter, highlight_links
 from app.core.tracing import log_flow_step
 
 
@@ -92,3 +92,39 @@ def test_record_ui_event_handles_button_clicks_and_logout(caplog):
     lines = [_format_flow_record(r) for r in flow_records]
     assert any("| user click button     | User clicked button : Export PDF" in ln for ln in lines)
     assert any("| user logout           | User logged out : Kashish Admin" in ln for ln in lines)
+
+
+def test_record_ui_event_supports_anonymous_submit_and_file_change(caplog):
+    with caplog.at_level("INFO", logger="app.flow"):
+        record_ui_event(
+            UiEventTracePayload(
+                event_type="form_submit",
+                tab_name="Sign In",
+                portal="standard",
+                details={"page": "Login"},
+            ),
+            current_user=None,
+        )
+        record_ui_event(
+            UiEventTracePayload(
+                event_type="file_select",
+                tab_name="Selected file(s): site.jpg",
+                portal="standard",
+                details={"page": "Upload", "count": 1},
+            ),
+            current_user=None,
+        )
+
+    lines = [_format_flow_record(r) for r in caplog.records if r.name == "app.flow"]
+    assert any("| user submit form      | User submitted : Sign In" in ln for ln in lines)
+    assert any("| user select/change    | User changed : Selected file(s): site.jpg" in ln for ln in lines)
+
+
+def test_highlight_links_highlights_urls_when_enabled():
+    text = "Open http://localhost:5173 or call /api/v1/inspections now"
+    plain = highlight_links(text, use_color=False)
+    colored = highlight_links(text, use_color=True)
+    assert plain == text
+    assert "\x1b[1;4;96mhttp://localhost:5173\x1b[0m" in colored
+    assert "\x1b[1;4;96m/api/v1/inspections\x1b[0m" in colored
+

@@ -1,0 +1,394 @@
+\documentclass[11pt,a4paper]{report}
+
+\usepackage[margin=0.95in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{times}
+\usepackage{microtype}
+\usepackage[htt]{hyphenat}
+\usepackage{xurl}
+\usepackage{setspace}
+\usepackage{titlesec}
+\usepackage{graphicx}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{enumitem}
+\usepackage{hyperref}
+\usepackage{fancyhdr}
+\usepackage{caption}
+\usepackage{ragged2e}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usepackage{tabularx}
+\usetikzlibrary{shapes.geometric, arrows.meta, positioning}
+
+\onehalfspacing
+\setlength{\parskip}{0.45em}
+\setlength{\parindent}{0pt}
+\setlength{\emergencystretch}{3em}
+\sloppy
+
+\renewcommand{\UrlFont}{\ttfamily}
+\DeclareRobustCommand{\code}[1]{\nolinkurl{#1}}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=black,
+    urlcolor=blue,
+    citecolor=black
+}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[R]{\small\textit{SiteSense Setup \& Operations Guidelines}}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\titleformat{\chapter}[display]
+  {\normalfont\bfseries\huge}
+  {\chaptername\ \thechapter}{10pt}{\huge}
+
+\titleformat{\section}
+  {\normalfont\bfseries\Large}{\thesection}{0.8em}{}
+
+\titleformat{\subsection}
+  {\normalfont\bfseries\large}{\thesubsection}{0.8em}{}
+
+\definecolor{backcolor}{rgb}{0.97, 0.98, 0.99}
+\definecolor{boxblue}{RGB}{235, 243, 255}
+\definecolor{borderblue}{RGB}{37, 99, 235}
+\definecolor{boxslate}{RGB}{241, 245, 249}
+\definecolor{borderslate}{RGB}{71, 85, 105}
+\definecolor{boxgreen}{RGB}{236, 253, 245}
+\definecolor{bordergreen}{RGB}{5, 150, 105}
+\definecolor{boxamber}{RGB}{255, 251, 235}
+\definecolor{borderamber}{RGB}{217, 119, 6}
+
+\lstdefinestyle{cmdstyle}{
+    backgroundcolor=\color{backcolor},
+    basicstyle=\ttfamily\footnotesize,
+    columns=fullflexible,
+    keepspaces=true,
+    breaklines=true,
+    breakatwhitespace=false,
+    postbreak=\mbox{\textcolor{gray}{$\hookrightarrow$}\space},
+    frame=lines,
+    rulecolor=\color{lightgray},
+    showstringspaces=false,
+    aboveskip=6pt,
+    belowskip=6pt
+}
+
+\begin{document}
+
+% -------------------- TITLE PAGE --------------------
+\begin{titlepage}
+    \centering
+    \vspace*{1.2cm}
+
+    {\Large \textbf{\textit{HSM Edifice Construction Services}}}\\[0.4cm]
+
+    \begin{center}
+        \IfFileExists{hsmedifice_logo.jpg}{%
+            \includegraphics[width=4.2cm]{hsmedifice_logo.jpg}%
+        }{%
+            \includegraphics[width=4.2cm]{figures/hsmedifice_logo.jpg}%
+        }
+    \end{center}
+
+    \vspace{0.5cm}
+
+    {\large Deployment, Environment Configuration \& Operations Runbook}\\[1.1cm]
+
+    {\Huge \textbf{SiteSense Setup Guidelines}}\\[0.9cm]
+
+    \rule{0.85\textwidth}{0.6pt}\\[0.8cm]
+
+    \begin{flushleft}
+    \textbf{Platform:} SiteSense --- Multimodal Operations Intelligence Platform \\
+    \textbf{Client Organization:} HSM Edifice Construction Services \\
+    \textbf{Project Manager:} Pranay Dhabarde Sir \\
+    \textbf{Engineering Team:} \\
+    \hspace*{0.6cm}\textbf{AI Team:} Harsh Nerkar, Kashish Sharma, Shubham Dhabarde \\
+    \hspace*{0.6cm}\textbf{CV Team:} Gargi Gundawar, Aastha Patle, Divyani Ingle \\
+    \textbf{Project Period:} 14 November 2026 -- 18 December 2026 \\
+    \textbf{Target Environments:} Clean-Clone Local (Windows / Linux) \& Docker Compose
+    \end{flushleft}
+
+    \vfill
+
+    {\large \textit{Verified End-to-End Setup \& Recovery Reference for Engineers and Site Admins}}\\[0.8cm]
+
+\end{titlepage}
+
+\pagenumbering{roman}
+\tableofcontents
+\clearpage
+\pagenumbering{arabic}
+
+% -------------------- CHAPTER 1 --------------------
+\chapter{Prerequisites and Clean-Clone Setup}
+
+This guide enables any engineer or operations administrator to set up, seed, launch, configure, test, and troubleshoot the complete \textbf{SiteSense} platform from a fresh clone without external assistance.
+
+\section{System Prerequisites}
+\begin{itemize}
+    \item \textbf{Python:} Version 3.12 (3.11+ supported) with \code{venv} module enabled.
+    \item \textbf{Node.js \& npm:} Node.js 18+ LTS with \code{npm} for building and running the React 19 + Vite 8 frontend.
+    \item \textbf{Database:} Neon Serverless PostgreSQL (with \code{pgvector} extension enabled) or containerized PostgreSQL 16 + \code{pgvector}.
+    \item \textbf{Broker / Storage Services:} Redis 7 (distributed login rate limiting and Celery queues) and MinIO S3-compatible storage (automatically falls back to local \code{backend/media_storage/} in development if MinIO is offline).
+    \item \textbf{Model Weights:} Pretrained YOLO weights (\code{backend/app/weights/best_2.pt}, \code{best_3.pt}) and ResNet-50 weights (\code{resnet/resnet50_best.pth}).
+\end{itemize}
+
+\section{Setup Workflow Overview}
+Figure~\ref{fig:setup_flow} shows the recommended installation and verification sequence across both deployment modes.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    stepbox/.style={rectangle, rounded corners=3pt, draw=borderblue, fill=boxblue, thick, text width=3.1cm, minimum height=1.05cm, align=center, font=\scriptsize, inner sep=4pt},
+    termbox/.style={rectangle, rounded corners=3pt, draw=bordergreen, fill=boxgreen, thick, text width=3.1cm, minimum height=1.05cm, align=center, font=\scriptsize, inner sep=4pt},
+    arr/.style={-{Stealth[length=2mm]}, thick, color=borderslate}
+]
+\node[stepbox] (s1) {\textbf{1. Clone Repo}\\Fetch source \& verify weights};
+\node[stepbox, right=0.55cm of s1] (s2) {\textbf{2. Env Secrets}\\Copy \code{.env.example} to \code{backend/.env}};
+\node[stepbox, right=0.55cm of s2] (s3) {\textbf{3. Dependencies}\\Install \code{.venv} + \code{npm ci}};
+\node[stepbox, right=0.55cm of s3] (s4) {\textbf{4. Migrate DB}\\\code{alembic upgrade head} (\code{0001_final})};
+
+\node[stepbox, below=0.85cm of s1] (s5) {\textbf{5. Seed Demo}\\Run \code{seed_demo.py} for sample sites};
+\node[stepbox, right=0.55cm of s5] (s6) {\textbf{6. Launch Stack}\\Run \code{python start.py} or Docker};
+\node[stepbox, right=0.55cm of s6] (s7) {\textbf{7. Super Admin}\\Optional \code{start_super_admin.py}};
+\node[termbox, right=0.55cm of s7] (s8) {\textbf{8. Verify Health}\\\code{/api/v1/health} \& CI Evals};
+
+\draw[arr] (s1) -- (s2);
+\draw[arr] (s2) -- (s3);
+\draw[arr] (s3) -- (s4);
+\draw[arr] (s4.south) -- ++(0,-0.4) -| (s5.north);
+\draw[arr] (s5) -- (s6);
+\draw[arr] (s6) -- (s7);
+\draw[arr] (s7) -- (s8);
+\end{tikzpicture}
+\caption{Clean-Clone Setup and Launch Workflow for SiteSense.}
+\label{fig:setup_flow}
+\end{figure}
+
+\section{Repository Directory Structure}
+\begin{table}[H]
+\centering
+\caption{Core Repository Folders and Entry Points}
+\small
+\renewcommand{\arraystretch}{1.2}
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{|>{\RaggedRight\arraybackslash}p{4.3cm}|>{\RaggedRight\arraybackslash}X|}
+\hline
+\textbf{Path} & \textbf{Purpose} \\
+\hline
+\code{backend/} & FastAPI REST/SSE APIs, SQLAlchemy ORM models, Alembic migrations, services, workers, and \code{run.py}. \\
+\hline
+\code{frontend/} & React 19 + TypeScript + Tailwind v4 SPA (\code{src/}), Vitest unit tests, and Vite build config. \\
+\hline
+\code{agentic/} & \code{SiteSenseAgent} ReAct loop, query router, 10 typed tools, TOON memory, and injection guardrails. \\
+\hline
+\code{genai/} & PDF/OCR chunker, \code{all-MiniLM-L6-v2} embeddings, Hybrid BM25+pgvector RRF, Cross-Encoder, LLM failover. \\
+\hline
+\code{src/} \& \code{resnet/} & Spatial Shapely \code{ZoneEngine}, IoU multi-object tracker, and ResNet-50 obstacle classifier. \\
+\hline
+\code{evals/} & Golden datasets, offline/online eval runner, and CI regression gate (\code{run_evals.py}). \\
+\hline
+\code{start.py} / \code{start_super_admin.py} & Single-command local orchestrators launching Backend (:8000), App UI (:5173), and Super Admin UI (:5174). \\
+\hline
+\end{tabularx}
+\end{table}
+
+% -------------------- CHAPTER 2 --------------------
+\chapter{Deployment Options (Docker \& Local Development)}
+
+\section{Option A: Single-Command Docker Compose Deployment}
+Full-stack containerization brings up PostgreSQL + \code{pgvector} (\code{db}), Redis 7 (\code{redis}), MinIO (\code{minio}), FastAPI backend (\code{api}), GPU-enabled Celery vision/OCR worker (\code{worker}), and Nginx frontend (\code{frontend}):
+
+\begin{lstlisting}[style=cmdstyle]
+git clone <YOUR_REPO_URL> SITESENSE
+cd SITESENSE
+docker compose up -d --build
+\end{lstlisting}
+
+\textbf{Exposed Container Endpoints:}
+\begin{itemize}
+    \item \textbf{Frontend Web UI:} \code{http://localhost:5173}
+    \item \textbf{Swagger / OpenAPI Docs:} \code{http://localhost:8000/docs}
+    \item \textbf{Health Probe:} \code{http://localhost:8000/api/v1/health}
+    \item \textbf{MinIO Console:} \code{http://localhost:9001}
+\end{itemize}
+\textit{CPU-Only Host Note:} In \code{docker-compose.yml}, the \code{worker} service requests NVIDIA GPU capabilities. On CPU-only hosts without NVIDIA Container Toolkit, remove or comment out the \code{deploy.resources.reservations.devices} block before running \code{docker compose up}.
+
+\section{Option B: Local Windows / Linux Development Setup}
+
+\subsection{Step 1: Create Virtual Environment \& Install Packages}
+\begin{lstlisting}[style=cmdstyle]
+# Windows PowerShell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r backend/requirements.txt
+
+# Frontend dependencies
+cd frontend
+npm ci
+cd ..
+\end{lstlisting}
+
+\subsection{Step 2: Configure Environment Variables}
+Copy \code{backend/.env.example} to \code{backend/.env} and supply real database, auth, storage, and LLM keys. Never commit \code{.env} files to version control.
+\begin{lstlisting}[style=cmdstyle]
+copy backend\.env.example backend\.env
+\end{lstlisting}
+
+\subsection{Step 3: Run Database Migrations \& Seed Demo Data}
+Apply all Alembic migrations to the active database (\code{0001_final} head establishes all 35 tables, sequential \code{serial_no} ordering, and \code{BEFORE INSERT} triggers) and optionally seed demo sites, users, policies, rules, and sample inspections:
+\begin{lstlisting}[style=cmdstyle]
+cd backend
+..\.venv\Scripts\python.exe -m alembic upgrade head
+cd ..
+.\.venv\Scripts\python.exe backend/scripts/seed_demo.py
+\end{lstlisting}
+
+\begin{table}[H]
+\centering
+\caption{Seeded Development Accounts (Password: \texttt{SiteSense@2026})}
+\small
+\renewcommand{\arraystretch}{1.2}
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{|>{\RaggedRight\arraybackslash}p{3.4cm}|>{\RaggedRight\arraybackslash}p{5.2cm}|>{\RaggedRight\arraybackslash}X|}
+\hline
+\textbf{Role} & \textbf{Seeded Email} & \textbf{Portal Scope} \\
+\hline
+Admin & \code{admin@sitesense.io} & Company-wide sites, rules, policies, user approvals, reports \\
+\hline
+Manager & \code{manager@sitesense.io} & Assigned sites, KPIs, ticket approvals, period reports \\
+\hline
+Field Supervisor & \code{field1@sitesense.io} & Site media uploads, assigned inspections, agent chat \\
+\hline
+Reviewer & \code{reviewer1@sitesense.io} & Human Review Queue for low-confidence OCR/CV detections \\
+\hline
+\end{tabularx}
+\end{table}
+
+\subsection{Step 4: Launch Unified Application \& Super Admin Portals}
+\begin{lstlisting}[style=cmdstyle]
+# Start Redis (if using Docker Redis locally)
+docker compose -f backend/docker-compose.yml up -d redis
+
+# Launch Backend (:8000) + Main Frontend (:5173) with live UI+Backend terminal flow logs
+.\.venv\Scripts\python.exe start.py
+
+# Optional: Launch dedicated Super Admin Portal (:5174/super-admin)
+.\.venv\Scripts\python.exe start_super_admin.py
+\end{lstlisting}
+The terminal displays a color-formatted \code{time | action | task performed} table with highlighted clickable URLs and live correlation of frontend clicks/submissions with backend endpoints and background jobs.
+
+% -------------------- CHAPTER 3 --------------------
+\chapter{Environment Secrets \& Tunable Configuration}
+
+All runtime secrets, model weights, OCR cutoffs, chunk sizes, and agent ceilings are defined centrally in \code{backend/app/config/settings.py}. Editing \code{backend/.env} updates behavior without modifying Python source code.
+
+\section{Production Security Invariants}
+When \code{ENVIRONMENT} is \code{production}, \code{prod}, or \code{staging}, \code{Settings.validate_config_invariants()} blocks startup if:
+\begin{itemize}
+    \item \code{SECRET_KEY} remains at the development placeholder or is shorter than 32 characters.
+    \item \code{STORAGE_BACKEND=minio} is enabled with default \code{minioadmin} credentials.
+\end{itemize}
+
+\section{Configuration Parameters Reference}
+\begin{longtable}{p{4.8cm} p{3.6cm} p{6.0cm}}
+\caption{Core Environment Variables (\code{backend/.env.example})} \\
+\toprule
+\textbf{Variable} & \textbf{Default} & \textbf{Purpose} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Variable} & \textbf{Default} & \textbf{Purpose} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\code{DATABASE_URL} & \code{sqlite:///./sitesense.db} & Neon PostgreSQL + \code{pgvector} URI (or local SQLite). \\
+\code{SECRET_KEY} & Dev placeholder & HS256 JWT signing secret ($\ge$32 chars in prod). \\
+\code{REDIS_URL} & \code{redis://localhost:6379/0} & Login rate limiter and Celery broker endpoint. \\
+\code{STORAGE_BACKEND} & \code{minio} & Object store mode (\code{minio} or \code{local}). \\
+\code{MEDIA_STORAGE_PATH} & \code{./media_storage} & Local media upload \& fallback storage directory. \\
+\code{GROQ_API_KEY} / \code{GEMINI_API_KEY} & Empty & Cloud LLM provider keys (failover to local Ollama). \\
+\code{OLLAMA_BASE_URL} & \code{http://localhost:11434} & Offline/local fallback Ollama server URL. \\
+\code{YOLO_MODEL_PATH} & \code{./app/weights/best_2.pt} & Primary safety detector YOLO weights path. \\
+\code{YOLO_SECONDARY_MODEL_PATH} & \code{./app/weights/best_3.pt} & Secondary safety detector YOLO weights path. \\
+\code{YOLO_CONFIDENCE_THRESHOLD} & \code{0.25} & Standard inspection detection confidence cutoff. \\
+\code{OCR_REVIEW_THRESHOLD} & \code{0.70} & OCR entities below this score route to Review Queue. \\
+\code{CHUNK_SIZE} / \code{CHUNK_OVERLAP} & \code{800} / \code{120} & RAG document chunk characters and overlap. \\
+\code{EMBEDDING_MODEL} & \code{all-MiniLM-L6-v2} & 384-d dense embedding model for \code{pgvector}. \\
+\code{RERANKER_MODEL} & \code{ms-marco-MiniLM-L-12-v2} & Second-stage Cross-Encoder reranker model. \\
+\code{RETRIEVAL_MIN_COSINE_SIMILARITY} & \code{0.35} & Minimum cosine score before grounded refusal. \\
+\code{AGENT_MAX_ITERATIONS} & \code{6} & ReAct reasoning loop iteration cap per query. \\
+\code{AGENT_TIMEOUT_SECONDS} & \code{60.0} & Maximum wall-clock ceiling per agent run. \\
+\code{PII_REDACT_FACES} & \code{True} & Blurs detected human faces on stored visual evidence. \\
+\end{longtable}
+
+% -------------------- CHAPTER 4 --------------------
+\chapter{Operational Maintenance, Testing \& Runbook}
+
+\section{Common Administrative Workflows}
+
+\subsection{Retrain \& Swap Vision Weights}
+\begin{lstlisting}[style=cmdstyle]
+.\.venv\Scripts\python.exe scripts/validate_data.py
+.\.venv\Scripts\python.exe scripts/split_dataset.py
+.\.venv\Scripts\python.exe training/train_strong_aug.py
+.\.venv\Scripts\python.exe evals/run_evals.py --weights backend/app/weights/best_3.pt --gate --baseline evals/baseline_metrics.json
+\end{lstlisting}
+Point \code{YOLO_MODEL_PATH} or \code{YOLO_SECONDARY_MODEL_PATH} in \code{backend/.env} to the new \code{.pt} file and restart the backend.
+
+\subsection{Run Automated Tests \& Evaluation Harness}
+\begin{lstlisting}[style=cmdstyle]
+# Backend pytest suite
+.\.venv\Scripts\python.exe -m pytest backend/tests -q
+
+# Golden evaluation harness with regression gate
+.\.venv\Scripts\python.exe evals/run_evals.py --offline --gate --baseline evals/baseline_metrics.json
+
+# Frontend Vitest suite & TypeScript production build
+cd frontend
+npm run test:run
+npm run build
+\end{lstlisting}
+
+\section{Troubleshooting \& Failure Recovery Runbook (Modes A--H)}
+\begin{table}[H]
+\centering
+\caption{Production Failure Modes, Symptoms, and Verified Recovery Steps}
+\footnotesize
+\renewcommand{\arraystretch}{1.25}
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{|>{\RaggedRight\arraybackslash}p{3.0cm}|>{\RaggedRight\arraybackslash}p{4.3cm}|>{\RaggedRight\arraybackslash}X|}
+\hline
+\textbf{Failure Mode} & \textbf{Symptom / Signal} & \textbf{Step-by-Step Recovery} \\
+\hline
+\textbf{A. DB / Schema Drift} & \code{/api/v1/health} 503; \code{UndefinedColumn} or connection timeout. & Verify \code{DATABASE_URL} in \code{backend/.env}, ensure Neon/Postgres is online, then run \code{cd backend && alembic upgrade head}. \\
+\hline
+\textbf{B. Redis Down} & Login returns 503 outside dev; Celery falls back to local thread. & Start Redis (\code{docker compose up -d redis}) and verify \code{REDIS_URL} responds to \code{redis-cli ping}. \\
+\hline
+\textbf{C. MinIO Offline} & Log shows local storage fallback under \code{media_storage/}. & Run \code{docker compose up -d minio}; verify credentials match and bucket health is green. Local files continue serving seamlessly. \\
+\hline
+\textbf{D. Stuck Async Jobs} & Job remains in \code{processing} > 6 hours. & Wait for \code{JobRecoveryService} or inspect \code{GET /api/v1/jobs/<job_id>}; restart worker and retry endpoint. \\
+\hline
+\textbf{E. CUDA / GPU OOM} & Video YOLO logs CUDA OOM and switches to CPU. & Set \code{CUDA_VISIBLE_DEVICES=""}, lower \code{PREPROCESS_VIDEO_SAMPLE_FPS=0.5} or \code{PREPROCESS_IMAGE_MAX_DIMENSION=1280}. \\
+\hline
+\textbf{F. LLM HTTP 429} & Logs show Groq 429 rate-limit responses. & Multi-provider failover switches automatically to Gemini/Ollama; configure fallback API keys or adjust rate limits. \\
+\hline
+\textbf{G. Eval Gate Fail} & \code{run_evals.py --gate} exits 1 (\code{[REGRESSION]}). & Inspect \code{reports/evals/ci_eval_report.json} or \code{genai/prompts/*.txt} git diff, fix prompt/weights, and re-run gate. \\
+\hline
+\textbf{H. PII Purge} & Compliance audit requires PII cleanup. & Call \code{POST /api/v1/admin/privacy/purge} using an Admin Bearer JWT per \code{docs/pii_policy.md}. \\
+\hline
+\end{tabularx}
+\end{table}
+
+\end{document}

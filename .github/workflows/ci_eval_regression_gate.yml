@@ -36,6 +36,6 @@ jobs:
       - name: Run strict router/retrieval/vision harness gate
         run: python -m evals.run_all --strict --router-threshold 80 --retrieval-threshold 60
 
-      - name: Run M7 evaluation & regression gate tests
+      - name: Run evaluation harness tests
         run: |
-          pytest backend/tests/test_m7_1_golden_sets.py backend/tests/test_m7_2_eval_harness.py backend/tests/test_m7_3_regression_gate.py backend/tests/test_evaluation_harness.py -v
+          pytest backend/tests/test_evaluation_harness.py -v

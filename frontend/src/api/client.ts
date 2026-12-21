@@ -21,6 +21,33 @@ export const API_BASE_URL =
   (import.meta as any).env?.VITE_API_BASE_URL ||
   (isBrowserApp ? '/api/v1' : 'http://localhost:8000/api/v1')
 
+let _currentUiPage = ''
+let _currentUiAction = ''
+let _currentUiActionAt = 0
+
+export function setUiTraceContext(page?: string, action?: string): void {
+  if (typeof page === 'string' && page.trim()) {
+    _currentUiPage = page.trim().slice(0, 80)
+  }
+  if (typeof action === 'string' && action.trim()) {
+    _currentUiAction = action.trim().slice(0, 80)
+    _currentUiActionAt = Date.now()
+  }
+}
+
+function getUiTraceHeaders(): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (_currentUiPage) {
+    out['X-UI-Page'] = _currentUiPage
+  } else if (typeof window !== 'undefined' && window.location?.hash) {
+    out['X-UI-Page'] = window.location.hash.replace(/^#\/?/, '').slice(0, 80) || 'App'
+  }
+  if (_currentUiAction && Date.now() - _currentUiActionAt < 10_000) {
+    out['X-UI-Action'] = _currentUiAction
+  }
+  return out
+}
+
 const ACCESS_TOKEN_KEY = 'sitesense_access_token'
 const REFRESH_TOKEN_KEY = 'sitesense_refresh_token'
 const AUTH_USER_KEY = 'sitesense_auth_user'
@@ -163,6 +190,13 @@ export async function apiFetch<T>(
   const headers = new Headers(options.headers || {})
   if (token && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`)
+  }
+  const uiHeaders = getUiTraceHeaders()
+  if (uiHeaders['X-UI-Page'] && !headers.has('X-UI-Page')) {
+    headers.set('X-UI-Page', uiHeaders['X-UI-Page'])
+  }
+  if (uiHeaders['X-UI-Action'] && !headers.has('X-UI-Action')) {
+    headers.set('X-UI-Action', uiHeaders['X-UI-Action'])
   }
 
   // If body is not FormData, default to application/json
@@ -1472,6 +1506,9 @@ export async function sendChatMessageStreamApi(
     if (tok) {
       h.set('Authorization', `Bearer ${tok}`)
     }
+    const uiHeaders = getUiTraceHeaders()
+    if (uiHeaders['X-UI-Page']) h.set('X-UI-Page', uiHeaders['X-UI-Page'])
+    if (uiHeaders['X-UI-Action']) h.set('X-UI-Action', uiHeaders['X-UI-Action'])
     return h
   }
 
@@ -1933,7 +1970,10 @@ export async function uploadPolicyApi(payload: {
   const token = getStoredAccessToken()
   const res = await fetch(`${API_BASE_URL}/policies/upload`, {
     method: 'POST',
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    headers: {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...getUiTraceHeaders(),
+    },
     body: formData,
   })
   if (!res.ok) {
@@ -1974,7 +2014,10 @@ export async function uploadPoliciesBatchApi(payload: {
   const token = getStoredAccessToken()
   const res = await fetch(`${API_BASE_URL}/policies/upload`, {
     method: 'POST',
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    headers: {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...getUiTraceHeaders(),
+    },
     body: formData,
   })
   if (!res.ok) {
@@ -2994,20 +3037,27 @@ export function reportUiEventApi(
       (import.meta as any).env?.MODE === 'test' ||
       Boolean((globalThis as any).process?.env?.VITEST)
     if (isTestEnv) return
+    if (!tabName.trim()) return
     const token = getStoredAccessToken()
-    if (!token || !tabName.trim()) return
     const base = (API_BASE_URL || '/api/v1').replace(/\/+$/, '')
+    const route =
+      typeof window !== 'undefined' && window.location
+        ? `${window.location.pathname}${window.location.hash || ''}`
+        : undefined
     void fetch(`${base}/traces/ui-event`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: JSON.stringify({
         event_type: eventType,
         tab_name: tabName.trim(),
         portal,
-        ...(details ? { details } : {}),
+        details: {
+          ...(route ? { route } : {}),
+          ...(details || {}),
+        },
       }),
       keepalive: true,
     }).catch(() => {})

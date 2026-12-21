@@ -126,8 +126,8 @@ Changing any tunable value (for example `CHUNK_SIZE`, `YOLO_CONFIDENCE_THRESHOLD
 ---
 
 ## 3. Verifying Secret Hygiene & Threshold Overrides
-- Automated test suite: `backend/tests/test_m8_1_secrets_and_config.py`
-  - Scans git commit history across all branches (`git rev-list --all`) to verify zero secrets were ever committed.
-  - Verifies `.gitignore` excludes `.env`, `.env.*`, and `backend/.env` and that no live `.env` file is tracked in git.
-  - Verifies runtime overrides via environment variables (changing `CHUNK_SIZE`, `RETRIEVAL_MIN_RERANK_SCORE`, `YOLO_CONFIDENCE_THRESHOLD`, `OCR_REVIEW_THRESHOLD`) take effect without code edits.
-  - Verifies production secret validation fails fast if default `SECRET_KEY` or `minioadmin` credentials remain set under `ENVIRONMENT=production`.
+- Automated backend tests: `.\.venv\Scripts\python.exe -m pytest backend/tests -q`
+- Config & git secret checks verify:
+  - `.gitignore` excludes `.env`, `.env.*`, and `backend/.env` so no live credentials are tracked in git.
+  - Runtime overrides via environment variables (`CHUNK_SIZE`, `RETRIEVAL_MIN_RERANK_SCORE`, `YOLO_CONFIDENCE_THRESHOLD`, `OCR_REVIEW_THRESHOLD`) take effect without code edits.
+  - Production secret validation fails fast if default `SECRET_KEY` or `minioadmin` credentials remain set under `ENVIRONMENT=production`.

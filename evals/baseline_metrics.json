@@ -1,0 +1,11 @@
+{
+  "baseline_version": "1.0",
+  "description": "Committed golden evaluation baseline metrics for CI regression gating (Feature 7.3).",
+  "summary": {
+    "mAP50_pct": 72.2,
+    "recall_at_5_pct": 80.0,
+    "routing_accuracy_pct": 100.0,
+    "answer_accuracy_pct": 85.0,
+    "extraction_overall_accuracy_pct": 100.0
+  }
+}

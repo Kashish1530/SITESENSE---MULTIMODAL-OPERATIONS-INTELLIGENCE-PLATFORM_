@@ -1,6 +1,7 @@
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import OperationalError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.core.exceptions import AppException
 from app.core.logging import get_logger
@@ -98,6 +99,32 @@ def register_exception_handlers(app: FastAPI) -> None:
                     "code": "VALIDATION_ERROR",
                     "message": "Input validation failed. Please check the requested fields.",
                     "detail": errors,
+                }
+            },
+        )
+
+    @app.exception_handler(OperationalError)
+    async def database_unavailable_handler(
+        request: Request, exc: OperationalError
+    ) -> JSONResponse:
+        # Connection-level database failures (server down, quota exceeded,
+        # network) are infrastructure problems, not bugs: surface a 503 so
+        # clients can show "database unavailable" instead of a generic 500.
+        logger.error(
+            f"Database unavailable on {request.method} {request.url.path}: {exc}"
+        )
+        log_flow_step(
+            "ISSUE",
+            f"Database unavailable (503) on {request.method} {request.url.path}",
+            level="error",
+        )
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={
+                "error": {
+                    "code": "DATABASE_UNAVAILABLE",
+                    "message": "The database is currently unavailable. Please try again in a few minutes.",
+                    "detail": None,
                 }
             },
         )

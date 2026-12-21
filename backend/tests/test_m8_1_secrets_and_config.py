@@ -114,11 +114,20 @@ def test_settings_hides_secrets_in_repr_and_validates_production():
             MINIO_SECRET_KEY="minioadmin",
         )
 
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            ENVIRONMENT="production",
+            SECRET_KEY="a-very-strong-random-production-secret-key-at-least-32-chars",
+            STORAGE_BACKEND="local",
+        )
+
     prod_ok = Settings(
         _env_file=None,
         ENVIRONMENT="production",
         SECRET_KEY="a-very-strong-random-production-secret-key-at-least-32-chars",
         STORAGE_BACKEND="local",
+        REDIS_URL="redis://redis:6379/0",
     )
     assert prod_ok.DEFAULT_DEMO_PASSWORD is None
 

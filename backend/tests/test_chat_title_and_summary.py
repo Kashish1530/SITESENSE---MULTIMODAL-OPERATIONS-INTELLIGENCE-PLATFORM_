@@ -1023,3 +1023,29 @@ def test_session_summary_includes_rag_cv_violations_and_database_findings():
         assert "PPE_Policy.pdf" in res["summary"]
         assert "open_inspections=3" in res["summary"]
 
+
+def test_groq_rate_limit_cooldown_and_save_summary_advances_updated_at():
+    import inspect
+    from types import SimpleNamespace
+    import agentic.toon as toon_mod
+
+    orig_until = toon_mod._GROQ_COOLDOWN_UNTIL
+    try:
+        toon_mod._GROQ_COOLDOWN_UNTIL = 0.0
+        assert toon_mod.is_groq_rate_limited() is False
+
+        exc_429 = RuntimeError("Error code: 429 - Too Many Requests")
+        assert toon_mod.is_rate_limit_error(exc_429) is True
+
+        wait = toon_mod.mark_groq_rate_limited(
+            SimpleNamespace(response=SimpleNamespace(headers={"retry-after": "120"})),
+        )
+        assert wait == 120.0
+        assert toon_mod.is_groq_rate_limited() is True
+    finally:
+        toon_mod._GROQ_COOLDOWN_UNTIL = orig_until
+
+    src = inspect.getsource(ChatSummaryService._save_summary)
+    assert "GREATEST(" in src
+    assert "MAX(cm.started_at)" in src
+

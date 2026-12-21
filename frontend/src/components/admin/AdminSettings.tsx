@@ -174,7 +174,7 @@ export default function AdminSettings({ onNavigate }: AdminSettingsProps) {
 
   return (
     <div className="space-y-6 pb-8">
-      <TabPill tabs={SETTINGS_TABS} activeTab={activeTab} onChange={setActiveTab} ariaLabel="Settings sections" />
+      <TabPill tabs={SETTINGS_TABS} activeTab={activeTab} onChange={setActiveTab} ariaLabel="Settings sections" glide />
 
       {activeTab === 'subscription' ? (
         <AdminSubscription />

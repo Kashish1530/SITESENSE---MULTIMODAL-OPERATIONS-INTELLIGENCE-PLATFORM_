@@ -11,7 +11,7 @@ from app.api.deps import (
     verify_site_access,
 )
 from app.core.exceptions import ForbiddenError, NotFoundError
-from app.models.inspections_media import Inspection
+from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Finding, Rule
 from app.models.users_sites import User
 from app.schemas.findings import FindingCreate, FindingResponse, FindingUpdate
@@ -73,7 +73,7 @@ class FindingService:
                         message="Access denied: finding site cannot be resolved for your scope.",
                         detail={"finding_id": str(finding.id), "user_id": str(current_user.id)},
                     )
-        return FindingResponse.model_validate(finding)
+        return cls._serialize_findings(db, [finding])[0]
 
     @classmethod
     def list_findings(
@@ -89,6 +89,9 @@ class FindingService:
         offset: int = 0,
     ) -> Tuple[List[FindingResponse], int]:
         """List compliance findings scoped by site access for all roles except super_admin."""
+        if site_id is not None and current_user is not None:
+            verify_site_access(site_id, current_user, db)
+
         query = db.query(Finding)
         joined_insp = False
         if current_user is not None:
@@ -144,7 +147,41 @@ class FindingService:
 
         total = query.count()
         findings = query.order_by(Finding.created_at.desc()).offset(offset).limit(limit).all()
-        return [FindingResponse.model_validate(f) for f in findings], total
+        return cls._serialize_findings(db, findings), total
+
+    @classmethod
+    def _serialize_findings(cls, db: Session, findings: List[Finding]) -> List[FindingResponse]:
+        """Serialize findings with originating media provenance (site, user, timestamp, device, GPS)."""
+        if not findings:
+            return []
+        from app.services.detection_service import DetectionService
+
+        media_ids = list({f.media_id for f in findings if f.media_id is not None})
+        media_by_id = (
+            {m.id: m for m in db.query(Media).filter(Media.id.in_(media_ids)).all()}
+            if media_ids
+            else {}
+        )
+        items: List[FindingResponse] = []
+        for f in findings:
+            resp = FindingResponse.model_validate(f)
+            m_obj = media_by_id.get(f.media_id) if f.media_id is not None else None
+            if m_obj is not None:
+                resp.media_metadata = DetectionService.build_media_provenance(
+                    m_obj, site_id=f.site_id or m_obj.site_id
+                )
+            elif f.site_id is not None:
+                resp.media_metadata = {
+                    "media_id": str(f.media_id) if f.media_id else None,
+                    "site_id": str(f.site_id),
+                    "uploaded_by": None,
+                    "captured_at": f.created_at.isoformat() if f.created_at else None,
+                    "uploaded_at": None,
+                    "device_type": None,
+                    "gps": None,
+                }
+            items.append(resp)
+        return items
 
     @classmethod
     def create_finding(
@@ -173,7 +210,7 @@ class FindingService:
         db.add(finding)
         db.commit()
         db.refresh(finding)
-        return FindingResponse.model_validate(finding)
+        return cls._serialize_findings(db, [finding])[0]
 
     @classmethod
     def update_finding(
@@ -201,4 +238,4 @@ class FindingService:
 
         db.commit()
         db.refresh(finding)
-        return FindingResponse.model_validate(finding)
+        return cls._serialize_findings(db, [finding])[0]

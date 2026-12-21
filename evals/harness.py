@@ -27,6 +27,14 @@ for _p in (str(ROOT_DIR), str(BACKEND_DIR)):
 GOLDEN_DIR = ROOT_DIR / "evals" / "golden_sets"
 REPORTS_DIR = ROOT_DIR / "reports"
 DEFAULT_REPORT_OUTPUT = ROOT_DIR / "evals" / "latest_eval_report.json"
+DEFAULT_BASELINE_PATH = ROOT_DIR / "evals" / "baseline_metrics.json"
+DEFAULT_MIN_THRESHOLDS: Dict[str, float] = {
+    "mAP50_pct": 60.0,
+    "recall_at_5_pct": 60.0,
+    "routing_accuracy_pct": 80.0,
+    "answer_accuracy_pct": 75.0,
+    "extraction_overall_accuracy_pct": 85.0,
+}
 
 _CLASS_ALIASES = {
     "safet--fire-extinguisher": "fire_extinguisher",
@@ -719,8 +727,10 @@ def run_eval_harness(
         "total_elapsed_seconds": total_elapsed,
         "summary": {
             "mAP50": vision_res.get("mAP50"),
+            "mAP50_pct": vision_res.get("mAP50_pct"),
             "baseline_report_mAP50": (vision_res.get("baseline_report") or {}).get("mAP50"),
             "recall_at_5": retrieval_res.get("recall_at_5"),
+            "recall_at_5_pct": retrieval_res.get("recall_at_5_pct"),
             "routing_accuracy_pct": agent_res.get("routing_accuracy_pct"),
             "answer_accuracy_pct": agent_res.get("answer_accuracy_pct"),
             "extraction_overall_accuracy_pct": extraction_res.get("overall_field_accuracy_pct"),
@@ -838,8 +848,88 @@ def format_metrics_table(report: Dict[str, Any]) -> str:
         lines.append("-" * 74)
 
     lines.append(f"Total runtime: {report.get('total_elapsed_seconds', 0):.2f}s")
+    gate = report.get("regression_gate")
+    if isinstance(gate, dict):
+        verdict = "PASS" if gate.get("passed") else "FAIL"
+        lines.append(
+            f"CI Regression Gate: {verdict} (tolerance: -{gate.get('tolerance_pct', 0):.1f}%)"
+        )
+        for failure in gate.get("failures") or []:
+            lines.append(f"  [REGRESSION] {failure}")
     lines.append("=" * 106)
     return "\n".join(lines)
+
+
+def evaluate_regression_gate(
+    report: Dict[str, Any],
+    *,
+    baseline_path: Optional[Path] = DEFAULT_BASELINE_PATH,
+    baseline: Optional[Dict[str, Any]] = None,
+    tolerance_pct: float = 3.0,
+    min_thresholds: Optional[Dict[str, float]] = None,
+) -> Dict[str, Any]:
+    """Compare current eval summary against committed baseline and minimum thresholds (Feature 7.3)."""
+    summary = dict(report.get("summary") or {})
+    if baseline is None and baseline_path is not None and Path(baseline_path).is_file():
+        loaded = json.loads(Path(baseline_path).read_text(encoding="utf-8"))
+        baseline = dict(loaded.get("summary") or loaded)
+    baseline = dict(baseline or {})
+    thresholds = dict(DEFAULT_MIN_THRESHOLDS)
+    if min_thresholds:
+        thresholds.update(min_thresholds)
+
+    checks: List[Dict[str, Any]] = []
+    failures: List[str] = []
+    for metric_key, floor in thresholds.items():
+        current = summary.get(metric_key)
+        if current is None:
+            checks.append(
+                {
+                    "metric": metric_key,
+                    "current": None,
+                    "baseline": baseline.get(metric_key),
+                    "min_threshold": floor,
+                    "delta_pct": None,
+                    "status": "skipped",
+                }
+            )
+            continue
+
+        cur_val = float(current)
+        base_raw = baseline.get(metric_key)
+        base_val = float(base_raw) if base_raw is not None else None
+        delta = round(cur_val - base_val, 2) if base_val is not None else None
+        metric_failures: List[str] = []
+        if cur_val < float(floor):
+            metric_failures.append(
+                f"{metric_key}={cur_val:.2f}% fell below minimum threshold {float(floor):.2f}%"
+            )
+        if base_val is not None and cur_val < (base_val - float(tolerance_pct)):
+            metric_failures.append(
+                f"{metric_key}={cur_val:.2f}% dropped {base_val - cur_val:.2f}% below baseline {base_val:.2f}% (max allowed drop {float(tolerance_pct):.2f}%)"
+            )
+        status = "fail" if metric_failures else "pass"
+        failures.extend(metric_failures)
+        checks.append(
+            {
+                "metric": metric_key,
+                "current": round(cur_val, 2),
+                "baseline": round(base_val, 2) if base_val is not None else None,
+                "min_threshold": float(floor),
+                "delta_pct": delta,
+                "status": status,
+            }
+        )
+
+    gate_result = {
+        "passed": len(failures) == 0,
+        "tolerance_pct": float(tolerance_pct),
+        "baseline_path": str(baseline_path) if baseline_path else None,
+        "checks": checks,
+        "failures": failures,
+    }
+    report["regression_gate"] = gate_result
+    return gate_result
 
 
 # ---------------------------------------------------------------------------

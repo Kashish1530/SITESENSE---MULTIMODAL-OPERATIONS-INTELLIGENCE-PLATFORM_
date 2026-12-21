@@ -18,6 +18,9 @@ from agentic.toon import (
     encode_toon,
     ensure_long_term_summary_prefix,
     ensure_short_term_summary_prefix,
+    is_groq_rate_limited,
+    is_rate_limit_error,
+    mark_groq_rate_limited,
     summarize_session_with_toon,
 )
 from app.config.settings import get_settings
@@ -471,7 +474,7 @@ class ChatSummaryService:
             targets = build_llm_targets(
                 groq_api_key=api_key or "",
                 groq_models=[chosen_model, settings.GROQ_MODEL],
-                include_groq=bool(api_key),
+                include_groq=bool(api_key) and not is_groq_rate_limited(),
                 timeout=45.0,
             )
             if not targets:
@@ -522,6 +525,8 @@ class ChatSummaryService:
 
             return merged, unresolved_out
         except Exception as exc:
+            if is_rate_limit_error(exc):
+                mark_groq_rate_limited(exc)
             logger.warning("Groq user_facts extraction unavailable (%s); using deterministic extraction", exc)
             return cls._normalize_user_facts(baseline_facts, baseline_facts), baseline_unresolved
 
@@ -657,10 +662,12 @@ class ChatSummaryService:
                 targets = build_llm_targets(
                     groq_api_key=api_key or "",
                     groq_models=[chosen_model, settings.GROQ_MODEL],
-                    include_groq=bool(api_key),
+                    include_groq=bool(api_key) and not is_groq_rate_limited(),
                     timeout=45.0,
                 )
                 if targets:
+                    from genai.prompts.prompt_manager import prompt_manager
+
                     response, _target = call_chat_completion(
                         targets,
                         temperature=0.25,
@@ -668,16 +675,7 @@ class ChatSummaryService:
                         messages=[
                             {
                                 "role": "system",
-                                "content": (
-                                    "You are building a user's long-term conversational memory for SiteSense "
-                                    "from 5 consecutive chat sessions encoded in TOON format. Write ONE cohesive "
-                                    "warm plain-text paragraph of 3 to 5 natural sentences. STRICTLY DO NOT use "
-                                    "Markdown tables, pipes, bold text, headings, bullet points, or numbered labels. "
-                                    "Start immediately with the exact words 'In previous Session the user has discussed about ' "
-                                    "and weave together recurring sites, frequent safety/compliance interests, key visual "
-                                    "findings, unresolved follow-ups, and preferred conversational tone so future replies "
-                                    "feel continuous, warm, and naturally personalized. Do not invent facts."
-                                ),
+                                "content": prompt_manager.get_prompt("user_long_term_memory"),
                             },
                             {
                                 "role": "user",
@@ -688,7 +686,9 @@ class ChatSummaryService:
                     text_out = (response.choices[0].message.content or "").strip()
                     if text_out:
                         return ensure_long_term_summary_prefix(text_out)
-            except Exception:
+            except Exception as exc:
+                if is_rate_limit_error(exc):
+                    mark_groq_rate_limited(exc)
                 logger.warning("LLM batch synthesis unavailable; falling back to structured TOON user summary")
 
         session_clauses: List[str] = []
@@ -938,13 +938,24 @@ class ChatSummaryService:
         with engine.begin() as conn:
             session_row = conn.execute(
                 text("""
-                    UPDATE public.chat_sessions
-                    SET summary = :summary,
-                        summary_status = 'completed'
-                    WHERE session_id = :session_id
-                      AND summary_status = 'generating'
-                      AND updated_at = :source_updated_at
-                    RETURNING user_id, title
+                UPDATE public.chat_sessions
+                SET summary = :summary,
+                    summary_status = 'completed',
+                    updated_at = GREATEST(
+                        updated_at,
+                        COALESCE(
+                            (
+                                SELECT MAX(cm.started_at)
+                                FROM public.chat_messages cm
+                                WHERE cm.session_id = :session_id
+                            ),
+                            updated_at
+                        )
+                    )
+                WHERE session_id = :session_id
+                  AND summary_status = 'generating'
+                  AND updated_at = :source_updated_at
+                RETURNING user_id, title
                 """),
                 {
                     "session_id": session_id,

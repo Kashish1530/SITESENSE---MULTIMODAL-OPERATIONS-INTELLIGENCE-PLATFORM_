@@ -35,6 +35,8 @@ DEFAULT_VERSIONS: Dict[str, str] = {
     "role_supervisor": "v1.0",
     "role_manager": "v1.0",
     "role_admin": "v1.0",
+    "session_summary": "v1.0",
+    "user_long_term_memory": "v1.0",
 }
 
 ROLE_PROMPT_MAP: Dict[str, str] = {

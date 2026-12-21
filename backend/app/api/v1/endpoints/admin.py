@@ -45,6 +45,27 @@ def list_audit_events(
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
 
 
+@router.post("/privacy/purge", summary="Enforce PII & Document Retention Purge (Admin Only)")
+def purge_expired_pii(
+    current_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> Dict[str, int]:
+    """Run retention & deletion sweep across expired uploaded documents and PII-bearing media metadata."""
+    from app.services.audit_service import AuditService
+    from app.services.pii_service import PIIService
+
+    result = PIIService.purge_expired_records(db)
+    AuditService.record_event(
+        db,
+        "pii_retention_purge_executed",
+        actor=current_user,
+        target_type="privacy_policy",
+        details=result,
+        commit=True,
+    )
+    return result
+
+
 @router.get(
     "/directory",
     response_model=PaginatedResponse[AdminUserResponse],

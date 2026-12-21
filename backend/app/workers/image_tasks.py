@@ -79,6 +79,16 @@ def run_single_media_pipeline(
     if not media:
         raise ValueError(f"Media {media_id} not found")
 
+    if current_user is not None:
+        insp = (
+            db.query(Inspection).filter(Inspection.id == media.inspection_id).first()
+            if media.inspection_id is not None
+            else None
+        )
+        scoped_site_id = media.site_id or (insp.site_id if insp is not None else None)
+        if scoped_site_id is not None:
+            verify_site_access(scoped_site_id, current_user, db)
+
     from app.services.quality_gate_service import FLAGGED_QUALITY_STATES
 
     if (media.quality_flag or "passed") in FLAGGED_QUALITY_STATES:
@@ -141,6 +151,16 @@ def run_single_image_pipeline(db, media_id: uuid.UUID, current_user: User) -> Di
     if not media:
         raise ValueError(f"Media {media_id} not found")
 
+    if current_user is not None:
+        insp = (
+            db.query(Inspection).filter(Inspection.id == media.inspection_id).first()
+            if media.inspection_id is not None
+            else None
+        )
+        scoped_site_id = media.site_id or (insp.site_id if insp is not None else None)
+        if scoped_site_id is not None:
+            verify_site_access(scoped_site_id, current_user, db)
+
     from app.services.quality_gate_service import FLAGGED_QUALITY_STATES
 
     if (media.quality_flag or "passed") in FLAGGED_QUALITY_STATES:
@@ -194,7 +214,8 @@ def run_single_image_pipeline(db, media_id: uuid.UUID, current_user: User) -> Di
     ocr_summary: Dict[str, Any] = {}
     if annotated_abs_path:
         inspection = db.query(Inspection).filter(Inspection.id == media.inspection_id).first()
-        site_id_str = str(inspection.site_id) if inspection else "SITE-DEFAULT"
+        resolved_site_uuid = media.site_id or (inspection.site_id if inspection else None)
+        site_id_str = str(resolved_site_uuid) if resolved_site_uuid else "SITE-DEFAULT"
         ocr_res = OCRService.process_annotated_image(
             db=db,
             media=media,

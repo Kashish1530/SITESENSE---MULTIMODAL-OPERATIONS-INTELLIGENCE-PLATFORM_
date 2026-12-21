@@ -493,10 +493,10 @@ describe('ChatPage Chat History sidebar', () => {
         expect(deleteAttempts).toBe(2)
     })
 
-    it('omits the header Agent Trace button for a clean chat header', async () => {
+    it('shows the Agent Trace button in the history panel without an open trace region', async () => {
         render(<ChatPage currentUser={admin} />)
 
-        expect(screen.queryByRole('button', { name: /Agent Trace/i })).not.toBeInTheDocument()
+        expect(screen.getByRole('button', { name: /Agent Trace/i })).toBeInTheDocument()
         expect(screen.queryByRole('region', { name: 'Agent trace details' })).not.toBeInTheDocument()
     })
 
@@ -641,8 +641,8 @@ describe('ChatPage Chat History sidebar', () => {
         controllerRef!.close()
 
         expect(await screen.findByText(/Safety helmets are mandatory\./i)).toBeInTheDocument()
-        // No Agent Trace button clutter in the chat header or on completed answers.
-        expect(screen.queryByRole('button', { name: /Agent Trace/i })).not.toBeInTheDocument()
+        // Agent Trace lives in a single history-panel button, not on completed answers.
+        expect(screen.getAllByRole('button', { name: /Agent Trace/i })).toHaveLength(1)
     })
 
     it('submits a question with an attached image, streams an answer citing policy and visual content, shows inline thumbnails, and opens clickable citation', async () => {
@@ -900,11 +900,17 @@ describe('ChatPage Chat History sidebar', () => {
         fireEvent.click(await screen.findByRole('button', { name: /^site 7 walkway check/i }))
         expect(await screen.findByText('Site 7 had one pallet obstruction in Zone B.')).toBeInTheDocument()
 
-        // Clean chat header & answers without Agent Trace clutter.
-        expect(screen.queryByRole('button', { name: /Agent Trace/i })).not.toBeInTheDocument()
+        // Single Agent Trace button in the history panel; no per-answer clutter.
+        const traceButtons = screen.getAllByRole('button', { name: /Agent Trace/i })
+        expect(traceButtons).toHaveLength(1)
         expect(
             screen.queryByRole('region', { name: 'Agent trace details' }),
         ).not.toBeInTheDocument()
+
+        // Opening the button reveals the trace for the latest assistant answer.
+        fireEvent.click(traceButtons[0])
+        expect(await screen.findByText(/Tool calls \(2\)/)).toBeInTheDocument()
+        expect(screen.getByText('hybrid')).toBeInTheDocument()
     })
 })
 

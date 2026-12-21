@@ -45,6 +45,9 @@ class InspectionService:
         offset: int = 0,
     ) -> Tuple[List[InspectionListItem], int]:
         """List inspections with optional filters, scoped to user role permissions."""
+        if site_id is not None and current_user is not None:
+            verify_site_access(site_id, current_user, db)
+
         query = db.query(Inspection, Site.name.label("site_name")).join(Site, Site.id == Inspection.site_id).filter(Inspection.is_active.is_(True))
         # Intelligence Chat creates synthetic inspection rows to anchor chat
         # attachments and agent findings. Keep those out of the actual
@@ -134,6 +137,7 @@ class InspectionService:
         rows = query.order_by(Inspection.created_at.desc()).offset(offset).limit(limit).all()
 
         page_inspection_ids = [insp.id for insp, _site_name in rows]
+        insp_site_map = {insp.id: insp.site_id for insp, _site_name in rows}
         media_by_inspection: Dict[uuid.UUID, List[MediaItem]] = {}
         if page_inspection_ids:
             media_rows = (
@@ -143,15 +147,25 @@ class InspectionService:
                 .all()
             )
             for media in media_rows:
+                m_meta = media.metadata_json if isinstance(media.metadata_json, dict) else {}
                 media_by_inspection.setdefault(media.inspection_id, []).append(
                     MediaItem(
                         id=media.id,
                         inspection_id=media.inspection_id,
+                        site_id=media.site_id or insp_site_map.get(media.inspection_id),
+                        uploaded_by=media.uploaded_by,
                         type=media.type,
                         path=media.path,
                         filename=media.filename,
                         is_annotated=media.is_annotated,
                         annotated_path=media.annotated_path,
+                        quality_flag=media.quality_flag,
+                        quality_reason=media.quality_reason,
+                        device_type=m_meta.get("device_type"),
+                        captured_at=m_meta.get("captured_at") or (
+                            media.created_at.isoformat() if media.created_at else None
+                        ),
+                        gps=m_meta.get("gps"),
                         created_at=media.created_at,
                     )
                 )
@@ -238,6 +252,9 @@ class InspectionService:
                 pass
 
         media_items = []
+        media_by_id = {m.id: m for m in media_records}
+        from app.services.detection_service import DetectionService
+
         for m in media_records:
             meta = m.metadata_json if isinstance(m.metadata_json, dict) else {}
             obs_cls = meta.get("obstacle_classification") or obs_by_media.get(m.id)
@@ -245,11 +262,20 @@ class InspectionService:
                 MediaItem(
                     id=m.id,
                     inspection_id=m.inspection_id,
+                    site_id=m.site_id or insp.site_id,
+                    uploaded_by=m.uploaded_by,
                     type=m.type,
                     path=m.path,
                     filename=m.filename,
                     is_annotated=m.is_annotated,
                     annotated_path=m.annotated_path,
+                    quality_flag=m.quality_flag,
+                    quality_reason=m.quality_reason,
+                    device_type=meta.get("device_type"),
+                    captured_at=meta.get("captured_at") or (
+                        m.created_at.isoformat() if m.created_at else None
+                    ),
+                    gps=meta.get("gps"),
                     obstacle_classification=obs_cls,
                     detection_json_path=meta.get("detection_json_path"),
                     classification_json_path=meta.get("classification_json_path"),
@@ -289,6 +315,11 @@ class InspectionService:
                         reviewer_name=d_meta.get("reviewer_name"),
                         reviewer_notes=d_meta.get("reviewer_notes"),
                         reviewed_at=d_meta.get("reviewed_at"),
+                        media_metadata=DetectionService.build_media_provenance(
+                            media_by_id[d.media_id], site_id=d.site_id or insp.site_id
+                        )
+                        if d.media_id in media_by_id
+                        else None,
                     )
                 )
 
@@ -359,12 +390,19 @@ class InspectionService:
             FindingItem(
                 id=f.id,
                 inspection_id=f.inspection_id,
+                site_id=f.site_id or insp.site_id,
+                media_id=f.media_id,
                 rule_id=f.rule_id,
                 rule_name=rule_name,
                 status=f.status,
                 evidence_ids=f.evidence_ids or [],
                 reasoning=f.reasoning,
                 severity=f.severity,
+                media_metadata=DetectionService.build_media_provenance(
+                    media_by_id[f.media_id], site_id=f.site_id or insp.site_id
+                )
+                if f.media_id and f.media_id in media_by_id
+                else None,
             )
             for f, rule_name in finding_records
         ]

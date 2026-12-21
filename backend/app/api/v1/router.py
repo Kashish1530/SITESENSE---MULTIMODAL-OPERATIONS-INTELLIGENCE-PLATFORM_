@@ -4,6 +4,7 @@ from app.api.v1.endpoints import (
     agent_runs,
     auth,
     chat,
+    detections,
     findings,
     health,
     inspections,
@@ -44,6 +45,7 @@ api_router.include_router(policies.router, prefix="/policies", tags=["Policy Kno
 # harsh changes end
 api_router.include_router(jobs.router, prefix="/jobs", tags=["Job Status & Processing"])
 api_router.include_router(inspections.router, prefix="/inspections", tags=["Inspections & Evidence"])
+api_router.include_router(detections.router, prefix="/detections", tags=["Computer Vision Detections"])
 api_router.include_router(findings.router, prefix="/findings", tags=["Compliance Findings"])
 api_router.include_router(chat.router, prefix="/chat", tags=["Intelligence Chat"])
 api_router.include_router(agent_runs.router, prefix="/agent-runs", tags=["Agent Traces"])

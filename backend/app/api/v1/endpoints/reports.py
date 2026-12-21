@@ -17,7 +17,7 @@ from app.api.deps import (
     verify_site_access,
 )
 from app.config.settings import get_settings
-from app.core.exceptions import NotFoundError, UnauthorizedError
+from app.core.exceptions import ForbiddenError, NotFoundError, UnauthorizedError
 from app.core.security import decode_token
 from app.models.computer_vision import Detection
 from app.models.inspections_media import Inspection, Media
@@ -38,7 +38,7 @@ from app.schemas.reports import (
 from app.services.report_service import ReportService
 
 router = APIRouter()
-require_report_previewer = RoleChecker(["admin", "manager", "supervisor", "reviewer"])
+require_report_previewer = RoleChecker(["admin", "manager", "reviewer"])
 _PROJECT_ROOT = Path(__file__).resolve().parents[5]
 _resolve_download_user = get_download_user
 
@@ -67,13 +67,20 @@ def get_site_report_analytics(
         db.query(Detection)
         .join(Media, Media.id == Detection.media_id)
         .join(Inspection, Inspection.id == Media.inspection_id)
-        .filter(Inspection.site_id == site_id)
+        .filter(
+            Inspection.site_id == site_id,
+            Inspection.is_active.is_(True),
+            Media.is_active.is_(True),
+        )
     )
     findings_q = (
         db.query(Finding, Rule)
         .join(Inspection, Inspection.id == Finding.inspection_id)
         .outerjoin(Rule, Rule.id == Finding.rule_id)
-        .filter(Inspection.site_id == site_id)
+        .filter(
+            Inspection.site_id == site_id,
+            Inspection.is_active.is_(True),
+        )
     )
     if start_dt:
         detections_q = detections_q.filter(Inspection.created_at >= start_dt)
@@ -155,6 +162,7 @@ def resolve_stored_report_path(stored_path: str) -> Optional[Path]:
 )
 def list_reports(
     inspection_id: Optional[uuid.UUID] = Query(None, description="Filter by inspection ID"),
+    detection_id: Optional[uuid.UUID] = Query(None, description="Filter by detection ID"),
     site_id: Optional[uuid.UUID] = Query(None, description="Filter by site ID"),
     q: Optional[str] = Query(None, description="Search by summary or file name"),
     report_kind: Optional[str] = Query(None, description="Filter by report kind"),
@@ -164,7 +172,7 @@ def list_reports(
     sort_dir: str = Query("desc", description="Sort direction: asc | desc"),
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_report_previewer),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[ReportResponse]:
     """List generated inspection reports."""
@@ -172,6 +180,7 @@ def list_reports(
         db,
         current_user=current_user,
         inspection_id=inspection_id,
+        detection_id=detection_id,
         site_id=site_id,
         q=q,
         report_kind=report_kind,
@@ -280,6 +289,8 @@ def download_agent_report_file(
     db: Session = Depends(get_db),
 ):
     """Serve agent-generated report PDFs safely by basename."""
+    if (_user.role or "").strip().lower() not in {"admin", "manager", "reviewer", "super_admin"}:
+        raise ForbiddenError(message="Your role is not permitted to access reports.")
     safe_name = Path(filename).name
     # Authorize against the Report row owning this file (by file_path basename);
     # files with no matching row are denied for every caller.
@@ -323,7 +334,7 @@ def get_cross_site_summary(
 )
 def get_report(
     report_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_report_previewer),
     db: Session = Depends(get_db),
 ) -> ReportResponse:
     """Retrieve report metadata by ID."""
@@ -341,6 +352,8 @@ def download_report(
     db: Session = Depends(get_db),
 ):
     """Download the generated report artifact."""
+    if (current_user.role or "").strip().lower() not in {"admin", "manager", "reviewer", "super_admin"}:
+        raise ForbiddenError(message="Your role is not permitted to access reports.")
     report_row = db.query(Report).filter(Report.id == report_id).first()
     if not report_row:
         raise NotFoundError(message=f"Report '{report_id}' not found.")

@@ -225,9 +225,31 @@ describe('UploadPage component', () => {
         expect(screen.queryByText(/logged metadata in PostgreSQL/i)).not.toBeInTheDocument()
     })
 
-    it('accepts JPG, PNG, MP4, MOV, PDF, and DOCX files together in a single batch selection', async () => {
+    it('submits JPG, PNG, MP4, MOV, PDF, and DOCX files together in one batch request', async () => {
         vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-upload')
         vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+        vi.spyOn(apiClient, 'getStoredAccessToken').mockReturnValue('fake-jwt-token')
+        vi.spyOn(apiClient, 'getSitesApi').mockResolvedValue([
+            { id: '3591c762-1cb9-4fd4-9be0-f15ca5514c64', name: 'Site 7 - North Warehouse', code: 'S7', timezone: 'UTC', isActive: true },
+        ] as any)
+        vi.spyOn(apiClient, 'createInspectionApi').mockResolvedValue({
+            id: 'bbf7b0ef-013e-4fbb-8f97-5749900a72e7',
+            site_id: '3591c762-1cb9-4fd4-9be0-f15ca5514c64',
+        } as any)
+        const uploadSpy = vi.spyOn(apiClient, 'batchUploadMediaApi').mockResolvedValue({
+            uploaded: [
+                { id: 'm-jpg', type: 'image', filename: 'photo.jpg' },
+                { id: 'm-mov', type: 'video', filename: 'walk.mov' },
+                { id: 'm-pdf', type: 'doc', filename: 'permit.pdf' },
+                { id: 'm-docx', type: 'doc', filename: 'checklist.docx' },
+                { id: 'm-txt', type: 'doc', filename: 'notes.txt' },
+                { id: 'm-xlsx', type: 'doc', filename: 'report.xlsx' },
+            ],
+            total_uploaded: 6,
+            errors: [],
+            flagged: [],
+            status: 'completed',
+        } as any)
 
         const { container } = render(
             <UploadPage
@@ -258,6 +280,9 @@ describe('UploadPage component', () => {
         expect(screen.getByText('walk.mov')).toBeInTheDocument()
         expect(screen.getByText('notes.txt')).toBeInTheDocument()
         expect(screen.getByText('report.xlsx')).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: /Upload & Process 6 File\(s\)/i }))
+        await vi.waitFor(() => expect(uploadSpy).toHaveBeenCalledTimes(1))
+        expect(uploadSpy.mock.calls[0][1]).toEqual([jpg, mov, pdf, docx, txt, xlsx])
     })
 
     it('polls queued background job_id via getJobStatusApi until completed and reports chunks', async () => {
@@ -360,26 +385,32 @@ describe('UploadPage component', () => {
             site_id: siteUuid,
         } as any)
 
-        // One file per request (true per-file progress): files 1..5 and 11..15
-        // succeed, files 6..10 fail transiently on their first attempt, then
-        // retrying those 5 succeeds using the same inspection_id.
+        // Per-file responses from a single batch allow successful items to
+        // complete while failed items remain available for a batch retry.
         const transientFailures = new Set(['06', '07', '08', '09', '10'])
         const attemptsByName = new Map<string, number>()
         const batchSpy = vi
             .spyOn(apiClient, 'batchUploadMediaApi')
             .mockImplementation(async (_inspId, files, onProg) => {
-                expect(files).toHaveLength(1)
-                const file = files[0]
+                expect(files.length).toBeGreaterThan(0)
                 onProg?.(40)
-                const attempt = (attemptsByName.get(file.name) ?? 0) + 1
-                attemptsByName.set(file.name, attempt)
-                if (transientFailures.has(file.name.slice(11, 13)) && attempt === 1) {
-                    throw new Error('Network connection interrupted')
+                const uploaded: Array<{ id: string; type: string; filename: string }> = []
+                const errors: Array<{ filename: string; error: string }> = []
+                for (const file of files) {
+                    const attempt = (attemptsByName.get(file.name) ?? 0) + 1
+                    attemptsByName.set(file.name, attempt)
+                    if (transientFailures.has(file.name.slice(11, 13)) && attempt === 1) {
+                        errors.push({ filename: file.name, error: 'Network connection interrupted' })
+                    } else {
+                        uploaded.push({ id: `m-${file.name}`, type: 'image', filename: file.name })
+                    }
                 }
                 onProg?.(100)
                 return {
-                    uploaded: [{ id: `m-${file.name}`, type: 'image', filename: file.name }],
-                    errors: [],
+                    uploaded,
+                    total_uploaded: uploaded.length,
+                    errors,
+                    flagged: [],
                     status: 'completed',
                 }
             })
@@ -419,7 +450,7 @@ describe('UploadPage component', () => {
             expect(await screen.findByRole('button', { name: /Upload & Process 15 File\(s\)/i })).toBeInTheDocument()
             fireEvent.click(screen.getByRole('button', { name: /Upload & Process 15 File\(s\)/i }))
 
-            // Files 1..5 & 11..15 succeed; files 6..10 remain failed & recoverable with per-file progress bars + Retry
+            // Files 1..5 & 11..15 succeed; files 6..10 remain failed & recoverable with progress bars + Retry
             const retryAllBtn = await screen.findByRole('button', { name: /Retry Failed \(5\)/i }, { timeout: 6000 })
             expect(retryAllBtn).toBeInTheDocument()
             expect(screen.getByRole('button', { name: 'Retry site-photo-06.jpg' })).toBeInTheDocument()
@@ -429,8 +460,10 @@ describe('UploadPage component', () => {
             // Retry the 5 failed files cleanly
             fireEvent.click(retryAllBtn)
             expect(await screen.findByText(/Successfully uploaded 5 file\(s\)/i, {}, { timeout: 6000 })).toBeInTheDocument()
-            // 15 first-run calls (one per file) + 5 retry calls
-            expect(batchSpy).toHaveBeenCalledTimes(20)
+            // One initial batch request and one request for the five retries.
+            expect(batchSpy).toHaveBeenCalledTimes(2)
+            expect(batchSpy.mock.calls[0][1]).toHaveLength(15)
+            expect(batchSpy.mock.calls[1][1]).toHaveLength(5)
             expect(createSpy).toHaveBeenCalledTimes(1)
         } finally {
             Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: origInnerWidth })
@@ -570,5 +603,73 @@ describe('UploadPage component', () => {
         ).toBeInTheDocument()
         expect(createSpy).not.toHaveBeenCalled()
         expect(batchSpy).not.toHaveBeenCalled()
+    })
+
+    it('accepts multi-format files (photo, video, PDF, DOCX) and passes GPS & capture metadata in one batch', async () => {
+        const siteUuid = '11111111-1111-4111-8111-111111111111'
+        const inspUuid = '22222222-2222-4222-8222-222222222222'
+        const scopedAdmin = {
+            ...adminUser,
+            siteId: siteUuid,
+            siteIds: [siteUuid],
+        }
+        vi.spyOn(apiClient, 'getStoredAccessToken').mockReturnValue('fake-jwt-token')
+        vi.spyOn(apiClient, 'getZonesApi').mockResolvedValue([] as any)
+        const createSpy = vi.spyOn(apiClient, 'createInspectionApi').mockResolvedValue({
+            id: inspUuid,
+            site_id: siteUuid,
+        } as any)
+        const batchSpy = vi.spyOn(apiClient, 'batchUploadMediaApi').mockResolvedValue({
+            uploaded: [
+                { id: 'm1', type: 'image', filename: 'site.jpg' },
+                { id: 'm2', type: 'video', filename: 'clip.mov' },
+                { id: 'm3', type: 'doc', filename: 'audit.pdf' },
+                { id: 'm4', type: 'doc', filename: 'notes.docx' },
+            ],
+            total_uploaded: 4,
+            errors: [],
+            flagged: [],
+            status: 'completed',
+        } as any)
+
+        const { container } = render(
+            <UploadPage
+                currentUser={scopedAdmin}
+                inspections={[{ ...INSPECTIONS[0], id: inspUuid, siteId: siteUuid }]}
+                evidence={[]}
+                onInspect={vi.fn()}
+                onNavigate={vi.fn()}
+            />,
+        )
+
+        fireEvent.change(screen.getByLabelText('GPS Latitude'), { target: { value: '19.0760' } })
+        fireEvent.change(screen.getByLabelText('GPS Longitude'), { target: { value: '72.8777' } })
+
+        const fileInput = container.querySelector('input[type="file"][multiple]') as HTMLInputElement
+        fireEvent.change(fileInput, {
+            target: {
+                files: [
+                    new File(['img'], 'site.jpg', { type: 'image/jpeg' }),
+                    new File(['vid'], 'clip.mov', { type: 'video/quicktime' }),
+                    new File(['%PDF-1.4'], 'audit.pdf', { type: 'application/pdf' }),
+                    new File(['docx'], 'notes.docx', {
+                        type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                    }),
+                ],
+            },
+        })
+
+        fireEvent.click(await screen.findByRole('button', { name: /Upload & Process 4 File\(s\)/i }))
+        await vi.waitFor(() => expect(batchSpy).toHaveBeenCalled())
+
+        expect(createSpy).not.toHaveBeenCalled()
+        expect(batchSpy.mock.calls[0][1]).toHaveLength(4)
+        expect(batchSpy.mock.calls[0][3]).toEqual(
+            expect.objectContaining({
+                gpsLatitude: 19.076,
+                gpsLongitude: 72.8777,
+                capturedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+            }),
+        )
     })
 })

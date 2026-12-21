@@ -41,10 +41,17 @@ class VideoReader:
 
         # State tracking
         self.current_frame_idx = 0
+        self.frames_decoded = 0
         self.dropped_frames_count = 0
         self.last_pos_msec = 0.0
         self.is_eos = False
         self._released = False
+
+    def __enter__(self) -> "VideoReader":
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        self.release()
 
     def get_metadata(self) -> Dict[str, Any]:
         """Returns standard metadata dictionary for logging and CSV export."""
@@ -55,6 +62,7 @@ class VideoReader:
             "width": self.width,
             "height": self.height,
             "total_frames": self.total_frames,
+            "frames_decoded": self.frames_decoded,
             "duration_seconds": round(self.duration_seconds, 2),
             "dropped_frames": self.dropped_frames_count,
             "end_of_stream": self.is_eos
@@ -69,13 +77,15 @@ class VideoReader:
             writer.writeheader()
             writer.writerow(meta)
 
-    def frames(self) -> Generator[Tuple[int, float, Any], None, None]:
+    def frames(self, max_consecutive_errors: int = 10) -> Generator[Tuple[int, float, Any], None, None]:
         """
         Generator yielding (frame_index, timestamp_seconds, frame_ndarray).
-        Handles dropped frames, calculates timestamp accurately, and terminates gracefully on EOS.
+        Handles mid-stream dropped frames without premature abort, calculates
+        timestamps accurately, and terminates gracefully on End-of-Stream (EOS).
         """
         try:
             expected_interval_ms = (1000.0 / self.fps) if self.fps > 0 else 40.0
+            consecutive_errors = 0
 
             while self.cap.isOpened():
                 if self.max_frames and self.current_frame_idx >= self.max_frames:
@@ -83,16 +93,28 @@ class VideoReader:
 
                 ret, frame = self.cap.read()
                 if not ret or frame is None:
-                    # End of Stream reached
-                    self.is_eos = True
-                    break
+                    consecutive_errors += 1
+                    # True EOS: reached/passed container frame count or hit consecutive decode limit
+                    if self.total_frames > 0 and self.current_frame_idx >= self.total_frames:
+                        self.is_eos = True
+                        break
+                    if consecutive_errors > max_consecutive_errors:
+                        self.is_eos = True
+                        break
+                    # Mid-stream dropped frame: account for it and advance index
+                    self.dropped_frames_count += 1
+                    self.current_frame_idx += 1
+                    continue
+
+                consecutive_errors = 0
+                self.frames_decoded += 1
 
                 # Accurate timestamp extraction (using PTS if available)
                 pos_msec = self.cap.get(cv2.CAP_PROP_POS_MSEC)
                 if pos_msec and pos_msec > 0:
                     timestamp = pos_msec / 1000.0
                     # Detect dropped frames if delta between timestamps is unexpectedly large
-                    if self.current_frame_idx > 0 and (pos_msec - self.last_pos_msec) > (expected_interval_ms * 1.8):
+                    if self.frames_decoded > 1 and (pos_msec - self.last_pos_msec) > (expected_interval_ms * 1.8):
                         estimated_dropped = int((pos_msec - self.last_pos_msec) / expected_interval_ms) - 1
                         if estimated_dropped > 0:
                             self.dropped_frames_count += estimated_dropped

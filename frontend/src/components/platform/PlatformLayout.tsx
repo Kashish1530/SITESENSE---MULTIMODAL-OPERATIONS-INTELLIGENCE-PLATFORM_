@@ -21,8 +21,8 @@ import {
   reportUiEventApi,
   type CompanyAdminInvitationDelivery,
 } from '../../api/client'
-import PasswordResetRequestsPanel from '../common/PasswordResetRequestsPanel'
 import { useRubberBandScroll } from '../../hooks/useRubberBandScroll'
+import PasswordResetRequestsPanel from '../common/PasswordResetRequestsPanel'
 import PlatformHeader from './PlatformHeader'
 import PlatformSidebar from './PlatformSidebar'
 import type { PlatformPage } from './platformNavigation'

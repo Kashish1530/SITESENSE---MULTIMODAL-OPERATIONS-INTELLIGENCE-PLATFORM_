@@ -1,6 +1,7 @@
 from contextvars import ContextVar, Token
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
+from fastapi.encoders import jsonable_encoder
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 from app.api.deps import _resolve_user_company_id, get_accessible_site_ids, verify_site_access
@@ -15,6 +16,12 @@ _active_job_id: ContextVar[Optional[uuid.UUID]] = ContextVar("_active_job_id", d
 
 class JobService:
     """Service handling asynchronous and pipeline execution jobs across CV, OCR, Reports, Policies, and Agent/GenAI."""
+
+    @staticmethod
+    def _json_safe_payload(value: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """Normalize UUIDs, datetimes, and other API values before JSON storage."""
+        encoded = jsonable_encoder(value if isinstance(value, dict) else {})
+        return encoded if isinstance(encoded, dict) else {}
 
     @staticmethod
     def has_active_job() -> bool:
@@ -54,7 +61,7 @@ class JobService:
                 resolved_site_id = insp.site_id
 
         now = ist_now()
-        payload = dict(result_payload) if isinstance(result_payload, dict) else {}
+        payload = cls._json_safe_payload(result_payload)
         payload["stage"] = stage
         job = Job(
             id=uuid.uuid4(),
@@ -99,9 +106,9 @@ class JobService:
         """Update job progress and stage cleanly."""
         if job is None:
             return
-        payload = dict(job.result_payload) if isinstance(job.result_payload, dict) else {}
+        payload = cls._json_safe_payload(job.result_payload)
         if extra_payload:
-            payload.update(extra_payload)
+            payload.update(cls._json_safe_payload(extra_payload))
         payload["stage"] = stage
         job.result_payload = payload
         job.current_stage = stage
@@ -125,9 +132,9 @@ class JobService:
         if job is None:
             return
         now = ist_now()
-        payload = dict(job.result_payload) if isinstance(job.result_payload, dict) else {}
+        payload = cls._json_safe_payload(job.result_payload)
         if result_payload:
-            payload.update(result_payload)
+            payload.update(cls._json_safe_payload(result_payload))
         payload["stage"] = stage
         job.status = "completed"
         job.progress = 100
@@ -166,9 +173,9 @@ class JobService:
         existing = db.query(Job).filter(Job.id == job_id).first() if job_id is not None else None
         err_text = str(error_message)[:2000]
         if existing is not None:
-            payload = dict(existing.result_payload) if isinstance(existing.result_payload, dict) else {}
+            payload = cls._json_safe_payload(existing.result_payload)
             if result_payload:
-                payload.update(result_payload)
+                payload.update(cls._json_safe_payload(result_payload))
             payload["stage"] = stage
             existing.status = "failed"
             existing.progress = 0
@@ -177,7 +184,7 @@ class JobService:
             existing.error_message = err_text
             existing.completed_at = now
         else:
-            payload = dict(result_payload) if isinstance(result_payload, dict) else {}
+            payload = cls._json_safe_payload(result_payload)
             payload["stage"] = stage
             started_at = meta.get("started_at") or now
             failed_job = Job(

@@ -19,6 +19,7 @@ router = APIRouter()
 )
 def list_jobs(
     inspection_id: Optional[uuid.UUID] = Query(None, description="Filter by inspection ID"),
+    site_id: Optional[uuid.UUID] = Query(None, description="Filter by site ID"),
     job_type: Optional[str] = Query(None, description="Filter by job type"),
     status: Optional[str] = Query(None, description="Filter by status (queued, processing, completed, failed)"),
     limit: int = Query(50, ge=1, le=100),
@@ -31,6 +32,7 @@ def list_jobs(
         db,
         current_user=current_user,
         inspection_id=inspection_id,
+        site_id=site_id,
         job_type=job_type,
         status=status,
         limit=limit,

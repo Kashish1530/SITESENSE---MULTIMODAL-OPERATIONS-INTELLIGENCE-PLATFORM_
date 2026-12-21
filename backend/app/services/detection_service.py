@@ -5,8 +5,15 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 import uuid
 from PIL import Image, ImageDraw, ImageFont
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
-from app.api.deps import verify_site_access
+from app.api.deps import (
+    _resolve_user_company_id,
+    get_accessible_site_ids,
+    get_manager_team_user_ids,
+    get_other_company_manager_ids,
+    verify_site_access,
+)
 from app.config.settings import get_settings
 from app.core.exceptions import InternalServerError, NotFoundError
 from app.core.tracing import trace_span
@@ -983,6 +990,9 @@ class DetectionService:
             class_counts: Dict[str, int] = {}
             resolved_uploader_id = media.uploaded_by or (inspection.user_id if inspection else (current_user.id if current_user else None))
             resolved_msg_id = cls.resolve_chat_message_id(db, media)
+            media_provenance = cls.build_media_provenance(
+                media, site_id=media.site_id or inspection.site_id
+            )
 
             for det_idx, det in enumerate(evaluated_dets, start=1):
                 cname = det["class_name"]
@@ -996,6 +1006,11 @@ class DetectionService:
                     "file_name": media.filename,
                     "class_id": det.get("class_id"),
                     "model_source": det.get("model_source"),
+                    "site_id": media_provenance["site_id"],
+                    "uploaded_by": media_provenance["uploaded_by"],
+                    "captured_at": media_provenance["captured_at"],
+                    "device_type": media_provenance["device_type"],
+                    "gps": media_provenance["gps"],
                 }
                 if detection_json_path:
                     det_meta["detection_json_path"] = detection_json_path
@@ -1036,6 +1051,7 @@ class DetectionService:
                     track_id=record.track_id,
                     timestamp_seconds=record.timestamp_seconds,
                     created_at=record.created_at,
+                    media_metadata=media_provenance,
                 ))
 
             cls_record = ClassificationService.persist_classification_record(
@@ -1060,6 +1076,10 @@ class DetectionService:
                 dir_name = os.path.dirname(abs_media_path)
                 annotated_abs_path = os.path.join(dir_name, f"annotated_{media.id}.jpg")
                 if cls.annotate_and_save_image(infer_path, annotated_abs_path, evaluated_dets):
+                    if get_settings().PII_REDACT_FACES:
+                        from app.services.pii_service import PIIService
+
+                        PIIService.blur_faces_in_image(annotated_abs_path)
                     rel_annotated = os.path.relpath(annotated_abs_path, storage_root).replace("\\", "/")
                     media.annotated_path = rel_annotated
                     media.is_annotated = True
@@ -1090,19 +1110,9 @@ class DetectionService:
             db.add(f)
 
         existing_meta = dict(media.metadata_json) if isinstance(media.metadata_json, dict) else {}
-        media_provenance = {
-            "media_id": str(media.id),
-            "site_id": str(media.site_id or inspection.site_id),
-            "uploaded_by": str(media.uploaded_by) if media.uploaded_by else None,
-            "captured_at": existing_meta.get("captured_at") or (
-                media.created_at.isoformat() if media.created_at else None
-            ),
-            "uploaded_at": existing_meta.get("uploaded_at") or (
-                media.created_at.isoformat() if media.created_at else None
-            ),
-            "device_type": existing_meta.get("device_type"),
-            "gps": existing_meta.get("gps"),
-        }
+        media_provenance = cls.build_media_provenance(
+            media, site_id=media.site_id or inspection.site_id
+        )
         violations_count = sum(1 for f in findings if f.status == "fail")
         single_detection_summary = cls.build_detection_summary(
             evaluated_dets,
@@ -1335,15 +1345,23 @@ class DetectionService:
 
         db.refresh(inspection)
         findings = db.query(Finding).filter(Finding.inspection_id == inspection_id).all()
+        media_lookup = {m.id: m for m in media_records}
         finding_items = [
             FindingItem(
                 id=f.id,
                 inspection_id=f.inspection_id,
+                site_id=f.site_id or inspection.site_id,
+                media_id=f.media_id,
                 rule_id=f.rule_id,
                 status=f.status,
                 evidence_ids=f.evidence_ids or [],
                 reasoning=f.reasoning,
                 severity=f.severity,
+                media_metadata=cls.build_media_provenance(
+                    media_lookup[f.media_id], site_id=f.site_id or inspection.site_id
+                )
+                if f.media_id and f.media_id in media_lookup
+                else None,
             )
             for f in findings
         ]
@@ -1363,3 +1381,119 @@ class DetectionService:
             "class_counts": aggregated_classes,
             "total_latency_ms": round(total_latency, 2),
         }
+
+    @staticmethod
+    def build_media_provenance(
+        media: Media, *, site_id: Optional[uuid.UUID] = None
+    ) -> Dict[str, Any]:
+        """Build canonical provenance payload tracing detections and findings back to source media."""
+        meta = dict(media.metadata_json) if isinstance(media.metadata_json, dict) else {}
+        resolved_site = site_id or media.site_id
+        return {
+            "media_id": str(media.id),
+            "site_id": str(resolved_site) if resolved_site else None,
+            "uploaded_by": str(media.uploaded_by) if media.uploaded_by else None,
+            "captured_at": meta.get("captured_at") or (
+                media.created_at.isoformat() if media.created_at else None
+            ),
+            "uploaded_at": meta.get("uploaded_at") or (
+                media.created_at.isoformat() if media.created_at else None
+            ),
+            "device_type": meta.get("device_type"),
+            "gps": meta.get("gps"),
+        }
+
+    @classmethod
+    def list_detections(
+        cls,
+        db: Session,
+        *,
+        current_user: User,
+        site_id: Optional[uuid.UUID] = None,
+        inspection_id: Optional[uuid.UUID] = None,
+        media_id: Optional[uuid.UUID] = None,
+        class_name: Optional[str] = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> Tuple[List[DetectionItem], int]:
+        """Query detections scoped by site access and optional site/inspection/media filters."""
+        if site_id is not None:
+            verify_site_access(site_id, current_user, db)
+
+        query = (
+            db.query(Detection)
+            .join(Media, Detection.media_id == Media.id)
+            .outerjoin(Inspection, Media.inspection_id == Inspection.id)
+            .filter(Media.is_active.is_(True), or_(Inspection.id.is_(None), Inspection.is_active.is_(True)))
+        )
+
+        role_low = (current_user.role or "").lower()
+        effective_site = func.coalesce(Detection.site_id, Media.site_id, Inspection.site_id)
+        if role_low != "super_admin":
+            member_site_ids = get_accessible_site_ids(db, current_user) or []
+            if role_low in ("admin", "manager", "supervisor") and _resolve_user_company_id(db, current_user) is None:
+                member_site_ids = []
+            if role_low == "manager":
+                team_ids = get_manager_team_user_ids(db, current_user)
+                other_mgr_ids = get_other_company_manager_ids(db, current_user)
+                site_clause = (
+                    and_(
+                        effective_site.in_(member_site_ids),
+                        or_(Inspection.user_id.is_(None), Inspection.user_id.notin_(other_mgr_ids))
+                        if other_mgr_ids
+                        else True,
+                    )
+                    if member_site_ids
+                    else False
+                )
+                team_clause = Inspection.user_id.in_(team_ids) if team_ids else False
+                query = query.filter(or_(team_clause, site_clause))
+            else:
+                query = query.filter(effective_site.in_(member_site_ids) if member_site_ids else False)
+
+        if site_id is not None:
+            query = query.filter(effective_site == site_id)
+        if inspection_id is not None:
+            query = query.filter(Media.inspection_id == inspection_id)
+        if media_id is not None:
+            query = query.filter(Detection.media_id == media_id)
+        if class_name:
+            query = query.filter(Detection.class_name == class_name.strip().lower())
+
+        total = query.count()
+        rows = query.order_by(Detection.created_at.desc()).offset(offset).limit(limit).all()
+
+        media_ids = list({d.media_id for d in rows if d.media_id})
+        media_by_id = (
+            {m.id: m for m in db.query(Media).filter(Media.id.in_(media_ids)).all()}
+            if media_ids
+            else {}
+        )
+        items: List[DetectionItem] = []
+        for d in rows:
+            d_meta = d.metadata_json if isinstance(d.metadata_json, dict) else {}
+            m_obj = media_by_id.get(d.media_id)
+            items.append(
+                DetectionItem(
+                    id=d.id,
+                    media_id=d.media_id,
+                    site_id=d.site_id or (m_obj.site_id if m_obj else None),
+                    message_id=d.message_id,
+                    user_id=d.user_id,
+                    class_name=d.class_name,
+                    bbox=d.bounding_box if (isinstance(d.bounding_box, list) and len(d.bounding_box) == 4) else None,
+                    confidence=d.confidence,
+                    zone=d.zone,
+                    frame_no=int(d.frame_no) if d.frame_no is not None else 0,
+                    track_id=int(d.track_id) if d.track_id is not None else 0,
+                    timestamp_seconds=round(float(d.timestamp_seconds), 2) if d.timestamp_seconds is not None else 0.0,
+                    created_at=d.created_at,
+                    summary=d.summary,
+                    review_status=d_meta.get("review_status"),
+                    reviewer_name=d_meta.get("reviewer_name"),
+                    reviewer_notes=d_meta.get("reviewer_notes"),
+                    reviewed_at=d_meta.get("reviewed_at"),
+                    media_metadata=cls.build_media_provenance(m_obj, site_id=d.site_id) if m_obj else None,
+                )
+            )
+        return items, total

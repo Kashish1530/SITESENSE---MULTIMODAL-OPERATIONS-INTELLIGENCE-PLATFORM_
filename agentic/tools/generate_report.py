@@ -14,8 +14,10 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import textwrap
 from typing import Any, Dict, List, Optional
+import unicodedata
 import uuid
 import psycopg2
 from psycopg2.extras import RealDictCursor
@@ -905,114 +907,209 @@ def evaluate_detection_eligibility(
 
 
 def export_detection_report_to_pdf(report_data: Dict[str, Any], output_path: Path) -> str:
-    """Render a per-detection agent report with embedded visual evidence and policy context to PDF."""
+    """Render a polished, paginated per-detection report with evidence and policy context."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
     doc = fitz.open()
-    page = doc.new_page(width=595, height=842)
+    page_width, page_height = 595.0, 842.0
+    margin, content_width = 44.0, 507.0
+    colors = {
+        "navy": (0.08, 0.14, 0.28),
+        "blue": (0.20, 0.31, 0.88),
+        "ink": (0.12, 0.16, 0.24),
+        "muted": (0.39, 0.44, 0.53),
+        "line": (0.87, 0.89, 0.93),
+        "pale": (0.96, 0.97, 0.99),
+        "white": (1.0, 1.0, 1.0),
+        "green": (0.08, 0.48, 0.34),
+        "green_bg": (0.90, 0.97, 0.93),
+        "red": (0.72, 0.20, 0.18),
+        "red_bg": (1.0, 0.93, 0.92),
+        "amber": (0.66, 0.40, 0.05),
+        "amber_bg": (1.0, 0.97, 0.88),
+    }
+    status = str(report_data.get("compliance_status") or "UNLINKED").upper()
+    status_color = colors["green"] if status == "PASS" else colors["red"] if status == "FAIL" else colors["amber"]
+    status_bg = colors["green_bg"] if status == "PASS" else colors["red_bg"] if status == "FAIL" else colors["amber_bg"]
+    y = 0.0
+    page = None
 
-    c_primary = (0.05, 0.2, 0.45)
-    c_dark = (0.1, 0.1, 0.15)
-    c_gray = (0.4, 0.45, 0.5)
-    y = 50
+    def _plain(value: Any) -> str:
+        text = str(value or "")
+        text = text.replace("\u00a0", " ").replace("\u2022", "- ").replace("\u2013", "-").replace("\u2014", "-")
+        text = text.replace("\u2018", "'").replace("\u2019", "'").replace("\u201c", '"').replace("\u201d", '"')
+        text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+        text = re.sub(r"```.*?```", " ", text, flags=re.DOTALL)
+        text = text.replace("---", "\n")
+        text = re.sub(r"#{1,6}\s*", "", text)
+        text = re.sub(r"\*{1,3}|`", "", text)
+        text = re.sub(r"^\s*[-*+]\s+", "- ", text, flags=re.MULTILINE)
+        text = re.sub(r"[ \t]+", " ", text)
+        return text.strip()
 
-    def _ensure_space(needed: int = 36) -> None:
-        nonlocal page, y
-        if y + needed > 785:
-            page = doc.new_page(width=595, height=842)
-            y = 50
+    def _draw_page_header() -> None:
+        nonlocal y, page
+        page = doc.new_page(width=page_width, height=page_height)
+        page.draw_rect(fitz.Rect(0, 0, page_width, 70), fill=colors["navy"], color=None)
+        page.draw_rect(fitz.Rect(0, 67, page_width, 70), fill=colors["blue"], color=None)
+        page.insert_text(fitz.Point(margin, 30), "SITESENSE  /  OPERATIONS INTELLIGENCE", fontsize=9, fontname="hebo", color=(0.75, 0.82, 1.0))
+        page.insert_text(fitz.Point(margin, 52), "Detection Compliance Report", fontsize=17, fontname="hebo", color=colors["white"])
+        page.insert_text(fitz.Point(page_width - margin - 142, 51), _plain(report_data.get("report_code") or "DET-REPORT")[:24], fontsize=9, fontname="hebo", color=colors["white"])
+        y = 91
 
-    def _draw_wrapped(
-        x: float,
-        text_val: str,
-        fontsize: float = 8.5,
-        color=c_dark,
-        width_chars: int = 92,
-        step: float = 12,
-    ) -> None:
+    def _new_page() -> None:
         nonlocal y
-        for raw_line in str(text_val or "").splitlines() or [""]:
-            for wrapped in textwrap.wrap(raw_line, width=width_chars) or [""]:
-                _ensure_space(int(step) + 4)
-                page.insert_text(fitz.Point(x, y), wrapped, fontsize=fontsize, fontname="helv", color=color)
-                y += step
+        _draw_page_header()
 
-    def _section_header(title: str) -> None:
+    def _ensure_space(height: float) -> None:
+        if y + height > page_height - 52:
+            _new_page()
+
+    def _wrap(text: str, width: float, font_name: str, font_size: float) -> List[str]:
+        font = fitz.Font(fontname=font_name)
+        lines: List[str] = []
+        for paragraph in text.splitlines() or [""]:
+            words = paragraph.split()
+            if not words:
+                lines.append("")
+                continue
+            line = ""
+            for word in words:
+                candidate = f"{line} {word}".strip()
+                if line and font.text_length(candidate, fontsize=font_size) > width:
+                    lines.append(line)
+                    line = word
+                else:
+                    line = candidate
+            if line:
+                lines.append(line)
+        return lines
+
+    def _paragraph(text: Any, *, x: float = margin, width: float = content_width, size: float = 9.2, color=None, font: str = "helv", leading: Optional[float] = None, gap: float = 5.0) -> None:
         nonlocal y
-        _ensure_space(34)
-        y += 8
-        page.draw_rect(fitz.Rect(50, y - 12, 545, y + 6), fill=(0.94, 0.96, 0.99), color=None)
-        page.insert_text(fitz.Point(56, y), title, fontsize=10, fontname="helv", color=c_primary)
-        y += 16
+        cleaned = _plain(text)
+        if not cleaned:
+            return
+        leading_val = leading or size * 1.48
+        paragraphs = cleaned.split("\n")
+        for para in paragraphs:
+            lines = _wrap(para, width, font, size)
+            for line in lines:
+                _ensure_space(leading_val + 2)
+                page.insert_text(fitz.Point(x, y + size), line, fontsize=size, fontname=font, color=color or colors["ink"])
+                y += leading_val
+            y += gap if para else 2
 
-    # Header banner
-    page.draw_rect(fitz.Rect(0, 0, 595, 76), fill=c_primary)
-    page.insert_text(fitz.Point(50, 32), "SiteSense Per-Detection Compliance Report", fontsize=16, fontname="helv", color=(1, 1, 1))
-    page.insert_text(
-        fitz.Point(50, 52),
-        f"Report Code: {report_data.get('report_code', 'DET-REPORT')}  |  Detection: {str(report_data.get('detection_id', ''))[:8]}  |  Site: {report_data.get('site_name', 'Site')}",
-        fontsize=9,
-        fontname="helv",
-        color=(0.86, 0.91, 0.98),
-    )
-    y = 96
+    def _section(title: str, subtitle: Optional[str] = None) -> None:
+        nonlocal y
+        _ensure_space(35 if subtitle else 25)
+        page.draw_rect(fitz.Rect(margin, y, margin + 3, y + 17), fill=colors["blue"], color=None)
+        page.insert_text(fitz.Point(margin + 12, y + 13), title.upper(), fontsize=9, fontname="hebo", color=colors["navy"])
+        y += 23
+        if subtitle:
+            _paragraph(subtitle, x=margin + 12, width=content_width - 12, size=8.2, color=colors["muted"], gap=2)
 
-    _draw_wrapped(50, f"Detection ID: {report_data.get('detection_id')}", fontsize=8.5, color=c_dark)
-    _draw_wrapped(50, f"Inspection ID: {report_data.get('inspection_id')}  |  Site ID: {report_data.get('site_id')}", fontsize=8.5, color=c_dark)
-    _draw_wrapped(50, f"Detected Class: {report_data.get('class_name')} ({float(report_data.get('confidence') or 0.0) * 100:.1f}% confidence)  |  Zone: {report_data.get('zone') or 'General Site Area'}", fontsize=8.5, color=c_dark)
-    _draw_wrapped(50, f"Policy Reference: {report_data.get('policy_reference') or 'Site Safety Standard'}", fontsize=8.5, color=c_primary)
+    def _label_value(label: str, value: Any, x: float, top: float, width: float, max_lines: int = 2) -> None:
+        page.insert_text(fitz.Point(x, top + 11), label.upper(), fontsize=6.8, fontname="hebo", color=colors["muted"])
+        val = _plain(value) or "Not available"
+        lines = _wrap(val, width, "helv", 8.4)[:max_lines]
+        for idx, line in enumerate(lines):
+            page.insert_text(fitz.Point(x, top + 26 + idx * 11), line, fontsize=8.4, fontname="helv", color=colors["ink"])
 
-    _section_header("1. DETECTION OBSERVATION & SUMMARY")
-    _draw_wrapped(55, str(report_data.get("observation") or ""), fontsize=9)
-    if report_data.get("summary"):
-        _draw_wrapped(55, str(report_data["summary"]), fontsize=8.5, color=c_gray)
+    def _pill(label: str, x: float, top: float, fill, ink) -> None:
+        width = fitz.Font("hebo").text_length(label, fontsize=8) + 18
+        page.draw_rect(fitz.Rect(x, top, x + width, top + 20), radius=0.18, color=None, fill=fill)
+        page.insert_text(fitz.Point(x + 9, top + 13.5), label, fontsize=8, fontname="hebo", color=ink)
 
-    _section_header("2. POLICY CONTEXT & COMPLIANCE DETERMINATION")
-    _draw_wrapped(55, f"Governing Policy Reference: {report_data.get('policy_reference') or 'Not specified'}", fontsize=8.5)
-    if report_data.get("compliance_status"):
-        _draw_wrapped(
-            55,
-            f"Finding Status: {str(report_data.get('compliance_status')).upper()}  |  Severity: {report_data.get('severity') or 'N/A'}  |  Rule: {report_data.get('rule_name') or 'Compliance Rule'}",
-            fontsize=8.5,
-        )
+    _new_page()
+
+    # Detection overview hero.
+    class_name = _plain(report_data.get("class_name") or "Unknown object").replace("_", " ").title()
+    confidence = max(0.0, min(1.0, float(report_data.get("confidence") or 0.0)))
+    confidence_pct = confidence * 100.0
+    hero_top = y
+    page.draw_rect(fitz.Rect(margin, hero_top, margin + content_width, hero_top + 83), radius=0.06, color=colors["line"], fill=colors["pale"], width=0.8)
+    page.insert_text(fitz.Point(margin + 16, hero_top + 25), "DETECTED OBJECT", fontsize=7, fontname="hebo", color=colors["muted"])
+    page.insert_text(fitz.Point(margin + 16, hero_top + 50), class_name[:44], fontsize=18, fontname="hebo", color=colors["navy"])
+    page.insert_text(fitz.Point(margin + 16, hero_top + 68), f"{confidence_pct:.1f}% model confidence", fontsize=8.5, fontname="helv", color=colors["muted"])
+    bar_x, bar_y, bar_w = margin + 16, hero_top + 74, 240.0
+    page.draw_rect(fitz.Rect(bar_x, bar_y, bar_x + bar_w, bar_y + 3), color=None, fill=colors["line"])
+    page.draw_rect(fitz.Rect(bar_x, bar_y, bar_x + bar_w * confidence, bar_y + 3), color=None, fill=colors["blue"])
+    _pill(status, margin + content_width - 105, hero_top + 16, status_bg, status_color)
+    page.insert_text(fitz.Point(margin + content_width - 105, hero_top + 55), f"Zone: {_plain(report_data.get('zone') or 'General Site Area')[:18]}", fontsize=8, fontname="helv", color=colors["muted"])
+    y += 96
+
+    _section("Report details")
+    details_top = y
+    page.draw_rect(fitz.Rect(margin, details_top, margin + content_width, details_top + 65), radius=0.06, color=colors["line"], fill=colors["white"], width=0.7)
+    col_w = (content_width - 32) / 2
+    _label_value("Site", report_data.get("site_name") or report_data.get("site_id"), margin + 14, details_top + 5, col_w - 12)
+    _label_value("Inspection", report_data.get("inspection_id"), margin + 18 + col_w, details_top + 5, col_w - 12)
+    _label_value("Detection ID", report_data.get("detection_id"), margin + 14, details_top + 36, col_w - 12)
+    _label_value("Zone", report_data.get("zone") or "General Site Area", margin + 18 + col_w, details_top + 36, col_w - 12)
+    y += 77
+
+    _section("Observation")
+    _paragraph(report_data.get("observation") or "No observation was supplied.", x=margin + 12, width=content_width - 22, size=9.3)
+
+    _section("Compliance assessment")
+    compliance_top = y
+    _ensure_space(60)
+    compliance_top = y
+    page.draw_rect(fitz.Rect(margin, compliance_top, margin + content_width, compliance_top + 49), radius=0.06, color=colors["line"], fill=colors["white"], width=0.7)
+    _pill(status, margin + 12, compliance_top + 10, status_bg, status_color)
+    page.insert_text(fitz.Point(margin + 125, compliance_top + 22), f"Severity: {_plain(report_data.get('severity') or 'Not assigned').title()}", fontsize=8.5, fontname="helv", color=colors["ink"])
+    page.insert_text(fitz.Point(margin + 125, compliance_top + 38), f"Rule: {_plain(report_data.get('rule_name') or 'No linked rule')[:58]}", fontsize=8.2, fontname="helv", color=colors["muted"])
+    y = compliance_top + 59
+    if report_data.get("policy_reference"):
+        _paragraph(f"Policy reference: {report_data.get('policy_reference')}", x=margin + 12, width=content_width - 22, size=8.2, color=colors["blue"], gap=4)
     if report_data.get("policy_context"):
-        _draw_wrapped(55, str(report_data["policy_context"]), fontsize=8.5, color=c_gray)
+        _paragraph(report_data.get("policy_context"), x=margin + 12, width=content_width - 22, size=8.4, color=colors["muted"], leading=12.3, gap=3)
 
-    _section_header("3. RECOMMENDED CORRECTIVE ACTION")
-    _draw_wrapped(55, str(report_data.get("recommendation") or "Review detection evidence and confirm site controls."), fontsize=8.5)
+    action_top = y
+    action_text = _plain(report_data.get("recommendation") or "Review the detection evidence and confirm site controls.")
+    action_lines = _wrap(action_text, content_width - 28, "helv", 9)
+    action_height = max(44, len(action_lines) * 13 + 18)
+    _ensure_space(action_height + 42)
+    _section("Recommended action")
+    action_top = y
+    page.draw_rect(fitz.Rect(margin, action_top, margin + content_width, action_top + action_height), radius=0.06, color=(0.84, 0.88, 0.98), fill=(0.95, 0.97, 1.0), width=0.7)
+    y = action_top + 9
+    _paragraph(action_text, x=margin + 14, width=content_width - 28, size=9, color=colors["navy"], leading=13, gap=0)
+    y = max(y, action_top + action_height + 10)
 
-    _section_header("4. VISUAL EVIDENCE")
     ev = report_data.get("evidence") or {}
     img_bytes = _resolve_evidence_image_bytes(ev) if isinstance(ev, dict) else None
+    _ensure_space(275 if img_bytes else 82)
+    _section("Visual evidence")
+    ev_top = y
+    ev_height = 230 if img_bytes else 58
+    page.draw_rect(fitz.Rect(margin, ev_top, margin + content_width, ev_top + ev_height), radius=0.06, color=colors["line"], fill=colors["white"], width=0.7)
+    media_label = f"{_plain(ev.get('filename') or ev.get('media_path') or 'Evidence image')}  |  Media {_plain(str(ev.get('media_id') or '')[:8])}"
+    page.insert_text(fitz.Point(margin + 13, ev_top + 17), media_label[:86], fontsize=7.6, fontname="hebo", color=colors["muted"])
     if img_bytes:
-        _ensure_space(215)
-        box_top = y
-        page.draw_rect(fitz.Rect(50, box_top, 545, box_top + 195), fill=(0.985, 0.99, 0.995), color=(0.82, 0.85, 0.9), width=0.7)
-        page.insert_text(
-            fitz.Point(60, box_top + 16),
-            f"Media ID: {str(ev.get('media_id') or '')[:8]}  |  File: {ev.get('filename') or 'evidence.jpg'}  |  BBox: {ev.get('bbox') or []}"[:92],
-            fontsize=8,
-            fontname="helv",
-            color=c_primary,
-        )
-        page.insert_image(fitz.Rect(60, box_top + 24, 535, box_top + 188), stream=img_bytes, keep_proportion=True)
-        y = box_top + 206
+        image_rect = fitz.Rect(margin + 14, ev_top + 26, margin + content_width - 14, ev_top + ev_height - 12)
+        page.insert_image(image_rect, stream=img_bytes, keep_proportion=True)
     else:
-        _draw_wrapped(
-            55,
-            f"Media ID: {ev.get('media_id')} | File: {ev.get('filename') or ev.get('media_path')} | BBox: {ev.get('bbox') or []}",
-            fontsize=8.5,
-            color=c_gray,
-        )
+        bbox = ev.get("bbox") or []
+        _paragraph(f"Evidence preview is unavailable. Bounding box: {bbox}", x=margin + 14, width=content_width - 28, size=8.5, color=colors["muted"])
+    y = ev_top + ev_height + 12
 
     sources = report_data.get("sources_used") or []
-    if sources:
-        _section_header("5. AGENT TOOLS & SOURCES USED")
-        tools_txt = ", ".join(report_data.get("tools_used") or ["analyse_media", "search_policies", "generate_detection_report"])
-        _draw_wrapped(55, f"Tools Executed: {tools_txt}", fontsize=8.5)
-        for src in sources[:8]:
-            _draw_wrapped(60, f"- {src}", fontsize=8, color=c_gray)
+    tools = report_data.get("tools_used") or ["analyse_media", "search_policies", "generate_detection_report"]
+    if sources or tools:
+        _section("Agent trace and sources")
+        tool_labels = [str(tool).replace("_", " ") for tool in tools]
+        _paragraph(f"Tools: {', '.join(tool_labels)}", x=margin + 12, width=content_width - 22, size=8.1, color=colors["muted"], gap=2)
+        for source in sources[:10]:
+            _paragraph(f"- {source}", x=margin + 16, width=content_width - 26, size=7.8, color=colors["muted"], leading=10.5, gap=1)
 
-    doc.save(str(output_path))
+    # Consistent footer and page numbering after pagination is complete.
+    for page_index, current_page in enumerate(doc, start=1):
+        current_page.draw_line(fitz.Point(margin, page_height - 36), fitz.Point(page_width - margin, page_height - 36), color=colors["line"], width=0.7)
+        current_page.insert_text(fitz.Point(margin, page_height - 21), "SITESENSE  |  CONFIDENTIAL OPERATIONS RECORD", fontsize=7, fontname="hebo", color=colors["muted"])
+        current_page.insert_text(fitz.Point(page_width - margin - 42, page_height - 21), f"{page_index} / {len(doc)}", fontsize=7, fontname="helv", color=colors["muted"])
+
+    doc.save(str(output_path), garbage=4, deflate=True)
     doc.close()
     return str(output_path)
 

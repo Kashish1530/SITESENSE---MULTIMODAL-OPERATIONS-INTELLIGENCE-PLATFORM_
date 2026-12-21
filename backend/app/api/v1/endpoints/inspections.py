@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import List, Optional
 import uuid
-from fastapi import APIRouter, Depends, File, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile, status
 from sqlalchemy.orm import Session
 from app.api.deps import (
     RoleChecker,
@@ -142,22 +142,46 @@ def update_inspection(
     description="Uploads photo, video, or PDF directly attached to this inspection session.",
 )
 def upload_inspection_media(
+    request: Request,
     inspection_id: uuid.UUID,
     file: UploadFile = File(..., description="File to upload"),
+    device_type: Optional[str] = Form(None, description="Capture device type"),
+    camera_id: Optional[str] = Form(None, description="Optional camera ID for zone configuration matching"),
+    gps_latitude: Optional[float] = Form(None, description="Optional capture GPS latitude"),
+    gps_longitude: Optional[float] = Form(None, description="Optional capture GPS longitude"),
+    captured_at: Optional[str] = Form(None, description="Optional ISO-8601 capture timestamp"),
     current_user: User = Depends(require_field),
     _rate_limit: User = Depends(limit_upload_requests),
     db: Session = Depends(get_db),
 ) -> MediaUploadResponse:
     """Upload media file to this inspection session."""
+    capture_meta = {
+        "device_type": device_type,
+        "camera_id": camera_id.strip() if camera_id and camera_id.strip() else None,
+        "gps_latitude": gps_latitude,
+        "gps_longitude": gps_longitude,
+        "captured_at": captured_at,
+        "user_agent": request.headers.get("user-agent"),
+    }
     media_res = MediaService.upload_media(
         db=db,
         inspection_id=inspection_id,
         file=file,
         current_user=current_user,
+        auto_process=True,
+        enqueue_async=True,
+        capture_metadata=capture_meta,
+    )
+    job_id = (media_res.ocr_summary or {}).get("job_id")
+    msg = (
+        f"File '{media_res.filename}' flagged by quality gate ({media_res.quality_flag}): {media_res.quality_reason}"
+        if media_res.quality_flag and media_res.quality_flag != "passed"
+        else f"File '{media_res.filename}' successfully uploaded and stored."
     )
     return MediaUploadResponse(
         media=media_res,
-        message=f"File '{media_res.filename}' successfully uploaded and stored.",
+        message=msg,
+        job_id=job_id,
     )
 
 

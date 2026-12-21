@@ -206,6 +206,23 @@ class ZoneService:
         )
         db.add(zone)
         db.flush()
+        from app.services.audit_service import AuditService
+
+        AuditService.record_event(
+            db,
+            "zone_created",
+            actor=actor,
+            site_id=zone.site_id,
+            target_type="zone_config",
+            target_id=zone.id,
+            details={
+                "name": zone.name,
+                "zone_type": zone.zone_type,
+                "camera_id": zone.camera_id,
+                "is_active": zone.is_active,
+            },
+            commit=False,
+        )
         db.commit()
         db.refresh(zone)
         return ZoneConfigResponse.model_validate(zone)
@@ -234,6 +251,24 @@ class ZoneService:
             setattr(zone, field_name, value)
 
         db.flush()
+        from app.services.audit_service import AuditService
+
+        AuditService.record_event(
+            db,
+            "zone_updated",
+            actor=actor,
+            site_id=zone.site_id,
+            target_type="zone_config",
+            target_id=zone.id,
+            details={
+                "name": zone.name,
+                "zone_type": zone.zone_type,
+                "camera_id": zone.camera_id,
+                "is_active": zone.is_active,
+                "updated_fields": sorted(updates.keys()),
+            },
+            commit=False,
+        )
         db.commit()
         db.refresh(zone)
         return ZoneConfigResponse.model_validate(zone)
@@ -259,5 +294,22 @@ class ZoneService:
         camera_id = zone.camera_id
         zone.is_active = False
 
+        from app.services.audit_service import AuditService
+
+        AuditService.record_event(
+            db,
+            "zone_deleted",
+            actor=actor,
+            site_id=zone.site_id,
+            target_type="zone_config",
+            target_id=zone.id,
+            details={
+                "site_id": site_id,
+                "name": zone_name,
+                "camera_id": camera_id,
+                "is_active": False,
+            },
+            commit=False,
+        )
         db.commit()
         return ZoneConfigDeleteResponse(status="deleted", id=zone_id)

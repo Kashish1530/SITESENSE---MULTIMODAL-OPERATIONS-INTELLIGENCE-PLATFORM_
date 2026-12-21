@@ -757,7 +757,7 @@ export interface DetectionReport {
   sources_used?: string[]
   download_url?: string | null
   stored_summary?: string | null
-  agent_run_trace?: Record<string, any> | null
+  agent_run_trace?: Record<string, unknown> | null
   generated_at: string
 }
 
@@ -1037,9 +1037,8 @@ export async function batchUploadMediaApi(
   }
   files.forEach(f => formData.append('files', f, f.name))
 
-  // XMLHttpRequest in real browsers for live per-request byte progress over
-  // slow mobile links. Callers uploading one file per request (UploadPage)
-  // therefore get true per-file progress.
+  // XMLHttpRequest in real browsers reports aggregate byte progress for the
+  // multipart batch, including all selected files.
   if (canUseXhrUpload()) {
     return xhrUploadForm('/media/batch-upload', formData, onProgress)
   }

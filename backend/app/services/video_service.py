@@ -617,7 +617,7 @@ class VideoService:
             if timeout_seconds is not None
             else getattr(active_settings, "VIDEO_PROCESSING_TIMEOUT_SECONDS", 600.0)
         )
-        max_consec_errors = int(getattr(active_settings, "VIDEO_MAX_CONSECUTIVE_DECODE_ERRORS", 10))
+        max_consec_errors = int(getattr(active_settings, "VIDEO_MAX_CONSECUTIVE_DECODE_ERRORS", 30))
         max_decode_err_ratio = float(getattr(active_settings, "VIDEO_MAX_DECODE_ERROR_RATIO", 0.25))
         cleanup_interval = int(getattr(active_settings, "VIDEO_MEMORY_CLEANUP_INTERVAL_FRAMES", 50))
         progress_interval = int(getattr(active_settings, "VIDEO_PROGRESS_INTERVAL_FRAMES", 25))
@@ -710,6 +710,52 @@ class VideoService:
                 )
             )
 
+    @staticmethod
+    def _is_valid_frame(ret: Any, frame: Any) -> bool:
+        """Return True when OpenCV decoded a non-empty 2D/3D frame array."""
+        return bool(
+            ret
+            and frame is not None
+            and isinstance(frame, np.ndarray)
+            and frame.size > 0
+            and frame.ndim >= 2
+            and frame.shape[0] > 0
+            and frame.shape[1] > 0
+        )
+
+    @classmethod
+    def _try_recover_decode_stream(
+        cls,
+        cap: Any,
+        frame_idx: int,
+        raw_frame_count: int,
+        fps: float,
+    ) -> Tuple[bool, int, Any]:
+        """
+        Attempt to seek past a mid-stream corrupt GOP/keyframe gap.
+        Returns (recovered, new_frame_idx, decoded_frame).
+        """
+        if not hasattr(cap, "set") or raw_frame_count <= 0 or frame_idx >= raw_frame_count - 1:
+            return False, frame_idx, None
+
+        step_short = max(30, int(round(fps))) if fps > 0 else 30
+        step_long = max(150, int(round(fps * 5))) if fps > 0 else 150
+        candidates = []
+        for step in (step_short, step_long):
+            probe = min(raw_frame_count - 1, frame_idx + step)
+            if probe > frame_idx and probe not in candidates:
+                candidates.append(probe)
+
+        for probe_idx in candidates:
+            try:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, float(probe_idx))
+                ret, frame = cap.read()
+                if cls._is_valid_frame(ret, frame):
+                    return True, probe_idx, frame
+            except Exception:
+                continue
+        return False, frame_idx, None
+
     @classmethod
     def _execute_process_video(
         cls,
@@ -728,7 +774,7 @@ class VideoService:
         vid_job: Optional[Any] = None,
         loop_t0: Optional[float] = None,
         effective_timeout: float = 600.0,
-        max_consec_errors: int = 10,
+        max_consec_errors: int = 30,
         max_decode_err_ratio: float = 0.25,
         cleanup_interval: int = 50,
         progress_interval: int = 25,
@@ -855,6 +901,7 @@ class VideoService:
         db.query(ObstacleClassification).filter(ObstacleClassification.media_id == media.id).delete()
 
         all_tracks_history: Dict[int, Dict[str, Any]] = {}
+        unique_person_ids = set()
         class_counts: Dict[str, int] = {}
         evidence_snapshots: List[Dict[str, Any]] = []
         captured_alert_sigs = set()
@@ -1044,6 +1091,9 @@ class VideoService:
                             "bbox": trk_obj["bbox"],
                         })
 
+                        if str(cname).strip().lower() == "person" or int(trk_obj.get("class_id", -1)) == 0:
+                            unique_person_ids.add(int(tid))
+
                         if tid in tracker.tracks:
                             trk_snap = dict(tracker.tracks[tid])
                             trk_snap["trajectory"] = list(tracker.tracks[tid]["trajectory"])
@@ -1063,10 +1113,18 @@ class VideoService:
                                 else None
                             )
                             det_ts = round(float(b_ts), 2)
+                            vid_provenance = DetectionService.build_media_provenance(
+                                media, site_id=media.site_id or inspection.site_id
+                            )
                             det_meta = {
                                 "source": "video_tracking",
                                 "file_name": media.filename,
                                 "class_id": trk_obj.get("class_id"),
+                                "site_id": vid_provenance["site_id"],
+                                "uploaded_by": vid_provenance["uploaded_by"],
+                                "captured_at": vid_provenance["captured_at"],
+                                "device_type": vid_provenance["device_type"],
+                                "gps": vid_provenance["gps"],
                             }
                             det_rec = Detection(
                                 media_id=media.id,
@@ -1228,68 +1286,35 @@ class VideoService:
                 should_sample = is_planned_sample or resync_sample_pending
 
                 # Fast-skip unsampled frames using cap.grab() to avoid YUV->BGR decode & per-frame re-encode
+                recovered_frame = None
                 if not should_sample and can_grab:
                     grabbed = bool(cap.grab())
-                    if not grabbed:
-                        dropped_frames_count += 1
-                        consecutive_decode_errors += 1
-                        if raw_frame_count > 0 and frame_idx >= raw_frame_count and consecutive_decode_errors >= 2:
-                            dropped_frames_count = max(0, dropped_frames_count - consecutive_decode_errors)
-                            end_of_stream_reached = True
-                            break
-                        if consecutive_decode_errors > max_consec_errors:
-                            if frames_decoded == 0:
-                                raise VideoProcessingError(
-                                    f"Failed to decode any frames after {consecutive_decode_errors} consecutive decode errors.",
-                                    stage="decoding",
-                                    frames_decoded=frames_decoded,
-                                    sampled_frames=sampled_counter,
-                                    dropped_frames=dropped_frames_count,
-                                    elapsed_seconds=time.monotonic() - loop_t0,
-                                )
-                            if raw_frame_count > 0 and frame_idx < int(raw_frame_count * 0.9):
-                                raise VideoProcessingError(
-                                    f"Video decode aborted prematurely at frame {frame_idx}/{raw_frame_count} after {consecutive_decode_errors} consecutive decode errors.",
-                                    stage="decoding",
-                                    frames_decoded=frames_decoded,
-                                    sampled_frames=sampled_counter,
-                                    dropped_frames=dropped_frames_count,
-                                    elapsed_seconds=time.monotonic() - loop_t0,
-                                )
-                            end_of_stream_reached = True
-                            break
+                    if grabbed:
+                        consecutive_decode_errors = 0
+                        frames_decoded += 1
                         frame_idx += 1
+                        if frames_decoded % effective_cleanup_interval == 0:
+                            db.flush()
+                        if progress_callback and frame_idx % effective_progress_interval == 0:
+                            effective_total = max(total_frames_est, frame_idx)
+                            pct = min(75, 10 + int((frame_idx / effective_total) * 65))
+                            if pct >= last_reported_pct + 5:
+                                last_reported_pct = pct
+                                progress_callback(pct, f"video_tracking_frame_{frame_idx}_of_{effective_total}")
                         continue
-
-                    consecutive_decode_errors = 0
-                    frames_decoded += 1
-                    frame_idx += 1
-                    if frames_decoded % effective_cleanup_interval == 0:
-                        db.flush()
-                    if progress_callback and frame_idx % effective_progress_interval == 0:
-                        effective_total = max(total_frames_est, frame_idx)
-                        pct = min(75, 10 + int((frame_idx / effective_total) * 65))
-                        if pct >= last_reported_pct + 5:
-                            last_reported_pct = pct
-                            progress_callback(pct, f"video_tracking_frame_{frame_idx}_of_{effective_total}")
-                    continue
-
-                ret, frame = cap.read()
-                is_valid_frame = bool(
-                    ret
-                    and frame is not None
-                    and isinstance(frame, np.ndarray)
-                    and frame.size > 0
-                    and frame.ndim >= 2
-                    and frame.shape[0] > 0
-                    and frame.shape[1] > 0
-                )
-                if not is_valid_frame:
                     dropped_frames_count += 1
                     consecutive_decode_errors += 1
-                    if is_planned_sample:
-                        resync_sample_pending = True
+                else:
+                    ret, frame = cap.read()
+                    if not cls._is_valid_frame(ret, frame):
+                        dropped_frames_count += 1
+                        consecutive_decode_errors += 1
+                        if is_planned_sample:
+                            resync_sample_pending = True
+                    else:
+                        recovered_frame = frame
 
+                if recovered_frame is None:
                     # Clean end-of-stream once we've reached/passed container frame count and confirmed >=2 consecutive EOF reads
                     if raw_frame_count > 0 and frame_idx >= raw_frame_count and consecutive_decode_errors >= 2:
                         dropped_frames_count = max(0, dropped_frames_count - consecutive_decode_errors)
@@ -1306,21 +1331,41 @@ class VideoService:
                                 dropped_frames=dropped_frames_count,
                                 elapsed_seconds=time.monotonic() - loop_t0,
                             )
-                        if raw_frame_count > 0 and frame_idx < int(raw_frame_count * 0.9):
-                            raise VideoProcessingError(
-                                f"Video decode aborted prematurely at frame {frame_idx}/{raw_frame_count} after {consecutive_decode_errors} consecutive decode errors.",
-                                stage="decoding",
-                                frames_decoded=frames_decoded,
-                                sampled_frames=sampled_counter,
-                                dropped_frames=dropped_frames_count,
-                                elapsed_seconds=time.monotonic() - loop_t0,
+                        recovered, new_idx, seek_frame = cls._try_recover_decode_stream(
+                            cap, frame_idx, raw_frame_count, fps
+                        )
+                        if recovered and seek_frame is not None:
+                            logger.warning(
+                                "Recovered video decode by seeking from frame %d to %d/%d after %d consecutive decode errors.",
+                                frame_idx,
+                                new_idx,
+                                raw_frame_count,
+                                consecutive_decode_errors,
                             )
-                        end_of_stream_reached = True
-                        break
+                            dropped_frames_count += max(0, new_idx - frame_idx)
+                            frame_idx = new_idx
+                            consecutive_decode_errors = 0
+                            resync_sample_pending = True
+                            should_sample = True
+                            recovered_frame = seek_frame
+                        else:
+                            # Stream has no remaining decodable frames (e.g. VFR / overestimated container frame count)
+                            dropped_frames_count = max(0, dropped_frames_count - consecutive_decode_errors)
+                            logger.warning(
+                                "Video stream ended early at frame %d/%d after %d valid frames (%d trailing decode errors); finalizing decoded segment.",
+                                frame_idx,
+                                raw_frame_count,
+                                frames_decoded,
+                                consecutive_decode_errors,
+                            )
+                            end_of_stream_reached = True
+                            break
 
-                    frame_idx += 1
-                    continue
+                    if recovered_frame is None:
+                        frame_idx += 1
+                        continue
 
+                frame = recovered_frame
                 consecutive_decode_errors = 0
                 frames_decoded += 1
                 timestamp = frame_idx / fps
@@ -1599,6 +1644,7 @@ class VideoService:
             "planned_sampled_frames_count": len(sampled_indices),
             "sampled_timestamps": sampled_timestamps,
             "unique_tracks": len(all_tracks_history),
+            "unique_person_count": len(unique_person_ids),
             "processing_time_ms": round((time.time() - t0) * 1000.0, 2),
         }
 
@@ -1649,6 +1695,7 @@ class VideoService:
                 "inspection_id": str(inspection.id),
                 "frames_processed": frame_idx,
                 "unique_tracks": len(all_tracks_history),
+                "unique_person_count": len(unique_person_ids),
                 "total_detections": total_detections_count,
                 "violations_detected": len(violations_list),
             },
@@ -1711,6 +1758,7 @@ class VideoService:
             "sampled_timestamps": sampled_timestamps,
             "configured_sample_fps": sample_plan["sample_fps"],
             "unique_tracks": len(all_tracks_history),
+            "unique_person_count": len(unique_person_ids),
             "total_detections": total_detections_count,
             "class_counts": class_counts,
             "violations_detected": len(violations_list),

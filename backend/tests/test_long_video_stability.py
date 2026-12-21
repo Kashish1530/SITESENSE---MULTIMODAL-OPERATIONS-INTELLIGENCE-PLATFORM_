@@ -604,3 +604,262 @@ def test_five_minute_plus_video_adaptive_sampling_and_batched_inference(tmp_path
         assert all(sz == 640 for sz in imgsz_seen)
     finally:
         session.close()
+
+
+def test_five_minute_clip_unique_person_count_within_error(tmp_path, monkeypatch):
+    """Feature 2.3: A 5-minute (300s) clip reports unique_person_count within <= 15% of manual ground truth."""
+    vid_rel = "inspections/five_min_persons.mp4"
+    vid_abs = tmp_path / vid_rel
+    vid_abs.parent.mkdir(parents=True, exist_ok=True)
+    vid_abs.write_bytes(b"stub-5min-persons")
+
+    fps = 2.0
+    total_frames = 600  # 300.0 seconds = 5 minutes
+    manual_person_count = 4
+
+    class _FiveMinPersonCapture:
+        def __init__(self, _path):
+            self.idx = 0
+
+        def isOpened(self):
+            return True
+
+        def get(self, prop):
+            if prop == cv2.CAP_PROP_FPS:
+                return fps
+            if prop == cv2.CAP_PROP_FRAME_COUNT:
+                return total_frames
+            if prop == cv2.CAP_PROP_FRAME_WIDTH:
+                return 640
+            if prop == cv2.CAP_PROP_FRAME_HEIGHT:
+                return 480
+            return 0
+
+        def grab(self):
+            if self.idx >= total_frames:
+                return False
+            self.idx += 1
+            return True
+
+        def retrieve(self):
+            return True, np.full((480, 640, 3), 85, dtype=np.uint8)
+
+        def read(self):
+            if self.idx >= total_frames:
+                return False, None
+            self.idx += 1
+            return True, np.full((480, 640, 3), 85, dtype=np.uint8)
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(cv2, "VideoCapture", _FiveMinPersonCapture)
+
+    # 4 distinct, well-separated people walking across the 5-minute clip
+    person_boxes = [
+        [20.0, 40.0, 70.0, 140.0],
+        [150.0, 40.0, 200.0, 140.0],
+        [290.0, 40.0, 340.0, 140.0],
+        [430.0, 40.0, 480.0, 140.0],
+    ]
+    _patch_lightweight_pipeline(monkeypatch, tmp_path, lambda idx: person_boxes[0])
+
+    class _FakeBox:
+        def __init__(self, xyxy):
+            class _V:
+                def __init__(self, v):
+                    self._v = v
+
+                def item(self):
+                    return self._v
+
+                def tolist(self):
+                    return list(self._v)
+
+            self.xyxy = [_V(xyxy)]
+            self.conf = [_V(0.91)]
+            self.cls = [_V(0)]
+
+    class _FakeResult:
+        def __init__(self, boxes):
+            self.boxes = boxes
+
+    class _FourPersonModel:
+        names = {0: "person"}
+
+        def __call__(self, frames_or_frame, **kwargs):
+            boxes = [_FakeBox(b) for b in person_boxes]
+            if isinstance(frames_or_frame, list):
+                return [_FakeResult(boxes) for _ in frames_or_frame]
+            return [_FakeResult(boxes)]
+
+    monkeypatch.setattr(
+        DetectionService,
+        "load_models",
+        classmethod(lambda cls: {"best_3.pt": _FourPersonModel()}),
+    )
+
+    seeded = _seed_video_media(tmp_path, "five_min_persons.mp4", vid_rel)
+    session = SessionLocal()
+    try:
+        user = session.query(User).filter(User.id == seeded["user_id"]).first()
+        res = VideoService.process_video(
+            db=session,
+            media_id=seeded["media_id"],
+            current_user=user,
+        )
+        assert res["end_of_stream_reached"] is True
+        assert res["duration_seconds"] >= 300.0
+        assert res["frames_processed"] == total_frames
+        # Without persistent tracking, 105+ sampled frames * 4 persons = 420+ detections;
+        # with persistent tracking, unique_person_count must match manual count (4) within <= 15%
+        assert res["total_detections"] > 100
+        err_pct = abs(res["unique_person_count"] - manual_person_count) / manual_person_count * 100.0
+        assert err_pct <= 15.0
+        assert res["unique_person_count"] == manual_person_count
+    finally:
+        session.close()
+
+
+def test_overestimated_frame_count_early_eof_completes_cleanly(tmp_path, monkeypatch):
+    """VFR / overestimated CAP_PROP_FRAME_COUNT (e.g. EOF at ~36% of header count) must finalize decoded frames."""
+    vid_rel = "inspections/vfr_early_eof.mp4"
+    vid_abs = tmp_path / vid_rel
+    vid_abs.parent.mkdir(parents=True, exist_ok=True)
+    vid_abs.write_bytes(b"stub")
+
+    class _EarlyEofCapture:
+        def __init__(self, _path):
+            self.idx = 0
+
+        def isOpened(self):
+            return True
+
+        def get(self, prop):
+            if prop == cv2.CAP_PROP_FPS:
+                return 30.0
+            if prop == cv2.CAP_PROP_FRAME_COUNT:
+                return 500  # header overestimates; stream ends at 100 (~20%)
+            if prop == cv2.CAP_PROP_FRAME_WIDTH:
+                return 160
+            if prop == cv2.CAP_PROP_FRAME_HEIGHT:
+                return 120
+            return 0
+
+        def set(self, prop, value):
+            if prop == cv2.CAP_PROP_POS_FRAMES:
+                self.idx = int(value)
+                return True
+            return False
+
+        def grab(self):
+            if self.idx >= 100:
+                return False
+            self.idx += 1
+            return True
+
+        def read(self):
+            if self.idx >= 100:
+                return False, None
+            self.idx += 1
+            return True, np.full((120, 160, 3), 90, dtype=np.uint8)
+
+        def retrieve(self):
+            return True, np.full((120, 160, 3), 90, dtype=np.uint8)
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(cv2, "VideoCapture", _EarlyEofCapture)
+    _patch_lightweight_pipeline(monkeypatch, tmp_path, lambda idx: [20.0, 20.0, 70.0, 90.0])
+    seeded = _seed_video_media(tmp_path, "vfr_early_eof.mp4", vid_rel)
+
+    session = SessionLocal()
+    try:
+        user = session.query(User).filter(User.id == seeded["user_id"]).first()
+        res = VideoService.process_video(
+            db=session,
+            media_id=seeded["media_id"],
+            current_user=user,
+            sample_stride=10,
+        )
+        assert res["end_of_stream_reached"] is True
+        assert res["frames_processed"] == 100
+        assert res["sampled_frames_count"] >= 10
+    finally:
+        session.close()
+
+
+def test_midstream_consecutive_decode_errors_recover_via_seek(tmp_path, monkeypatch):
+    """A mid-stream corrupt GOP (>30 consecutive decode errors) recovers by seeking past the gap."""
+    vid_rel = "inspections/corrupt_gop.mp4"
+    vid_abs = tmp_path / vid_rel
+    vid_abs.parent.mkdir(parents=True, exist_ok=True)
+    vid_abs.write_bytes(b"stub")
+
+    class _CorruptGopCapture:
+        def __init__(self, _path):
+            self.idx = 0
+
+        def isOpened(self):
+            return True
+
+        def get(self, prop):
+            if prop == cv2.CAP_PROP_FPS:
+                return 30.0
+            if prop == cv2.CAP_PROP_FRAME_COUNT:
+                return 400
+            if prop == cv2.CAP_PROP_FRAME_WIDTH:
+                return 160
+            if prop == cv2.CAP_PROP_FRAME_HEIGHT:
+                return 120
+            return 0
+
+        def set(self, prop, value):
+            if prop == cv2.CAP_PROP_POS_FRAMES:
+                self.idx = int(value)
+                return True
+            return False
+
+        def grab(self):
+            if self.idx >= 400:
+                return False
+            cur = self.idx
+            self.idx += 1
+            if 50 <= cur < 90:
+                return False
+            return True
+
+        def read(self):
+            if self.idx >= 400:
+                return False, None
+            cur = self.idx
+            self.idx += 1
+            if 50 <= cur < 90:
+                return False, None
+            return True, np.full((120, 160, 3), 90, dtype=np.uint8)
+
+        def retrieve(self):
+            return True, np.full((120, 160, 3), 90, dtype=np.uint8)
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(cv2, "VideoCapture", _CorruptGopCapture)
+    _patch_lightweight_pipeline(monkeypatch, tmp_path, lambda idx: [20.0, 20.0, 70.0, 90.0])
+    seeded = _seed_video_media(tmp_path, "corrupt_gop.mp4", vid_rel)
+
+    session = SessionLocal()
+    try:
+        user = session.query(User).filter(User.id == seeded["user_id"]).first()
+        res = VideoService.process_video(
+            db=session,
+            media_id=seeded["media_id"],
+            current_user=user,
+            sample_stride=10,
+        )
+        assert res["end_of_stream_reached"] is True
+        # Decoded frames before (0..49) and after the corrupt GOP (90..199)
+        assert res["frames_processed"] > 100
+    finally:
+        session.close()

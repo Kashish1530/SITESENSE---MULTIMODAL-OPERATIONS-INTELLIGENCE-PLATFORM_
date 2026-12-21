@@ -682,7 +682,7 @@ export default function Header({
                     >
                         <span
                             key={`bell-${unreadCount}`}
-                            className={`inline-flex origin-top group-hover:[animation:bell-ring_0.6s_ease-in-out] ${unreadCount > 0 ? 'bell-ring' : ''}`}
+                            className={`inline-flex origin-top group-hover:[animation:bell-ring_0.6s_ease-in-out] group-active:[animation:bell-ring_0.6s_ease-in-out] ${unreadCount > 0 ? 'bell-ring' : ''}`}
                         >
                             <Bell size={19} />
                         </span>

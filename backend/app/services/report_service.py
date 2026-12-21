@@ -611,11 +611,11 @@ class ReportService:
     def generate_period_report(
         cls, db: Session, current_user: User, payload: PeriodReportGenerateRequest
     ) -> ReportResponse:
-        """Generate a period-based (1d/7d/15d/30d/90d) consolidated PDF/JSON report for Admin/Manager/Supervisor."""
+        """Generate a period-based (1d/7d/15d/30d/90d) report for Admins and Managers."""
         role = (current_user.role or "").strip().lower()
-        if role not in ("admin", "manager", "supervisor", "super_admin"):
+        if role not in ("admin", "manager", "super_admin"):
             raise ForbiddenError(
-                message="Only Administrators, Managers, and Supervisors can generate period compliance reports.",
+                message="Only Administrators and Managers can generate period compliance reports.",
                 detail={"user_role": current_user.role},
             )
 
@@ -1007,7 +1007,7 @@ class ReportService:
         # Creator always retains access to their own period report.
         if report.generated_by is not None and report.generated_by == current_user.id:
             return
-        if role not in ("admin", "manager", "supervisor"):
+        if role not in ("admin", "manager", "reviewer"):
             raise ForbiddenError(
                 message="Access denied: you are not authorized to access this compliance report.",
                 detail={"report_id": str(report.id), "user_role": current_user.role},
@@ -1042,6 +1042,7 @@ class ReportService:
         *,
         current_user: Optional[User] = None,
         inspection_id: Optional[uuid.UUID] = None,
+        detection_id: Optional[uuid.UUID] = None,
         site_id: Optional[uuid.UUID] = None,
         q: Optional[str] = None,
         report_kind: Optional[str] = None,
@@ -1053,13 +1054,15 @@ class ReportService:
         offset: int = 0,
     ) -> Tuple[List[ReportResponse], int]:
         """List generated reports scoped to permitted sites for non-privileged users."""
+        if site_id is not None and current_user is not None:
+            verify_site_access(site_id, current_user, db)
         query = db.query(Report)
         joined_insp = False
         if current_user is not None and (current_user.role or "").lower() != "super_admin":
             role_low = (current_user.role or "").lower()
             member_site_ids = get_accessible_site_ids(db, current_user) or []
             caller_company = None
-            if role_low in ("admin", "manager", "supervisor"):
+            if role_low in ("admin", "manager"):
                 caller_company = _resolve_user_company_id(db, current_user)
                 if caller_company is None:
                     member_site_ids = []
@@ -1130,6 +1133,8 @@ class ReportService:
             query = query.filter(func.coalesce(Report.site_id, Inspection.site_id) == site_id)
         if inspection_id:
             query = query.filter(Report.inspection_id == inspection_id)
+        if detection_id:
+            query = query.filter(Report.detection_id == detection_id)
         if format:
             query = query.filter(Report.format.ilike(format.strip()))
         if status:
@@ -1675,7 +1680,7 @@ class ReportService:
             role_low = (current_user.role or "").lower()
             member_site_ids = get_accessible_site_ids(db, current_user) or []
             company_unresolved = (
-                role_low in ("admin", "manager", "supervisor")
+                role_low in ("admin", "manager")
                 and _resolve_user_company_id(db, current_user) is None
             )
             if company_unresolved:

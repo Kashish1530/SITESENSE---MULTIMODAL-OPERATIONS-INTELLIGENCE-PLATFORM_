@@ -175,6 +175,15 @@ class Settings(BaseSettings):
     DOCUMENT_RETENTION_DAYS: int = Field(
         default=30, ge=1, description="Retention window in days for uploaded document chunks before automated cleanup"
     )
+    PII_REDACT_FACES: bool = Field(
+        default=True, description="Automatically detect and blur human faces on persisted annotated visual evidence"
+    )
+    PII_REDACT_DOCUMENTS: bool = Field(
+        default=True, description="Redact personal names, emails, phones, and IDs from OCR and extracted document text"
+    )
+    PII_RETENTION_DAYS: int = Field(
+        default=90, ge=1, description="Maximum retention window (days) before personal/media records are anonymized or purged"
+    )
 
     # Logging
     LOG_LEVEL: str = Field(default="INFO", description="Application logging level")
@@ -219,7 +228,7 @@ class Settings(BaseSettings):
         default=1200.0, ge=1.0, description="Maximum wall-clock seconds allowed for processing a single video"
     )
     VIDEO_MAX_CONSECUTIVE_DECODE_ERRORS: int = Field(
-        default=10, ge=1, description="Maximum consecutive frame decode failures before treating stream as ended/corrupt"
+        default=30, ge=1, description="Maximum consecutive frame decode failures before attempting seek recovery or ending stream"
     )
     VIDEO_MAX_DECODE_ERROR_RATIO: float = Field(
         default=0.25, ge=0.0, le=1.0, description="Maximum fraction of dropped/corrupt frames allowed before failing video processing"

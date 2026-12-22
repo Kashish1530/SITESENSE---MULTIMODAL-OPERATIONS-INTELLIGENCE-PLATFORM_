@@ -738,6 +738,57 @@ class ChatService:
         total = len(expanded)
         return expanded[offset : offset + limit], total
 
+    @staticmethod
+    def _format_chat_inspection_summary(session_title: Optional[str]) -> str:
+        """Build a human-readable Chat Session summary preserving the 'Chat Session ' prefix."""
+        clean = " ".join(str(session_title or "").split()).strip()
+        if clean.lower() in ("", "new chat", "new conversation", "untitled", "sitesense agent greeting"):
+            return "Chat Session — Intelligence Chat Analysis"
+        return f"Chat Session — {clean[:140]}"
+
+    @classmethod
+    def _find_chat_inspection_by_session(
+        cls,
+        db: Session,
+        user_id: Any,
+        session_id_str: str,
+    ):
+        """Locate an existing chat-scoped Inspection via media chat_session_id or legacy marker."""
+        from app.models.inspections_media import Inspection, Media
+
+        legacy_marker = f"Chat Session {session_id_str}"
+        legacy_match = (
+            db.query(Inspection)
+            .filter(Inspection.summary == legacy_marker, Inspection.user_id == user_id)
+            .order_by(Inspection.created_at.desc())
+            .first()
+        )
+        if legacy_match is not None:
+            return legacy_match
+
+        recent_chat_media = (
+            db.query(Media)
+            .filter(
+                Media.uploaded_by == user_id,
+                Media.source == "chat_messages",
+                Media.inspection_id.isnot(None),
+            )
+            .order_by(Media.created_at.desc())
+            .limit(100)
+            .all()
+        )
+        for media_row in recent_chat_media:
+            meta = media_row.metadata_json if isinstance(media_row.metadata_json, dict) else {}
+            if str(meta.get("chat_session_id") or "").strip() == session_id_str:
+                insp = (
+                    db.query(Inspection)
+                    .filter(Inspection.id == media_row.inspection_id, Inspection.user_id == user_id)
+                    .first()
+                )
+                if insp is not None:
+                    return insp
+        return None
+
     @classmethod
     def _get_or_create_chat_inspection(
         cls,
@@ -750,13 +801,12 @@ class ChatService:
         from app.models.inspections_media import Inspection
         from app.models.users_sites import Site
 
-        marker = f"Chat Session {session_obj.id}"
-        existing = (
-            db.query(Inspection)
-            .filter(Inspection.summary == marker, Inspection.user_id == user.id)
-            .first()
-        )
+        sess_id_str = str(session_obj.id)
+        marker = cls._format_chat_inspection_summary(getattr(session_obj, "title", None))
+        existing = cls._find_chat_inspection_by_session(db, user.id, sess_id_str)
         if existing:
+            if str(existing.summary or "") == f"Chat Session {sess_id_str}":
+                existing.summary = marker
             return existing
 
         resolved_site_id = session_obj.site_id
@@ -958,12 +1008,10 @@ class ChatService:
             chat_inspection = cls._get_or_create_chat_inspection(db, session_obj, user)
         else:
             sess_key = str(session_id) if session_id else "general"
-            marker = f"Chat Session {sess_key}"
-            chat_inspection = (
-                db.query(Inspection)
-                .filter(Inspection.summary == marker, Inspection.user_id == user.id)
-                .first()
-            )
+            marker = cls._format_chat_inspection_summary(None)
+            chat_inspection = cls._find_chat_inspection_by_session(db, user.id, sess_key)
+            if chat_inspection is not None and str(chat_inspection.summary or "") == f"Chat Session {sess_key}":
+                chat_inspection.summary = marker
             if chat_inspection is None:
                 resolved_site_id = getattr(user, "site_id", None)
                 if not resolved_site_id:

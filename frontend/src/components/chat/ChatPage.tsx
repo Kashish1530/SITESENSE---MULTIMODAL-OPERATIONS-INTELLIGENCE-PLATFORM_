@@ -479,7 +479,7 @@ function FormattedMessage({ content }: { content: string }) {
                                     {renderInlineFormatting(nonTableLines.join(' '))}
                                 </div>
                             )}
-                            <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
+                            <div className="w-full max-w-full overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
                                 <table className="w-full text-left text-xs sm:text-sm border-collapse">
                                     <thead className="bg-slate-100 text-slate-800 uppercase tracking-wider font-bold text-[11px] border-b border-slate-200">
                                         <tr>
@@ -2646,14 +2646,14 @@ function ChatPage({
                                         <div
                                             className={`min-w-0 ${
                                                 message.role === 'assistant'
-                                                    ? 'flex-1 py-0.5 text-slate-800'
+                                                    ? 'flex-1 max-w-[75%] py-0.5 text-slate-800'
                                                     : isEditingThis
-                                                      ? 'w-full max-w-[82%]'
-                                                      : 'flex max-w-[82%] flex-col items-end'
+                                                      ? 'min-w-0 w-full max-w-[75%]'
+                                                      : 'min-w-0 flex max-w-[75%] flex-col items-end'
                                             }`}
                                         >
                                             {isUser && !isEditingThis ? (
-                                                <div className="flex items-start gap-2">
+                                                <div className="flex max-w-full items-start gap-2">
                                                     <div
                                                         className={`mt-1.5 flex shrink-0 items-center gap-0.5 transition-opacity ${
                                                             isCopied
@@ -2694,7 +2694,7 @@ function ChatPage({
                                                         </button>
                                                     </div>
 
-                                                    <div className="w-fit rounded-[24px] rounded-tr-md bg-[#E9EEF6] px-4 py-3 text-left text-slate-900 shadow-2xs">
+                                                    <div className="min-w-0 w-fit max-w-full rounded-[24px] rounded-tr-md bg-[#E9EEF6] px-4 py-3 text-left text-slate-900 shadow-2xs">
                                                         {messageBody}
                                                     </div>
                                                 </div>

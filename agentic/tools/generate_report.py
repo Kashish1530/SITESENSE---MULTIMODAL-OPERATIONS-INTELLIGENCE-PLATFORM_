@@ -576,11 +576,25 @@ def generate_report(inspection_id: str, export_pdf: bool = True) -> Dict[str, An
                 cur.execute(f"{base_select}{where_sql} ORDER BY i.created_at DESC LIMIT 1;", tuple(q_params))
                 insp = cur.fetchone()
             else:
-                cur.execute(f"{base_select} WHERE i.inspection_id::text = %s;", (raw_ref,))
-                insp = cur.fetchone()
+                insp_code_match = re.match(r"^INSP[-_ ]?0*(\d+)$", raw_ref, re.IGNORECASE)
+                if insp_code_match:
+                    serial_num = int(insp_code_match.group(1))
+                    code_where = "i.serial_no = %s"
+                    code_params: List[Any] = [serial_num]
+                    if company_clause:
+                        code_where = f"{company_clause} AND {code_where}"
+                        code_params = [*company_params, *code_params]
+                    cur.execute(f"{base_select} WHERE {code_where} ORDER BY i.created_at DESC LIMIT 1;", tuple(code_params))
+                    insp = cur.fetchone()
+                else:
+                    insp = None
+
+                if not insp:
+                    cur.execute(f"{base_select} WHERE i.inspection_id::text = %s;", (raw_ref,))
+                    insp = cur.fetchone()
                 if not insp and len(raw_ref) >= 4:
-                    prefix_where = "(i.inspection_id::text ILIKE %s OR s.name ILIKE %s)"
-                    prefix_params: List[Any] = [f"{raw_ref}%", f"%{raw_ref}%"]
+                    prefix_where = "(i.inspection_id::text ILIKE %s OR s.name ILIKE %s OR i.summary ILIKE %s)"
+                    prefix_params: List[Any] = [f"{raw_ref}%", f"%{raw_ref}%", f"%{raw_ref}%"]
                     if company_clause:
                         prefix_where = f"{company_clause} AND {prefix_where}"
                         prefix_params = [*company_params, *prefix_params]

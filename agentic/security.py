@@ -241,6 +241,7 @@ def _roles(*roles: str) -> FrozenSet[str]:
 TOOL_POLICIES: Dict[str, ToolPolicy] = {
     "search_policies": ToolPolicy(requires_authentication=False),
     "analyse_media": ToolPolicy(),
+    "get_inspections": ToolPolicy(),
     "query_database": ToolPolicy(
         allowed_roles=frozenset(DB_ROLES), require_all_sites=True
     ),

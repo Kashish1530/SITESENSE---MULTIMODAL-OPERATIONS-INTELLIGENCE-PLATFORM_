@@ -69,12 +69,13 @@ OUT_OF_REMIT_PATTERNS = [
 
 # Least-privilege allowed agent tools per role (mirrors agentic/security.py TOOL_POLICIES)
 ALLOWED_TOOLS_BY_ROLE: Dict[str, Set[str]] = {
-    "field": {"search_policies", "analyse_media"},
-    "employee": {"search_policies", "analyse_media"},
-    "reviewer": {"search_policies", "analyse_media", "review_extractions"},
+    "field": {"search_policies", "analyse_media", "get_inspections"},
+    "employee": {"search_policies", "analyse_media", "get_inspections"},
+    "reviewer": {"search_policies", "analyse_media", "get_inspections", "review_extractions"},
     "supervisor": {
         "search_policies",
         "analyse_media",
+        "get_inspections",
         "query_database",
         "review_extractions",
         "generate_report",
@@ -85,6 +86,7 @@ ALLOWED_TOOLS_BY_ROLE: Dict[str, Set[str]] = {
     "manager": {
         "search_policies",
         "analyse_media",
+        "get_inspections",
         "query_database",
         "review_extractions",
         "generate_report",
@@ -96,6 +98,7 @@ ALLOWED_TOOLS_BY_ROLE: Dict[str, Set[str]] = {
     "admin": {
         "search_policies",
         "analyse_media",
+        "get_inspections",
         "query_database",
         "review_extractions",
         "generate_report",
@@ -107,6 +110,7 @@ ALLOWED_TOOLS_BY_ROLE: Dict[str, Set[str]] = {
     "super_admin": {
         "search_policies",
         "analyse_media",
+        "get_inspections",
         "query_database",
         "review_extractions",
         "generate_report",

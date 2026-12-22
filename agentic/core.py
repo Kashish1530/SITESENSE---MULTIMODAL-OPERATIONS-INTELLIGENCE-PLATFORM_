@@ -53,6 +53,7 @@ def _sanitize_nested_strings(value: Any) -> Any:
 from agentic.memory import memory
 from agentic.security import (
     ToolContext,
+    is_authorized,
     reset_tool_context,
     set_tool_context,
 )
@@ -1059,13 +1060,33 @@ class SiteSenseAgent:
                 )
                 for m in custom_models
             ]
+        q_low = (question or "").strip().lower()
+        is_mgr_assigned_by_me = (
+            role_clean == "manager"
+            and bool(
+                re.search(
+                    r"\bassigned\s+(?:by\s+me|under\s+me|by\s+myself)\b"
+                    r"|\b(?:i|i've|i have)\s+assigned\b"
+                    r"|\binspections?\s+under\s+me\b",
+                    q_low,
+                )
+            )
+        )
         schemas = [
             s
             for s in registry.get_all_schemas()
             if enforce_least_privilege_tool(s.get("function", {}).get("name", ""), role_clean)[0]
+            and (tool_context is None or is_authorized(s.get("function", {}).get("name", ""), tool_context))
         ]
         role_prompt = prompt_manager.get_role_prompt(role_clean)
         system_prompt = f"{AGENT_PROMPT}\n\n{role_prompt}"
+        if is_mgr_assigned_by_me:
+            system_prompt += (
+                "\n\nManager Assignment Scope Directive:\n"
+                "- The manager is asking ONLY about inspections assigned by/under themselves.\n"
+                "- You MUST call `get_inspections(assigned_only=True)` and report strictly those inspections "
+                "(excluding other managers' inspections and unassigned field self-inspections)."
+            )
         if long_term_block:
             system_prompt += f"\n\n{long_term_block}"
         if is_followup and session_history:
@@ -1074,7 +1095,7 @@ class SiteSenseAgent:
                 "\n\nFollow-up Resolution Directive:\n"
                 f"- {followup_hint}\n"
                 "- Resolve elliptical time periods ('last month', 'yesterday', 'earlier'), site references ('there', 'that site'), "
-                "and filters from prior turns, and execute fresh tools (`query_database`, `analyse_media`, `search_policies`) for the updated scope."
+                "and filters from prior turns, and execute fresh tools (`get_inspections`, `query_database`, `analyse_media`, `search_policies`) for the updated scope."
             )
         if not pdfs_available:
             schemas = [s for s in schemas if s.get("function", {}).get("name") != "search_policies"]
@@ -1083,7 +1104,7 @@ class SiteSenseAgent:
                 "- There are currently NO policy PDFs or uploaded documents stored in the system. Retrieval (`search_policies`) is disabled.\n"
                 "- STRICT: Never provide general safety policy overviews, textbook definitions, generic best-practice checklists, or invented policy clauses when no documents are uploaded.\n"
                 "- If the user asks about policies, rules, handbooks, or uploaded documents, respond briefly like a friendly companion saying you don't have any documents uploaded yet so you can't answer that question, and invite them to upload a PDF in Policies & Knowledge or Upload first.\n"
-                "- Only call `query_database` or `analyse_media` when the user is specifically asking for live site, inspection, detection, or ticket data (while still stating clearly that no policy documents exist in the system)."
+                "- Only call `get_inspections`, `summarize_cross_site`, `query_database` (if permitted), or `analyse_media` when the user asks for live site, inspection, detection, or ticket data (while still stating clearly that no policy documents exist in the system)."
             )
 
         messages = [
@@ -1491,6 +1512,9 @@ class SiteSenseAgent:
                         "label": f"Running {fn_name}...",
                     })
                     tool_t0 = time.perf_counter()
+
+                    if is_mgr_assigned_by_me and fn_name == "get_inspections":
+                        fn_args["assigned_only"] = True
 
                     # Enforce least-privilege tool RBAC (including query_database restriction)
                     is_allowed_tool, deny_reason = enforce_least_privilege_tool(fn_name, role_clean)

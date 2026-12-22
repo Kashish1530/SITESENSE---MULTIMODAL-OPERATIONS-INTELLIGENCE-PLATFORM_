@@ -88,33 +88,246 @@ def validate_read_only_sql(sql: str) -> bool:
     return True
 
 
+_UUID_VALUE_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+_CHAT_SESSION_UUID_RE = re.compile(
+    r"^Chat Session\s+([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+    re.IGNORECASE,
+)
+_GENERIC_CHAT_TITLES = {"", "new chat", "new conversation", "untitled", "sitesense agent greeting"}
+
+
+def _humanize_chat_session_title(raw_title: Optional[str]) -> str:
+    clean = " ".join(str(raw_title or "").split()).strip()
+    if clean.lower() in _GENERIC_CHAT_TITLES:
+        return "Chat Session — Intelligence Chat Analysis"
+    return f"Chat Session — {clean[:140]}"
+
+
+def _humanize_result_rows(cur: Any, raw_rows: list[Any], ctx: Any = None) -> list[Dict[str, str]]:
+    """
+    Resolve raw internal UUIDs and legacy 'Chat Session <uuid>' markers into human-readable
+    names and formatted reference codes (INSP-006, SITE-001, etc.).
+    Skips extra lookups entirely when no row contains UUIDs or Chat Session UUID strings.
+    """
+    capped = list(raw_rows[:25])
+    if not capped:
+        return []
+
+    chat_uuids: set[str] = set()
+    inspection_uuids: set[str] = set()
+    site_uuids: set[str] = set()
+    user_uuids: set[str] = set()
+    finding_uuids: set[str] = set()
+    media_uuids: set[str] = set()
+    rule_uuids: set[str] = set()
+    policy_uuids: set[str] = set()
+
+    for row in capped:
+        for key, val in row.items():
+            if val is None:
+                continue
+            sval = str(val).strip()
+            k_low = str(key).strip().lower()
+            m_chat = _CHAT_SESSION_UUID_RE.match(sval)
+            if m_chat:
+                chat_uuids.add(m_chat.group(1))
+                continue
+            if not _UUID_VALUE_RE.match(sval):
+                continue
+            if k_low in ("session_id", "chat_session_id"):
+                chat_uuids.add(sval)
+            elif k_low == "inspection_id":
+                inspection_uuids.add(sval)
+            elif k_low == "site_id":
+                site_uuids.add(sval)
+            elif k_low in ("user_id", "uploaded_by", "reviewer_id", "approved_by", "created_by", "assigned_to_user_id"):
+                user_uuids.add(sval)
+            elif k_low in ("findings_id", "finding_id"):
+                finding_uuids.add(sval)
+            elif k_low == "media_id":
+                media_uuids.add(sval)
+            elif k_low in ("rules_id", "rule_id"):
+                rule_uuids.add(sval)
+            elif k_low == "policy_id":
+                policy_uuids.add(sval)
+
+    has_any_uuid = any(
+        (chat_uuids, inspection_uuids, site_uuids, user_uuids, finding_uuids, media_uuids, rule_uuids, policy_uuids)
+    )
+    if not has_any_uuid:
+        return [{k: str(v) for k, v in row.items()} for row in capped]
+
+    chat_map: Dict[str, str] = {}
+    insp_map: Dict[str, str] = {}
+    site_map: Dict[str, str] = {}
+    user_map: Dict[str, str] = {}
+    finding_map: Dict[str, str] = {}
+    media_map: Dict[str, str] = {}
+    rule_map: Dict[str, str] = {}
+    policy_map: Dict[str, str] = {}
+
+    def _safe_lookup(sql_stmt: str, uuids: set[str], target: Dict[str, str], fmt_fn: Any) -> None:
+        if not uuids:
+            return
+        try:
+            cur.execute(sql_stmt, (list(uuids),))
+            for rec in cur.fetchall() or []:
+                rid = str(rec.get("id") or "").strip()
+                if rid:
+                    target[rid] = fmt_fn(rec)
+        except Exception:
+            pass
+
+    _safe_lookup(
+        "SELECT session_id::text AS id, title FROM chat_sessions WHERE session_id::text = ANY(%s);",
+        chat_uuids,
+        chat_map,
+        lambda r: _humanize_chat_session_title(r.get("title")),
+    )
+    _safe_lookup(
+        "SELECT inspection_id::text AS id, serial_no FROM inspections WHERE inspection_id::text = ANY(%s);",
+        inspection_uuids,
+        insp_map,
+        lambda r: (
+            f"INSP-{int(r['serial_no']):03d}"
+            if r.get("serial_no") is not None and int(r["serial_no"]) > 0
+            else "Inspection Record"
+        ),
+    )
+    _safe_lookup(
+        "SELECT site_id::text AS id, name, serial_no FROM sites WHERE site_id::text = ANY(%s);",
+        site_uuids,
+        site_map,
+        lambda r: (
+            str(r.get("name") or "").strip()
+            or (
+                f"SITE-{int(r['serial_no']):03d}"
+                if r.get("serial_no") is not None and int(r["serial_no"]) > 0
+                else "Site"
+            )
+        ),
+    )
+    _safe_lookup(
+        "SELECT user_id::text AS id, COALESCE(NULLIF(TRIM(CONCAT_WS(' ', first_name, last_name)), ''), email) AS name FROM users WHERE user_id::text = ANY(%s);",
+        user_uuids,
+        user_map,
+        lambda r: str(r.get("name") or "User").strip(),
+    )
+    _safe_lookup(
+        "SELECT findings_id::text AS id, serial_no, title FROM findings WHERE findings_id::text = ANY(%s);",
+        finding_uuids,
+        finding_map,
+        lambda r: (
+            f"FND-{int(r['serial_no']):03d}"
+            if r.get("serial_no") is not None and int(r["serial_no"]) > 0
+            else str(r.get("title") or "Finding").strip()
+        ),
+    )
+    _safe_lookup(
+        "SELECT media_id::text AS id, file_name FROM media WHERE media_id::text = ANY(%s);",
+        media_uuids,
+        media_map,
+        lambda r: str(r.get("file_name") or "Uploaded File").strip(),
+    )
+    _safe_lookup(
+        "SELECT rules_id::text AS id, rule_name FROM rules WHERE rules_id::text = ANY(%s);",
+        rule_uuids,
+        rule_map,
+        lambda r: str(r.get("rule_name") or "Compliance Rule").strip(),
+    )
+    _safe_lookup(
+        "SELECT policy_id::text AS id, title FROM policies WHERE policy_id::text = ANY(%s);",
+        policy_uuids,
+        policy_map,
+        lambda r: str(r.get("title") or "Policy Document").strip(),
+    )
+
+    formatted_rows: list[Dict[str, str]] = []
+    for row in capped:
+        out_row: Dict[str, str] = {}
+        for key, val in row.items():
+            sval = str(val) if val is not None else "None"
+            sval_stripped = sval.strip()
+            k_low = str(key).strip().lower()
+
+            m_chat = _CHAT_SESSION_UUID_RE.match(sval_stripped)
+            if m_chat:
+                sid = m_chat.group(1)
+                out_row[key] = chat_map.get(sid, "Chat Session — Intelligence Chat Analysis")
+                continue
+
+            if _UUID_VALUE_RE.match(sval_stripped):
+                if k_low == "inspection_id":
+                    new_key = "inspection_code" if "inspection_code" not in out_row else "inspection"
+                    out_row[new_key] = insp_map.get(sval_stripped, "Inspection Record")
+                    continue
+                if k_low == "site_id":
+                    if "site_name" not in row and "site" not in row and "site_name" not in out_row:
+                        out_row["site_name"] = site_map.get(sval_stripped, "Site")
+                    continue
+                if k_low in ("user_id", "uploaded_by", "reviewer_id", "approved_by", "created_by", "assigned_to_user_id"):
+                    label_key = "inspector_name" if k_low == "user_id" else k_low.replace("_id", "")
+                    if label_key not in out_row:
+                        out_row[label_key] = user_map.get(sval_stripped, "Staff Member")
+                    continue
+                if k_low in ("findings_id", "finding_id"):
+                    new_key = "finding_code" if "finding_code" not in out_row else key
+                    out_row[new_key] = finding_map.get(sval_stripped, "Finding Record")
+                    continue
+                if k_low == "media_id":
+                    new_key = "file_name" if "file_name" not in out_row else "media_file"
+                    out_row[new_key] = media_map.get(sval_stripped, "Media File")
+                    continue
+                if k_low in ("rules_id", "rule_id"):
+                    if "rule_name" not in out_row:
+                        out_row["rule_name"] = rule_map.get(sval_stripped, "Compliance Rule")
+                    continue
+                if k_low == "policy_id":
+                    if "policy_title" not in out_row:
+                        out_row["policy_title"] = policy_map.get(sval_stripped, "Policy Document")
+                    continue
+                if k_low in ("session_id", "chat_session_id"):
+                    out_row["chat_session"] = chat_map.get(sval_stripped, "Intelligence Chat Session")
+                    continue
+
+            out_row[key] = sval
+        formatted_rows.append(out_row)
+
+    return formatted_rows
+
+
 def question_to_read_only_sql(question: str) -> str:
     """
     Converts common natural-language operational questions into validated read-only SQL
-    over inspections, findings, detections, and sites.
+    over inspections, findings, detections, and sites, returning human-readable names and codes.
     """
     q = (question or "").strip().lower()
 
     if "pass rate" in q or "compliance" in q:
         return (
-            "SELECT s.name AS site, COUNT(i.inspection_id) AS inspection_count, "
+            "SELECT s.name AS site_name, COUNT(i.inspection_id) AS inspection_count, "
             "ROUND(AVG(i.pass_rate)::numeric, 2) AS avg_pass_rate "
             "FROM inspections i "
             "JOIN sites s ON i.site_id = s.site_id "
+            "WHERE i.is_active IS TRUE "
             "GROUP BY s.name ORDER BY avg_pass_rate ASC NULLS LAST;"
         )
     if "finding" in q or "violation" in q or "fail" in q:
         return (
-            "SELECT s.name AS site, r.rule_name, f.status, f.severity, f.created_at "
+            "SELECT 'FND-' || LPAD(COALESCE(f.serial_no, 0)::text, 3, '0') AS finding_code, "
+            "r.rule_name, f.status, f.severity, s.name AS site_name, f.created_at "
             "FROM findings f "
             "JOIN inspections i ON f.inspection_id = i.inspection_id "
             "JOIN sites s ON i.site_id = s.site_id "
             "JOIN rules r ON f.rule_id = r.rules_id "
+            "WHERE i.is_active IS TRUE "
             "ORDER BY f.created_at DESC LIMIT 25;"
         )
     if "obstacle" in q or "classification" in q or "resnet" in q:
         return (
-            "SELECT s.name AS site, oc.predicted_class, oc.is_obstacle, "
+            "SELECT s.name AS site_name, oc.predicted_class, oc.is_obstacle, "
             "ROUND(oc.confidence::numeric, 4) AS confidence, oc.frame_no, oc.json_path, oc.created_at "
             "FROM obstacle_classifications oc "
             "JOIN media m ON oc.media_id = m.media_id "
@@ -124,7 +337,7 @@ def question_to_read_only_sql(question: str) -> str:
         )
     if "detection" in q or "detected" in q or "yolo" in q:
         return (
-            "SELECT s.name AS site, d.class_name, COUNT(*) AS detection_count, "
+            "SELECT s.name AS site_name, d.class_name, COUNT(*) AS detection_count, "
             "ROUND(AVG(d.confidence)::numeric, 3) AS avg_confidence "
             "FROM detections d "
             "JOIN media m ON d.media_id = m.media_id "
@@ -132,15 +345,274 @@ def question_to_read_only_sql(question: str) -> str:
             "JOIN sites s ON i.site_id = s.site_id "
             "GROUP BY s.name, d.class_name ORDER BY detection_count DESC LIMIT 25;"
         )
-    if "site" in q and ("how many" in q or "count" in q or "list" in q or "registered" in q):
-        return "SELECT site_id, name, type, city, state, country, is_active FROM sites ORDER BY name;"
+    if "site" in q and ("how many" in q or "count" in q or "list" in q or "registered" in q or "detail" in q or "inspection" not in q):
+        return (
+            "SELECT 'SITE-' || LPAD(COALESCE(s.serial_no, 0)::text, 3, '0') AS site_code, "
+            "s.name AS site_name, s.type, s.city, s.state, s.country, s.is_active "
+            "FROM sites s WHERE s.is_active IS TRUE ORDER BY s.serial_no ASC NULLS LAST, s.name;"
+        )
 
     return (
-        "SELECT i.inspection_id, s.name AS site, i.status, i.pass_rate, i.created_at "
+        "SELECT 'INSP-' || LPAD(COALESCE(i.serial_no, 0)::text, 3, '0') AS inspection_code, "
+        "i.summary AS inspection_summary, i.status, i.pass_rate, "
+        "COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''), u.email) AS inspector_name, "
+        "COUNT(DISTINCT f.findings_id) AS total_findings, "
+        "COUNT(DISTINCT f.findings_id) FILTER (WHERE LOWER(f.status) = 'fail') AS failed_findings, "
+        "COUNT(DISTINCT f.findings_id) FILTER (WHERE LOWER(f.status) = 'pass') AS passed_findings, "
+        "i.created_at "
         "FROM inspections i "
-        "JOIN sites s ON i.site_id = s.site_id "
+        "LEFT JOIN users u ON i.user_id = u.user_id "
+        "LEFT JOIN findings f ON f.inspection_id = i.inspection_id "
+        "WHERE i.is_active IS TRUE "
+        "GROUP BY i.inspection_id, i.serial_no, i.summary, i.status, i.pass_rate, u.first_name, u.last_name, u.email, i.created_at "
         "ORDER BY i.created_at DESC LIMIT 25;"
     )
+
+
+@registry.register(
+    name="get_inspections",
+    description=(
+        "Retrieve active formal inspection counts and details strictly scoped to the authenticated caller's "
+        "company, permitted sites, and role. For managers: ALWAYS set assigned_only=true when asked about "
+        "inspections assigned by them, delegated by them, or assigned under them (returns ONLY active inspections "
+        "where assigned_by_user_id matches this manager, excluding other managers and unassigned checks)."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "assigned_only": {
+                "type": "boolean",
+                "description": (
+                    "Set true when filtering strictly to inspections assigned BY the caller (manager/supervisor/admin) "
+                    "or assigned TO the caller (field)."
+                ),
+            },
+            "status": {
+                "type": ["string", "null"],
+                "description": "Optional status filter: completed | in_progress | pending | under_review | failed.",
+            },
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100,
+                "description": "Maximum number of inspection rows to return (default 25).",
+            },
+        },
+    },
+)
+def get_inspections(
+    assigned_only: bool = False,
+    status: Optional[str] = None,
+    limit: int = 25,
+) -> Dict[str, Any]:
+    """Server-enforced, role- and manager-isolated inspection listing and counts."""
+    ctx = get_tool_context()
+    denial = authorization_error("get_inspections", ctx)
+    if denial:
+        return denial
+
+    db_url = get_db_url()
+    if not db_url:
+        return {"success": False, "error": "DATABASE_URL not configured."}
+
+    safe_limit = max(1, min(int(limit or 25), 100))
+    role_low = str(getattr(ctx, "role", "field") or "field").strip().lower()
+    user_id_str = str(getattr(ctx, "user_id", "") or "").strip()
+    company_id_str = str(getattr(ctx, "company_id", "") or "").strip()
+
+    if role_low != "super_admin" and not company_id_str:
+        return {
+            "success": False,
+            "error": "No company scope resolved for authenticated user.",
+        }
+
+    where_clauses = [
+        "i.is_active IS TRUE",
+        "COALESCE(i.summary, '') NOT ILIKE 'Chat Session %%'",
+    ]
+    params: list[Any] = []
+
+    if status and str(status).strip():
+        where_clauses.append("LOWER(i.status) = %s")
+        params.append(str(status).strip().lower())
+
+    try:
+        db_t0 = time.perf_counter()
+        with trace_span(
+            "database",
+            "database.get_inspections",
+            {"role": role_low, "assigned_only": bool(assigned_only)},
+        ) as span:
+            with psycopg2.connect(db_url) as conn:
+                if hasattr(conn, "set_session"):
+                    conn.set_session(readonly=True, autocommit=False)
+                with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                    if role_low == "super_admin":
+                        scope_label = "assigned_by_me" if assigned_only else "platform_all"
+                        if assigned_only:
+                            where_clauses.append("i.assigned_by_user_id::text = %s")
+                            params.append(user_id_str)
+                    elif role_low in ("admin", "supervisor"):
+                        where_clauses.append("s.company_id::text = %s")
+                        params.append(company_id_str)
+                        if not getattr(ctx, "all_sites", False):
+                            allowed_sites = sorted(str(s) for s in (getattr(ctx, "site_ids", ()) or ()) if s)
+                            if not allowed_sites:
+                                return {
+                                    "success": True,
+                                    "scope": "assigned_by_me" if assigned_only else "site_scoped",
+                                    "total_count": 0,
+                                    "returned_count": 0,
+                                    "inspections": [],
+                                }
+                            where_clauses.append("i.site_id::text = ANY(%s)")
+                            params.append(allowed_sites)
+                        if assigned_only:
+                            where_clauses.append("i.assigned_by_user_id::text = %s")
+                            params.append(user_id_str)
+                            scope_label = "assigned_by_me"
+                        else:
+                            scope_label = "company_scope"
+                    elif role_low == "manager":
+                        where_clauses.append("s.company_id::text = %s")
+                        params.append(company_id_str)
+                        if assigned_only:
+                            # Strictly ONLY inspections explicitly assigned BY this manager
+                            where_clauses.append("i.assigned_by_user_id::text = %s")
+                            params.append(user_id_str)
+                            scope_label = "assigned_by_me"
+                        else:
+                            scope_label = "manager_accessible_scope"
+                            allowed_sites = sorted(str(s) for s in (getattr(ctx, "site_ids", ()) or ()) if s)
+                            other_mgr_ids: list[str] = []
+                            try:
+                                cur.execute(
+                                    "SELECT user_id::text AS uid FROM users WHERE company_id::text = %s AND LOWER(role) = 'manager' AND user_id::text <> %s;",
+                                    (company_id_str, user_id_str),
+                                )
+                                other_mgr_ids = [str(r["uid"]) for r in (cur.fetchall() or []) if r.get("uid")]
+                            except Exception:
+                                other_mgr_ids = []
+
+                            mgr_or_parts = [
+                                "i.assigned_by_user_id::text = %s",
+                                "i.user_id::text = %s",
+                            ]
+                            mgr_params: list[Any] = [user_id_str, user_id_str]
+                            if allowed_sites:
+                                if other_mgr_ids:
+                                    mgr_or_parts.append(
+                                        "(i.site_id::text = ANY(%s) AND COALESCE(i.user_id::text, '') <> ALL(%s) AND COALESCE(i.assigned_by_user_id::text, '') <> ALL(%s))"
+                                    )
+                                    mgr_params.extend([allowed_sites, other_mgr_ids, other_mgr_ids])
+                                else:
+                                    mgr_or_parts.append("i.site_id::text = ANY(%s)")
+                                    mgr_params.append(allowed_sites)
+                            where_clauses.append(f"({' OR '.join(mgr_or_parts)})")
+                            params.extend(mgr_params)
+                    elif role_low in ("field", "employee"):
+                        where_clauses.append("s.company_id::text = %s")
+                        params.append(company_id_str)
+                        if assigned_only:
+                            where_clauses.append("i.assigned_to_user_id::text = %s")
+                            params.append(user_id_str)
+                            scope_label = "assigned_to_me"
+                        else:
+                            allowed_sites = sorted(str(s) for s in (getattr(ctx, "site_ids", ()) or ()) if s)
+                            if allowed_sites:
+                                where_clauses.append(
+                                    "(i.assigned_to_user_id::text = %s OR (i.assigned_to_user_id IS NULL AND i.user_id::text = %s AND i.site_id::text = ANY(%s)))"
+                                )
+                                params.extend([user_id_str, user_id_str, allowed_sites])
+                            else:
+                                where_clauses.append("i.assigned_to_user_id::text = %s")
+                                params.append(user_id_str)
+                            scope_label = "inspector_scope"
+                    else:
+                        where_clauses.append("s.company_id::text = %s")
+                        params.append(company_id_str)
+                        allowed_sites = sorted(str(s) for s in (getattr(ctx, "site_ids", ()) or ()) if s)
+                        if not getattr(ctx, "all_sites", False):
+                            if not allowed_sites:
+                                return {
+                                    "success": True,
+                                    "scope": "site_scoped",
+                                    "total_count": 0,
+                                    "returned_count": 0,
+                                    "inspections": [],
+                                }
+                            where_clauses.append("i.site_id::text = ANY(%s)")
+                            params.append(allowed_sites)
+                        scope_label = "reviewer_scope"
+
+                    where_sql = " AND ".join(where_clauses)
+                    count_sql = f"""
+                        SELECT COUNT(DISTINCT i.inspection_id) AS total_count,
+                               COUNT(DISTINCT i.inspection_id) FILTER (WHERE i.assigned_by_user_id::text = %s) AS assigned_by_me_count
+                        FROM inspections i
+                        JOIN sites s ON i.site_id = s.site_id
+                        WHERE {where_sql};
+                    """
+                    cur.execute(count_sql, tuple([user_id_str, *params]))
+                    cnt_row = cur.fetchone() or {}
+                    total_count = int(cnt_row.get("total_count") or 0)
+                    assigned_by_me_count = int(cnt_row.get("assigned_by_me_count") or 0)
+
+                    list_sql = f"""
+                        SELECT
+                            'INSP-' || LPAD(COALESCE(i.serial_no, 0)::text, 3, '0') AS inspection_code,
+                            COALESCE(NULLIF(TRIM(i.summary), ''), 'Site Safety Inspection') AS inspection_summary,
+                            i.status,
+                            i.pass_rate,
+                            s.name AS site_name,
+                            COALESCE(NULLIF(TRIM(CONCAT_WS(' ', mgr.first_name, mgr.last_name)), ''), mgr.email, 'Self-Initiated / Unassigned') AS assigned_by,
+                            COALESCE(NULLIF(TRIM(CONCAT_WS(' ', assignee.first_name, assignee.last_name)), ''), assignee.email, 'Unassigned') AS assigned_to,
+                            COUNT(DISTINCT f.findings_id) AS total_findings,
+                            COUNT(DISTINCT f.findings_id) FILTER (WHERE LOWER(f.status) = 'fail') AS failed_findings,
+                            COUNT(DISTINCT f.findings_id) FILTER (WHERE LOWER(f.status) = 'pass') AS passed_findings,
+                            i.created_at
+                        FROM inspections i
+                        JOIN sites s ON i.site_id = s.site_id
+                        LEFT JOIN users mgr ON i.assigned_by_user_id = mgr.user_id
+                        LEFT JOIN users assignee ON i.assigned_to_user_id = assignee.user_id
+                        LEFT JOIN findings f ON f.inspection_id = i.inspection_id
+                        WHERE {where_sql}
+                        GROUP BY i.inspection_id, i.serial_no, i.summary, i.status, i.pass_rate, s.name,
+                                 mgr.first_name, mgr.last_name, mgr.email,
+                                 assignee.first_name, assignee.last_name, assignee.email, i.created_at
+                        ORDER BY i.created_at DESC
+                        LIMIT %s;
+                    """
+                    cur.execute(list_sql, tuple([*params, safe_limit]))
+                    raw_rows = cur.fetchall() or []
+                    formatted = _humanize_result_rows(cur, raw_rows, ctx=ctx)
+
+            if span is not None:
+                span.set_attribute("row_count", len(formatted))
+                span.set_attribute("total_count", total_count)
+
+        db_ms = round((time.perf_counter() - db_t0) * 1000.0, 2)
+        log_flow_step(
+            "DB_QUERY",
+            f"Scoped get_inspections ({scope_label})",
+            rows=total_count,
+            latency_ms=db_ms,
+        )
+        return {
+            "success": True,
+            "scope": scope_label,
+            "total_count": total_count,
+            "assigned_by_me_count": assigned_by_me_count,
+            "returned_count": len(formatted),
+            "inspections": formatted,
+        }
+    except Exception as err:
+        log_flow_step(
+            "ISSUE",
+            f"get_inspections failed : {type(err).__name__}: {err}",
+            level="error",
+        )
+        return {"success": False, "error": f"Inspection lookup error: {str(err)}"}
 
 
 @registry.register(
@@ -454,12 +926,13 @@ def query_database(sql: Optional[str] = None, question: Optional[str] = None) ->
                 with conn.cursor(cursor_factory=RealDictCursor) as cur:
                     cur.execute(scoped_sql)
                     rows = cur.fetchall()
+                    formatted = _humanize_result_rows(cur, rows, ctx=ctx)
             if span is not None:
                 span.set_attribute("row_count", len(rows))
         db_ms = round((time.perf_counter() - db_t0) * 1000.0, 2)
         sample_preview = None
-        if rows:
-            first_row = {k: str(v)[:40] for k, v in list(rows[0].items())[:4]}
+        if formatted:
+            first_row = {k: str(v)[:40] for k, v in list(formatted[0].items())[:4]}
             sample_preview = str(first_row)[:120]
         log_flow_step(
             "DB_QUERY",
@@ -468,9 +941,6 @@ def query_database(sql: Optional[str] = None, question: Optional[str] = None) ->
             latency_ms=db_ms,
             sample=sample_preview,
         )
-
-        # Format and cap rows to prevent overflowing model context window
-        formatted = [{k: str(v) for k, v in row.items()} for row in rows[:25]]
 
         return {
             "success": True,

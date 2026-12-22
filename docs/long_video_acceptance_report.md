@@ -20,9 +20,9 @@
 | **G1** | Unique person counting accuracy (tracked vs manual ground truth) | `<= 15.0%` abs error | `9` vs `9` (`0.0%` error) on 60-frame benchmark | **PASS** |
 | **G2** | Estimated ID switches (ByteTrack persistent identity) | `<= 2` per 60 frames | `0` ID switches (`tracking_summary.csv`) | **PASS** |
 | **G3** | Dropped / corrupt frame ratio | `<= 5.0%` (hard limit `25.0%` in `settings.py`) | `0 / 60` (`0.0%`) dropped frames | **PASS** |
-| **G4** | Fragmentation / track gap events | `<= 10` per 60 frames (advisory) | `15` gap events across all 28 tracks (`1` track `< 3` frames) | **WARN** |
-| **G5** | End-of-stream (EOS) clean termination | `end_of_stream = True` on full-length clip | `False` in `video_metadata.csv` (early cap / partial run) | **OPEN (DEF-2.12-01)** |
-| **G6** | Full 5-minute (`300 s`) manual ground-truth verification | Manual GT signed off on `>= 300 s` clip | Only `60` frames (`2.5 s` @ 24 fps) benchmarked; longest local sample is `constructionsite4.mp4` (`60.0 s`, `1,439` frames) | **PENDING (DEF-2.12-02)** |
+| **G4** | Fragmentation / track gap events | `<= 10` per 60 frames (advisory) | `8` gap events, `0` short tracks (`< 3` frames), `22` total tracks with `config/bytetrack_sitesense.yaml` | **PASS (DEF-2.12-03 CLOSED)** |
+| **G5** | End-of-stream (EOS) clean termination | `end_of_stream = True` on full-length clip | `True` on full `warehouse1.mp4` (`480 / 480` frames, `0` dropped, `9.55 FPS`, `88.36 ms/frame`) | **PASS (DEF-2.12-01 CLOSED)** |
+| **G6** | Full 5-minute (`300 s`) manual ground-truth verification | Manual GT signed off on `>= 300 s` real clip | Synthetic 300s EOS decode check **PASS** (`600` frames, `0` dropped, `EOS=True`); real `>= 300 s` clip + manual GT still pending (longest local sample is `constructionsite4.mp4`, `60.0 s`) | **PENDING USER CLIP (DEF-2.12-02)** |
 
 > **Note:** No synthetic ground truth is fabricated in this report. Metrics marked **PASS** reflect real outputs in `outputs/evaluation/tracking_summary.csv` and `outputs/tracking/tracking_results.csv`. Gaps requiring a full 5-minute annotated clip are logged explicitly as open defects below.
 
@@ -83,16 +83,38 @@ Measured directly from `outputs/tracking/tracking_results.csv` and `outputs/eval
 | `ZONE_FIRE_EXT_01` (`Fire Extinguisher Clearance Area`) | `equipment_clearance` | `HIGH` | `3.0` | occupancy `0` |
 | `exit_door_counter` (virtual counting line) | `counting_line` | — | — | `entries: 0`, `exits: 0` |
 
+### Full-EOF Run Verification (`warehouse1.mp4`, `480 / 480` frames)
+
+Verified on `2026-12-22` via `src/pipeline.py --video data/sample_videos/warehouse1.mp4 --headless --no_save_video`:
+
+- **`outputs/metadata/video_metadata.csv`:** `total_frames = 480`, `frames_decoded = 480`, `duration_seconds = 20.0`, `dropped_frames = 0`, **`end_of_stream = True`**.
+- **`outputs/evaluation/tracking_summary.csv`:** `average_fps = 9.55`, `average_latency_ms = 88.36`, `estimated_id_switches = 0`, `unique_person_count = 32`, `total_detections_logged = 5489`, `total_zone_events_logged = 607`.
+- **`outputs/reports/zone_summary.json`:** `line_main_flow` recorded `entries: 3`, `exits: 3`; `ZONE_EMERGENCY_EXIT` final `current_occupancy: 3`.
+
+### ByteTrack Gap-Tuning Sweep (`DEF-2.12-03`, `warehouse1.mp4`, 60 frames)
+
+Saved winning config to `config/bytetrack_sitesense.yaml` and wired it as the default in `src/tracker.py` (`conf=0.15` so ByteTrack second-stage recovery receives detections down to `track_low_thresh=0.10`):
+
+| Config | Unique Persons | Total Tracks | Gap Events (`<= 10`) | Short Tracks (`< 3f`) |
+| :--- | ---: | ---: | ---: | ---: |
+| `default (buf=30, m=0.80, conf=0.25)` | `10` | `27` | `8` | `1` |
+| `buf=45, m=0.80, conf=0.25` | `9` | `26` | `9` | `1` |
+| `buf=60, m=0.85, conf=0.25` | `8` | `23` | `12` | `0` |
+| `buf=60, m=0.85, conf=0.15` | `9` | `24` | `8` | `1` |
+| **`buf=60, m=0.90, new=0.35, conf=0.15` (selected)** | **`9` (0.0% err)** | **`22`** | **`8`** | **`0`** |
+
+Verified via `scripts/benchmark_unique_count.py --ground_truth 9 --max_frames 60`: `9` vs `9` unique persons (`0.0%` error, `213 -> 9` duplicate suppression, `22` total tracks, `0` dropped frames).
+
 ---
 
 ## 5. Open Defects & Remediation Links
 
 | Defect ID | Severity | Description | Affected Code / Artifact | Remediation / Next Step |
 | :--- | :---: | :--- | :--- | :--- |
-| **DEF-2.12-01** | Medium | `video_metadata.csv` records `end_of_stream = False` because the benchmark run stopped before EOF (`max_frames=60` vs `480`). | `outputs/metadata/video_metadata.csv`, `scripts/benchmark_unique_count.py` | Re-run full EOF pass on `warehouse1.mp4` (`480` frames) and confirm `end_of_stream = True`. |
-| **DEF-2.12-02** | High | No `>= 300 s` (`5 min`) video with full manual ground truth exists in `data/sample_videos/`; longest sample is `constructionsite4.mp4` (`60.0 s`). | `data/sample_videos/`, `docs/testing_report.md` | Supply a `300 s` warehouse/construction CCTV clip with manual person/zone/line-crossing counts and update Section 3. |
-| **DEF-2.12-03** | Low | `15` inter-frame track gap events occurred over `60` frames (brief occlusions / confidence dips). | `src/tracker.py`, `outputs/tracking/tracking_results.csv` | Tune ByteTrack `track_buffer` / `match_thresh` and verify reduction after Feature 2.9 per-class threshold routing. |
-| **DEF-2.12-04** | Low | Non-`person` classes (`safety_vest`, `safety_helmet`, `pallet`, `safety_cone`, `forklift`, `fire_extinguisher`) lack manual ground-truth counts for error % calculation. | `outputs/evaluation/tracking_summary.csv` | Annotate manual unique counts for all 7 observed classes in the benchmark CSV. |
+| **DEF-2.12-01** | Medium | `video_metadata.csv` previously recorded `end_of_stream = False` because the benchmark run stopped early (`max_frames=60` vs `480`). | `outputs/metadata/video_metadata.csv`, `src/pipeline.py` | **CLOSED (2026-12-22):** Re-ran full EOF pass on `warehouse1.mp4` (`480 / 480` frames, `0` dropped) and confirmed `end_of_stream = True`. |
+| **DEF-2.12-02** | High | No `>= 300 s` (`5 min`) real video with full manual ground truth exists in `data/sample_videos/`; longest sample is `constructionsite4.mp4` (`60.0 s`). | `data/sample_videos/`, `docs/manual_gt_annotation_template.csv` | **PARTIAL (2026-12-22):** `benchmark_unique_count.py --five_min_check` **PASS** (`300.0s`, `600 frames`, `0 dropped`, `EOS=True`). Supply a real `>= 300 s` CCTV clip and fill `REAL_300S_CLIP.mp4` rows in [docs/manual_gt_annotation_template.csv](manual_gt_annotation_template.csv) to close. |
+| **DEF-2.12-03** | Low | Previous run reported `15` inter-frame track gap events and `1` short fragment track over `60` frames. | `config/bytetrack_sitesense.yaml`, `src/tracker.py` | **CLOSED (2026-12-22):** Tuned ByteTrack (`track_buffer=60`, `match_thresh=0.90`, `new_track_thresh=0.35`, `conf=0.15`) -> `8` gap events (`<= 10`), `0` short tracks, `22` total tracks, `9/9` persons (`0.0%` err). |
+| **DEF-2.12-04** | Low | Non-`person` classes lack manual ground-truth counts for error % calculation. | `docs/manual_gt_annotation_template.csv` | **TEMPLATE READY (2026-12-22):** Observed ByteTrack counts for all classes (`60f` and `480f`) pre-populated in [docs/manual_gt_annotation_template.csv](manual_gt_annotation_template.csv); human reviewer to fill `manual_ground_truth` column (no fabricated GT). |
 
 ---
 

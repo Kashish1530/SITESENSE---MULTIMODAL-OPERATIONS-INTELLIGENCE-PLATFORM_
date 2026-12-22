@@ -1,23 +1,37 @@
+import os
 import numpy as np
 import torch
 from ultralytics import YOLO
 from typing import List, Dict, Set, Optional
 
+_DEFAULT_TRACKER_CFG = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "config",
+    "bytetrack_sitesense.yaml",
+)
+
+
 class ByteTrackEngine:
     def __init__(
         self,
         model_weights: str = "models/best.pt",
-        conf: float = 0.25,
+        conf: float = 0.15,
         iou: float = 0.45,
-        tracker_cfg: str = "bytetrack.yaml",
+        tracker_cfg: Optional[str] = None,
     ):
         """
         model_weights: Trained YOLO model path (e.g. 'models/best.pt')
+        conf: Detection confidence floor passed to ByteTrack (0.15 enables second-stage
+              recovery against track_low_thresh=0.10 in bytetrack_sitesense.yaml).
         """
         self.model = YOLO(model_weights)
         self.conf = conf
         self.iou = iou
-        self.tracker_cfg = tracker_cfg
+        self.tracker_cfg = (
+            tracker_cfg
+            if tracker_cfg is not None
+            else (_DEFAULT_TRACKER_CFG if os.path.exists(_DEFAULT_TRACKER_CFG) else "bytetrack.yaml")
+        )
         self.frames_processed: int = 0
         self.track_history: Dict[int, List[List[int]]] = {}
         # Persistent unique track registry across entire video session (Feature 2.3)

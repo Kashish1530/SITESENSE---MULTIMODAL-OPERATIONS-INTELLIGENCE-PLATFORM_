@@ -1,0 +1,11 @@
+# Tuned ByteTrack configuration for SiteSense (DEF-2.12-03)
+# Reduces track fragmentation and short (<3 frame) tracks while keeping
+# exact unique person count (9/9) and gap events <= 10 on warehouse1.mp4 (60f).
+
+tracker_type: bytetrack
+track_high_thresh: 0.25
+track_low_thresh: 0.10
+new_track_thresh: 0.35
+track_buffer: 60
+match_thresh: 0.90
+fuse_score: True

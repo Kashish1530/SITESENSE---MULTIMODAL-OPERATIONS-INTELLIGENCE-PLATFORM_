@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 import uuid
 from PIL import Image, ImageDraw, ImageFont
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, false, func, or_
 from sqlalchemy.orm import Session
 from app.api.deps import (
     _resolve_user_company_id,
@@ -1484,20 +1484,19 @@ class DetectionService:
             if role_low == "manager":
                 team_ids = get_manager_team_user_ids(db, current_user)
                 other_mgr_ids = get_other_company_manager_ids(db, current_user)
-                site_clause = (
-                    and_(
-                        effective_site.in_(member_site_ids),
-                        or_(Inspection.user_id.is_(None), Inspection.user_id.notin_(other_mgr_ids))
-                        if other_mgr_ids
-                        else True,
-                    )
-                    if member_site_ids
-                    else False
-                )
-                team_clause = Inspection.user_id.in_(team_ids) if team_ids else False
-                query = query.filter(or_(team_clause, site_clause))
+                scope_clauses = []
+                if team_ids:
+                    scope_clauses.append(Inspection.user_id.in_(team_ids))
+                if member_site_ids:
+                    site_conds = [effective_site.in_(member_site_ids)]
+                    if other_mgr_ids:
+                        site_conds.append(
+                            or_(Inspection.user_id.is_(None), Inspection.user_id.notin_(other_mgr_ids))
+                        )
+                    scope_clauses.append(and_(*site_conds))
+                query = query.filter(or_(*scope_clauses) if scope_clauses else false())
             else:
-                query = query.filter(effective_site.in_(member_site_ids) if member_site_ids else False)
+                query = query.filter(effective_site.in_(member_site_ids) if member_site_ids else false())
 
         if site_id is not None:
             query = query.filter(effective_site == site_id)

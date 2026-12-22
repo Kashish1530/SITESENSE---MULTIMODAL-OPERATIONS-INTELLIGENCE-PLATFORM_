@@ -16,7 +16,7 @@ from app.api.deps import (
 )
 from app.config.settings import get_settings
 from app.core.exceptions import InternalServerError, NotFoundError
-from app.core.tracing import trace_span
+from app.core.tracing import log_flow_step, trace_span
 from app.models.computer_vision import Detection, ZoneConfig
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Finding, Rule
@@ -226,6 +226,15 @@ class DetectionService:
                 for d in kept
             ):
                 kept.append(det)
+        if ordered:
+            log_flow_step(
+                "DETECT",
+                "YOLO NMS merge completed",
+                before=len(ordered),
+                after=len(kept),
+                suppressed=len(ordered) - len(kept),
+                iou=iou_threshold,
+            )
         return kept
 
     @classmethod
@@ -823,6 +832,14 @@ class DetectionService:
         from app.services.quality_gate_service import FLAGGED_QUALITY_STATES
 
         if not allow_flagged and (media.quality_flag or "passed") in FLAGGED_QUALITY_STATES:
+            log_flow_step(
+                "DETECT",
+                "detection skipped by quality gate",
+                level="warning",
+                media_id=str(media.id),
+                inspection_id=str(inspection.id),
+                quality_flag=media.quality_flag,
+            )
             existing_meta = dict(media.metadata_json) if isinstance(media.metadata_json, dict) else {}
             return {
                 "media_id": media.id,
@@ -841,6 +858,14 @@ class DetectionService:
                 "media_metadata": existing_meta,
             }
 
+        log_flow_step(
+            "DETECT",
+            "starting image detection pipeline",
+            media_id=str(media.id),
+            inspection_id=str(inspection.id),
+            conf=conf_threshold,
+            iou=iou_threshold,
+        )
         # Resolve storage path (supports MinIO retrieval if missing locally)
         from app.services.job_service import JobService
 
@@ -895,6 +920,14 @@ class DetectionService:
         save_annotated: bool,
         cv_job: Optional[Any] = None,
     ) -> Dict[str, Any]:
+        log_flow_step(
+            "DETECT",
+            "starting image detection pipeline",
+            media_id=str(media.id),
+            inspection_id=str(inspection.id),
+            conf=conf_threshold,
+            iou=iou_threshold,
+        )
         # Resolve storage path (supports MinIO retrieval if missing locally)
         from app.services.preprocessing_service import PreprocessingService
         from app.services.storage_service import storage_service

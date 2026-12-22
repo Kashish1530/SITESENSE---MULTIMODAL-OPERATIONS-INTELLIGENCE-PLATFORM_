@@ -14,6 +14,7 @@ from PIL import Image
 from sqlalchemy.orm import Session
 
 from app.config.settings import get_settings
+from app.core.tracing import log_flow_step
 from app.models.inspections_media import Media
 
 logger = logging.getLogger("app.quality_gate")

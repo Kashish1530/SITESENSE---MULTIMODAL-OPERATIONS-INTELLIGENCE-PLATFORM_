@@ -34,7 +34,7 @@ from agentic.tools.generate_report import (
     evaluate_detection_eligibility,
     generate_detection_report_impl,
 )
-from agentic.tracing_bridge import ensure_root_trace, link_agent_run, trace_span
+from agentic.tracing_bridge import ensure_root_trace, link_agent_run, log_flow_step, trace_span
 
 
 def _build_policy_query(detection: Any, rule: Any = None) -> str:

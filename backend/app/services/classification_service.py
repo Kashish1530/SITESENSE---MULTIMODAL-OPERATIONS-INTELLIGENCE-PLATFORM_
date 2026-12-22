@@ -16,7 +16,7 @@ import numpy as np
 from PIL import Image
 from sqlalchemy.orm import Session
 
-from app.core.tracing import trace_span
+from app.core.tracing import log_flow_step, trace_span
 from app.models.computer_vision import ObstacleClassification
 from app.models.inspections_media import Media
 from app.services.storage_service import storage_service
@@ -172,6 +172,12 @@ class ClassificationService:
             {"file": os.path.basename(file_path or "")},
         ) as span:
             if not file_path or not os.path.exists(file_path):
+                log_flow_step(
+                    "CLASSIFY",
+                    "image file missing for ResNet classification",
+                    level="warning",
+                    file=os.path.basename(file_path or ""),
+                )
                 return {
                     "available": False,
                     "predicted_class": "no_obstacles",
@@ -183,6 +189,14 @@ class ClassificationService:
                 }
             with Image.open(file_path) as img:
                 result = cls.classify_pil_image(img)
+            log_flow_step(
+                "CLASSIFY",
+                "ResNet classification completed",
+                file=os.path.basename(file_path or ""),
+                predicted=result["predicted_class"],
+                confidence=result["confidence"],
+                latency_ms=result["inference_time_ms"],
+            )
             if span is not None:
                 span.set_attribute("predicted_class", result["predicted_class"])
                 span.set_attribute("confidence", result["confidence"])

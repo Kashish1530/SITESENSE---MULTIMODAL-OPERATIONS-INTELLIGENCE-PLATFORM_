@@ -5,6 +5,7 @@ from typing import Any, Dict, List
 from fastapi.encoders import jsonable_encoder
 
 from app.config.settings import get_settings
+from app.core.tracing import log_flow_step
 from app.db.session import SessionLocal
 from app.models.base import ist_now
 from app.models.inspections_media import Inspection, Job, Media
@@ -92,6 +93,14 @@ def run_single_media_pipeline(
     from app.services.quality_gate_service import FLAGGED_QUALITY_STATES
 
     if (media.quality_flag or "passed") in FLAGGED_QUALITY_STATES:
+        log_flow_step(
+            "PIPELINE",
+            "skipping AI analysis for quality-flagged media",
+            level="warning",
+            media_id=str(media.id),
+            media_type=media.type,
+            quality_flag=media.quality_flag,
+        )
         logger.warning(
             f"Skipping AI analysis for quality-flagged media {media.id} ({media.quality_flag}): {media.quality_reason}"
         )
@@ -106,6 +115,13 @@ def run_single_media_pipeline(
             "ocr_reports_count": 0,
         }
 
+    log_flow_step(
+        "PIPELINE",
+        "dispatching media pipeline",
+        media_id=str(media.id),
+        filename=media.filename,
+        media_type=media.type,
+    )
     if media.type == "video":
         from app.services.video_service import VideoService
 
@@ -164,6 +180,14 @@ def run_single_image_pipeline(db, media_id: uuid.UUID, current_user: User) -> Di
     from app.services.quality_gate_service import FLAGGED_QUALITY_STATES
 
     if (media.quality_flag or "passed") in FLAGGED_QUALITY_STATES:
+        log_flow_step(
+            "PIPELINE",
+            "skipping AI analysis for quality-flagged media",
+            level="warning",
+            media_id=str(media.id),
+            media_type=media.type,
+            quality_flag=media.quality_flag,
+        )
         logger.warning(
             f"Skipping AI analysis for quality-flagged media {media.id} ({media.quality_flag}): {media.quality_reason}"
         )

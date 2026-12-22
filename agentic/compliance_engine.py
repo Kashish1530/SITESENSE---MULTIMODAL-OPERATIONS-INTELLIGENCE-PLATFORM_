@@ -12,6 +12,8 @@ from dotenv import load_dotenv
 import psycopg2
 from psycopg2.extras import RealDictCursor
 
+from agentic.tracing_bridge import log_flow_step
+
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 DATABASE_URL = os.getenv("DATABASE_URL")
 
@@ -20,6 +22,11 @@ def evaluate_inspection_compliance(inspection_id: str) -> Dict[str, Any]:
     Evaluates all media detections for an inspection against policy rules.
     Writes findings and proposes tickets directly to Neon DB.
     """
+    log_flow_step(
+        "COMPLIANCE",
+        "starting compliance evaluation",
+        inspection_id=str(inspection_id),
+    )
     conn = psycopg2.connect(DATABASE_URL)
     conn.autocommit = True
     cur = conn.cursor(cursor_factory=RealDictCursor)
@@ -197,6 +204,14 @@ def evaluate_inspection_compliance(inspection_id: str) -> Dict[str, Any]:
     conn.close()
 
     failures = [f for f in findings_created if f["status"] == "fail"]
+    log_flow_step(
+        "COMPLIANCE",
+        "compliance evaluation completed",
+        inspection_id=str(inspection_id),
+        rules_evaluated=len(findings_created),
+        violations=len(failures),
+        tickets_proposed=len(tickets_proposed),
+    )
     return {
         "inspection_id": inspection_id,
         "total_rules_evaluated": len(findings_created),

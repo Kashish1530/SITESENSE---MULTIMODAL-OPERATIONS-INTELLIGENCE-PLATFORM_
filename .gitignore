@@ -80,6 +80,7 @@ backend/storage/
 backend/media_storage/
 *.tmp
 *.log
+logs/
 
 # Temporary integration and backup folders
 _integration_backups/

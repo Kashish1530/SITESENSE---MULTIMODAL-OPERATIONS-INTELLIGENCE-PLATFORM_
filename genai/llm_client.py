@@ -11,12 +11,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import logging
 import os
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 import urllib.request
 
+_DEFAULT_LLM_LOGGER = logging.getLogger("genai.llm_client")
 _ROOT_DIR = Path(__file__).resolve().parent.parent
 _BACKEND_DIR = str(_ROOT_DIR / "backend")
 if _BACKEND_DIR not in sys.path:
@@ -457,9 +459,29 @@ def call_chat_completion(
                     err = retry_err
             last_err = err
             if is_recoverable_llm_error(err):
+                _DEFAULT_LLM_LOGGER.warning(
+                    "LLM recoverable error on %s/%s (%s): %s; trying next fallback target.",
+                    target.provider,
+                    target.model,
+                    type(err).__name__,
+                    err,
+                )
                 continue
+            _DEFAULT_LLM_LOGGER.error(
+                "LLM non-recoverable failure on %s/%s (%s): %s",
+                target.provider,
+                target.model,
+                type(err).__name__,
+                err,
+            )
             raise err
 
     if last_err is not None:
+        _DEFAULT_LLM_LOGGER.error(
+            "All LLM fallback targets exhausted (%s): %s",
+            type(last_err).__name__,
+            last_err,
+        )
         raise last_err
+    _DEFAULT_LLM_LOGGER.error("No available LLM targets configured.")
     raise RuntimeError("No available LLM targets configured.")

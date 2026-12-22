@@ -89,13 +89,15 @@
     \centering
     \vspace*{1.2cm}
 
-    {\Large \textbf{\textit{HSM Edifice Construction Services}}}\\[0.4cm]
+    {\Large \textbf{\textit{SiteSense Engineering Capstone}}}\\[0.4cm]
 
     \begin{center}
         \IfFileExists{hsmedifice_logo.jpg}{%
             \includegraphics[width=4.2cm]{hsmedifice_logo.jpg}%
         }{%
-            \includegraphics[width=4.2cm]{figures/hsmedifice_logo.jpg}%
+            \IfFileExists{figures/hsmedifice_logo.jpg}{%
+                \includegraphics[width=4.2cm]{figures/hsmedifice_logo.jpg}%
+            }{}%
         }
     \end{center}
 
@@ -109,8 +111,8 @@
 
     \begin{flushleft}
     \textbf{Platform:} SiteSense --- Multimodal Operations Intelligence Platform \\
-    \textbf{Client Organization:} HSM Edifice Construction Services \\
-    \textbf{Project Manager:} Pranay Dhabarde Sir \\
+    \textbf{Project Type:} Technical Capstone Project (\code{Capstone_Multimodal_Agent_Platform_1_Month.xlsx}) \\
+    \textbf{Project Manager / Mentor:} Pranay Dhabarde Sir \\
     \textbf{Engineering Team:} \\
     \hspace*{0.6cm}\textbf{AI Team:} Harsh Nerkar, Kashish Sharma, Shubham Dhabarde \\
     \hspace*{0.6cm}\textbf{CV Team:} Gargi Gundawar, Aastha Patle, Divyani Ingle \\
@@ -197,6 +199,8 @@ Figure~\ref{fig:setup_flow} shows the recommended installation and verification 
 \code{src/} \& \code{resnet/} & Spatial Shapely \code{ZoneEngine}, IoU multi-object tracker, and ResNet-50 obstacle classifier. \\
 \hline
 \code{evals/} & Golden datasets, offline/online eval runner, and CI regression gate (\code{run_evals.py}). \\
+\hline
+\code{logs/} & Auto-generated categorized rotating debug logs (\code{all_events.log}, \code{errors.log}, \code{llm_failures.log}, \code{ocr_failures.log}, etc.). \\
 \hline
 \code{start.py} / \code{start_super_admin.py} & Single-command local orchestrators launching Backend (:8000), App UI (:5173), and Super Admin UI (:5174). \\
 \hline
@@ -286,7 +290,7 @@ docker compose -f backend/docker-compose.yml up -d redis
 # Optional: Launch dedicated Super Admin Portal (:5174/super-admin)
 .\.venv\Scripts\python.exe start_super_admin.py
 \end{lstlisting}
-The terminal displays a color-formatted \code{time | action | task performed} table with highlighted clickable URLs and live correlation of frontend clicks/submissions with backend endpoints and background jobs.
+The terminal displays a color-formatted \code{time | action | task performed} table with highlighted clickable URLs and live correlation of frontend clicks/submissions with backend endpoints and background jobs. Simultaneously, categorized rotating \code{.log} files are persisted in \code{logs/} for post-mortem debugging.
 
 % -------------------- CHAPTER 3 --------------------
 \chapter{Environment Secrets \& Tunable Configuration}
@@ -331,6 +335,9 @@ When \code{ENVIRONMENT} is \code{production}, \code{prod}, or \code{staging}, \c
 \code{AGENT_MAX_ITERATIONS} & \code{6} & ReAct reasoning loop iteration cap per query. \\
 \code{AGENT_TIMEOUT_SECONDS} & \code{60.0} & Maximum wall-clock ceiling per agent run. \\
 \code{PII_REDACT_FACES} & \code{True} & Blurs detected human faces on stored visual evidence. \\
+\code{LOG_FILE_ENABLED} & \code{True} & Enables categorized rotating \code{.log} file persistence. \\
+\code{LOG_DIR} & \code{<repo>/logs} & Target directory for categorized debug \code{.log} files. \\
+\code{LOG_FILE_MAX_BYTES} / \code{BACKUPS} & \code{5 MB} / \code{5} & Rotating file cap and retained backup count per log file. \\
 \end{longtable}
 
 % -------------------- CHAPTER 4 --------------------
@@ -360,6 +367,17 @@ cd frontend
 npm run test:run
 npm run build
 \end{lstlisting}
+
+\subsection{Categorized Debug Log Files (\code{logs/})}
+For rapid fault isolation without scanning console scrollback, \code{backend/app/core/logging.py} writes plain-text rotating logs (UTF-8, ANSI-stripped, 5 MB $\times$ 5 backups) routed by category with request correlation IDs (\code{[req=...]}):
+\begin{itemize}
+    \item \code{logs/all_events.log} --- Complete chronological trace across UI events, API access, jobs, DB, and AI pipelines.
+    \item \code{logs/validation.log} --- HTTP 422 payload validation errors, quality-gate rejections, and guardrail blocks.
+    \item \code{logs/warnings.log} \& \code{logs/errors.log} --- Separated \code{WARNING+} and \code{ERROR+} feeds with full Python stack tracebacks.
+    \item \code{logs/llm_failures.log} --- Groq/Gemini/Ollama 429 rate-limit failovers (\code{genai.llm_client}), timeouts, and agent tool failures.
+    \item \code{logs/ocr_failures.log} --- PaddleOCR/RapidOCR failures, scanned-PDF fallbacks, and translation fallbacks.
+    \item \code{logs/vision_cv.log} \& \code{logs/auth_security.log} --- YOLO/ResNet/video worker logs and login/RBAC 401/403 security events.
+\end{itemize}
 
 \section{Troubleshooting \& Failure Recovery Runbook (Modes A--H)}
 \begin{table}[H]

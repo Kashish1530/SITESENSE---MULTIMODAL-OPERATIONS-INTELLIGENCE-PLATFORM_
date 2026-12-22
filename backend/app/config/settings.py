@@ -187,6 +187,18 @@ class Settings(BaseSettings):
 
     # Logging
     LOG_LEVEL: str = Field(default="INFO", description="Application logging level")
+    LOG_FILE_ENABLED: bool = Field(
+        default=True, description="Write categorized rotating .log files to LOG_DIR for debugging"
+    )
+    LOG_DIR: Optional[str] = Field(
+        default=None, description="Directory for categorized .log files (defaults to <repo_root>/logs)"
+    )
+    LOG_FILE_MAX_BYTES: int = Field(
+        default=5 * 1024 * 1024, ge=1024, description="Maximum bytes per rotating log file before rollover"
+    )
+    LOG_FILE_BACKUP_COUNT: int = Field(
+        default=5, ge=1, description="Number of rotated backup log files retained per category"
+    )
 
     # Redis & Celery (Async batch image queue)
     REDIS_URL: Optional[str] = Field(default="redis://localhost:6379/0", description="Redis connection URL")

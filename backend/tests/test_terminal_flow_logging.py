@@ -14,7 +14,13 @@ if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
 from app.api.v1.endpoints.traces import UiEventTracePayload, record_ui_event
-from app.core.logging import StructuredFormatter, TerminalFlowFilter, highlight_links
+from app.core.logging import (
+    StructuredFormatter,
+    TerminalFlowFilter,
+    correlation_id_ctx,
+    highlight_links,
+    setup_logging,
+)
 from app.core.tracing import log_flow_step
 
 
@@ -127,4 +133,86 @@ def test_highlight_links_highlights_urls_when_enabled():
     assert plain == text
     assert "\x1b[1;4;96mhttp://localhost:5173\x1b[0m" in colored
     assert "\x1b[1;4;96m/api/v1/inspections\x1b[0m" in colored
+
+
+def test_categorized_rotating_log_files_capture_all_event_types(tmp_path):
+    """Verify validation, warning, error, LLM failure, OCR failure, CV, and auth logs persist separately."""
+    root_logger = logging.getLogger()
+    saved_handlers = list(root_logger.handlers)
+    saved_level = root_logger.level
+    req_token = correlation_id_ctx.set("req-test-42")
+    try:
+        log_paths = setup_logging("INFO", log_dir=tmp_path, enable_file_logs=True)
+        assert set(log_paths.keys()) == {
+            "all_events.log",
+            "validation.log",
+            "warnings.log",
+            "errors.log",
+            "llm_failures.log",
+            "ocr_failures.log",
+            "vision_cv.log",
+            "auth_security.log",
+        }
+
+        logging.getLogger("app.handlers").info("Validation error on POST /api/v1/rules: missing field")
+        logging.getLogger("app.quality_gate").warning("Media flagged by quality gate: blurry image")
+        logging.getLogger("genai.llm_client").warning(
+            "LLM recoverable error on groq/gpt-oss-20b (RateLimitError): 429 quota exceeded; trying next fallback target."
+        )
+        logging.getLogger("app.ocr").error("OCR extraction failed on scanned permit PDF")
+        logging.getLogger("app.detection_service").warning("YOLO fallback to secondary model best_2.pt")
+        logging.getLogger("app.services.auth").warning("Failed login attempt: incorrect password")
+        try:
+            raise RuntimeError("Synthetic pipeline crash")
+        except RuntimeError:
+            logging.getLogger("app.workers.image_tasks").exception("Unhandled worker error")
+
+        for h in root_logger.handlers:
+            h.flush()
+
+        all_txt = (tmp_path / "all_events.log").read_text(encoding="utf-8")
+        val_txt = (tmp_path / "validation.log").read_text(encoding="utf-8")
+        warn_txt = (tmp_path / "warnings.log").read_text(encoding="utf-8")
+        err_txt = (tmp_path / "errors.log").read_text(encoding="utf-8")
+        llm_txt = (tmp_path / "llm_failures.log").read_text(encoding="utf-8")
+        ocr_txt = (tmp_path / "ocr_failures.log").read_text(encoding="utf-8")
+        cv_txt = (tmp_path / "vision_cv.log").read_text(encoding="utf-8")
+        auth_txt = (tmp_path / "auth_security.log").read_text(encoding="utf-8")
+
+        assert "[req=req-test-42]" in all_txt
+        assert "\x1b[" not in all_txt  # ANSI escapes must never pollute .log files
+
+        assert "Validation error on POST /api/v1/rules" in val_txt
+        assert "Media flagged by quality gate" in val_txt
+
+        assert "RateLimitError" in warn_txt
+        assert "YOLO fallback" in warn_txt
+        assert "Validation error" not in warn_txt
+
+        assert "OCR extraction failed" in err_txt
+        assert "RuntimeError: Synthetic pipeline crash" in err_txt
+        assert "RateLimitError" not in err_txt
+
+        assert "groq/gpt-oss-20b" in llm_txt
+        assert "OCR extraction failed" not in llm_txt
+
+        assert "OCR extraction failed" in ocr_txt
+        assert "groq/gpt-oss-20b" not in ocr_txt
+
+        assert "YOLO fallback" in cv_txt
+        assert "Unhandled worker error" in cv_txt
+
+        assert "Failed login attempt" in auth_txt
+        assert "OCR extraction failed" not in auth_txt
+    finally:
+        correlation_id_ctx.reset(req_token)
+        for h in list(root_logger.handlers):
+            if h not in saved_handlers:
+                try:
+                    h.close()
+                except Exception:
+                    pass
+        root_logger.handlers = saved_handlers
+        root_logger.setLevel(saved_level)
+
 

@@ -303,6 +303,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         f"Starting {settings.PROJECT_NAME} v{settings.VERSION} [{settings.ENVIRONMENT}]",
     )
 
+    is_test_runtime = (
+        settings.ENVIRONMENT.strip().lower() == "test"
+        or bool(os.getenv("PYTEST_CURRENT_TEST"))
+    )
+
     # 2. Verify database connection
     db_status = check_database_connection()
     if db_status["connected"]:
@@ -312,70 +317,72 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         )
         # Idempotent legacy-schema checks/seeds can take tens of seconds against a
         # cold remote Postgres (Neon). Run them in the background so the API starts
-        # accepting traffic immediately; each helper logs and swallows its own errors.
-        def _startup_schema_ensures() -> None:
-            _ensure_media_columns()
-            _ensure_classification_table()
-            _ensure_policy_admin_name_column()
-            _ensure_report_detection_columns()
-            _ensure_platform_sync_schema()
-            _ensure_inspections_assignment_schema()
-            _ensure_cv_mirror_trigger()
-            logger.info("Startup schema checks completed.")
+        # accepting traffic immediately; skip during pytest runs where tests manage
+        # an isolated SQLite schema directly.
+        if not is_test_runtime:
+            def _startup_schema_ensures() -> None:
+                _ensure_media_columns()
+                _ensure_classification_table()
+                _ensure_policy_admin_name_column()
+                _ensure_report_detection_columns()
+                _ensure_platform_sync_schema()
+                _ensure_inspections_assignment_schema()
+                _ensure_cv_mirror_trigger()
+                logger.info("Startup schema checks completed.")
 
-        threading.Thread(
-            target=_startup_schema_ensures, daemon=True, name="startup-schema-ensures"
-        ).start()
+            threading.Thread(
+                target=_startup_schema_ensures, daemon=True, name="startup-schema-ensures"
+            ).start()
     else:
         logger.error(f"Database connection failed on startup: {db_status.get('error')}")
 
     stop_event = threading.Event()
 
-    def _stale_job_recovery_loop() -> None:
-        if not db_status.get("connected"):
-            return
-        while not stop_event.is_set():
-            db = SessionLocal()
-            try:
-                from app.services.job_recovery_service import JobRecoveryService
+    if not is_test_runtime:
+        def _stale_job_recovery_loop() -> None:
+            if not db_status.get("connected"):
+                return
+            while not stop_event.is_set():
+                db = SessionLocal()
+                try:
+                    from app.services.job_recovery_service import JobRecoveryService
 
-                recovered = JobRecoveryService.fail_stale_processing_jobs(
-                    db,
-                    stale_after_seconds=settings.JOB_STALE_AFTER_SECONDS,
-                )
-                if recovered:
-                    logger.warning("Marked %s abandoned processing job(s) as failed.", recovered)
-            except Exception as exc:
-                db.rollback()
-                logger.warning("Stale job recovery pass failed: %s", exc)
-            finally:
-                db.close()
-            if stop_event.wait(settings.JOB_RECOVERY_INTERVAL_SECONDS):
-                break
+                    recovered = JobRecoveryService.fail_stale_processing_jobs(
+                        db,
+                        stale_after_seconds=settings.JOB_STALE_AFTER_SECONDS,
+                    )
+                    if recovered:
+                        logger.warning("Marked %s abandoned processing job(s) as failed.", recovered)
+                except Exception as exc:
+                    db.rollback()
+                    logger.warning("Stale job recovery pass failed: %s", exc)
+                finally:
+                    db.close()
+                if stop_event.wait(settings.JOB_RECOVERY_INTERVAL_SECONDS):
+                    break
 
-    threading.Thread(
-        target=_stale_job_recovery_loop,
-        daemon=True,
-        name="stale-job-recovery",
-    ).start()
+        threading.Thread(
+            target=_stale_job_recovery_loop,
+            daemon=True,
+            name="stale-job-recovery",
+        ).start()
 
-    def _retention_loop() -> None:
-        if db_status.get("connected"):
-            _run_document_retention_cleanup()
-        while not stop_event.wait(6 * 3600):
-            _run_document_retention_cleanup()
+        def _retention_loop() -> None:
+            if db_status.get("connected"):
+                _run_document_retention_cleanup()
+            while not stop_event.wait(6 * 3600):
+                _run_document_retention_cleanup()
 
-    threading.Thread(target=_retention_loop, daemon=True, name="doc-retention-cleanup").start()
+        threading.Thread(target=_retention_loop, daemon=True, name="doc-retention-cleanup").start()
 
-    def _chat_summary_loop() -> None:
-        while not stop_event.is_set():
-            _run_idle_chat_summaries()
-            if stop_event.wait(60):
-                break
+        def _chat_summary_loop() -> None:
+            while not stop_event.is_set():
+                _run_idle_chat_summaries()
+                if stop_event.wait(60):
+                    break
 
-    threading.Thread(target=_chat_summary_loop, daemon=True, name="idle-chat-summaries").start()
+        threading.Thread(target=_chat_summary_loop, daemon=True, name="idle-chat-summaries").start()
 
-    if settings.ENVIRONMENT.strip().lower() != "test" and not os.getenv("PYTEST_CURRENT_TEST"):
         def _warmup_retrieval_models() -> None:
             try:
                 from genai.caching.cache_manager import cache_manager
@@ -539,7 +546,9 @@ The backend serves as the **central integration and orchestration layer** connec
     def serve_agent_report(filename: str, _user: User = Depends(get_download_user)):
         from fastapi.responses import FileResponse
         from app.api.v1.endpoints.reports import resolve_agent_report_path
-        from app.core.exceptions import NotFoundError
+        from app.core.exceptions import ForbiddenError, NotFoundError
+        if (_user.role or "").strip().lower() not in {"admin", "manager", "supervisor", "reviewer", "super_admin"}:
+            raise ForbiddenError(message="Your role is not permitted to access reports.")
         safe_name = Path(filename).name
         target = resolve_agent_report_path(filename)
         if target is not None:

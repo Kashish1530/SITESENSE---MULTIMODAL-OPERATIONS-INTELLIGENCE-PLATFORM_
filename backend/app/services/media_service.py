@@ -4,8 +4,9 @@ import inspect
 import logging
 from pathlib import Path
 import socket
+import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlparse
 import uuid
 from fastapi import UploadFile
@@ -23,6 +24,26 @@ from app.services.storage_service import storage_service
 
 settings = get_settings()
 logger = logging.getLogger("app.media")
+
+_LOCAL_MEDIA_RUN_LOCK = threading.Lock()
+_LOCAL_MEDIA_THREADS_LOCK = threading.Lock()
+_LOCAL_MEDIA_THREADS: Set[Any] = set()
+
+
+def wait_for_local_media_jobs(timeout: float = 120.0) -> None:
+    """Wait for any in-flight local fallback media worker threads to finish."""
+    deadline = time.monotonic() + max(0.1, timeout)
+    while True:
+        with _LOCAL_MEDIA_THREADS_LOCK:
+            pending = [t for t in _LOCAL_MEDIA_THREADS if hasattr(t, "is_alive") and t.is_alive()]
+        if not pending:
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        for thread_obj in pending:
+            if hasattr(thread_obj, "join"):
+                thread_obj.join(timeout=max(0.05, min(remaining, 5.0)))
 
 
 class MediaService:
@@ -148,7 +169,7 @@ class MediaService:
             process_image_batch_task.delay(str(job_id), media_ids, user_id)
         except Exception as exc:
             import logging
-            import threading
+            import threading as _threading
             from app.workers.image_tasks import process_image_batch_task
 
             logging.getLogger("app.media").warning(
@@ -157,13 +178,23 @@ class MediaService:
 
             def _run_after_http_flush() -> None:
                 # Yield briefly so FastAPI flushes the 201 response before worker imports contend for the GIL.
-                time.sleep(0.02)
-                process_image_batch_task.run(str(job_id), media_ids, user_id)
+                try:
+                    time.sleep(0.02)
+                    with _LOCAL_MEDIA_RUN_LOCK:
+                        process_image_batch_task.run(str(job_id), media_ids, user_id)
+                finally:
+                    current = _threading.current_thread()
+                    with _LOCAL_MEDIA_THREADS_LOCK:
+                        _LOCAL_MEDIA_THREADS.discard(current)
 
-            threading.Thread(
+            worker_thread = _threading.Thread(
                 target=_run_after_http_flush,
                 daemon=True,
-            ).start()
+            )
+            if isinstance(worker_thread, _threading.Thread):
+                with _LOCAL_MEDIA_THREADS_LOCK:
+                    _LOCAL_MEDIA_THREADS.add(worker_thread)
+            worker_thread.start()
 
         return job
 

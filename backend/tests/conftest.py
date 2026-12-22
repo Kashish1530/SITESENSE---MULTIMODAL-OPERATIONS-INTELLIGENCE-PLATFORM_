@@ -31,10 +31,19 @@ if engine.dialect.name == "sqlite":
         cursor = dbapi_connection.cursor()
         try:
             cursor.execute("PRAGMA journal_mode=WAL")
-            cursor.execute("PRAGMA busy_timeout=30000")
+            cursor.execute("PRAGMA busy_timeout=60000")
             cursor.execute("PRAGMA foreign_keys=ON")
         finally:
             cursor.close()
+
+
+@pytest.fixture(autouse=True)
+def _drain_local_media_workers():
+    """Ensure local fallback media threads spawned by a test finish before the next test starts."""
+    yield
+    from app.services.media_service import wait_for_local_media_jobs
+
+    wait_for_local_media_jobs(timeout=300.0)
 
 
 @pytest.fixture(scope="session", autouse=True)

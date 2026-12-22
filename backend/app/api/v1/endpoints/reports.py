@@ -289,7 +289,7 @@ def download_agent_report_file(
     db: Session = Depends(get_db),
 ):
     """Serve agent-generated report PDFs safely by basename."""
-    if (_user.role or "").strip().lower() not in {"admin", "manager", "reviewer", "super_admin"}:
+    if (_user.role or "").strip().lower() not in {"admin", "manager", "supervisor", "reviewer", "super_admin"}:
         raise ForbiddenError(message="Your role is not permitted to access reports.")
     safe_name = Path(filename).name
     # Authorize against the Report row owning this file (by file_path basename);

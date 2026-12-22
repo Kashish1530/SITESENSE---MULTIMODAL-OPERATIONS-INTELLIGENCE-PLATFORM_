@@ -110,4 +110,4 @@ def test_send_email_reports_failure(monkeypatch, enabled_smtp, fake_smtp):
     )
 
     assert result.success is False
-    assert result.error == "SMTPAuthenticationError"
+    assert result.error == "SMTPAuthenticationError (535): auth failed"

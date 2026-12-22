@@ -39,13 +39,22 @@ def report_download_env(tmp_path, monkeypatch):
     member = User(
         name="Report Member",
         email=f"report-member-{suffix}@sitesense.test",
-        role="field",
+        role="reviewer",
+        company_id=company.id,
         password_hash=password,
     )
     outsider = User(
         name="Report Outsider",
         email=f"report-outsider-{suffix}@sitesense.test",
+        role="reviewer",
+        company_id=company.id,
+        password_hash=password,
+    )
+    field_user = User(
+        name="Report Field",
+        email=f"report-field-{suffix}@sitesense.test",
         role="field",
+        company_id=company.id,
         password_hash=password,
     )
     manager = User(
@@ -55,10 +64,11 @@ def report_download_env(tmp_path, monkeypatch):
         company_id=company.id,
         password_hash=password,
     )
-    session.add_all([member, outsider, manager])
+    session.add_all([member, outsider, field_user, manager])
     session.flush()
 
     member.site_id = site.id
+    field_user.site_id = site.id
 
     inspection = Inspection(
         site_id=site.id,
@@ -94,6 +104,8 @@ def report_download_env(tmp_path, monkeypatch):
         member_email=member.email,
         outsider_id=outsider.id,
         outsider_email=outsider.email,
+        field_id=field_user.id,
+        field_email=field_user.email,
         manager_id=manager.id,
         manager_email=manager.email,
     )
@@ -108,19 +120,19 @@ def report_download_env(tmp_path, monkeypatch):
     cleanup.query(Report).filter(Report.id == env.report_id).delete()
     cleanup.query(Inspection).filter(Inspection.id == env.inspection_id).delete()
     cleanup.query(User).filter(
-        User.id.in_([env.member_id, env.outsider_id, env.manager_id])
+        User.id.in_([env.member_id, env.outsider_id, env.field_id, env.manager_id])
     ).update({User.site_id: None}, synchronize_session=False)
     cleanup.query(Site).filter(Site.id.in_([env.site_id, env.other_site_id])).delete(
         synchronize_session=False
     )
     cleanup.query(User).filter(
-        User.id.in_([env.member_id, env.outsider_id, env.manager_id])
+        User.id.in_([env.member_id, env.outsider_id, env.field_id, env.manager_id])
     ).delete(synchronize_session=False)
     cleanup.commit()
     cleanup.close()
 
 
-def _token(user_id, email, role="field", expires_delta=None):
+def _token(user_id, email, role="reviewer", expires_delta=None):
     return create_access_token(
         subject=user_id,
         email=email,
@@ -227,6 +239,24 @@ def test_query_string_token_unlocks_browser_downloads(
 
     assert response.status_code == 200
     assert response.content == REPORT_BYTES
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_field_user_denied_report_downloads(
+    client: TestClient, route, report_download_env
+):
+    token = _token(
+        report_download_env.field_id,
+        report_download_env.field_email,
+        role="field",
+    )
+
+    response = client.get(
+        _url(route, report_download_env),
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 403
 
 
 def test_report_id_download_enforces_site_authorization(

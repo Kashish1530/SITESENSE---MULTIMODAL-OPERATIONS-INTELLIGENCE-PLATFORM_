@@ -317,9 +317,16 @@ class ReviewService:
                     )
                 )
 
-        # 2. Low-confidence vision detections (< 0.65) not yet reviewed
+        # 2. Low-confidence vision detections (< 0.65 or below per-class threshold / flagged needs_review) not yet reviewed
         if normalized_type in (None, "detection"):
             from sqlalchemy import func as sa_func
+            from app.services.class_thresholds import (
+                get_class_conf_threshold,
+                load_per_class_thresholds,
+            )
+
+            per_class_thresholds = load_per_class_thresholds()
+            sql_conf_ceiling = max([0.65, *per_class_thresholds.values()]) if per_class_thresholds else 0.65
 
             reviewed_detection_ids = {
                 row[0]
@@ -336,7 +343,7 @@ class ReviewService:
                     .options(joinedload(Detection.media).joinedload(Media.inspection))
                     .outerjoin(Media, Detection.media_id == Media.id)
                     .outerjoin(Inspection, Media.inspection_id == Inspection.id)
-                    .filter(Detection.confidence < 0.65)
+                    .filter(Detection.confidence < sql_conf_ceiling)
                 )
                 site_col = sa_func.coalesce(
                     Detection.site_id, Media.site_id, Inspection.site_id
@@ -363,7 +370,18 @@ class ReviewService:
                         if can_access_chat_human_review:
                             approved_chat_dets.append(det)
                     else:
-                        standard_dets.append(det)
+                        cls_thresh = get_class_conf_threshold(
+                            det.class_name,
+                            default_threshold=0.40,
+                            thresholds=per_class_thresholds,
+                        )
+                        is_per_class_flagged = (
+                            bool(meta.get("needs_review"))
+                            or str(meta.get("review_status") or "").lower() == "pending_review"
+                            or float(det.confidence or 0.0) < cls_thresh
+                        )
+                        if is_per_class_flagged or float(det.confidence or 0.0) < 0.65:
+                            standard_dets.append(det)
                 # Prioritize chat-approved human-review detections first, then lowest-confidence standard detections
                 standard_dets.sort(
                     key=lambda d: (

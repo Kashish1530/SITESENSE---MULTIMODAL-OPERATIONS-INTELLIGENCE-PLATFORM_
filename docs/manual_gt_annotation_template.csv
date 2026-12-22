@@ -1,0 +1,20 @@
+clip_name,frame_range,duration_seconds,class_name,bytetrack_unique_count,manual_ground_truth,abs_error,error_pct,tolerance_pct,status,notes
+warehouse1.mp4,0-59,2.5,person,9,9,0,0.0,15.0,PASS,Verified 60-frame benchmark (tuned config/bytetrack_sitesense.yaml)
+warehouse1.mp4,0-59,2.5,safety_helmet,3,, , ,20.0,PENDING_MANUAL_GT,Fill manual_ground_truth after frame review
+warehouse1.mp4,0-59,2.5,safety_vest,5,, , ,20.0,PENDING_MANUAL_GT,Fill manual_ground_truth after frame review
+warehouse1.mp4,0-59,2.5,pallet,2,, , ,20.0,PENDING_MANUAL_GT,Fill manual_ground_truth after frame review
+warehouse1.mp4,0-59,2.5,safety_cone,2,, , ,20.0,PENDING_MANUAL_GT,Fill manual_ground_truth after frame review
+warehouse1.mp4,0-59,2.5,forklift,1,, , ,20.0,PENDING_MANUAL_GT,Fill manual_ground_truth after frame review
+warehouse1.mp4,0-59,2.5,fire_extinguisher,1,, , ,20.0,PENDING_MANUAL_GT,Fill manual_ground_truth after frame review
+warehouse1.mp4,0-479,20.0,person,32,, , ,15.0,PENDING_MANUAL_GT,Full EOF run (default baseline); re-run after manual review
+warehouse1.mp4,0-479,20.0,safety_vest,31,, , ,20.0,PENDING_MANUAL_GT,Full EOF run observed count
+warehouse1.mp4,0-479,20.0,pallet,19,, , ,20.0,PENDING_MANUAL_GT,Full EOF run observed count
+warehouse1.mp4,0-479,20.0,safety_helmet,18,, , ,20.0,PENDING_MANUAL_GT,Full EOF run observed count
+warehouse1.mp4,0-479,20.0,safety_cone,10,, , ,20.0,PENDING_MANUAL_GT,Full EOF run observed count
+warehouse1.mp4,0-479,20.0,forklift,4,, , ,20.0,PENDING_MANUAL_GT,Full EOF run observed count
+warehouse1.mp4,0-479,20.0,fire_hose,1,, , ,20.0,PENDING_MANUAL_GT,Full EOF run observed count
+warehouse1.mp4,0-479,20.0,machinery,1,, , ,20.0,PENDING_MANUAL_GT,Full EOF run observed count
+warehouse1.mp4,0-479,20.0,safety_signage,1,, , ,20.0,PENDING_MANUAL_GT,Full EOF run observed count
+REAL_300S_CLIP.mp4,0-7199,300.0,person,, , , ,15.0,PENDING_CLIP_AND_GT,Supply >=300s real CCTV clip for DEF-2.12-02
+REAL_300S_CLIP.mp4,0-7199,300.0,zone_events,, , , ,15.0,PENDING_CLIP_AND_GT,Manual zone violation count on >=300s clip
+REAL_300S_CLIP.mp4,0-7199,300.0,line_crossings,, , , ,15.0,PENDING_CLIP_AND_GT,Manual IN/OUT line-crossing count on >=300s clip

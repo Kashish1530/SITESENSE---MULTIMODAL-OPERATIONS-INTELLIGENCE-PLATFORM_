@@ -942,12 +942,17 @@ class DetectionService:
         infer_path = prep["path"]
 
         try:
+            from app.services.class_thresholds import (
+                DEFAULT_REVIEW_FLOOR,
+                apply_per_class_thresholds,
+            )
             from app.services.classification_service import ClassificationService
 
-            # 1. Run YOLO detection + ResNet-50 obstacle classification in parallel
+            # 1. Run YOLO detection (using review floor so borderline detections can be routed to review) + ResNet-50 in parallel
+            inference_floor = min(float(conf_threshold), float(DEFAULT_REVIEW_FLOOR))
             raw_detections, latency_ms, obstacle_classification = cls.run_parallel_detection_and_classification(
                 infer_path,
-                conf_threshold=conf_threshold,
+                conf_threshold=inference_floor,
                 iou_threshold=iou_threshold,
             )
 
@@ -963,10 +968,13 @@ class DetectionService:
                 raw_detections, zones, image_width=infer_w, image_height=infer_h
             )
 
-            evaluated_dets = [
-                d for d in evaluated_dets
-                if float(d.get("confidence") or 0.0) >= float(conf_threshold)
-            ]
+            # Apply per-class confidence thresholds from config/classes.yaml:
+            # >= class_threshold -> accepted, [review_floor, class_threshold) -> pending_review, < review_floor -> dropped.
+            evaluated_dets, threshold_summary = apply_per_class_thresholds(
+                evaluated_dets,
+                default_threshold=float(conf_threshold),
+                review_floor=inference_floor,
+            )
 
             # 3. Enrich detections with deterministic tracking, frame, and timestamp fields & save JSON artifacts
             artifact_dir = os.path.dirname(abs_media_path) if os.path.dirname(abs_media_path) else storage_root
@@ -992,6 +1000,7 @@ class DetectionService:
                 "site_id": str(media.site_id or inspection.site_id),
                 "model_version": "yolo_sitesense_best2",
                 "total_detections": len(evaluated_dets),
+                "threshold_summary": threshold_summary,
                 "class_counts": pre_class_counts,
                 "inference_time_ms": round(latency_ms, 2),
                 "detections": evaluated_dets,
@@ -1044,7 +1053,13 @@ class DetectionService:
                     "captured_at": media_provenance["captured_at"],
                     "device_type": media_provenance["device_type"],
                     "gps": media_provenance["gps"],
+                    "class_conf_threshold": det.get("class_conf_threshold"),
+                    "needs_review": bool(det.get("needs_review", False)),
                 }
+                if det.get("review_status") is not None:
+                    det_meta["review_status"] = det.get("review_status")
+                if det.get("review_reason") is not None:
+                    det_meta["review_reason"] = det.get("review_reason")
                 if detection_json_path:
                     det_meta["detection_json_path"] = detection_json_path
                 if classification_json_path:

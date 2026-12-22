@@ -731,3 +731,43 @@ def test_manager_agent_excludes_blocked_query_database_and_enforces_assigned_onl
     assert "get_inspections" in captured["tool_names"]
     assert captured["exec"] == ("get_inspections", {"assigned_only": True})
     assert "3 inspections" in res["answer"]
+
+
+def test_llm_client_recovers_and_compacts_on_413_request_too_large():
+    from genai.llm_client import (
+        LLMTarget,
+        call_chat_completion,
+        compact_messages_for_limit,
+        is_recoverable_llm_error,
+        is_size_limit_error,
+    )
+
+    err_413 = RuntimeError("Error code: 413 - {'error': {'message': 'Request too large for model'}}")
+    assert is_size_limit_error(err_413) is True
+    assert is_recoverable_llm_error(err_413) is True
+
+    long_msgs = [
+        {"role": "system", "content": "S" * 5000},
+        {"role": "user", "content": "U1 " + ("x" * 4000)},
+        {"role": "assistant", "content": "A1 " + ("y" * 4000)},
+        {"role": "user", "content": "Summarize latest findings"},
+    ]
+    compacted = compact_messages_for_limit(long_msgs, max_total_chars=8000)
+    assert sum(len(m["content"]) for m in compacted) <= 8500
+    assert compacted[-1]["content"] == "Summarize latest findings"
+
+    calls = []
+
+    class _Completions:
+        def create(self, **kwargs):
+            calls.append(kwargs["messages"])
+            if len(calls) == 1:
+                raise err_413
+            return type("Resp", (), {"choices": [], "usage": None})()
+
+    fake_client = type("Client", (), {"chat": type("Chat", (), {"completions": _Completions()})()})()
+    target = LLMTarget(provider="groq", model="qwen/qwen3.8-27b", span_name="model.groq.qwen", client=fake_client)
+    resp, used = call_chat_completion([target], messages=long_msgs)
+    assert used is target
+    assert len(calls) == 2
+    assert sum(len(m["content"]) for m in calls[1]) < sum(len(m["content"]) for m in calls[0])

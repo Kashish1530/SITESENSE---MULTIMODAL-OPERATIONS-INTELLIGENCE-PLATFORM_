@@ -950,15 +950,29 @@ def query_database(sql: Optional[str] = None, question: Optional[str] = None) ->
             "executed_sql": generated_sql,
         }
     except Exception as err:
-        log_flow_step(
-            "ISSUE",
-            f"Database query failed : {type(err).__name__}: {err}",
-            level="error",
-            sql=generated_sql[:120],
-        )
+        err_name = type(err).__name__
+        err_msg = str(err)
+        if "GroupingError" in err_name or "must appear in the GROUP BY clause" in err_msg:
+            err_msg = (
+                f"{err_msg} HINT: Include every non-aggregated SELECT column in the GROUP BY clause, "
+                "or call get_inspections for inspection counts and lists."
+            )
+            log_flow_step(
+                "ISSUE",
+                f"SQL GROUP BY validation retry needed : {err_name}: {str(err)[:160]}",
+                level="warning",
+                sql=generated_sql[:120],
+            )
+        else:
+            log_flow_step(
+                "ISSUE",
+                f"Database query failed : {err_name}: {err}",
+                level="error",
+                sql=generated_sql[:120],
+            )
         return {
             "success": False,
-            "error": f"SQL Execution Error: {str(err)}",
+            "error": f"SQL Execution Error: {err_msg}",
             "sql": generated_sql,
             "attempted_sql": generated_sql,
         }

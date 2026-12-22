@@ -91,15 +91,20 @@ class LoginRateLimiter:
                     _INCREMENT_FIXED_WINDOW, 1, account_key, self.window_seconds
                 )
             )
-        except (RedisError, OSError, TimeoutError, ValueError):
+        except (RedisError, OSError, TimeoutError, ValueError) as exc:
             if not self.allow_dev_fallback:
                 # Do not include connection details, identifiers, or credentials in logs.
                 logger.error("Login rate-limit storage unavailable; rejecting login request.")
                 raise ServiceUnavailableError() from None
             if not self._warned_dev_fallback:
-                logger.warning(
-                    "Redis unavailable in local development; using in-memory fixed-window login rate limiter."
-                )
+                if not self.redis_url:
+                    logger.info(
+                        "REDIS_URL not set in local development; using in-memory fixed-window login rate limiter."
+                    )
+                else:
+                    logger.warning(
+                        f"Redis unavailable in local development ({type(exc).__name__}); using in-memory fixed-window login rate limiter."
+                    )
                 self._warned_dev_fallback = True
             ip_count, account_count = await self._enforce_dev_in_memory(ip_key, account_key)
 

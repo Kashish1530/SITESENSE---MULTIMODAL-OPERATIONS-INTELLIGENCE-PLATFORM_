@@ -113,9 +113,16 @@ def _assign_sequential_serial_no(session: Session, _flush_context: Any, _instanc
 
 def get_db() -> Generator[Session, None, None]:
     """Dependency provider yielding a database session per request."""
+    from app.core.exceptions import AppException
+
     db: Session = SessionLocal()
     try:
         yield db
+    except AppException as e:
+        # Expected HTTP 4xx auth/validation/not-found errors are handled by app.handlers
+        logger.debug(f"Database session rollback on HTTP {e.status_code}: {e.message}")
+        db.rollback()
+        raise
     except Exception as e:
         logger.error(f"Database session rollback due to exception: {e}")
         db.rollback()

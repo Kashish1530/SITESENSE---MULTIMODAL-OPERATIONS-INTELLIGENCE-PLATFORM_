@@ -32,7 +32,13 @@ from agentic.tools import registry
 from agentic.tools.search_policies import has_indexed_knowledge_pdfs
 from agentic.router import route_query
 from agentic.tools.query_database import get_db_url
-from genai.llm_client import LLMTarget, build_llm_targets, is_recoverable_llm_error
+from genai.llm_client import (
+    LLMTarget,
+    build_llm_targets,
+    compact_messages_for_limit,
+    is_recoverable_llm_error,
+    is_size_limit_error,
+)
 from agentic.guardrails import (
     check_input_guardrail,
     enforce_least_privilege_tool,
@@ -1142,8 +1148,13 @@ class SiteSenseAgent:
             return tc
 
         def _messages_for_provider(raw_msgs: List[Dict[str, Any]], provider: str) -> List[Dict[str, Any]]:
+            bounded_msgs = (
+                compact_messages_for_limit(raw_msgs, max_total_chars=12500)
+                if provider == "groq"
+                else raw_msgs
+            )
             cleaned: List[Dict[str, Any]] = []
-            for m in raw_msgs:
+            for m in bounded_msgs:
                 if isinstance(m, dict) and m.get("tool_calls"):
                     m_copy = dict(m)
                     new_tcs: List[Dict[str, Any]] = []
@@ -1180,10 +1191,10 @@ class SiteSenseAgent:
                     for t in tool_trace
                 ],
                 default=str,
-            )[:7500]
+            )[:4800]
             recent_history_text = "\n".join(
-                f"{m.get('role', 'user').capitalize()}: {str(m.get('content') or '')[:240]}"
-                for m in session_history[-4:]
+                f"{m.get('role', 'user').capitalize()}: {str(m.get('content') or '')[:200]}"
+                for m in session_history[-3:]
                 if m.get("content")
             )
             synth_messages = [
@@ -1192,14 +1203,19 @@ class SiteSenseAgent:
                     "role": "user",
                     "content": (
                         (f"Recent session history:\n{recent_history_text}\n\n" if recent_history_text else "")
-                        + (f"{long_term_block}\n\n" if long_term_block else "")
-                        + f"User question: {question}\n\n"
+                        + (f"{long_term_block[:1500]}\n\n" if long_term_block else "")
+                        + f"User question: {question[:1200]}\n\n"
                         f"Collected tool observations:\n{obs_payload}\n\n"
                         f"{instruction}"
                     ),
                 },
             ]
             for t in _ordered_targets():
+                target_synth_msgs = (
+                    compact_messages_for_limit(synth_messages, max_total_chars=11000)
+                    if t.provider == "groq"
+                    else synth_messages
+                )
                 try:
                     if event_callback is not None and self.llm_client is None:
                         with trace_span(
@@ -1209,7 +1225,7 @@ class SiteSenseAgent:
                         ):
                             stream_resp = t.client.chat.completions.create(
                                 model=t.model,
-                                messages=synth_messages,
+                                messages=target_synth_msgs,
                                 temperature=self.temperature,
                                 stream=True,
                             )
@@ -1263,7 +1279,7 @@ class SiteSenseAgent:
                         ) as model_span:
                             synth_resp = t.client.chat.completions.create(
                                 model=t.model,
-                                messages=synth_messages,
+                                messages=target_synth_msgs,
                                 temperature=self.temperature,
                             )
                             if model_span is not None and hasattr(synth_resp, "usage") and synth_resp.usage:
@@ -1330,6 +1346,17 @@ class SiteSenseAgent:
                     active_target = t
                     break
                 except Exception as call_err:
+                    if is_size_limit_error(call_err):
+                        compact_msgs = compact_messages_for_limit(call_kwargs["messages"], max_total_chars=8000)
+                        if compact_msgs != call_kwargs["messages"]:
+                            try:
+                                compact_kwargs = dict(call_kwargs)
+                                compact_kwargs["messages"] = compact_msgs
+                                response = t.client.chat.completions.create(**compact_kwargs)
+                                active_target = t
+                                break
+                            except Exception as compact_err:
+                                call_err = compact_err
                     last_err = call_err
                     if is_recoverable_llm_error(call_err):
                         log_flow_step(

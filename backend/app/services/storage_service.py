@@ -461,6 +461,9 @@ class StorageService:
                 metadata["storage_backend"] = "minio"
                 metadata["minio_bucket"] = self.minio_bucket
                 metadata["minio_object_key"] = minio_object_key
+            except ConnectionError as e:
+                logger.debug(f"Using local storage fallback instead of MinIO stream: {e}")
+                metadata["storage_backend"] = "local"
             except Exception as e:
                 logger.warning(f"Failed to stream to MinIO: {e}")
                 metadata["storage_backend"] = "local"
@@ -565,6 +568,9 @@ class StorageService:
                 )
             )
             return object_key
+        except ConnectionError as e:
+            logger.debug(f"Skipped MinIO sync for '{relative_path}' (local storage active): {e}")
+            return None
         except Exception as e:
             logger.warning(f"Failed to upload '{relative_path}' to MinIO: {e}")
             return None
@@ -660,6 +666,8 @@ class StorageService:
                     )
                 )
                 minio_synced = True
+            except ConnectionError as exc:
+                logger.debug(f"Chat attachment '{minio_key}' stored locally (MinIO offline): {exc}")
             except Exception as exc:
                 logger.warning(f"Failed to sync chat attachment '{minio_key}' to MinIO: {exc}")
 

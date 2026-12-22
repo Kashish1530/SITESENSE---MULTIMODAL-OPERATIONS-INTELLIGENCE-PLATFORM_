@@ -49,9 +49,15 @@ _PREFERRED_OLLAMA_PREFIXES = (
 
 _RECOVERABLE_ERROR_TOKENS = (
     "429",
+    "413",
     "404",
     "rate_limit",
     "rate limit",
+    "tokens per minute",
+    "request too large",
+    "payload too large",
+    "entity too large",
+    "context_length_exceeded",
     "resource_exhausted",
     "quota",
     "tool_use_failed",
@@ -74,6 +80,63 @@ _RECOVERABLE_ERROR_TOKENS = (
     "overloaded",
     "unavailable",
 )
+
+
+def is_size_limit_error(err: Exception) -> bool:
+    """Return True when err indicates payload / token-per-minute request size overflow (e.g. HTTP 413)."""
+    err_lower = f"{type(err).__name__}: {err}".lower()
+    return any(
+        tok in err_lower
+        for tok in (
+            "413",
+            "request too large",
+            "payload too large",
+            "entity too large",
+            "tokens per minute",
+            "context_length_exceeded",
+        )
+    )
+
+
+def compact_messages_for_limit(
+    messages: Sequence[Dict[str, Any]],
+    max_total_chars: int = 12000,
+) -> List[Dict[str, Any]]:
+    """Compact conversation/observation payload to fit tight provider TPM limits (e.g. Groq 413)."""
+    if not messages:
+        return []
+
+    total_chars = sum(len(str(m.get("content") or "")) for m in messages if isinstance(m, dict))
+    if total_chars <= max_total_chars:
+        return [dict(m) if isinstance(m, dict) else m for m in messages]
+
+    compacted: List[Dict[str, Any]] = []
+    n = len(messages)
+    for idx, msg in enumerate(messages):
+        if not isinstance(msg, dict):
+            continue
+        m_copy = dict(msg)
+        role = str(m_copy.get("role") or "")
+        content = m_copy.get("content")
+        if isinstance(content, str):
+            if role == "system":
+                limit = min(4500, max(2200, max_total_chars // 3))
+            elif idx >= n - 2:
+                limit = max(2500, max_total_chars // 2)
+            elif role == "tool":
+                limit = 1200
+            else:
+                limit = 600
+            if len(content) > limit:
+                m_copy["content"] = content[:limit] + "\n...[truncated for size limit]"
+        compacted.append(m_copy)
+
+    # Drop older middle turns (keep system + latest 3 messages) if still above budget
+    while len(compacted) > 4 and sum(len(str(m.get("content") or "")) for m in compacted) > max_total_chars:
+        drop_idx = 1 if str(compacted[0].get("role") or "") == "system" else 0
+        compacted.pop(drop_idx)
+
+    return compacted
 
 
 @dataclass(frozen=True)
@@ -449,6 +512,17 @@ def call_chat_completion(
                         model_span.set_attribute("tokens", total)
             return resp, target
         except Exception as err:
+            # Retry once with compacted context if payload triggered 413 / TPM size overflow
+            if is_size_limit_error(err):
+                compact_msgs = compact_messages_for_limit(messages, max_total_chars=8500)
+                if compact_msgs != messages:
+                    retry_kwargs = dict(kwargs)
+                    retry_kwargs["messages"] = compact_msgs
+                    try:
+                        resp = target.client.chat.completions.create(**retry_kwargs)
+                        return resp, target
+                    except Exception as retry_err:
+                        err = retry_err
             # Retry once without response_format if a local model rejects json_object schema.
             if response_format and "response_format" in kwargs and "response_format" in str(err).lower():
                 kwargs.pop("response_format", None)

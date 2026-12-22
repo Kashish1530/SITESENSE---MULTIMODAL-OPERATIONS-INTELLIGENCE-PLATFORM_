@@ -1,6 +1,8 @@
 # 🧪 Member 2 Verification & Testing Report
 ## Feature 2.3 (Video Tracking) & Feature 2.4 (Zone Engine)
 
+> For the detailed Feature 2.12 acceptance report (manual ground truth, tracking error breakdown, tolerances, and open defect links), see [docs/long_video_acceptance_report.md](long_video_acceptance_report.md).
+
 ---
 
 ## 1. Acceptance Testing Matrix (T1 – T12)

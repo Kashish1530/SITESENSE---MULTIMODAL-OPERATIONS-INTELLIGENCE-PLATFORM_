@@ -750,8 +750,22 @@ class VideoService:
             try:
                 cap.set(cv2.CAP_PROP_POS_FRAMES, float(probe_idx))
                 ret, frame = cap.read()
-                if cls._is_valid_frame(ret, frame):
-                    return True, probe_idx, frame
+                if not cls._is_valid_frame(ret, frame):
+                    continue
+                actual_pos = None
+                if hasattr(cap, "get"):
+                    try:
+                        pos_val = float(cap.get(cv2.CAP_PROP_POS_FRAMES))
+                        if math.isfinite(pos_val) and pos_val > 0:
+                            actual_pos = int(round(pos_val))
+                    except Exception:
+                        actual_pos = None
+                # Guard against truncated/EOF streams where FFmpeg silently clamps seeks
+                # back to the last readable frame instead of advancing past frame_idx.
+                if actual_pos is not None and actual_pos <= frame_idx:
+                    continue
+                resolved_idx = (actual_pos - 1) if (actual_pos is not None and actual_pos > frame_idx) else probe_idx
+                return True, resolved_idx, frame
             except Exception:
                 continue
         return False, frame_idx, None

@@ -25,7 +25,7 @@ _BACKEND_DIR = str(_ROOT_DIR / "backend")
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 from app.config.settings import get_settings as _get_settings
-from agentic.tracing_bridge import trace_span
+from agentic.tracing_bridge import log_flow_step, trace_span
 from genai.llm_client import build_llm_targets, call_chat_completion
 from genai.prompts.prompt_manager import prompt_manager
 
@@ -202,8 +202,20 @@ def route_query(
         if route_val not in {"vision", "policy", "database", "multimodal", "hybrid", "general"}:
             route_val = "hybrid"
         parsed["route"] = route_val
+        log_flow_step(
+            "ROUTER",
+            "query classified via LLM",
+            route=route_val,
+            confidence=parsed.get("confidence"),
+        )
         return parsed
     except Exception as err:
+        log_flow_step(
+            "ROUTER",
+            "router LLM failed, falling back to hybrid",
+            level="warning",
+            error=str(err),
+        )
         return {
             "route": "hybrid",
             "confidence": 0.75,

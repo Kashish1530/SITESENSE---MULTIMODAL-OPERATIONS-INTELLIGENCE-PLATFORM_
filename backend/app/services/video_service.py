@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from app.config.settings import get_settings
 from app.core.exceptions import NotFoundError
-from app.core.tracing import trace_span
+from app.core.tracing import log_flow_step, trace_span
 from app.models.computer_vision import Detection, ObstacleClassification, TrackingResult, ZoneConfig
 from app.models.inspections_media import Inspection, Media
 from app.models.knowledge_compliance import Finding
@@ -649,6 +649,15 @@ class VideoService:
             inspection.job_id = str(vid_job.id)
             db.flush()
 
+        log_flow_step(
+            "VIDEO",
+            "starting video processing pipeline",
+            media_id=str(media.id),
+            inspection_id=str(inspection.id),
+            conf=conf_threshold,
+            iou=iou_threshold,
+            timeout_s=effective_timeout,
+        )
         try:
             return cls._execute_process_video(
                 db=db,
@@ -812,7 +821,7 @@ class VideoService:
         use_cuda = is_cuda_usable()
         if not use_cuda:
             try:
-                torch.set_num_threads(min(6, max(2, (os.cpu_count() or 4) // 2)))
+                torch.set_num_threads(min(6, max(4, (os.cpu_count() or 4) - 1)))
             except Exception:
                 pass
         infer_device = "cuda" if use_cuda else "cpu"
@@ -824,6 +833,9 @@ class VideoService:
             if duration_est > 300.0:
                 effective_cfg_fps = min(base_sample_fps, 0.35)
                 adaptive_max_samples: Optional[int] = 120
+            elif duration_est >= 240.0:
+                effective_cfg_fps = min(base_sample_fps, 0.5)
+                adaptive_max_samples = 150
             else:
                 effective_cfg_fps = base_sample_fps
                 adaptive_max_samples = None
@@ -1009,6 +1021,15 @@ class VideoService:
                         ]
                 except Exception as infer_exc:
                     first_item = batch_items[0]
+                    log_flow_step(
+                        "VIDEO",
+                        "video batch inference failed",
+                        level="error",
+                        frame_idx=first_item["frame_idx"],
+                        timestamp_s=round(first_item["timestamp"], 2),
+                        frames_decoded=frames_decoded,
+                        error=str(infer_exc),
+                    )
                     raise VideoProcessingError(
                         f"Inference failed at frame {first_item['frame_idx']} ({first_item['timestamp']:.2f}s): {infer_exc}",
                         stage="inference",

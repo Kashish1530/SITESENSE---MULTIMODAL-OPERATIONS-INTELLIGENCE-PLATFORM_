@@ -6,9 +6,11 @@ registration time, and validates tool arguments before execution.
 """
 
 import functools
+import time
 from typing import Dict, Any, Callable, List, Optional, Tuple
 from jsonschema import Draft7Validator, ValidationError, validate as jsonschema_validate
 from agentic.security import authorization_error
+from agentic.tracing_bridge import log_flow_step
 
 
 class ToolRegistry:
@@ -108,16 +110,40 @@ class ToolRegistry:
 
         denial = authorization_error(name)
         if denial:
+            log_flow_step("TOOL", "tool call denied", level="warning", tool=name)
             return denial
 
         is_valid, clean_args, validation_error = self.validate_args(name, args)
         if not is_valid:
+            log_flow_step(
+                "TOOL",
+                "tool argument validation failed",
+                level="warning",
+                tool=name,
+                error=validation_error,
+            )
             return {"success": False, "error": validation_error}
 
+        t0 = time.perf_counter()
+        log_flow_step("TOOL", "executing agent tool", tool=name)
         try:
             res = func(**clean_args)
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             if isinstance(res, dict) and res.get("authorization_denied"):
+                log_flow_step(
+                    "TOOL",
+                    "tool execution denied",
+                    level="warning",
+                    tool=name,
+                    latency_ms=elapsed_ms,
+                )
                 return res
+            log_flow_step(
+                "TOOL",
+                "tool execution completed",
+                tool=name,
+                latency_ms=elapsed_ms,
+            )
             return {"success": True, "result": res}
         except Exception as err:
             return {"success": False, "error": f"Error executing tool '{name}': {str(err)}"}

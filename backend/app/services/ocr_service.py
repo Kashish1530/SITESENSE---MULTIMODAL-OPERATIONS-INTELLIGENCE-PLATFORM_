@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy.orm import Session
 
 from app.config.settings import get_settings
-from app.core.tracing import trace_span
+from app.core.tracing import log_flow_step, trace_span
 from app.models.inspections_media import Inspection, Media
 from app.models.site_text_intelligence import (
     SiteTextEntity,
@@ -117,6 +117,12 @@ class OCRService:
         annotated_image_path: str,
         site_id: Optional[str] = None,
     ) -> Dict[str, Any]:
+        log_flow_step(
+            "OCR",
+            "starting OCR extraction on annotated image",
+            media_id=str(getattr(media, "id", "")),
+            file=os.path.basename(annotated_image_path or ""),
+        )
         """
         Run OCR extraction on an annotated image, save JSON output to storage/MinIO,
         and persist structured records into the 5 Neon OCR tables:

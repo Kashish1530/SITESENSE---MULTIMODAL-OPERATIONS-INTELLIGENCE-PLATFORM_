@@ -766,7 +766,8 @@ export interface DetectionReport {
   site_id?: string | null
   media_id: string
   report_id?: string | null
-  generation_status?: string
+  generation_status?: string | null
+  generation_error?: string | null
   class_name: string
   confidence: number
   zone?: string | null
@@ -790,7 +791,6 @@ export interface DetectionReport {
   sources_used?: string[]
   download_url?: string | null
   stored_summary?: string | null
-  generation_error?: string | null
   agent_run_trace?: Record<string, unknown> | null
   generated_at: string
 }

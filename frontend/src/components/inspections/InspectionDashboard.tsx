@@ -42,8 +42,11 @@ import LineChart from '../analytics/LineChart'
 import PieChart from '../analytics/PieChart'
 import BarChart from '../analytics/BarChart'
 import { getRoleTheme } from '../../utils/roleTheme'
+import { createLogger } from '../../utils/logger'
 import CreateInspectionModal from './CreateInspectionModal'
 import InspectionDetail from './InspectionDetail'
+
+const log = createLogger('InspectionDashboard')
 
 type InspectionTab = 'Overview' | 'All Inspections' | 'Templates' | 'Findings'
 
@@ -879,7 +882,7 @@ function InspectionDashboard({
                                 mediaErrMsg = mediaErrMsg ? `${errText}; ${mediaErrMsg}` : errText
                             }
                         } catch (mediaError: any) {
-                            console.warn('Batch media upload warning:', mediaError)
+                            log.warn('Batch media upload warning:', mediaError)
                             mediaErrMsg = mediaError?.message || 'Upload request failed'
                         }
                     }
@@ -912,7 +915,7 @@ function InspectionDashboard({
                         )
                     }
                 } catch (err: any) {
-                    console.error('Failed to save inspection to backend:', err)
+                    log.error('Failed to save inspection to backend:', err)
                     setUploadNotice(
                         `Warning: Failed to save to database (${err?.message || 'Server error'}). Saved locally.`,
                     )

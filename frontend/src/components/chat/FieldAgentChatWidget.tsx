@@ -23,6 +23,9 @@ import ViolationSnapshotsGallery, {
     mapViolationSnapshots,
 } from './ViolationSnapshotsGallery'
 import AgentTracePanel from './AgentTracePanel'
+import { createLogger } from '../../utils/logger'
+
+const log = createLogger('FieldAgentChat')
 
 type FieldAgentChatWidgetProps = {
     currentUser: DemoUser
@@ -312,7 +315,7 @@ export default function FieldAgentChatWidget({
                         handled = true
                     }
                 } catch (err) {
-                    console.warn('Field Agent chat API error:', err)
+                    log.warn('Field Agent chat API error:', err)
                 }
             }
 

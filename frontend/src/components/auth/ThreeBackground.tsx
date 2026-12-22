@@ -1,5 +1,8 @@
 import { useEffect, useRef } from 'react'
 import * as THREE from 'three'
+import { createLogger } from '../../utils/logger'
+
+const log = createLogger('ThreeBackground')
 
 interface RoamingObject {
   mesh: THREE.Mesh | THREE.LineSegments
@@ -54,7 +57,7 @@ export default function ThreeBackground() {
       renderer.setClearColor(0x000000, 0)
       container.appendChild(renderer.domElement)
     } catch (e) {
-      console.warn('WebGL initialization failed, falling back:', e)
+      log.warn('WebGL initialization failed, falling back:', e)
       return
     }
 

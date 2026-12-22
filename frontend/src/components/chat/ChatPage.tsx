@@ -65,6 +65,9 @@ import ImageLightboxModal, {
 import ScreenState from '../common/ScreenState'
 import { useUiState } from '../../contexts/UiStateContext'
 import AgentTraceViewer from './AgentTraceViewer'
+import { createLogger } from '../../utils/logger'
+
+const log = createLogger('ChatPage')
 
 function toLightboxMediaType(type?: AttachmentType): LightboxMediaType {
     if (type === 'video') return 'video'
@@ -934,7 +937,7 @@ function ChatPage({
                 },
             }))
         } catch (err: any) {
-            console.error('Approve failed:', err)
+            log.error('Approve failed:', err)
             const msg = String(err?.message || '')
             if (err?.status === 409 || /already\s+'?(approved|rejected|resolved)'?/i.test(msg)) {
                 const lockedStatus = /rejected/i.test(msg) ? 'rejected' : 'approved'
@@ -999,7 +1002,7 @@ function ChatPage({
                 },
             }))
         } catch (err: any) {
-            console.error('Reject failed:', err)
+            log.error('Reject failed:', err)
             const msg = String(err?.message || '')
             if (err?.status === 409 || /already\s+'?(approved|rejected|resolved)'?/i.test(msg)) {
                 const lockedStatus = /approved/i.test(msg) ? 'approved' : 'rejected'
@@ -1396,7 +1399,7 @@ function ChatPage({
             }
 
         } catch (err) {
-            console.warn('Failed to load chat session messages:', err)
+            log.warn('Failed to load chat session messages:', err)
         } finally {
             setIsLoadingSessionMessages(false)
         }
@@ -1436,7 +1439,7 @@ function ChatPage({
                 startNewChat()
             }
         } catch (err: any) {
-            console.warn('Failed to delete chat session:', err)
+            log.warn('Failed to delete chat session:', err)
             setAttachmentError(err?.message || 'Failed to delete conversation from server.')
         } finally {
             isDeletingSessionRef.current = false
@@ -1774,7 +1777,7 @@ function ChatPage({
                         void refreshChatSessions()
                     }
                 } catch (apiErr) {
-                    console.warn('Live chat API call fallback:', apiErr)
+                    log.warn('Live chat API call fallback:', apiErr)
                     const fallbackDetail = apiErr instanceof ApiException && apiErr.status >= 500
                         ? 'The backend could not complete this message. Please try again shortly.'
                         : apiErr instanceof ApiException && apiErr.status > 0

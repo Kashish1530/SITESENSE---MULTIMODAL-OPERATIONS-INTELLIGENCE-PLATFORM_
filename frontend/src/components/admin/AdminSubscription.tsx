@@ -137,7 +137,62 @@ export default function AdminSubscription({ canRequest }: AdminSubscriptionProps
   const solePlan = plans[0] ?? null
 
   if (loading) {
-    return <p className="text-sm text-slate-500">Loading subscription details...</p>
+    return (
+      <div role="status" aria-busy="true" aria-live="polite" className="space-y-6">
+        <span className="sr-only">Loading subscription details...</span>
+
+        {/* Current Subscription skeleton */}
+        <section className="rounded-2xl border border-indigo-100 bg-white p-6 shadow-xs" aria-hidden="true">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="h-5 w-44 animate-pulse rounded bg-slate-200" />
+            <div className="h-6 w-20 animate-pulse rounded-full bg-slate-200" />
+          </div>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {Array.from({ length: 4 }).map((_, index) => (
+              <div key={index} className="rounded-xl border border-slate-200/80 bg-slate-50/60 px-4 py-3">
+                <div className="h-3 w-24 animate-pulse rounded bg-slate-200" />
+                <div className="mt-2 h-4 w-36 animate-pulse rounded bg-slate-200" />
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* Subscription plan skeleton */}
+        <section className="space-y-3" aria-hidden="true">
+          <div className="h-4 w-32 animate-pulse rounded bg-slate-200" />
+          <div className="rounded-2xl border border-indigo-100 bg-white p-5 shadow-xs">
+            <div className="h-5 w-48 animate-pulse rounded bg-slate-200" />
+            <div className="mt-2 h-4 w-full max-w-md animate-pulse rounded bg-slate-200" />
+            <div className="mt-3 h-4 w-28 animate-pulse rounded bg-slate-200" />
+            <div className="mt-2 h-4 w-64 animate-pulse rounded bg-slate-200" />
+            <div className="mt-4 flex flex-wrap gap-2">
+              <div className="h-6 w-24 animate-pulse rounded-full bg-slate-200" />
+              <div className="h-6 w-28 animate-pulse rounded-full bg-slate-200" />
+              <div className="h-6 w-20 animate-pulse rounded-full bg-slate-200" />
+            </div>
+          </div>
+        </section>
+
+        {/* Request history skeleton */}
+        <section className="rounded-2xl border border-indigo-100 bg-white p-6 shadow-xs" aria-hidden="true">
+          <div className="h-4 w-48 animate-pulse rounded bg-slate-200" />
+          <div className="mt-4 space-y-3">
+            {Array.from({ length: 3 }).map((_, index) => (
+              <div
+                key={index}
+                className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 last:border-0 last:pb-0"
+              >
+                <div className="space-y-2">
+                  <div className="h-4 w-40 animate-pulse rounded bg-slate-200" />
+                  <div className="h-3 w-28 animate-pulse rounded bg-slate-200" />
+                </div>
+                <div className="h-6 w-16 animate-pulse rounded-full bg-slate-200" />
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+    )
   }
 
   if (loadError) {

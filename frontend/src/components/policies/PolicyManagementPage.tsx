@@ -32,6 +32,9 @@ import {
   deletePolicyApi,
   getSitesApi,
 } from '../../api/client'
+import { createLogger } from '../../utils/logger'
+
+const log = createLogger('PolicyManagement')
 
 type QueuedPolicyFile = {
   id: string
@@ -213,7 +216,7 @@ export default function PolicyManagementPage({ currentUser }: Props) {
         setPolicies([])
       }
     } catch (err) {
-      console.warn('Backend policy fetch failed:', err)
+      log.warn('Backend policy fetch failed:', err)
       setPolicies([])
       setFetchErrorState(
         classifyApiError(

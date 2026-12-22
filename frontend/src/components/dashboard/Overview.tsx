@@ -20,6 +20,9 @@ import {
 import ScreenState, { classifyApiError, type ClassifiedApiError } from '../common/ScreenState'
 import { useUiState } from '../../contexts/UiStateContext'
 import AdminDashboard from '../admin/AdminDashboard'
+import { createLogger } from '../../utils/logger'
+
+const log = createLogger('Overview')
 
 type OverviewProps = {
     inspections: InspectionRecord[]
@@ -99,7 +102,7 @@ export default function Overview({
                     })))
                 }
             })
-            .catch(console.error)
+            .catch(err => log.error('Could not load sites:', err))
     }, [retryNonce, currentUser?.id])
 
     useEffect(() => {

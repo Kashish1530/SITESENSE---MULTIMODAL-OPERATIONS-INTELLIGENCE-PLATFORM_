@@ -84,6 +84,7 @@ type SiteComplianceRow = {
     inspectionsCount: number
     violationsCount: number
     pendingCount: number
+    riskScore?: number
 }
 
 type ViolationSlice = {
@@ -223,6 +224,8 @@ export default function ManagerDashboard({
     const hasToken = Boolean(getStoredAccessToken())
 
     const [selectedSiteId, setSelectedSiteId] = useState<string>('all')
+    const [fromDate, setFromDate] = useState<string>('')
+    const [toDate, setToDate] = useState<string>('')
     const [hoveredViolation, setHoveredViolation] = useState<string | null>(null)
     const [showTicketsModal, setShowTicketsModal] = useState(false)
     const [showSitePerfModal, setShowSitePerfModal] = useState(false)
@@ -273,6 +276,8 @@ export default function ManagerDashboard({
         let cancelled = false
         getManagementDashboardApi({
             siteId: selectedSiteId,
+            fromDate: fromDate || undefined,
+            toDate: toDate || undefined,
         })
             .then(data => {
                 if (!cancelled && data && typeof data.total === 'number') {
@@ -289,7 +294,7 @@ export default function ManagerDashboard({
         return () => {
             cancelled = true
         }
-    }, [hasToken, selectedSiteId, reloadTick])
+    }, [hasToken, selectedSiteId, fromDate, toDate, reloadTick])
 
     useEffect(() => {
         if (!hasToken) return
@@ -485,9 +490,15 @@ export default function ManagerDashboard({
                         inspectionsCount: total,
                         violationsCount: sr.failed_findings,
                         pendingCount: sr.pending_reviews,
+                        riskScore: sr.score,
                     }
                 })
-                .sort((a, b) => b.compliance - a.compliance || a.siteName.localeCompare(b.siteName))
+                .sort(
+                    (a, b) =>
+                        (b.riskScore ?? 0) - (a.riskScore ?? 0) ||
+                        b.compliance - a.compliance ||
+                        a.siteName.localeCompare(b.siteName),
+                )
         }
 
         const siteIds = new Set<string>()
@@ -1003,6 +1014,13 @@ export default function ManagerDashboard({
         },
     ]
 
+    const trendItems = liveMetrics?.trend ?? []
+    const maxTrend = Math.max(
+        1,
+        ...trendItems.flatMap(item => [item.created, item.completed]),
+    )
+    const pendingReviewItems = liveMetrics?.pending_review_items ?? []
+
     if (uiStateMode !== 'normal') {
         return (
             <div className="space-y-6 pb-8">
@@ -1077,13 +1095,41 @@ export default function ManagerDashboard({
                         ))}
                     </select>
 
-                    {selectedSiteId !== 'all' && (
+                    <label className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-600">
+                        <span>From</span>
+                        <input
+                            type="date"
+                            aria-label="Filter from date"
+                            value={fromDate}
+                            max={toDate || undefined}
+                            onChange={(e) => setFromDate(e.target.value)}
+                            className="bg-transparent text-xs font-semibold text-slate-700 outline-none"
+                        />
+                    </label>
+
+                    <label className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-600">
+                        <span>To</span>
+                        <input
+                            type="date"
+                            aria-label="Filter to date"
+                            value={toDate}
+                            min={fromDate || undefined}
+                            onChange={(e) => setToDate(e.target.value)}
+                            className="bg-transparent text-xs font-semibold text-slate-700 outline-none"
+                        />
+                    </label>
+
+                    {(selectedSiteId !== 'all' || fromDate || toDate) && (
                         <button
                             type="button"
-                            onClick={() => setSelectedSiteId('all')}
+                            onClick={() => {
+                                setSelectedSiteId('all')
+                                setFromDate('')
+                                setToDate('')
+                            }}
                             className="inline-flex items-center gap-1 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100"
                         >
-                            Clear filter
+                            Clear filters
                             <X size={13} />
                         </button>
                     )}
@@ -1199,6 +1245,11 @@ export default function ManagerDashboard({
                                         <span className="w-11 shrink-0 text-right text-sm font-bold text-slate-800">
                                             {site.compliance}%
                                         </span>
+                                        {typeof site.riskScore === 'number' && (
+                                            <span className="hidden w-16 shrink-0 text-right text-[11px] font-semibold text-slate-500 sm:inline">
+                                                Risk {site.riskScore}
+                                            </span>
+                                        )}
                                     </button>
                                 )
                             })}
@@ -1298,6 +1349,119 @@ export default function ManagerDashboard({
                                 ))}
                             </div>
                         </div>
+                    )}
+                </div>
+            </section>
+
+            {/* Inspection trend & pending review items from the management endpoint */}
+            <section className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+                <div className="rounded-2xl border border-[#dce6f7] bg-white/95 p-6 shadow-[0_4px_18px_-6px_rgba(30,64,124,0.08)]">
+                    <div className="flex items-center justify-between gap-2">
+                        <div>
+                            <h2 className="text-lg font-bold text-slate-900">
+                                Inspection Trend
+                            </h2>
+                            <p className="mt-0.5 text-xs text-slate-500">
+                                Created and completed inspections by month
+                            </p>
+                        </div>
+                        <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-600">
+                            {trendItems.length} month{trendItems.length === 1 ? '' : 's'}
+                        </span>
+                    </div>
+
+                    {trendItems.length === 0 ? (
+                        <div className="mt-5 flex min-h-40 items-center justify-center rounded-xl bg-slate-50 text-sm text-slate-500">
+                            No trend data for the selected filters.
+                        </div>
+                    ) : (
+                        <div className="mt-5 space-y-4">
+                            {trendItems.map(item => (
+                                <div key={`${item.month}-${item.label}`}>
+                                    <div className="mb-1.5 flex justify-between gap-2 text-xs text-slate-600">
+                                        <span className="font-medium">{item.label}</span>
+                                        <span>
+                                            {item.created} created · {item.completed} completed
+                                        </span>
+                                    </div>
+                                    <div className="space-y-1.5">
+                                        <div className="h-2 overflow-hidden rounded-full bg-slate-100">
+                                            <div
+                                                className="h-full rounded-full bg-sky-500 transition-all duration-300"
+                                                style={{ width: `${(item.created / maxTrend) * 100}%` }}
+                                            />
+                                        </div>
+                                        <div className="h-2 overflow-hidden rounded-full bg-slate-100">
+                                            <div
+                                                className="h-full rounded-full bg-emerald-500 transition-all duration-300"
+                                                style={{ width: `${(item.completed / maxTrend) * 100}%` }}
+                                            />
+                                        </div>
+                                    </div>
+                                </div>
+                            ))}
+                            <div className="flex gap-5 pt-1 text-xs text-slate-500">
+                                <span>
+                                    <span className="mr-1 inline-block h-2 w-2 rounded-full bg-sky-500" />
+                                    Created
+                                </span>
+                                <span>
+                                    <span className="mr-1 inline-block h-2 w-2 rounded-full bg-emerald-500" />
+                                    Completed
+                                </span>
+                            </div>
+                        </div>
+                    )}
+                </div>
+
+                <div className="rounded-2xl border border-[#dce6f7] bg-white/95 p-6 shadow-[0_4px_18px_-6px_rgba(30,64,124,0.08)]">
+                    <div className="flex items-center justify-between gap-2">
+                        <div>
+                            <h2 className="text-lg font-bold text-slate-900">
+                                Items Pending Review
+                            </h2>
+                            <p className="mt-0.5 text-xs text-slate-500">
+                                Low-confidence detections, extractions and submissions
+                            </p>
+                        </div>
+                        <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-800">
+                            {pendingReviewItems.length}
+                        </span>
+                    </div>
+
+                    {pendingReviewItems.length === 0 ? (
+                        <div className="mt-5 flex min-h-40 items-center justify-center rounded-xl bg-slate-50 text-sm text-slate-500">
+                            Nothing is waiting for review.
+                        </div>
+                    ) : (
+                        <ul className="mt-5 divide-y divide-slate-100">
+                            {pendingReviewItems.slice(0, 6).map(item => (
+                                <li key={item.id} className="flex items-start justify-between gap-3 py-2.5 first:pt-0">
+                                    <div className="min-w-0">
+                                        <p className="truncate text-sm font-semibold text-slate-800">
+                                            {item.title}
+                                        </p>
+                                        <p className="mt-0.5 truncate text-xs text-slate-500">
+                                            {item.site_name || item.site_id || 'Unknown site'}
+                                            {item.flagged_reason ? ` · ${item.flagged_reason}` : ''}
+                                        </p>
+                                        <p className="mt-0.5 text-[11px] text-slate-400">
+                                            {formatShortDate(item.created_at)}
+                                        </p>
+                                    </div>
+                                    <div className="flex shrink-0 flex-col items-end gap-1">
+                                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-600">
+                                            {item.item_type || 'review'}
+                                        </span>
+                                        {typeof item.confidence_score === 'number' && (
+                                            <span className="text-[11px] font-semibold text-amber-700">
+                                                {Math.round(item.confidence_score * 100)}% conf.
+                                            </span>
+                                        )}
+                                    </div>
+                                </li>
+                            ))}
+                        </ul>
                     )}
                 </div>
             </section>

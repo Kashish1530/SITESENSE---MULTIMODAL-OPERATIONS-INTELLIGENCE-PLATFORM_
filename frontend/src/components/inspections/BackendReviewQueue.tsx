@@ -562,7 +562,7 @@ export default function BackendReviewQueue({
                 </div>
             </div>
 
-            <TabPill
+            <TabPill<TypeFilter>
                 tabs={TYPE_FILTERS.map(filter => ({
                     id: filter,
                     label: filter === 'all' ? 'All' : TYPE_LABELS[filter] ?? filter,

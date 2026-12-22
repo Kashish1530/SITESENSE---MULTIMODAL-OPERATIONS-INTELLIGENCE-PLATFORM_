@@ -1,6 +1,6 @@
 import ReportViewer from './components/reports/ReportViewer'
 import PolicyManagementPage from './components/policies/PolicyManagementPage'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import AppLayout from './components/layout/AppLayout'
 import Overview from './components/dashboard/Overview'
 import SupervisorDashboard from './components/dashboard/SupervisorDashboard'
@@ -105,6 +105,7 @@ import {
   updateAdminUserApi,
   mapBackendUserToRecord,
   type BackendUserRecord,
+  type BackendFindingItem,
   type CreateAdminUserInput,
   type UpdateAdminUserInput,
   createCompanyAdminInvitationApi,
@@ -138,33 +139,41 @@ import {
   isOnboardingPending,
   clearOnboardingPending,
 } from './api/client'
+import { createLogger } from './utils/logger'
+
+const log = createLogger('App')
 
 const SESSION_KEY = 'sitesense_demo_session'
 const ACTIVE_TASK_STATUSES = ['Draft', 'Scheduled', 'In Progress']
 
+type RuntimeEnv = Record<string, string | boolean | undefined>
+
+function runtimeEnv(): RuntimeEnv {
+  return (import.meta.env ?? {}) as RuntimeEnv
+}
+
+function processEnv(): Record<string, string | undefined> {
+  const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
+  return proc?.env ?? {}
+}
+
 function isSuperAdminEntry(): boolean {
-  if ((import.meta as any).env?.VITE_APP_PORTAL === 'super_admin') return true
+  if (runtimeEnv().VITE_APP_PORTAL === 'super_admin') return true
   if (typeof window === 'undefined') return false
   const normalized = window.location.pathname.replace(/\/+$/, '').toLowerCase()
   return normalized === '/super-admin' || normalized === '/platform-admin'
 }
 
 function isVitestRuntime(): boolean {
-  return (
-    Boolean((import.meta as any).env?.VITEST) ||
-    (import.meta as any).env?.MODE === 'test' ||
-    Boolean((globalThis as any).process?.env?.VITEST)
-  )
+  const env = runtimeEnv()
+  return Boolean(env.VITEST) || env.MODE === 'test' || Boolean(processEnv().VITEST)
 }
 
 function getInitialUserId(): string | null {
   try {
     const storedId = sessionStorage.getItem(SESSION_KEY)
     if (!storedId) return null
-    const inVitest =
-      Boolean((import.meta as any).env?.VITEST) ||
-      (import.meta as any).env?.MODE === 'test' ||
-      Boolean((globalThis as any).process?.env?.VITEST)
+    const inVitest = isVitestRuntime()
     if (!inVitest && (storedId.startsWith('USER-') || !getStoredAccessToken())) {
       sessionStorage.removeItem(SESSION_KEY)
       return null
@@ -317,9 +326,10 @@ function AppContent() {
 
   const effectiveUser = previewUser ?? currentUser
 
-  const allowedPages = effectiveUser
-    ? getRoleConfig(effectiveUser.role).navigation
-    : []
+  const allowedPages = useMemo(
+    () => (effectiveUser ? getRoleConfig(effectiveUser.role).navigation : []),
+    [effectiveUser],
+  )
 
   const activePage =
     effectiveUser && allowedPages.includes(selectedPage)
@@ -362,22 +372,24 @@ function AppContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveUser?.id, effectiveUser?.role, activePage, selectedPage])
 
+  const hasApiUser = Boolean(apiUser)
   const refreshSubscriptionAccess = useCallback(async () => {
-    if (!apiUser || previewUserId || !getStoredAccessToken()) {
+    if (!hasApiUser || previewUserId || !getStoredAccessToken()) {
       setSubscriptionAccess('unknown')
       return
     }
     try {
       const current = await getCurrentSubscriptionApi()
       setSubscriptionAccess(current.status === 'active' ? 'active' : 'blocked')
-    } catch (err: any) {
+    } catch (err) {
       // No company association (403) means the account cannot use the app.
       // Other failures (offline demo backend) fail open rather than lock everyone out.
-      setSubscriptionAccess(err?.status === 403 ? 'blocked' : 'unknown')
+      setSubscriptionAccess((err as { status?: number })?.status === 403 ? 'blocked' : 'unknown')
     }
-  }, [apiUser?.id, previewUserId])
+  }, [hasApiUser, previewUserId])
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- subscription access is synchronized with the backend on mount
     void refreshSubscriptionAccess()
   }, [refreshSubscriptionAccess])
 
@@ -393,7 +405,7 @@ function AppContent() {
     return () => window.removeEventListener('focus', onFocus)
   }, [refreshSubscriptionAccess])
 
-  async function loadPlatformBootstrap() {
+  const loadPlatformBootstrap = useCallback(async () => {
     if (!isPlatformSynced || !getStoredAccessToken()) return
     const data = await getPlatformBootstrapApi()
     if (data?.admin) {
@@ -432,7 +444,7 @@ function AppContent() {
     if (Array.isArray(data?.administrators)) {
       setPlatformAdministrators(data.administrators)
     }
-  }
+  }, [isPlatformSynced])
 
   useEffect(() => {
     if (!isPlatformSynced) return
@@ -450,8 +462,9 @@ function AppContent() {
   }, [isPlatformSynced, platformLoginMode, effectiveUser?.id])
 
   useEffect(() => {
-    if (!isPlatformSynced || !platformAdmin || !getStoredAccessToken()) return
-    loadPlatformBootstrap().catch((err: any) => {
+    if (!isPlatformSynced || !platformAdmin?.id || !getStoredAccessToken()) return
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- platform bootstrap data is loaded from the backend
+    loadPlatformBootstrap().catch(err => {
       if (err?.status === 401 || err?.status === 403) {
         clearPlatformSession()
         clearStoredSession()
@@ -459,7 +472,7 @@ function AppContent() {
         setPlatformLoginMode(true)
       }
     })
-  }, [isPlatformSynced, platformAdmin?.id])
+  }, [isPlatformSynced, platformAdmin?.id, loadPlatformBootstrap])
 
   async function handleSendPlatformCompanyInvitation(input: PlatformCompanyAdminInvitationInput) {
     return await createCompanyAdminInvitationApi({
@@ -674,7 +687,7 @@ function AppContent() {
     if (platformAdmin || platformLoginMode) return
     const token = getStoredAccessToken()
     if (!token) return
-    if (isVitestRuntime() && apiUser) return
+    if (isVitestRuntime() && apiUser?.id) return
     let cancelled = false
     const epoch = authEpochRef.current
     getCurrentUserApi()
@@ -699,7 +712,7 @@ function AppContent() {
           setCurrentUserId(null)
         }
       })
-      .catch((err: any) => {
+      .catch(err => {
         if (cancelled || authEpochRef.current !== epoch) return
         if (err?.status === 401 || err?.status === 403) {
           clearStoredSession()
@@ -711,7 +724,7 @@ function AppContent() {
     return () => {
       cancelled = true
     }
-  }, [platformAdmin, platformLoginMode])
+  }, [platformAdmin, platformLoginMode, apiUser?.id, setUsers])
 
   // Sync inspections, media evidence, and findings from backend when logged in
   function syncInspectionsFromBackend() {
@@ -778,7 +791,7 @@ function AppContent() {
             siteId: item.site_id,
             siteName: item.site_name,
             zone: parsedZone,
-            status: mappedStatus as any,
+            status: mappedStatus as InspectionRecord['status'],
             passRate: item.pass_rate ?? null,
             assignedToUserId: item.assigned_to_user_id || item.user_id || effectiveUser.id,
             assignedByUserId: item.assigned_by_user_id || item.user_id || effectiveUser.id,
@@ -809,7 +822,7 @@ function AppContent() {
                 : mappedStatus === 'Under Review'
                   ? 'Pending'
                   : undefined
-            ) as any,
+            ) as InspectionRecord['reviewStatus'],
           }
         })
 
@@ -825,13 +838,13 @@ function AppContent() {
         }
       })
       .catch(err => {
-        console.warn('Could not fetch remote inspections:', err)
+        log.warn('Could not fetch remote inspections:', err)
       })
 
     getFindingsApi()
       .then(remoteFindings => {
         if (!Array.isArray(remoteFindings)) return
-        const mappedFindings: InspectionFinding[] = remoteFindings.map((f: any) => {
+        const mappedFindings: InspectionFinding[] = remoteFindings.map((f: BackendFindingItem & { created_at?: string }) => {
           const sevLow = String(f.severity || 'medium').toLowerCase()
           const severity =
             sevLow === 'critical'
@@ -849,7 +862,7 @@ function AppContent() {
             ruleName: f.rule_name || 'Compliance Rule',
             ruleStatus: statusLow,
             evidenceIds: Array.isArray(f.evidence_ids)
-              ? f.evidence_ids.map((eid: any) => String(eid))
+              ? f.evidence_ids.map(eid => String(eid))
               : [],
             title: f.rule_name || `Compliance Finding (${severity})`,
             description: f.reasoning || 'Automated compliance evaluation result.',
@@ -870,34 +883,39 @@ function AppContent() {
       .catch(() => {})
   }
 
-  useEffect(() => {
+  const runInspectionsSync = useEffectEvent(() => {
     syncInspectionsFromBackend()
+  })
+
+  useEffect(() => {
+    runInspectionsSync()
   }, [effectiveUser?.id, platformAdmin, platformLoginMode, backendAuthTick, previewUserId])
+
+  const runLiveInspectionsRefresh = useEffectEvent(() => {
+    if (effectiveUser && getStoredAccessToken() && !platformAdmin && !platformLoginMode) {
+      syncInspectionsFromBackend()
+    }
+  })
 
   useEffect(() => {
     const handleLiveRefresh = () => {
-      if (effectiveUser && getStoredAccessToken() && !platformAdmin && !platformLoginMode) {
-        syncInspectionsFromBackend()
-      }
+      runLiveInspectionsRefresh()
     }
     window.addEventListener('sitesense-notifications-refresh', handleLiveRefresh)
     return () => {
       window.removeEventListener('sitesense-notifications-refresh', handleLiveRefresh)
     }
-  }, [effectiveUser?.id, platformAdmin, platformLoginMode])
+  }, [])
 
   // Prefetch recent chat sessions in background so Chat History opens instantly
   useEffect(() => {
-    const isTestRuntime =
-      Boolean((import.meta as any).env?.VITEST) ||
-      (import.meta as any).env?.MODE === 'test' ||
-      Boolean((globalThis as any).process?.env?.VITEST)
+    const isTestRuntime = isVitestRuntime()
     // Preview runs on the admin's JWT: prefetching would cache the admin's
     // chat sessions under the previewed identity. ChatPage reads the fixed
     // 'sitesense_chat_sessions_cache' key, so the cache is also cleared on
     // preview enter/exit (handlePreviewUser/handleExitPreview) rather than
     // re-keyed per user.
-    if (isTestRuntime || platformAdmin || platformLoginMode || previewUserId || !effectiveUser || !getStoredAccessToken()) return
+    if (isTestRuntime || platformAdmin || platformLoginMode || previewUserId || !effectiveUser?.id || !getStoredAccessToken()) return
     listChatSessionsApi(25, 0)
       .then(res => {
         const nonEmpty = (res.items || []).filter(
@@ -906,7 +924,7 @@ function AppContent() {
         try {
           sessionStorage.setItem('sitesense_chat_sessions_cache', JSON.stringify(nonEmpty))
           window.dispatchEvent(new Event('sitesense-chat-sessions-prefetched'))
-        } catch {}
+        } catch { /* storage unavailable */ }
       })
       .catch(() => {})
   }, [effectiveUser?.id, platformAdmin, platformLoginMode, previewUserId])
@@ -1021,12 +1039,16 @@ function AppContent() {
     return mappedUsers
   }
 
+  const runUsersSync = useEffectEvent(() => {
+    syncUsersFromBackend().catch(err => {
+      log.warn('Could not sync users from backend database:', err)
+    })
+  })
+
   // Sync users from backend database
   useEffect(() => {
-    if (platformAdmin || platformLoginMode || previewUserId || !effectiveUser || !getStoredAccessToken()) return
-    syncUsersFromBackend().catch((err: any) => {
-      console.warn('Could not sync users from backend database:', err)
-    })
+    if (platformAdmin || platformLoginMode || previewUserId || !effectiveUser?.id || !getStoredAccessToken()) return
+    runUsersSync()
   }, [effectiveUser?.id, effectiveUser?.role, platformAdmin, platformLoginMode, backendAuthTick, previewUserId])
 
   useEffect(() => {
@@ -1090,7 +1112,7 @@ function AppContent() {
       if (localUser && localUser.password === password) {
         try {
           sessionStorage.setItem(SESSION_KEY, localUser.id)
-        } catch {}
+        } catch { /* storage unavailable */ }
         setLoginError('')
         setPreviewUserId(null)
         setApiUser(localUser)
@@ -1111,7 +1133,7 @@ function AppContent() {
     clearStoredSession()
     try {
       sessionStorage.removeItem(SESSION_KEY)
-    } catch {}
+    } catch { /* storage unavailable */ }
     setIsLoggingIn(true)
     setLoginError('')
     loginApi(identifier, password)
@@ -1119,7 +1141,7 @@ function AppContent() {
         if (authEpochRef.current !== loginEpoch) return
         try {
           sessionStorage.setItem(SESSION_KEY, user.id)
-        } catch {}
+        } catch { /* storage unavailable */ }
         setNeedsOnboarding(requiresOnboarding)
         setApiUser(user)
         setCurrentUserId(user.id)
@@ -1138,7 +1160,7 @@ function AppContent() {
         setBackendAuthTick(prev => prev + 1)
         window.dispatchEvent(new Event('sitesense-auth-synced'))
       })
-      .catch((apiErr: any) => {
+      .catch(apiErr => {
         setLoginError(apiErr.message || 'Invalid email, employee ID or password.')
       })
       .finally(() => {
@@ -1156,7 +1178,7 @@ function AppContent() {
       sessionStorage.removeItem(SESSION_KEY)
       sessionStorage.removeItem('sitesense_chat_sessions_cache')
       sessionStorage.removeItem('sitesense_active_chat_session')
-    } catch {}
+    } catch { /* storage unavailable */ }
     clearOnboardingPending()
     clearStoredSession()
     setNeedsOnboarding(false)
@@ -1219,7 +1241,7 @@ function AppContent() {
     // so they cannot surface under the previewed identity.
     try {
       sessionStorage.removeItem('sitesense_chat_sessions_cache')
-    } catch {}
+    } catch { /* storage unavailable */ }
     setChatMounted(false)
     setUploadMounted(false)
     setSelectedPage(getDefaultPage(resolvedUser))
@@ -1229,7 +1251,7 @@ function AppContent() {
     setPreviewUserId(null)
     try {
       sessionStorage.removeItem('sitesense_chat_sessions_cache')
-    } catch {}
+    } catch { /* storage unavailable */ }
     setChatMounted(false)
     setUploadMounted(false)
 
@@ -1280,7 +1302,7 @@ function AppContent() {
           window.dispatchEvent(new CustomEvent('sitesense-notifications-refresh'))
           uploadSuccessful = true
         } catch (uploadErr) {
-          console.warn('Backend task submission error:', uploadErr)
+          log.warn('Backend task submission error:', uploadErr)
           return false
         }
       }
@@ -1440,7 +1462,7 @@ function AppContent() {
       })
         .then(() => syncUsersFromBackend())
         .catch(err => {
-          console.warn('Could not store new employee in backend database:', err)
+          log.warn('Could not store new employee in backend database:', err)
         })
     }
 
@@ -1482,7 +1504,7 @@ function AppContent() {
       })
         .then(() => syncUsersFromBackend())
         .catch(err => {
-          console.warn('Backend reassign error:', err)
+          log.warn('Backend reassign error:', err)
         })
     }
   }
@@ -1509,7 +1531,7 @@ function AppContent() {
       updateAdminUserApi(userId, { is_active: false })
         .then(() => syncUsersFromBackend())
         .catch(err => {
-          console.warn('Backend deactivate error:', err)
+          log.warn('Backend deactivate error:', err)
         })
     }
   }
@@ -1767,6 +1789,7 @@ function AppContent() {
       allowedPages.includes('Intelligence Chat') &&
       !chatMounted
     ) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- mount lazily on first visit and keep mounted afterwards
       setChatMounted(true)
     }
   }, [activePage, allowedPages, chatMounted])
@@ -1777,6 +1800,7 @@ function AppContent() {
       allowedPages.includes('Upload') &&
       !uploadMounted
     ) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- mount lazily on first visit and keep mounted afterwards
       setUploadMounted(true)
     }
   }, [activePage, allowedPages, uploadMounted])
@@ -1927,7 +1951,7 @@ function AppContent() {
 
 export default function App() {
   const [isBooting, setIsBooting] = useState(() => {
-    return (import.meta as any).env?.MODE === 'test' ? false : true
+    return runtimeEnv().MODE === 'test' ? false : true
   })
 
   return (

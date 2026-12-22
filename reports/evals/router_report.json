@@ -1,7 +1,7 @@
 {
   "name": "router",
-  "generated_at": "2026-12-18T12:11:43.194338+00:00",
-  "duration_seconds": 0.000795,
+  "generated_at": "2026-12-21T11:03:09.151015+00:00",
+  "duration_seconds": 0.879839,
   "threshold": 80.0,
   "threshold_metric": "accuracy",
   "threshold_passed": true,

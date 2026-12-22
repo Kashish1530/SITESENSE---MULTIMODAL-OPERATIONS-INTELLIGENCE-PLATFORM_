@@ -1,7 +1,7 @@
 {
   "name": "retrieval",
-  "generated_at": "2026-12-15T11:31:56.210141+00:00",
-  "duration_seconds": 46.640947,
+  "generated_at": "2026-12-21T11:03:37.243878+00:00",
+  "duration_seconds": 41.964034,
   "threshold": 60.0,
   "threshold_metric": "recall_at_k",
   "threshold_passed": false,
@@ -17,7 +17,7 @@
     "recall_at_k": 0.0,
     "top1_accuracy": 0.0,
     "mrr": 0.0,
-    "policy_match_rate": 0.0,
+    "policy_match_rate": 0.14285714285714285,
     "k": 5,
     "evaluated_cases": 14,
     "invalid_cases": 0
@@ -29,11 +29,11 @@
       "status": "failed",
       "expected": "w6.1",
       "actual": [
+        "personal_protective_equipment_selection_and_use_policy.pdf|page 1|1",
         "warehouse machinery and vehicle operators safety policy.pdf|8. personal protective equipment (ppe)|3",
         "warehouse machinery and vehicle operators safety policy.pdf|11. emergency and incident reporting|4",
-        "warehouse machinery and vehicle operators safety policy.pdf|1. purpose|1",
-        "warehouse machinery and vehicle operators safety policy.pdf|5. safe driving rules|2",
-        "warehouse machinery and vehicle operators safety policy.pdf|11. emergency and incident reporting|4"
+        "personal_protective_equipment_selection_and_use_policy.pdf|5.1 workers must wear task-suitable gloves where the assessment identifies cuts, abrasions,|2",
+        "personal_protective_equipment_selection_and_use_policy.pdf|page 1|1"
       ],
       "reason": "expected clause not found in top-k",
       "detail": {
@@ -45,11 +45,11 @@
       "status": "failed",
       "expected": "w2.1",
       "actual": [
+        "warehouse_traffic_management_and_pedestrian_segregation_policy.pdf|page 1|1",
+        "warehouse_traffic_management_and_pedestrian_segregation_policy.pdf|4.3 drivers must sound warnings where required by site rules, maintain clear visibility and stop|2",
         "ssr-hse-pol-001_hse_policy_manual.pdf|appendix a \u2013 severity classification|10",
         "ssr-sop-03_housekeeping_and_storage_sop.pdf|1. purpose and scope|2",
-        "ssr-hse-pol-001_hse_policy_manual.pdf|5.9 hot work (welding, gas cutting, grinding) requires a hot-work permit, a fire watch during the work and for|6",
-        "warehouse machinery and vehicle operators safety policy.pdf|8. personal protective equipment (ppe)|3",
-        "sitesense physical site.pdf|1. a 2.0-meter clear zone must be maintained in front of all emergency egress gates. no obstacles,|4"
+        "ssr-hse-pol-001_hse_policy_manual.pdf|5.9 hot work (welding, gas cutting, grinding) requires a hot-work permit, a fire watch during the work and for|6"
       ],
       "reason": "expected clause not found in top-k",
       "detail": {
@@ -61,11 +61,11 @@
       "status": "failed",
       "expected": "w1.1",
       "actual": [
+        "warehouse_traffic_management_and_pedestrian_segregation_policy.pdf|4.3 drivers must sound warnings where required by site rules, maintain clear visibility and stop|2",
+        "warehouse_traffic_management_and_pedestrian_segregation_policy.pdf|page 1|1",
         "sitesense physical site.pdf|sitesense physical site & field operations safety policy|1",
         "ssr-hse-pol-001_hse_policy_manual.pdf|7.8 work on or under a mezzanine or elevated platform must observe the posted safe working load. the load|7",
-        "ssr-sop-05_forklift_and_pedestrian_safety_sop.pdf|1. purpose and scope|2",
-        "mcf-sop-05_forklift_and_pedestrian_safety_sop.pdf|1. purpose and scope|2",
-        "sitesense physical site.pdf|sitesense physical site & field operations safety policy|1"
+        "forklift_and_powered_industrial_truck_safety_policy.pdf|4.2 before leaving a forklift unattended, the operator must lower the forks, apply the parking|2"
       ],
       "reason": "expected clause not found in top-k",
       "detail": {
@@ -77,11 +77,11 @@
       "status": "failed",
       "expected": "w3.1",
       "actual": [
-        "ssr-hse-pol-001_hse_policy_manual.pdf|7.8 work on or under a mezzanine or elevated platform must observe the posted safe working load. the load|7",
+        "warehouse_racking_storage_and_material_stacking_policy.pdf|page 1|1",
+        "warehouse_racking_storage_and_material_stacking_policy.pdf|2.3 supervisors must investigate repeated empty-bay conditions and record the corrective action|1",
+        "warehouse_racking_storage_and_material_stacking_policy.pdf|4.4 the pallet01 and box01 controls apply to pallet and box storage|2",
         "ssr-hse-pol-001_hse_policy_manual.pdf|4. personal protective equipment (ppe)|5",
-        "ssr-hse-pol-001_hse_policy_manual.pdf|5.9 hot work (welding, gas cutting, grinding) requires a hot-work permit, a fire watch during the work and for|6",
-        "warehouse machinery and vehicle operators safety policy.pdf|11. emergency and incident reporting|4",
-        "ssr-sop-05_forklift_and_pedestrian_safety_sop.pdf|2 observe the speed limit (5 km/h indoors, 8 km/h outdoors)|2"
+        "warehouse_racking_storage_and_material_stacking_policy.pdf|4.4 the pallet01 and box01 controls apply to pallet and box storage|2"
       ],
       "reason": "expected clause not found in top-k",
       "detail": {
@@ -93,11 +93,11 @@
       "status": "failed",
       "expected": "w2.2",
       "actual": [
+        "warehouse_racking_storage_and_material_stacking_policy.pdf|2.3 supervisors must investigate repeated empty-bay conditions and record the corrective action|1",
         "ssr-sop-03_housekeeping_and_storage_sop.pdf|1. purpose and scope|2",
         "ssr-hse-pol-001_hse_policy_manual.pdf|appendix a \u2013 severity classification|10",
         "ssr-hse-pol-001_hse_policy_manual.pdf|5.9 hot work (welding, gas cutting, grinding) requires a hot-work permit, a fire watch during the work and for|6",
-        "ssr-sop-03_housekeeping_and_storage_sop.pdf|1. purpose and scope|2",
-        "ssr-hse-pol-001_hse_policy_manual.pdf|5.9 hot work (welding, gas cutting, grinding) requires a hot-work permit, a fire watch during the work and for|6"
+        "ssr-sop-03_housekeeping_and_storage_sop.pdf|1. purpose and scope|2"
       ],
       "reason": "expected clause not found in top-k",
       "detail": {
@@ -109,11 +109,11 @@
       "status": "failed",
       "expected": "w5.1",
       "actual": [
+        "hazardous_substances_and_chemical_storage_policy.pdf|5.2 waste must be identified, segregated and transferred to an authorised disposal or recycling route|2",
         "sitesense physical site.pdf|clause s5.4 \u2014 field spill management & caution cones|5",
         "ssr-sop-06_spill_response_sop.pdf|1. purpose and scope|2",
         "ssr-hse-pol-001_hse_policy_manual.pdf|7.8 work on or under a mezzanine or elevated platform must observe the posted safe working load. the load|7",
-        "ssr-sop-06_spill_response_sop.pdf|2 report to the supervisor or control room within 5 minutes and cordon off the area|2",
-        "ssr-sop-06_spill_response_sop.pdf|1. purpose and scope|2"
+        "ssr-sop-06_spill_response_sop.pdf|2 report to the supervisor or control room within 5 minutes and cordon off the area|2"
       ],
       "reason": "expected clause not found in top-k",
       "detail": {
@@ -126,10 +126,10 @@
       "expected": "w4.1",
       "actual": [
         "sitesense physical site.pdf|1. a 2.0-meter clear zone must be maintained in front of all emergency egress gates. no obstacles,|4",
-        "ssr-sop-02_fire_safety_and_evacuation_sop.pdf|1. purpose and scope|2",
-        "ssr-hse-pol-001_hse_policy_manual.pdf|4. personal protective equipment (ppe)|5",
-        "ssr-sop-02_fire_safety_and_evacuation_sop.pdf|1. purpose and scope|2",
-        "ssr-hse-pol-001_hse_policy_manual.pdf|4. personal protective equipment (ppe)|5"
+        "fire_prevention_hot_work_and_fire_protection_policy.pdf|page 1|1",
+        "warehouse_racking_storage_and_material_stacking_policy.pdf|4.1 aisles, emergency exits, electrical panels, fire equipment and emergency routes must remain|2",
+        "fire_prevention_hot_work_and_fire_protection_policy.pdf|4.3 emergency exits, fire points, extinguishers and hose reels must remain accessible at all times|2",
+        "ssr-sop-02_fire_safety_and_evacuation_sop.pdf|1. purpose and scope|2"
       ],
       "reason": "expected clause not found in top-k",
       "detail": {
@@ -143,7 +143,7 @@
       "actual": [
         "sitesense physical site.pdf|section 2: industrial machinery & operating perimeters|2",
         "warehouse machinery and vehicle operators safety policy.pdf|5. safe driving rules|2",
-        "warehouse machinery and vehicle operators safety policy.pdf|8. personal protective equipment (ppe)|3",
+        "electrical_safety_isolation_and_lockout_tagout_policy.pdf|page 1|1",
         "ssr-hse-pol-001_hse_policy_manual.pdf|10. permit-to-work (ptw) system|8",
         "warehouse machinery and vehicle operators safety policy.pdf|4. pre-operation safety inspection|2"
       ],
@@ -157,11 +157,11 @@
       "status": "failed",
       "expected": "s1.1",
       "actual": [
+        "construction_plant_mobile_equipment_and_site_traffic_policy.pdf|3. plant condition, loads and maintenance 3|1",
         "sitesense physical site.pdf|sitesense physical site & field operations safety policy|1",
         "sitesense physical site.pdf|sitesense physical site & field operations safety policy|1",
         "ssr-hse-pol-001_hse_policy_manual.pdf|7.8 work on or under a mezzanine or elevated platform must observe the posted safe working load. the load|7",
-        "ssr-sop-05_forklift_and_pedestrian_safety_sop.pdf|1. purpose and scope|2",
-        "mcf-sop-05_forklift_and_pedestrian_safety_sop.pdf|1. purpose and scope|2"
+        "construction_plant_mobile_equipment_and_site_traffic_policy.pdf|3. plant condition, loads and maintenance 3|1"
       ],
       "reason": "expected clause not found in top-k",
       "detail": {
@@ -173,11 +173,11 @@
       "status": "failed",
       "expected": "w4.2",
       "actual": [
+        "fire_prevention_hot_work_and_fire_protection_policy.pdf|page 1|1",
+        "warehouse_racking_storage_and_material_stacking_policy.pdf|4.1 aisles, emergency exits, electrical panels, fire equipment and emergency routes must remain|2",
+        "fire_prevention_hot_work_and_fire_protection_policy.pdf|4.3 emergency exits, fire points, extinguishers and hose reels must remain accessible at all times|2",
         "sitesense physical site.pdf|2. monthly inspections and valid annual certification tags are mandatory|4",
-        "sitesense physical site.pdf|1. a 2.0-meter clear zone must be maintained in front of all emergency egress gates. no obstacles,|4",
-        "ssr-sop-02_fire_safety_and_evacuation_sop.pdf|1. purpose and scope|2",
-        "ssr-hse-pol-001_hse_policy_manual.pdf|4. personal protective equipment (ppe)|5",
-        "ssr-hse-pol-001_hse_policy_manual.pdf|4. personal protective equipment (ppe)|5"
+        "sitesense physical site.pdf|1. a 2.0-meter clear zone must be maintained in front of all emergency egress gates. no obstacles,|4"
       ],
       "reason": "expected clause not found in top-k",
       "detail": {
@@ -189,11 +189,11 @@
       "status": "failed",
       "expected": "section 4",
       "actual": [
+        "forklift_and_powered_industrial_truck_safety_policy.pdf|4.2 before leaving a forklift unattended, the operator must lower the forks, apply the parking|2",
+        "forklift_and_powered_industrial_truck_safety_policy.pdf|4.2 before leaving a forklift unattended, the operator must lower the forks, apply the parking|2",
         "warehouse machinery and vehicle operators safety policy.pdf|10. never leave running machinery unattended|2",
-        "warehouse machinery and vehicle operators safety policy.pdf|8. personal protective equipment (ppe)|3",
-        "mcf-sop-05_forklift_and_pedestrian_safety_sop.pdf|1. purpose and scope|2",
-        "mcf-sop-05_forklift_and_pedestrian_safety_sop.pdf|1. purpose and scope|2",
-        "ssr-sop-05_forklift_and_pedestrian_safety_sop.pdf|1. purpose and scope|2"
+        "warehouse_traffic_management_and_pedestrian_segregation_policy.pdf|4.3 drivers must sound warnings where required by site rules, maintain clear visibility and stop|2",
+        "forklift_and_powered_industrial_truck_safety_policy.pdf|page 1|1"
       ],
       "reason": "expected clause not found in top-k",
       "detail": {
@@ -205,11 +205,11 @@
       "status": "failed",
       "expected": "section 5",
       "actual": [
-        "ssr-hse-pol-001_hse_policy_manual.pdf|10. permit-to-work (ptw) system|8",
-        "sitesense physical site.pdf|section 2: industrial machinery & operating perimeters|2",
-        "ssr-sop-02_fire_safety_and_evacuation_sop.pdf|1. purpose and scope|2",
-        "ssr-hse-pol-001_hse_policy_manual.pdf|5.6 emergency exits and escape routes must remain 100% unobstructed and must be at least 1|5",
-        "ssr-hse-pol-001_hse_policy_manual.pdf|5.9 hot work (welding, gas cutting, grinding) requires a hot-work permit, a fire watch during the work and for|6"
+        "electrical_safety_isolation_and_lockout_tagout_policy.pdf|4. prove-dead and verification|2",
+        "electrical_safety_isolation_and_lockout_tagout_policy.pdf|5. return to service 5|2",
+        "electrical_safety_isolation_and_lockout_tagout_policy.pdf|2.2 temporary electrical systems must be protected from water, mechanical damage and unauthorised access|1",
+        "electrical_safety_isolation_and_lockout_tagout_policy.pdf|7. roles and responsibilities managers must appoint authorised persons and maintain procedures|2",
+        "electrical_safety_isolation_and_lockout_tagout_policy.pdf|page 1|1"
       ],
       "reason": "expected clause not found in top-k",
       "detail": {
@@ -221,11 +221,11 @@
       "status": "failed",
       "expected": "section 1",
       "actual": [
-        "sitesense physical site.pdf|sitesense physical site & field operations safety policy|1",
-        "ssr-s01-ssp-01_site_safety_plan.pdf|1. site profile|3",
-        "ssr-s01-ssp-01_site_safety_plan.pdf|1. site profile|3",
-        "warehouse machinery and vehicle operators safety policy.pdf|1. purpose|1",
-        "warehouse machinery and vehicle operators safety policy.pdf|8. personal protective equipment (ppe)|3"
+        "loading_bay_dock_leveller_and_trailer_safety_policy.pdf|page 1|1",
+        "loading_bay_dock_leveller_and_trailer_safety_policy.pdf|4. trailer arrival and departure|2",
+        "loading_bay_dock_leveller_and_trailer_safety_policy.pdf|4. trailer arrival and departure|2",
+        "loading_bay_dock_leveller_and_trailer_safety_policy.pdf|page 1|1",
+        "loading_bay_dock_leveller_and_trailer_safety_policy.pdf|page 1|1"
       ],
       "reason": "expected clause not found in top-k",
       "detail": {
@@ -237,11 +237,11 @@
       "status": "failed",
       "expected": "section 2",
       "actual": [
+        "hazardous_substances_and_chemical_storage_policy.pdf|page 1|1",
+        "hazardous_substances_and_chemical_storage_policy.pdf|page 1|1",
         "ssr-hse-pol-001_hse_policy_manual.pdf|7.8 work on or under a mezzanine or elevated platform must observe the posted safe working load. the load|7",
         "ssr-sop-06_spill_response_sop.pdf|1. purpose and scope|2",
-        "ssr-hse-pol-001_hse_policy_manual.pdf|7.8 work on or under a mezzanine or elevated platform must observe the posted safe working load. the load|7",
-        "ssr-sop-06_spill_response_sop.pdf|1. purpose and scope|2",
-        "ssr-hse-pol-001_hse_policy_manual.pdf|7.8 work on or under a mezzanine or elevated platform must observe the posted safe working load. the load|7"
+        "hazardous_substances_and_chemical_storage_policy.pdf|page 1|1"
       ],
       "reason": "expected clause not found in top-k",
       "detail": {

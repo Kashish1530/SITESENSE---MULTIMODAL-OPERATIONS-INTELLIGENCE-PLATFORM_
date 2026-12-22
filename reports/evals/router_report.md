@@ -1,10 +1,10 @@
 # Evaluation report: router
 
-- Generated: 2026-12-18T12:11:43.194338+00:00
+- Generated: 2026-12-21T11:03:09.151015+00:00
 - Passed: 13 | Failed: 0 | Skipped: 0 | Invalid: 0 | Total: 13
 - Accuracy: 1.0 (denominator: 13)
 - Threshold (accuracy): 80.0 -> True
-- Duration: 0.00s
+- Duration: 0.88s
 
 ## Metrics
 - accuracy: 1.0

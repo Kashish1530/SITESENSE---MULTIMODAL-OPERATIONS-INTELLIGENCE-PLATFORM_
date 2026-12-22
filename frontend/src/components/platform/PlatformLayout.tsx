@@ -19,6 +19,7 @@ import {
   getPlatformPasswordResetRequestsApi,
   rejectPlatformPasswordResetRequestApi,
   reportUiEventApi,
+  setUiTraceContext,
   type CompanyAdminInvitationDelivery,
 } from '../../api/client'
 import { useRubberBandScroll } from '../../hooks/useRubberBandScroll'
@@ -174,6 +175,7 @@ export default function PlatformLayout({
   }
 
   function handlePlatformNavigate(nextPage: PlatformPage) {
+    setUiTraceContext(nextPage, `Open ${nextPage}`)
     reportUiEventApi(nextPage, 'super_admin')
     setActivePage(nextPage)
   }

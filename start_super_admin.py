@@ -73,7 +73,13 @@ def _wait_for_port(
     return False
 
 
+def _hl_url(url: str) -> str:
+    return f"\x1b[1;4;96m{url}\x1b[0m"
+
+
 def main() -> int:
+    if os.name == "nt":
+        os.system("")
     npm_exe = "npm.cmd" if os.name == "nt" else "npm"
     backend_python = _resolve_backend_python()
 
@@ -81,10 +87,16 @@ def main() -> int:
     owns_backend = False
 
     if _is_backend_healthy() or _is_port_open("127.0.0.1", 8000):
-        print("Detected SiteSense Backend already running on http://localhost:8000 (reusing existing server).")
+        print(f"Detected SiteSense Backend already running on {_hl_url('http://localhost:8000')} (reusing existing server).")
     else:
-        print(f"Starting SiteSense Backend (http://localhost:8000) with {backend_python}...")
-        backend_proc = subprocess.Popen([backend_python, "run.py"], cwd=str(BACKEND_DIR))
+        print(f"Starting SiteSense Backend ({_hl_url('http://localhost:8000')}) with {backend_python}...")
+        backend_env = os.environ.copy()
+        backend_env["SITESENSE_COLOR_LOGS"] = "1"
+        backend_env["PYTHONUNBUFFERED"] = "1"
+        backend_env["TQDM_DISABLE"] = "1"
+        backend_env["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
+        backend_env["TRANSFORMERS_VERBOSITY"] = "error"
+        backend_proc = subprocess.Popen([backend_python, "run.py"], cwd=str(BACKEND_DIR), env=backend_env)
         owns_backend = True
         ready = _wait_for_backend(backend_proc, timeout_s=60.0)
         if backend_proc.poll() is not None:
@@ -111,7 +123,7 @@ def main() -> int:
     ]
 
     super_admin_url = f"http://localhost:{SUPER_ADMIN_PORT}/super-admin"
-    print(f"Starting SiteSense Super Admin Dashboard at {super_admin_url} ...")
+    print(f"Starting SiteSense Super Admin Dashboard at {_hl_url(super_admin_url)} ...")
     print("Press Ctrl+C to stop.\n")
 
     frontend_proc = subprocess.Popen(

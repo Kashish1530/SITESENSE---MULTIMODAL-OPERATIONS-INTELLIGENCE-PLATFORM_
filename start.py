@@ -104,7 +104,13 @@ def _terminate_proc_tree(proc: subprocess.Popen | None) -> None:
             pass
 
 
+def _hl_url(url: str) -> str:
+    return f"\x1b[1;4;96m{url}\x1b[0m"
+
+
 def main() -> int:
+    if os.name == "nt":
+        os.system("")
     for label, port in (("Backend API", 8000), ("Frontend dev server", 5173)):
         if _is_port_open("127.0.0.1", port):
             hint = (
@@ -122,6 +128,11 @@ def main() -> int:
     backend_python, venv_dir = _resolve_backend_python()
 
     backend_env = os.environ.copy()
+    backend_env["SITESENSE_COLOR_LOGS"] = "1"
+    backend_env["PYTHONUNBUFFERED"] = "1"
+    backend_env["TQDM_DISABLE"] = "1"
+    backend_env["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
+    backend_env["TRANSFORMERS_VERBOSITY"] = "error"
     if venv_dir is not None:
         venv_bin = venv_dir / ("Scripts" if os.name == "nt" else "bin")
         backend_env["VIRTUAL_ENV"] = str(venv_dir)
@@ -132,8 +143,10 @@ def main() -> int:
     backend_cmd = [backend_python, "run.py"]
     frontend_cmd = [npm_exe, "run", "dev", "--", "--host", "0.0.0.0", "--clearScreen", "false", "--logLevel", "warn"]
 
-    print("Starting SiteSense Backend (http://localhost:8000) and Frontend (http://localhost:5173)...")
-    print(f"Using Python: {backend_python}")
+    print("\x1b[1;36mSiteSense Platform Launching\x1b[0m")
+    print(f"  * Frontend App : {_hl_url('http://localhost:5173')}")
+    print(f"  * Backend API  : {_hl_url('http://localhost:8000')}")
+    print(f"  * Python       : {backend_python}")
     print("Press Ctrl+C to stop both services.\n")
 
     popen_kwargs = {"start_new_session": True} if os.name != "nt" else {}
@@ -155,7 +168,6 @@ def main() -> int:
         backend_proc = subprocess.Popen(
             backend_cmd, cwd=str(BACKEND_DIR), env=backend_env, **popen_kwargs
         )
-        print("Waiting for backend API on http://localhost:8000 before starting frontend...")
         ready = _wait_for_port("127.0.0.1", 8000, backend_proc, timeout_s=180.0)
         if shutting_down:
             print("\nShutting down SiteSense services...")
@@ -173,6 +185,11 @@ def main() -> int:
             _terminate_proc_tree(backend_proc)
             return 1
         frontend_proc = subprocess.Popen(frontend_cmd, cwd=str(FRONTEND_DIR), **popen_kwargs)
+        if _wait_for_port("127.0.0.1", 5173, frontend_proc, timeout_s=45.0):
+            print(
+                f"\x1b[1;92m[READY]\x1b[0m Open Frontend: {_hl_url('http://localhost:5173')}  |  "
+                f"Backend: {_hl_url('http://localhost:8000')}\n"
+            )
 
         while not shutting_down:
             if backend_proc.poll() is not None:

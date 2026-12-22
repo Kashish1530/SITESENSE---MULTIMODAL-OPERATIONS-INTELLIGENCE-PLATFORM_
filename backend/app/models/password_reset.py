@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import DateTime, ForeignKey, Index, String, Uuid
+from sqlalchemy import DateTime, FetchedValue, ForeignKey, Index, Integer, String, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, ist_now
@@ -13,6 +13,9 @@ class PasswordResetToken(Base):
 
     __tablename__ = "password_reset_tokens"
 
+    serial_no: Mapped[Optional[int]] = mapped_column(
+        Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
+    )
     id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
         primary_key=True,
@@ -64,6 +67,9 @@ class PasswordResetRequest(Base):
         Index("ix_password_reset_requests_user_id", "user_id"),
     )
 
+    serial_no: Mapped[Optional[int]] = mapped_column(
+        Integer, server_default=FetchedValue(), nullable=True, doc="Sequential display serial number"
+    )
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4, nullable=False)
     requester_role: Mapped[str] = mapped_column(String(50), nullable=False)
     approver_role: Mapped[str] = mapped_column(String(50), nullable=False)

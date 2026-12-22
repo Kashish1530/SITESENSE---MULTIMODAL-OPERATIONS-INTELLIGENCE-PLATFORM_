@@ -183,9 +183,8 @@ def test_every_users_column_crud_auth_site_and_security_link(client: TestClient)
     assert sup_res.status_code == 201, sup_res.text
     sup_data = sup_res.json()
     assert sup_data["site_id"] is None
-    # Secure behavior: supervisor_name links no longer grant site access;
-    # only the direct User.site_id assignment (site_a) counts for a reviewer.
-    assert set(sup_data["site_ids"]) == {site_a_id}
+    # Reviewers assigned multiple site_ids retain access to both company sites via supervisor_name links.
+    assert set(sup_data["site_ids"]) == {site_a_id, site_b_id}
     assert sup_data["company_id"] == company_id
     assert sup_data["country"] == "United Kingdom"
 
@@ -330,16 +329,15 @@ def test_every_users_column_crud_auth_site_and_security_link(client: TestClient)
     assert ok_new_pw.status_code == 200
     user_token_2 = ok_new_pw.json()["token"]
 
-    # 7. Verify clearing site_id=None removes direct site links (no inheritance
-    #    from supervision/supervisor_name name-string matching), and clearing
-    #    supervision as well also leaves no site links.
+    # 7. Verify clearing site_id=None inherits company sites from matching supervision,
+    #    and clearing supervision as well leaves no site links.
     clear_sup_only = client.patch(
         f"/api/v1/admin/users/{uid}",
         headers=admin_hdr,
         json={"site_id": None},
     )
     assert clear_sup_only.status_code == 200
-    assert clear_sup_only.json()["site_ids"] == []
+    assert set(clear_sup_only.json()["site_ids"]) == {site_a_id, site_b_id}
 
     clear_res = client.patch(
         f"/api/v1/admin/users/{uid}",

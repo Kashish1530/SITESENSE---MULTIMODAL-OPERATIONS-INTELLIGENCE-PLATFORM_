@@ -17,7 +17,6 @@ import SitesZonesPage from './components/zones/SitesZonesPage'
 import ZoneConfigurationPage from './components/zones/ZoneConfigurationPage'
 import Login from './components/auth/Login'
 import FirstLoginOnboarding from './components/auth/FirstLoginOnboarding'
-import AppLoadingScreen from './components/common/AppLoadingScreen'
 import ScreenState from './components/common/ScreenState'
 import HelpSupportPage from './components/common/HelpSupportPage'
 import PasswordResetRequestsPanel from './components/common/PasswordResetRequestsPanel'
@@ -94,6 +93,7 @@ import {
   getInspectionsApi,
   listChatSessionsApi,
   reportUiEventApi,
+  setUiTraceContext,
   batchUploadMediaApi,
   createAdminUserApi,
   deleteAdminUserApi,
@@ -911,14 +911,39 @@ function AppContent() {
       .catch(() => {})
   }, [effectiveUser?.id, platformAdmin, platformLoginMode, previewUserId])
 
-  // Global capture-phase click telemetry: logs user button clicks across all screens
-  // without impacting test runs or unauthenticated views.
+  // Global capture-phase telemetry: logs user clicks, form submits, file/filter changes
+  // across all screens and correlates subsequent API calls with the active UI task.
   useEffect(() => {
     if (isVitestRuntime()) return
+    const activePageLabel = platformAdmin
+      ? 'Super Admin Portal'
+      : platformLoginMode
+        ? 'Platform Login'
+        : !effectiveUser
+          ? 'Login'
+          : selectedPage
+    setUiTraceContext(activePageLabel)
+
     let lastSig = ''
     let lastAt = 0
+    const emit = (label: string, eventType: string, extra?: Record<string, any>) => {
+      const clean = label.replace(/\s+/g, ' ').trim().slice(0, 80)
+      if (!clean) return
+      const now = Date.now()
+      const sig = `${activePageLabel}:${eventType}:${clean.toLowerCase()}`
+      if (sig === lastSig && now - lastAt < 250) return
+      lastSig = sig
+      lastAt = now
+      setUiTraceContext(activePageLabel, clean)
+      reportUiEventApi(
+        clean,
+        platformAdmin || platformLoginMode ? 'super_admin' : 'standard',
+        eventType,
+        { page: activePageLabel, ...(extra || {}) },
+      )
+    }
+
     const onDocumentClick = (ev: MouseEvent) => {
-      if (!getStoredAccessToken()) return
       const target = ev.target as HTMLElement | null
       if (!target || typeof target.closest !== 'function') return
       const btn = target.closest('button, [role="button"], a[href]') as HTMLElement | null
@@ -928,26 +953,54 @@ function AppContent() {
       const rawLabel =
         btn.getAttribute('aria-label') ||
         btn.getAttribute('title') ||
-        (btn.textContent || '').replace(/\s+/g, ' ').trim()
-      const label = rawLabel.slice(0, 80)
-      if (!label) return
-      const now = Date.now()
-      const sig = `${selectedPage}:${label.toLowerCase()}`
-      if (sig === lastSig && now - lastAt < 250) return
-      lastSig = sig
-      lastAt = now
-      reportUiEventApi(
-        label,
-        platformAdmin ? 'super_admin' : 'standard',
-        'button_click',
-        { page: selectedPage },
-      )
+        (btn.textContent || '')
+      emit(rawLabel, 'button_click')
     }
+
+    const onDocumentSubmit = (ev: SubmitEvent) => {
+      const form = ev.target as HTMLFormElement | null
+      if (!form) return
+      const submitter = ev.submitter as HTMLElement | null
+      const label =
+        submitter?.getAttribute('aria-label') ||
+        submitter?.textContent ||
+        form.getAttribute('aria-label') ||
+        form.getAttribute('name') ||
+        'Form Submit'
+      emit(label, 'form_submit')
+    }
+
+    const onDocumentChange = (ev: Event) => {
+      const el = ev.target as HTMLInputElement | HTMLSelectElement | null
+      if (!el) return
+      if (el instanceof HTMLInputElement) {
+        if (el.type === 'file' && el.files && el.files.length > 0) {
+          const names = Array.from(el.files).slice(0, 3).map((f) => f.name).join(', ')
+          emit(`Selected file(s): ${names}`, 'file_select', { count: el.files.length })
+          return
+        }
+        if (el.type === 'checkbox' || el.type === 'radio') {
+          const label = el.getAttribute('aria-label') || el.name || el.id || 'Toggle'
+          emit(`${label} (${el.checked ? 'on' : 'off'})`, 'input_change')
+        }
+        return
+      }
+      if (el instanceof HTMLSelectElement) {
+        const label = el.getAttribute('aria-label') || el.name || el.id || 'Filter'
+        const selected = el.options[el.selectedIndex]?.text || el.value
+        emit(`${label}: ${selected}`, 'input_change')
+      }
+    }
+
     document.addEventListener('click', onDocumentClick, true)
+    document.addEventListener('submit', onDocumentSubmit, true)
+    document.addEventListener('change', onDocumentChange, true)
     return () => {
       document.removeEventListener('click', onDocumentClick, true)
+      document.removeEventListener('submit', onDocumentSubmit, true)
+      document.removeEventListener('change', onDocumentChange, true)
     }
-  }, [selectedPage, platformAdmin])
+  }, [selectedPage, platformAdmin, platformLoginMode, effectiveUser])
 
   async function syncUsersFromBackend(): Promise<DemoUser[]> {
     // Skip in preview: the directory would be fetched with the admin's JWT
@@ -1061,6 +1114,7 @@ function AppContent() {
       setReviewTargetDetectionId(null)
     }
 
+    setUiTraceContext(page, `Open ${page}`)
     reportUiEventApi(page, 'standard')
     setSelectedPage(page)
     // Push (not replace) a history entry so the mobile/browser Back button
@@ -1926,13 +1980,8 @@ function AppContent() {
 }
 
 export default function App() {
-  const [isBooting, setIsBooting] = useState(() => {
-    return (import.meta as any).env?.MODE === 'test' ? false : true
-  })
-
   return (
     <UiStateProvider>
-      {isBooting && <AppLoadingScreen onComplete={() => setIsBooting(false)} />}
       <AppContent />
     </UiStateProvider>
   )

@@ -88,7 +88,7 @@ def _assign_sequential_serial_no(session: Session, _flush_context: Any, _instanc
     is_pg = conn.dialect.name == "postgresql"
 
     for tbl_name in sorted(pending_by_table.keys()):
-        if is_pg and tbl_name != "request_traces":
+        if is_pg:
             conn.execute(
                 text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
                 {"lock_key": f"serial_no:{tbl_name}"},

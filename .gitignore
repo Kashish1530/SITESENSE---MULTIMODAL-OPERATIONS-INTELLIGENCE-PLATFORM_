@@ -33,6 +33,8 @@ htmlcov/
 outputs/
 **/outputs/
 *.db
+*.db-wal
+*.db-shm
 *.sqlite3
 *.pdf
 detection/outputs/
@@ -98,3 +100,13 @@ Thumbs.db
 samples/output/*
 !samples/output/.gitkeep
 evals/latest_eval_report.json
+
+# LaTeX compilation artifacts (keep .tex sources tracked)
+*.aux
+*.fdb_latexmk
+*.fls
+*.lof
+*.lot
+*.out
+*.synctex.gz
+*.toc

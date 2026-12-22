@@ -1,16 +1,16 @@
 # Evaluation report: retrieval
 
-- Generated: 2026-12-15T11:31:56.210141+00:00
+- Generated: 2026-12-21T11:03:37.243878+00:00
 - Passed: 0 | Failed: 14 | Skipped: 1 | Invalid: 0 | Total: 15
 - Accuracy: 0.0 (denominator: 14)
 - Threshold (recall_at_k): 60.0 -> False
-- Duration: 46.64s
+- Duration: 41.96s
 
 ## Metrics
 - recall_at_k: 0.0
 - top1_accuracy: 0.0
 - mrr: 0.0
-- policy_match_rate: 0.0
+- policy_match_rate: 0.14285714285714285
 - k: 5
 - evaluated_cases: 14
 - invalid_cases: 0

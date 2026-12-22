@@ -6,6 +6,7 @@ from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 from app.api.deps import _resolve_user_company_id, get_accessible_site_ids, verify_site_access
 from app.core.exceptions import ForbiddenError, NotFoundError
+from app.core.tracing import log_flow_step
 from app.models.base import ist_now
 from app.models.inspections_media import Inspection, Job
 from app.models.users_sites import User
@@ -90,6 +91,13 @@ class JobService:
             db.commit()
         else:
             db.flush()
+        log_flow_step(
+            "JOB_START",
+            f"Background job started : {job_type}",
+            job_id=str(job.id),
+            job_stage=stage,
+            site_id=str(resolved_site_id) if resolved_site_id else None,
+        )
         return job
 
     @classmethod
@@ -146,6 +154,12 @@ class JobService:
             db.commit()
         else:
             db.flush()
+        log_flow_step(
+            "JOB_DONE",
+            f"Background job completed : {job.job_type}",
+            job_id=str(job.id),
+            job_stage=stage,
+        )
 
     @classmethod
     def fail_job(
@@ -208,6 +222,13 @@ class JobService:
             db.commit()
         else:
             db.flush()
+        log_flow_step(
+            "JOB_FAIL",
+            f"Background job failed : {meta.get('job_type') or 'job'} - {err_text[:140]}",
+            level="error",
+            job_id=str(job_id) if job_id else None,
+            job_stage=stage,
+        )
 
     @staticmethod
     def _is_privileged(user: Optional[User]) -> bool:

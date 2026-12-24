@@ -1,0 +1,122 @@
+[
+  {
+    "filename": "01_electrical_hazard_signage.png",
+    "class_id": 0,
+    "category": "electrical hazard signage",
+    "source_image": "Virtual_Site_Visit_Final_mp4-4888_jpg.rf.d5aaca6789a6a6e28c91fb7a91c78b38.jpg",
+    "crop_size": [
+      400,
+      294
+    ],
+    "bbox_area_ratio": 0.0453,
+    "ground_truth": ""
+  },
+  {
+    "filename": "02_electrical_hazard_signage.png",
+    "class_id": 0,
+    "category": "electrical hazard signage",
+    "source_image": "Virtual_Site_Visit_Final_mp4-4880_jpg.rf.a29b9d9f9c4b6adf33d901370e0c52d3.jpg",
+    "crop_size": [
+      430,
+      292
+    ],
+    "bbox_area_ratio": 0.0449,
+    "ground_truth": ""
+  },
+  {
+    "filename": "03_entry_signage.png",
+    "class_id": 1,
+    "category": "entry signage",
+    "source_image": "Virtual_Site_Visit_Final_mp4-4135_jpg.rf.5f6d5a8fa08c8364e573f616600f85d5.jpg",
+    "crop_size": [
+      366,
+      269
+    ],
+    "bbox_area_ratio": 0.0352,
+    "ground_truth": ""
+  },
+  {
+    "filename": "04_entry_signage.png",
+    "class_id": 1,
+    "category": "entry signage",
+    "source_image": "Virtual_Site_Visit_Final_mp4-4136_jpg.rf.4c35744f741aeeb526947e103eadf9a3.jpg",
+    "crop_size": [
+      366,
+      269
+    ],
+    "bbox_area_ratio": 0.0352,
+    "ground_truth": ""
+  },
+  {
+    "filename": "05_exit_signage.png",
+    "class_id": 2,
+    "category": "exit signage",
+    "source_image": "Virtual_Site_Visit_Final_mp4-4274_jpg.rf.0f761d384b7bd54c5bc32b23a2304a88.jpg",
+    "crop_size": [
+      357,
+      296
+    ],
+    "bbox_area_ratio": 0.0379,
+    "ground_truth": ""
+  },
+  {
+    "filename": "06_exit_signage.png",
+    "class_id": 2,
+    "category": "exit signage",
+    "source_image": "Virtual_Site_Visit_Final_mp4-4275_jpg.rf.5c75e81877c50ddd8096715716e7eb3a.jpg",
+    "crop_size": [
+      357,
+      296
+    ],
+    "bbox_area_ratio": 0.0379,
+    "ground_truth": ""
+  },
+  {
+    "filename": "07_ppe_signage.png",
+    "class_id": 3,
+    "category": "ppe signage",
+    "source_image": "Virtual_Site_Visit_Final_mp4-4481_jpg.rf.dcd6cc6046cc742a32d68a537b396eec.jpg",
+    "crop_size": [
+      1920,
+      1080
+    ],
+    "bbox_area_ratio": 0.9406,
+    "ground_truth": ""
+  },
+  {
+    "filename": "08_ppe_signage.png",
+    "class_id": 3,
+    "category": "ppe signage",
+    "source_image": "Virtual_Site_Visit_Final_mp4-4482_jpg.rf.02e927e7fd9b4c78857a10d0c9984065.jpg",
+    "crop_size": [
+      1920,
+      1080
+    ],
+    "bbox_area_ratio": 0.9406,
+    "ground_truth": ""
+  },
+  {
+    "filename": "09_signage.png",
+    "class_id": 4,
+    "category": "signage",
+    "source_image": "Virtual_Site_Visit_Final_mp4-4039_jpg.rf.1f3ae785c1b405798d8c221f210075ee.jpg",
+    "crop_size": [
+      940,
+      746
+    ],
+    "bbox_area_ratio": 0.2515,
+    "ground_truth": ""
+  },
+  {
+    "filename": "10_signage.png",
+    "class_id": 4,
+    "category": "signage",
+    "source_image": "Virtual_Site_Visit_Final_mp4-4040_jpg.rf.328c5f265a28621735088dfc4430abc7.jpg",
+    "crop_size": [
+      940,
+      746
+    ],
+    "bbox_area_ratio": 0.2515,
+    "ground_truth": ""
+  }
+]
